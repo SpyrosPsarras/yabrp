@@ -615,8 +615,8 @@ Two recipes in the guide, Tailscale first (P12, proposed answer to Q2: it opens 
 
 ### 6.5 Charger data refresh
 
-- First import at setup for the countries in `YABRP_CHARGER_COUNTRIES`.
-- Then once a day, counted from the start of the server plus up to an hour at random, so that all households do not ask at the same moment. After a failure it tries again within 1 to 2 hours.
+- A trip loads the countries on its road that are missing, so nobody has to know about a setting. The borders are a small file of Natural Earth. The plan waits up to 20 seconds, and otherwise says which country it has no data for. `YABRP_CHARGER_COUNTRIES` can load countries before the first trip.
+- Then all loaded countries once a day, counted from the start of the server plus up to an hour at random, so that all households do not ask at the same moment. After a failure it tries again within 1 to 2 hours.
 - The admin page shows source, row count, last success and last error. A metric exposes data age (section 12).
 - Sources at v1: the shared data server for every country, or a source with an own key. A NOBIL key covers Norway and Sweden, an Open Charge Map key every country. When both are set, NOBIL wins in its two countries (P13). A country always has one source, so no charger is listed twice.
 - `YABRP_CHARGER_SOURCE` forces a choice: `shared`, `own` (the shared server is never asked) or `osm`. `YABRP_DATA_URL` points to another data server. All settings are in [docs/data-server.md](../../data-server.md).
@@ -806,7 +806,7 @@ F_grade = m * g * slope
 - `eta_drive`, `eta_regen`, `f_rain`, the aux table and the split live in the vehicle profile file, so S6 can fit them.
 - Battery health % scales usable kWh.
 - `P_regen_max` caps regeneration power. It lives in the vehicle profile. Default: the car's peak DC charge power, 40 kW for the e-Golf (P55: less regeneration means lower predicted battery, so a low guess errs on the safe side until S6 learns the real value).
-- Ferry and car-train segments (maneuver `FERRY` or `FERRY_TRAIN`, F15) use only `P_aux` while the car waits, no driving energy. Full ferry handling, with crossing times and waits, is I25.
+- Ferry and car-train segments (maneuver `FERRY` or `FERRY_TRAIN`, F15) use no energy, because the car is off on board. Full ferry handling, with crossing times and waits, is I25.
 
 Battery walk (P55). The planner tests every leg by walking its segments in order:
 
@@ -841,13 +841,14 @@ e-Golf 2019 profile: hand-made file `vehicles/vw-e-golf-2019.json` in the repo (
 
 ### 8.4 Stop selection
 
+0. **Ferry or road.** When a ferry can be on the way, steps 1 to 9 run twice, with and without it. The faster whole trip wins, charging and boarding included, and the other one is the alternative "Without ferry" or "With the ferry ...". A ferry is a step of its own with its ports, crossing and boarding time. The plan does not know timetables and says so. Google puts ferries into its route by itself, so there the second run only asks for the way without. The test road server leaves most ferries out, so `OsrmRoutes.kt` has a short list of lines that run. "Avoid ferries" skips all this.
 1. **Base route.** One Routes call from origin to destination through the user's stops, TRAFFIC_AWARE (Pro SKU, F5). User stops are normal waypoints, so each ends a leg (F26). At most 25 user stops fit one call, and the app accepts no more. The field mask asks only for the route polyline, each leg's `distanceMeters`, `duration` and `staticDuration`, and each step's `distanceMeters`, `staticDuration`, `polyline` and maneuver. It never asks for tolls or traffic on polylines, which bill Enterprise (F14). A test checks the field mask. Segment speed comes from the steps (P47): step distance / step `staticDuration`, scaled by the leg's `staticDuration` / `duration` so traffic slows the whole leg. What this loses against per-interval traffic: a jam is spread over its whole leg instead of sitting where it is, and speed changes inside a long motorway step are averaged. Leg times stay right. Energy is slightly off, because air drag grows with the square of speed. R8 measures how much.
 2. **Elevation.** Elevation API with path sampling along the polyline, up to 512 samples per call, one call per 400 km or so. Kept in memory only (F1).
-3. **Weather.** One Open-Meteo call with up to 20 points along the route at the forecast hour of passing.
+3. **Weather.** One Open-Meteo call with up to 20 points along the route at the forecast hour of passing, with a guess for the charging before it.
 4. **Energy profile.** Run the model over the whole route. Gives energy per segment, which the battery walk (8.2) uses.
 5. **Candidates.** Query SQLite for chargers within 5 km of the polyline that pass the filters (P28: 5 km keeps detours short and the candidate list small; configurable). For each, record distance along the route, straight-line offset, and the section it sits in. A section is the part of the route between two user stops.
 6. **Detour estimate, no Google calls.** Extra distance = 2 × offset × 1.4. Extra time at 50 km/h, extra energy from the model at 50 km/h on flat road (P29: cheap estimate; step 8 checks the chosen ones with real routing).
-7. **Search (P56).** A shortest-time search over states (node, arrival % in 1% steps). Nodes are the origin, candidate chargers, user stops and the destination.
+7. **Search (P56).** A car that can charge fast uses AC sockets only when it gets nowhere without them. The search looks only as far as the battery reaches. A shortest-time search over states (node, arrival % in 1% steps). Nodes are the origin, candidate chargers, user stops and the destination.
    - From a node in section k, the search may go to a later candidate in section k or to the user stop or destination that ends section k, never past it. So every user stop is visited, in the user's order.
    - A user stop with "charge here" is a forced charger node. Any other user stop adds no charge, and the battery carries over.
    - From each charger state, try departure % values in 5% steps up to max charge.
@@ -859,8 +860,9 @@ e-Golf 2019 profile: hand-made file `vehicles/vw-e-golf-2019.json` in the repo (
    3. The legs that changed are walked again (8.2) with real distances, speeds and elevation.
    4. If every leg passes and no arrival dropped more than 3 points below its estimate, the plan is `ok`.
    5. Otherwise the real values replace the estimates for the verified legs and the search runs again. It can raise the departure % at the stop before a failing leg and keep that charger. It drops a charger only when no departure % up to max charge makes its legs pass. Then verify runs again.
-   6. At most 2 retries. If any leg fails after the last verify, the plan is `invalid`, with that leg marked and the real numbers. yabrp never returns `ok` for a plan whose last verify did not pass.
-9. **Alternatives.** The search keeps the best 3 solutions that differ in at least one stop. Their numbers use estimated detours and say so. Choosing one runs step 8 for it.
+   6. Each verify also corrects the guesses for all other chargers, because the search picks what looks best and so its guesses are mostly too kind. The next search prefers the checked legs. When another plan then looks more than a minute faster than a valid one, it is verified too.
+   7. At most 2 retries, 7 on a trip over 600 km. Of the ways with and without a ferry, one that is 10% behind stops with its first valid plan. The best valid plan of all verifies counts, also when the time limit ends the planning. If there is none and any leg fails after the last verify, the plan is `invalid`, with that leg marked and the real numbers. yabrp never returns `ok` for a plan that no verify has passed.
+9. **Alternatives.** The search keeps the best 3 solutions that differ in at least one stop. Their numbers use estimated detours and say so. One that looks more than a minute faster than the checked plan is left out, because nobody knows whether it is. Choosing one runs step 8 for it.
 10. **Swap options** in stop editing come from step 7 states. Showing them costs no calls. Choosing one runs step 8.
 
 ### 8.5 Google calls per plan
@@ -869,13 +871,13 @@ e-Golf 2019 profile: hand-made file `vehicles/vw-e-golf-2019.json` in the repo (
 |---|---|---|
 | Routes, base | Pro | 1 |
 | Elevation, base route | Pro | 1 to 3 |
-| Routes, verify | Pro | 1 to 3: 1, plus up to 2 retries. Each verify needs one more call for every further 25 waypoints |
+| Routes, verify | Pro | 1 to 3: 1, plus up to 2 retries, or up to 8 over 600 km. Each verify needs one more call for every further 25 waypoints |
 | Elevation, new road in verify | Pro | 0 to 3: usually 1 per verify |
 | Geocoding, only when searching or resolving a shared address | Essentials | 1 per search |
 | Routes, navigation start (N3) | Pro | 0 or 1: none when a token from a verify younger than 5 minutes exists |
 | Navigation Request, in the app (F28) | Enterprise | 1 per destination in the token: user stops, chargers and the destination |
 
-Typical plan: 2 Routes calls and 2 Elevation calls. Worst case with at most 25 waypoints: 4 Routes and 6 Elevation calls. A replan typically costs 2 Routes calls and 0 or 1 Elevation call. Its worst case is 7 Routes calls, because it verifies up to 3 times more when no charger keeps the minimum, and 9 Elevation calls. 30 trips a month with a plan and 2 replans each is 90 plans. Even at the worst case that is 540 Routes and 720 Elevation calls, plus 30 navigation starts: 570 Routes calls, far under the monthly guard of 4,500 (6.7). The same month bills 90 to 300 navigation destinations, under the guard of 900 (N2). The daily guard of 146 allows about 36 worst-case plans a day on one server. One user at the rate limit of 30 plans an hour can reach it. Then the guard stops planning for the day; nothing is billed.
+A trip with a ferry is planned twice (8.4 step 0), so it takes up to twice these calls. Typical plan: 2 Routes calls and 2 Elevation calls. Worst case with at most 25 waypoints: 4 Routes and 6 Elevation calls. A trip of 1,600 km has 2,000 height samples, so 4 Elevation calls for the base route, and with a ferry the second run adds as many. A trip of 1,100 km with a ferry and 1,600 km without made 12 Routes calls and would make 12 Elevation calls, measured on 2026-12-26 with the test servers. So the daily guard of 146 allows about 12 of them. The worst case is more than twice that, with 8 verifies each way and more than 25 stops. Open-Meteo counts 20 points a run, 40 with a ferry, for 1,600 km one point every 80 km, about one an hour. Its free 10,000 a day are enough for 250 such plans. A replan typically costs 2 Routes calls and 0 or 1 Elevation call, because it knows the heights of the old road. When no charger keeps the minimum, it verifies up to 3 times more, so its worst case under 600 km is 7 Routes and 9 Elevation calls. A trip that could use a ferry doubles that. 30 trips a month with a plan and 2 replans each is 90 plans. Even at the worst case without ferries that is 540 Routes and 720 Elevation calls, plus 30 navigation starts: 570 Routes calls, far under the monthly guard of 4,500 (6.7). The same month bills 90 to 300 navigation destinations, under the guard of 900 (N2). The daily guard of 146 allows about 36 worst-case plans a day on one server. One user at the rate limit of 30 plans an hour can reach it. Then the guard stops planning for the day; nothing is billed.
 
 The server holds an active trip in memory: route geometry, Google's leg and step values, elevation, weather and the search state. It drops them when the trip ends, or 24 hours after the plan, whichever comes first. A server restart drops them too, and the next replan starts from step 1. A replan runs steps 1 to 9 from the current position: 1 base call, because the road from there can differ, and 1 to 6 verify calls. It asks for heights only where the road is new. Nothing from Google except the route line and Google-origin stop coordinates is written to disk, and those expire (F12, P58). Route tokens stay in memory and are dropped once the app has used them (N7). Whether in-memory reuse counts as caching is part of R4. G2 in 3.5 is the fallback.
 
@@ -888,9 +890,9 @@ Plan status follows ABRP's idea:
 | `ok` | All legs valid | The plan |
 | `invalid` | Best found plan fails on a leg, including after the last verify (8.4 step 8) | Plan with the failing leg in red and why: "No charger within range between km 210 and 340" |
 | `notfound` | Nothing close to a plan | Reason and a hint, for example "Start battery 4% is below your minimum 10%" |
-| `error` | External failure | The exact cause: `GOOGLE_KEY_REJECTED`, `GOOGLE_API_DISABLED`, `GOOGLE_GUARD_LIMIT`, `GOOGLE_NO_ROUTE`, `CHARGER_DATA_EMPTY` for an unimported country, `WEATHER_UNAVAILABLE` |
+| `error` | External failure | The exact cause: `GOOGLE_KEY_REJECTED`, `GOOGLE_API_DISABLED`, `GOOGLE_GUARD_LIMIT`, `GOOGLE_NO_ROUTE`, `WEATHER_UNAVAILABLE` |
 
-Weather failure is not fatal. The plan runs with 15 °C and no wind and says "weather not included".
+Weather failure is not fatal. The plan runs with a cold day for the place and the month, 3 °C under the mean of 1991 to 2020, and a head wind of 1.5 m/s at the car. That covers about four days in five. A note says so.
 
 ### 8.7 How accuracy is checked
 
@@ -943,6 +945,11 @@ Users can delete their own plans, trips and telemetry in the app. Deleting a use
 | NOBIL | CC BY 4.0 (F36: the replies say "Creative Commons 4.0 Unported License") | Same, attribution in charger details. The shared data server serves it cleaned, with credit, licence address and a note that yabrp changed it. That is the "intermediate service" of NOBIL's terms (F36, Q13) |
 | OpenStreetMap, chargers on the shared data server | ODbL | The country file is a derived database. It stays under ODbL, names the licence and the credit inside the file, and anyone can download it whole (F38). One file never mixes OpenStreetMap with another source |
 | OpenStreetMap, S8 | ODbL | Attribution. Data stays on the self-hoster's server. No dumps in the repo |
+| Bundesnetzagentur, Ladesäulenregister (Germany) | CC BY 4.0, "Bundesnetzagentur.de" as the credit, read on [its page](https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenkarte/start.html) on 2026-12-26 | Credit in charger details. Served on the shared data server |
+| NDW, charging point locations (Netherlands) | CC0 1.0, from the search result of [its terms](https://docs.ndw.nu/algemeen/data-gebruiksvoorwaarden/). The page itself did not answer on 2026-12-26, so read it again before the data server serves it to others | Credit in charger details |
+| Base nationale des IRVE, data.gouv.fr (France) | Licence Ouverte (`fr-lo` in the API of data.gouv.fr, 2026-12-26) | Credit in charger details. Contact fields are never read |
+| Natural Earth, country borders | Public domain | Simplified, in the repo |
+| NCEP/NCAR Reanalysis, NOAA PSL, mean temperatures | Public, asks for a credit | Rounded, in the repo. Credit in a plan that uses it |
 | Greek official registry | Licence not found | Not used until a licence is found (Q5) |
 | open-ev-data | CDLA-Permissive-2.0 | Bundle the derived catalogue with the licence text and a notice |
 | Open-Meteo | Data CC BY 4.0, free API non-commercial | Attribution in plan details. yabrp is non-commercial |

@@ -75,7 +75,7 @@ class SimulatedDrivesTest {
         val missed get() = runs.count { it.real < MINIMUM && it.warnings.isEmpty() }
 
         fun warnings(): String {
-            val first = runs.filter { it.real < MINIMUM }.map { run -> run.warnings.firstOrNull()?.let { "%.0f".format(it.kmBefore) } ?: "missed" }
+            val first = runs.filter { it.real < MINIMUM }.map { run -> run.warnings.firstOrNull()?.let { "%.0f".format(it.kmBefore) } ?: "missed at %.1f".format(run.real) }
             return "| $name | " + "%.1f to %.1f | ".format(runs.minOf { it.real }, runs.maxOf { it.real }) + first.joinToString().ifEmpty { "no danger" } + " | $wrong |"
         }
 

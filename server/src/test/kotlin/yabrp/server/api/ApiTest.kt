@@ -108,7 +108,7 @@ class ApiTest {
         val trace = client.get("/api/v1/plans/${created.id}/trace").read<PlanTrace>()
         assertEquals("fake", trace.sources)
         assertEquals("Lillehammer", trace.request.stops.last().label)
-        assertEquals(listOf("routes", "elevation", "weather", "chargers", "routes"), trace.calls.map { it.source }.take(5))
+        assertEquals(listOf("routes", "weather", "elevation", "chargers", "routes"), trace.calls.map { it.source }.take(5))
         assertTrue(trace.calls.all { it.result.startsWith("ok") && it.durationMs >= 0 }, "${trace.calls}")
         assertEquals(created.plan.stops, trace.stops)
         assertEquals(PlanStatus.OK, trace.status)

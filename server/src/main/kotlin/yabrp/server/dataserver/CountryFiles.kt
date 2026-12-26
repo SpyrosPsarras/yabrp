@@ -10,12 +10,11 @@ import yabrp.server.chargers.CountryList
 import yabrp.server.chargers.FILE_FORMAT
 import yabrp.server.chargers.MAX_FILE_BYTES
 import yabrp.server.chargers.Source
-import yabrp.server.chargers.keyedSource
+import yabrp.server.chargers.bestSource
 import yabrp.server.chargers.open
 import yabrp.server.chargers.readCountryFile
 import yabrp.server.chargers.reason
 import yabrp.server.chargers.sha256
-import yabrp.server.chargers.sources
 import yabrp.server.chargers.writeCountryFile
 import yabrp.server.planner.Charger
 import java.nio.file.Path
@@ -103,7 +102,7 @@ class Imports(private val files: CountryFiles, private val env: Map<String, Stri
     /** Imports the countries that are a day old. A country that fails stays due, so the next call tries it again. */
     suspend fun importDue(now: Instant = Instant.now().truncatedTo(ChronoUnit.SECONDS)) {
         for (country in files.countries) {
-            val source = keyedSource(country, env) ?: sources.single { it.name == "osm" }
+            val source = bestSource(country, env)
             val old = files.entries.find { it.country == country }
             if (old != null && old.source == source.name && Instant.parse(old.imported) > now - importEvery) continue
             try {

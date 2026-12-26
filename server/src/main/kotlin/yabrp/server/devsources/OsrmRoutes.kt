@@ -3,11 +3,13 @@ package yabrp.server.devsources
 import io.ktor.client.HttpClient
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.double
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.google.orFail
+import yabrp.server.planner.FerryGuess
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Route
 import yabrp.server.planner.RouteLeg
@@ -31,6 +33,40 @@ private const val MAX_SNAP_M = 5_000
 // shortcut: one factor for all roads, an estimate. Google has real speeds.
 private const val TIME_FACTOR = 0.85
 
+/** A port of OSRM and one of this list are the same within this. */
+private const val SAME_PORT_M = 10_000
+
+/**
+ * [boarding] is how long before the departure the car has to be there. [around] is a place on the way without it, for the ferries that
+ * OSRM takes by itself.
+ */
+private class Ferry(val name: String, val from: LatLon, val to: LatLon, val crossing: Int, val boarding: Int, val around: LatLon? = null) {
+    val seconds get() = (crossing + boarding) * 60.0
+
+    fun back() = Ferry(name, to, from, crossing, boarding, around)
+
+    fun isAt(place: LatLon) = distanceM(place, from) < SAME_PORT_M || distanceM(place, to) < SAME_PORT_M
+}
+
+/**
+ * Car ferries between Norway, Sweden, Denmark and Germany that ran in December 2026. OSRM leaves most of them out or gives them the
+ * speed of a rowing boat. The operators' own sites have each line. The boarding times of Color Line and Scandlines are theirs, the others
+ * are estimates. The crossing times of Kristiansand and Trelleborg are those of OpenStreetMap.
+ * Not Langesund - Hirtshals: Fjord Line moved it to Kristiansand in 2023. Not Halmstad - Grenaa: Stena Line closed it in 2026.
+ */
+private val ferries = listOf(
+    Ferry("Larvik - Hirtshals", LatLon(59.04, 10.05), LatLon(57.59, 9.97), 225, 60),
+    Ferry("Kristiansand - Hirtshals", LatLon(58.14, 7.99), LatLon(57.59, 9.97), 195, 60),
+    Ferry("Sandefjord - Strömstad", LatLon(59.12, 10.23), LatLon(58.94, 11.17), 150, 30),
+    Ferry("Moss - Horten", LatLon(59.43, 10.65), LatLon(59.42, 10.49), 35, 15),
+    Ferry("Gothenburg - Frederikshavn", LatLon(57.70, 11.94), LatLon(57.44, 10.54), 210, 45),
+    Ferry("Helsingborg - Helsingør", LatLon(56.04, 12.69), LatLon(56.03, 12.62), 20, 15, around = LatLon(55.57, 12.85)),
+    Ferry("Trelleborg - Rostock", LatLon(55.37, 13.16), LatLon(54.15, 12.10), 360, 60),
+    Ferry("Trelleborg - Travemünde", LatLon(55.37, 13.16), LatLon(53.94, 10.86), 510, 60),
+    Ferry("Gedser - Rostock", LatLon(54.57, 11.93), LatLon(54.15, 12.10), 120, 15),
+    Ferry("Rødby - Puttgarden", LatLon(54.65, 11.35), LatLon(54.50, 11.23), 45, 15, around = LatLon(55.50, 9.47)),
+)
+
 /**
  * Roads from the OSRM server of FOSSGIS, without traffic. Data © OpenStreetMap contributors, ODbL.
  * Its policy: a user agent that names the application, one request a second, no heavy use.
@@ -42,9 +78,67 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
 
     override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
         require(waypoints.size >= 2) { "A route needs an origin and a destination" }
-        if (options.avoidTolls || options.avoidHighways || options.avoidFerries) {
-            throw SourceException(SOURCE_UNAVAILABLE, "$NAME cannot avoid tolls, motorways or ferries. Switch these options off")
+        if (options.avoidTolls || options.avoidHighways) {
+            throw SourceException(SOURCE_UNAVAILABLE, "$NAME cannot avoid tolls or motorways. Switch these options off")
         }
+        if (options.ferry != null) return withFerry(waypoints, options.ferry)
+        val road = ask(waypoints)
+        return if (options.avoidFerries) withoutFerries(waypoints, road) else road
+    }
+
+    // shortcut: one ferry for the whole trip, so not out and back.
+    override suspend fun ferries(waypoints: List<LatLon>): List<FerryGuess> {
+        // One request for the roads between all stops and ports.
+        val places = waypoints + ferries.flatMap { listOf(it.from, it.to) }
+        val reply = server.get(
+            "https://routing.openstreetmap.de/routed-car/table/v1/driving/${places.joinToString(";") { "${it.lon},${it.lat}" }}?annotations=duration,distance",
+        )
+        return orFail(NAME) {
+            fun table(name: String) = reply.getValue(name).jsonArray.map { row -> row.jsonArray.map { it.jsonPrimitive.doubleOrNull ?: 1e9 } }
+            val (seconds, metres) = table("durations") to table("distances")
+            fun List<List<Double>>.trip() = (1..waypoints.lastIndex).sumOf { this[it - 1][it] }
+            ferries.mapIndexed { index, ferry ->
+                val port = waypoints.size + 2 * index
+                val (leg, from, to) = (1..waypoints.lastIndex).flatMap { listOf(Triple(it, port, port + 1), Triple(it, port + 1, port)) }
+                    .minBy { (leg, from, to) -> seconds[leg - 1][from] + seconds[to][leg] - seconds[leg - 1][leg] }
+                fun List<List<Double>>.with() = trip() + this[leg - 1][from] + this[to][leg] - this[leg - 1][leg]
+                FerryGuess(ferry.name, metres.with(), seconds.with() * TIME_FACTOR + ferry.seconds)
+            }.sortedBy { it.seconds }
+        }
+    }
+
+    /** The ferry goes into the leg where it saves the most road. */
+    private suspend fun withFerry(waypoints: List<LatLon>, name: String): Route {
+        val ways = ferries.filter { it.name == name }.flatMap { listOf(it, it.back()) }
+        val (crossed, ferry) = waypoints.zipWithNext().flatMapIndexed { leg, (from, to) ->
+            ways.map { Triple(leg, it, distanceM(from, it.from) + distanceM(it.to, to) - distanceM(from, to)) }
+        }.minBy { it.third }
+        val sea = RouteStep(
+            distanceM(ferry.from, ferry.to), ferry.seconds, listOf(ferry.from, ferry.to), ferry = true, name = ferry.name, boardingS = ferry.boarding * 60.0,
+        )
+        val legs = via(waypoints, mapOf(crossed to listOf(ferry.from, ferry.to)))
+        return route(legs.map { parts -> if (parts.size == 1) parts.single() else leg(parts.first().steps + sea + parts.last().steps) })
+    }
+
+    private suspend fun withoutFerries(waypoints: List<LatLon>, road: Route): Route {
+        fun ferryOf(leg: RouteLeg) = leg.steps.find { it.ferry }
+        val around = road.legs.withIndex().mapNotNull { (index, leg) ->
+            val step = ferryOf(leg) ?: return@mapNotNull null
+            index to listOfNotNull(ferries.find { ferry -> ferry.around != null && ferry.isAt(step.points.first()) && ferry.isAt(step.points.last()) }?.around)
+        }.toMap()
+        if (around.isEmpty()) return road
+        val legs = via(waypoints, around).map { parts -> leg(parts.flatMap { it.steps }) }
+        if (legs.any { ferryOf(it) != null }) throw SourceException(SOURCE_UNAVAILABLE, "$NAME knows no way without a ferry. Allow ferries")
+        return route(legs)
+    }
+
+    /** The legs between the waypoints, each in parts when it has to pass other places. */
+    private suspend fun via(waypoints: List<LatLon>, places: Map<Int, List<LatLon>>): List<List<RouteLeg>> {
+        val legs = ask(waypoints.flatMapIndexed { index, point -> listOf(point) + places[index].orEmpty() }).legs.iterator()
+        return List(waypoints.size - 1) { index -> List(1 + places[index].orEmpty().size) { legs.next() } }
+    }
+
+    private suspend fun ask(waypoints: List<LatLon>): Route {
         val places = waypoints.joinToString(";") { "${it.lon},${it.lat}" }
         val reply = server.get(
             "https://routing.openstreetmap.de/routed-car/route/v1/driving/$places?overview=false&steps=true&geometries=polyline",
@@ -59,15 +153,24 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
             throw SourceException("GOOGLE_NO_ROUTE", "$NAME found no road between these places")
         }
         val legs = reply.getValue("routes").jsonArray.first().jsonObject.getValue("legs").jsonArray.map { leg(it.jsonObject) }
+        return route(legs)
+    }
+
+    private fun route(legs: List<RouteLeg>): Route {
         val points = legs.flatMap { it.steps }.flatMap { it.points }
         return Route(points.filterIndexed { index, point -> index == 0 || point != points[index - 1] }, legs)
+    }
+
+    private fun leg(steps: List<RouteStep>): RouteLeg {
+        val seconds = steps.sumOf { it.staticDurationS }
+        return RouteLeg(steps.sumOf { it.distanceM }, seconds, seconds, steps)
     }
 
     private fun leg(leg: JsonObject): RouteLeg {
         val steps = leg.getValue("steps").jsonArray.map { it.jsonObject }.filter { metres(it) > 0 }.map { step ->
             val ferry = step.getValue("mode").jsonPrimitive.content == "ferry"
             val line = decodePolyline(step.getValue("geometry").jsonPrimitive.content)
-            RouteStep(metres(step), step.getValue("duration").jsonPrimitive.double * if (ferry) 1.0 else TIME_FACTOR, line, ferry)
+            RouteStep(metres(step), step.getValue("duration").jsonPrimitive.double * if (ferry) 1.0 else TIME_FACTOR, line, ferry, step["name"]?.jsonPrimitive?.content?.takeIf { ferry && it.isNotEmpty() })
         }
         val seconds = steps.sumOf { it.staticDurationS }
         return RouteLeg(metres(leg), seconds, seconds, steps)

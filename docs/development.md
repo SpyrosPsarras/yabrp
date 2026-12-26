@@ -38,7 +38,7 @@ The Google cache (`google-cache.db`, design 9.1) does not use these migrations. 
 ## Run a server for tests
 
 ```sh
-scripts/dev-server        # builds, imports the chargers of Norway once, starts on http://127.0.0.1:8080
+scripts/dev-server        # builds, imports the chargers of Norway once (a trip loads other countries), starts on http://127.0.0.1:8080
 scripts/dev-server stop
 ```
 
@@ -84,6 +84,7 @@ The conversion to the battery % of the dashboard is two numbers in `EGolf.kt`, `
 | Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan, or below the minimum itself. The arrival must be lower than that by its own doubt, which shrinks as the trip goes on. Ends 2 points above the limit |
 | Surplus | also needs its doubt on top. Starts 8 points above the plan at the next charge stop, ends below 5. Or when the trip works without that charger with 5 points to spare |
 | Off the route | two positions more than 1 km away. Ends within 500 m |
+| Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
 
 The design warns below the minimum + 3 points. The planner uses the battery down to the minimum, so that rule alone would warn on most good plans from the first km.
 
@@ -95,10 +96,10 @@ When a source fails, the plan uses what is known, and its `note` says what is mi
 
 | Missing | Instead |
 |---|---|
-| Heights | those of the running plan, then 7 m of climb for each km without a height. For the e-Golf that is 34 Wh per km. On 9 trips from Norway, 95% of the stretches of 50 to 150 km need less for hills. A short road up a mountain can need more |
+| Heights | those of the running plan, then 7 m of climb for each km without a height. For the e-Golf that is 34 Wh per km. On 9 trips from Norway, 95% of the stretches of 50 to 150 km need less for hills. A short road up a mountain can need more. Without a forecast too, it is 5 m, because careful weather and careful hills on the same day are less likely than one of them |
 | Roads, for a replan | the road of the running plan, and straight lines to the chargers, 1.4 times as long at 50 km/h. The plan is `estimated` |
 | Roads to the chargers, for a first plan | the same straight lines. Without any road there is no plan |
-| Weather, for a replan | the forecast of the running plan |
+| Weather, for a replan | the forecast of the running plan, then careful weather as for a first plan |
 
 `GET /api/v1/plans/{id}/trace` lists every correction, warning, forecast and replan under `live`. The log has the same without names of places.
 

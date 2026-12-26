@@ -1,6 +1,9 @@
 package yabrp.server.planner
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
+import yabrp.shared.geo.Spot
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.nearest
@@ -9,6 +12,7 @@ import yabrp.shared.plan.Correction
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanCharger
+import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
@@ -21,28 +25,44 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlin.time.toJavaInstant
 
 private const val CORRIDOR_M = 5000.0
-private const val DETOUR_FACTOR = 1.4
-private const val DETOUR_MS = 50 / 3.6
+internal const val DETOUR_FACTOR = 1.4
+internal const val DETOUR_MS = 50 / 3.6
 
 /** A charger this close to a stop is the one the user means. */
 private const val SAME_PLACE_M = 100.0
 
 /** About 512 samples per 400 km, one Elevation call. */
 private const val HEIGHT_EVERY_M = 800.0
-private const val NEW_ROAD_M = 50.0
+internal const val NEW_ROAD_M = 50.0
 
 /** Origin, 25 stops and destination: the most that fit in one Routes call. */
 private const val WAYPOINTS_PER_CALL = PlanRequest.MAX_USER_STOPS + 2
 private const val RETRIES = 2
+
+/** A long trip has more guesses that can be wrong. Hamburg to Munich gets 46 minutes faster with these. */
+private const val LONG_TRIP_M = 600_000.0
+private const val RETRIES_LONG_TRIP = 7
+
+/** The slower one of the ways with and without a ferry gets no better plan when it is this far behind. */
+private const val FAR_BEHIND = 1.1
 private const val MAX_DROP_PERCENT = 3.0
 private const val ALTERNATIVES = 3
-private val ALTERNATIVES_TIME = 3.seconds
+private const val WITHOUT_FERRY = "Without ferry"
 
-/** After a verify failed, the next plan keeps this much more on roads that no verify has seen. Else it runs into the same guess again. */
-private const val RESERVE_PERCENT = 3.0
+/** An alternative this much longer than the guess for the other way helps nobody. */
+private const val WITHOUT_FERRY_AT_MOST = 1.6
+private const val WITH_FERRY_AT_MOST = 1.15
+private val ALTERNATIVES_TIME = 2.seconds
+
+/** A leg this much longer than its guess has a charger on the wrong side of the motorway or far from an exit. */
+private const val SURPRISE_M = 5000.0
+
+/** Less than this is no reason to check another plan or to hide an alternative. */
+private const val CLEARLY_FASTER_S = 60.0
 
 /** What the advice for a gap tries. */
 private const val LOW_ARRIVAL_PERCENT = 5.0
@@ -56,10 +76,6 @@ private val LOWER_STEPS = listOf(1.0, 2.0, 100.0)
 
 /** A driver who waits for a replan gets one from what is known when a source takes longer. */
 private val SOURCE_LIMIT = 10.seconds
-
-/** Without a road source, the car goes back to the known road within this distance behind and ahead of it. */
-private const val BEHIND_M = 2_000.0
-private const val AHEAD_M = 20_000.0
 
 /** A plan for the rest of a trip. [road] is the road of the plan before, and the car has driven [distanceM] of it. */
 class Replan(val correction: Correction, val road: Drive?, val distanceM: Double = 0.0)
@@ -83,25 +99,96 @@ class Planner(
             return notFound("Start battery ${percent(request.startBatteryPercent)} is below your minimum ${percent(minimum)}")
         }
         return try {
-            Trip(request, vehicle, replan).plan(onValid)
+            fastest(request, vehicle, replan, onValid)
         } catch (e: SourceException) {
             Planned(Plan(PlanStatus.ERROR, code = e.code, reason = e.message), null)
         }
     }
 
+    /** Another way than the one of the route source, with or without a ferry. */
+    private class OtherWay(val name: String, val route: Route, val options: RouteOptions)
+
+    /** Plans the whole trip with and without a ferry, because a ferry also saves hours of charging. The slower one is an alternative. */
+    private suspend fun fastest(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, onValid: (Planned) -> Unit): Planned = coroutineScope {
+        val preferences = request.preferences
+        val options = RouteOptions(request.departure?.toJavaInstant(), preferences.avoidTolls, preferences.avoidHighways, preferences.avoidFerries)
+        val stops = request.stops.map { LatLon(it.lat, it.lon) }
+        // Without a road source a driver goes on along the road of the running plan.
+        val asked = if (replan?.road == null) routes.route(stops, options) else ask(replan) { routes.route(stops, options) }
+        val route = asked ?: replan!!.road!!.track.rest(stops, replan.distanceM, preferences)
+        val other = if (preferences.avoidFerries || asked == null) null else otherWay(stops, route, options, vehicle, replan)
+
+        var best: Planned? = null
+        /** Whether it is worth to look for a better one. */
+        fun valid(planned: Planned): Boolean = synchronized(this@coroutineScope) {
+            if (best.let { it == null || planned.minutes < it.minutes }) {
+                best = planned
+                onValid(planned)
+            }
+            planned.minutes < best!!.minutes * FAR_BEHIND
+        }
+        val second = other?.let {
+            async {
+                try {
+                    Trip(request, vehicle, replan, it.options).plan(it.route, ::valid)
+                } catch (_: SourceException) {
+                    null
+                }
+            }
+        }
+        val first = Trip(request, vehicle, replan, options, roadsDown = asked == null).plan(route, ::valid)
+        val rest = second?.await()
+        when {
+            rest?.plan?.status != PlanStatus.OK -> first
+            first.plan.status != PlanStatus.OK -> rest
+            first.minutes <= rest.minutes -> first.with(rest, other.name)
+            else -> rest.with(first, if (first.plan.stops.any { it.ferries.isNotEmpty() }) "With a ferry" else WITHOUT_FERRY)
+        }
+    }
+
+    private val Planned.minutes get() = plan.totals!!.totalMinutes
+
+    private fun Planned.with(slower: Planned, name: String): Planned {
+        val alternative = PlanAlternative(slower.plan.stops, slower.plan.totals!!, name, estimated = false, slower.plan.polyline, slower.plan.note)
+        return Planned(plan.copy(alternatives = listOf(alternative) + plan.alternatives), drive)
+    }
+
+    private suspend fun otherWay(stops: List<LatLon>, route: Route, options: RouteOptions, vehicle: VehicleProfile, replan: Replan?): OtherWay? {
+        // Driving, and charging for it at full power.
+        fun guess(seconds: Double, roadM: Double) = seconds + roadM / 1000 * vehicle.referenceWhPerKm * 3.6 / vehicle.dcKw
+        fun guess(route: Route) = guess(route.legs.sumOf { it.durationS }, route.legs.flatMap { it.steps }.filter { !it.ferry }.sumOf { it.distanceM })
+        suspend fun ask(options: RouteOptions) = ask(replan) { routes.route(stops, options) }
+        val now = guess(route)
+        if (route.legs.any { leg -> leg.steps.any { it.ferry } }) {
+            val dry = options.copy(avoidFerries = true)
+            return ask(dry)?.takeIf { guess(it) < now * WITHOUT_FERRY_AT_MOST }?.let { OtherWay(WITHOUT_FERRY, it, dry) }
+        }
+        val ferry = ask(replan) { routes.ferries(stops) }?.minByOrNull { guess(it.seconds, it.roadM) }
+        if (ferry == null || guess(ferry.seconds, ferry.roadM) > now * WITH_FERRY_AT_MOST) return null
+        val with = options.copy(ferry = ferry.name)
+        return ask(with)?.let { OtherWay("With the ferry ${ferry.name}", it, with) }
+    }
+
+    /** Null when the source fails, or when a driver would wait too long for it. */
+    private suspend fun <T : Any> ask(replan: Replan?, source: suspend () -> T): T? = try {
+        if (replan == null) source() else withTimeoutOrNull(SOURCE_LIMIT) { source() }
+    } catch (_: SourceException) {
+        null
+    }
+
     private fun notFound(reason: String) = Planned(Plan(PlanStatus.NOTFOUND, reason = reason), null)
 
     /** One run of the planner. */
-    private inner class Trip(private val request: PlanRequest, private val vehicle: VehicleProfile, private val replan: Replan?) {
+    private inner class Trip(
+        private val request: PlanRequest,
+        private val vehicle: VehicleProfile,
+        private val replan: Replan?,
+        private val options: RouteOptions,
+        roadsDown: Boolean = false,
+    ) {
         private val preferences = request.preferences
         private val consumption = Consumption(vehicle)
         private val correction = replan?.correction ?: Correction.NONE
-        private val options = RouteOptions(
-            request.departure?.toJavaInstant(),
-            preferences.avoidTolls,
-            preferences.avoidHighways,
-            preferences.avoidFerries,
-        )
         private val stops = request.stops.map { LatLon(it.lat, it.lon) }
 
         private lateinit var base: Road
@@ -113,9 +200,12 @@ class Planner(
         private lateinit var forecast: List<Pair<LatLon, Weather>>
         private var weatherIncluded = false
 
+        /** Careful weather and careful hills on the same day are less likely than one of them. */
+        private val carefulClimb get() = if (weatherIncluded) CAREFUL_CLIMB_M_PER_KM else CAREFUL_CLIMB_WITHOUT_WEATHER_M_PER_KM
+
         /** A source that failed is not asked again for this plan. */
         private var heightsDown = false
-        private var roadsDown = false
+        private var roadsDown = roadsDown
         private var weatherNote: String? = null
         private lateinit var nodes: List<Node>
         private lateinit var search: Search
@@ -126,20 +216,26 @@ class Planner(
         /** What verify measured. It replaces the estimates. */
         private val verified = mutableMapOf<Pair<Node, Node>, Leg>()
 
+        /** How much longer the checked legs are than their guesses, and what that says about the other ones. */
+        private val excess = mutableMapOf<Pair<Node, Node>, Detour>()
+        private val surprises = mutableMapOf<Node, Detour>()
+        private var usual: Detour? = null
+
         /** What a valid plan came to. */
         private inner class Checked(val choice: Choice, val visits: List<Visit>, val route: Route, val drive: Drive) {
-            val cost = visits.sumOf { it.driveSeconds + it.chargeSeconds + if (it.node.plugged == null) 0.0 else search.stopCost }
+            val cost = cost(visits)
         }
 
-        suspend fun plan(onValid: (Planned) -> Unit): Planned {
-            val baseRoute = baseRoute()
+        private fun cost(visits: List<Visit>) = visits.sumOf { it.driveSeconds + search.stopCost(it.node, it.chargeSeconds) }
+
+        suspend fun plan(baseRoute: Route, onValid: (Planned) -> Boolean): Planned {
             val track = cut(baseRoute, preferences)
-            baseDrive = Drive(track, heights(track, replan?.road), vehicle, preferences)
             loadWeather(track)
+            baseDrive = Drive(track, heights(track, replan?.road), vehicle, preferences).also { if (weatherIncluded) it.forecast = forecast }
             base = track.road(consumption, baseDrive.heights, correction, ::weatherAt)
 
             val near = chargers.near(baseRoute.points, CORRIDOR_M)
-            credits = (listOfNotNull(routes.credit, elevations.credit, weather.credit.takeIf { weatherIncluded }) + near.map { it.attribution }).distinct()
+            credits = (listOfNotNull(routes.credit, elevations.credit, if (weatherIncluded) weather.credit else Climate.CREDIT) + near.map { it.attribution }).distinct()
             nodes = nodes(near)
             nodes.filter { it.kind != StopKind.CHARGER }.zip(request.stops)
                 .firstOrNull { (node, stop) -> stop.chargeHere && node.plugged == null }
@@ -154,6 +250,8 @@ class Planner(
             }
             val note = chargers.missing(baseRoute.points)
             var bestSoFar: Checked? = null
+            val retries = if (base.along.last() < LONG_TRIP_M) RETRIES else RETRIES_LONG_TRIP
+            var goOn = true
             var attempt = -1
             var lowered = 0
             while (true) {
@@ -168,15 +266,24 @@ class Planner(
                     val valued = Checked(choice, real, route, checked)
                     if (valued.cost < (bestSoFar?.cost ?: Double.MAX_VALUE)) {
                         bestSoFar = valued
-                        onValid(result(PlanStatus.OK, null, real, route, estimated = false, note = note))
+                        goOn = onValid(result(PlanStatus.OK, null, real, route, estimated = false, note = note))
                     }
                 }
-                if (attempt < RETRIES && (!valid || dropped)) {
+                if (attempt < retries && (!valid || dropped) && (goOn || bestSoFar == null)) {
                     // First the same chargers with another charge, only then other ones.
-                    val next = search.best { it.charger.id in choice.chargerIds }.takeIf { it.gap == null }
-                        ?: best(RESERVE_PERCENT * (attempt + 1)).takeIf { it.gap == null }
+                    val next = search.best(attempt + 1) { it.charger.id in choice.chargerIds }.takeIf { it.gap == null }
+                        ?: (attempt + 1 downTo 0).firstNotNullOfOrNull { careful -> best(careful).takeIf { it.gap == null } }
                         ?: best()
                     if (next.gap == null) {
+                        found = next
+                        continue
+                    }
+                }
+                if (attempt < retries && valid && goOn) {
+                    // With what the check taught, another plan can look faster now. Then it has to prove it.
+                    val next = best()
+                    val visits = drive(next.choice)
+                    if (next.gap == null && visits.drop(1).any { !it.leg!!.measured } && cost(visits) < bestSoFar!!.cost - CLEARLY_FASTER_S) {
                         found = next
                         continue
                     }
@@ -186,28 +293,33 @@ class Planner(
                     val next = best()
                     if (next.gap == null) {
                         found = next
-                        attempt = RETRIES - 1
+                        attempt = retries - 1
                         continue
                     }
                 }
                 val chosen = bestSoFar?.choice ?: choice
                 val slow = chosen.nodes.any { it.plugged?.slow == true }
-                val others = mutableListOf<Choice>()
-                withTimeoutOrNull(ALTERNATIVES_TIME) { search.alternatives(chosen, ALTERNATIVES, others) { slow || !it.slow } }
+                // The checks are used up, so nobody knows whether one that looks faster really is.
+                val least = bestSoFar?.let { it.cost - CLEARLY_FASTER_S } ?: 0.0
+                suspend fun others(careful: Int) = search.alternatives(
+                    chosen, ALTERNATIVES, TimeSource.Monotonic.markNow() + ALTERNATIVES_TIME, careful, { cost(drive(it)) >= least },
+                ) { slow || !it.slow }
+                // On a long trip all guesses can look too good. Then the careful ones stay near the checked plan.
+                val others = others(careful = 0).ifEmpty { others(careful = 1) }
                 bestSoFar?.let { return result(PlanStatus.OK, null, it.visits, it.route, estimated = false, others, note, it.drive) }
                 val failing = real.indexOfFirst { !it.valid }
                 val from = real.take(failing).sumOf { it.distanceM }
-                return result(PlanStatus.INVALID, noCharger(from, from + real[failing].distanceM), real, route, estimated = false, others)
+                return result(PlanStatus.INVALID, tooFar(from, from + real[failing].distanceM), real, route, estimated = false, others)
             }
         }
 
         /** A car that can charge fast uses a slow AC socket only when it cannot get there without. */
-        private suspend fun best(reserve: Double = 0.0): Found {
-            val fast = search.best(reserve) { !it.slow }
+        private suspend fun best(careful: Int = 0): Found {
+            val fast = search.best(careful) { !it.slow }
             if (fast.gap == null) return fast
-            val all = search.best(reserve)
+            val all = search.best(careful)
             if (all.gap == null) return all
-            if (replan != null && reserve == 0.0 && lower(1.0)) return best()
+            if (replan != null && careful == 0 && lower(1.0)) return best()
             // A slow socket at the start of the same gap helps nobody.
             return if (all.gap.second === fast.gap.second) fast else all
         }
@@ -246,7 +358,7 @@ class Planner(
                 "every charger power and plug" to request.copy(preferences = preferences.copy(minChargerKw = 0.0, plugs = emptySet())),
                 "a top speed of ${LOW_SPEED_KMH.roundToInt()} km/h" to
                     request.copy(preferences = preferences.copy(maxSpeedKmh = min(preferences.maxSpeedKmh ?: LOW_SPEED_KMH, LOW_SPEED_KMH))),
-            ).filter { (_, other) -> other != request && Trip(other, vehicle, replan).arrives(this, route, near) }.map { it.first }
+            ).filter { (_, other) -> other != request && Trip(other, vehicle, replan, options).arrives(this, route, near) }.map { it.first }
             return when (works.size) {
                 0 -> ""
                 1 -> ". It works with ${works.single()}"
@@ -293,60 +405,34 @@ class Planner(
             val guessed = BooleanArray(track.points.size - 1)
             for (s in 1..samples.lastIndex) if (terrain[s - 1] == null || terrain[s] == null) guessed.fill(true, samples[s - 1], samples[s])
             val sure = samples.indices.filter { terrain[it] != null }
-            if (sure.isEmpty()) return Heights(DoubleArray(track.points.size), guessed)
+            if (sure.isEmpty()) return Heights(DoubleArray(track.points.size), guessed, carefulClimb)
             val along = sure.map { track.along[samples[it]] }
             val road = roadHeights(along, sure.map { terrain[it]!! })
             val all = along.indices.toList()
-            return Heights(DoubleArray(track.points.size) { i -> interpolate(all, track.along[i], { along[it] }, { road[it] }) }, guessed)
+            return Heights(DoubleArray(track.points.size) { i -> interpolate(all, track.along[i], { along[it] }, { road[it] }) }, guessed, carefulClimb)
+        }
+
+        /** A first guess of the charging before a point of the road, because a forecast must be for the hour of passing. */
+        private fun chargingS(track: Track, point: Int): Double {
+            val sea = track.ferries.sumOf { track.along[min(it.to, point)] - track.along[min(it.from, point)] }
+            val wh = (track.along[point] - sea) / 1000 * vehicle.referenceWhPerKm - request.startBatteryPercent / 100 * vehicle.batteryWh
+            return max(0.0, wh) * 3.6 / vehicle.dcKw / vehicle.chargeEfficiency
         }
 
         private suspend fun loadWeather(track: Track) {
-            val new = ask { weather.along(track, 0, options.departure ?: Instant.now()) }
+            val start = options.departure ?: Instant.now()
+            val new = ask { weather.along(track, 0, start) { chargingS(track, it) } }
             val known = new ?: replan?.road?.forecast
             weatherIncluded = known != null
-            baseDrive.forecast = known
-            if (new == null && known != null) weatherNote = "No new weather. The plan uses the forecast of the running plan"
-            forecast = known ?: listOf(track.points.first() to Weather(15.0, 0.0, 0.0, 0.0))
-        }
-
-        /** Null when the source fails, or when a driver would wait too long for it. */
-        private suspend fun <T : Any> ask(source: suspend () -> T): T? = try {
-            if (replan == null) source() else withTimeoutOrNull(SOURCE_LIMIT) { source() }
-        } catch (_: SourceException) {
-            null
-        }
-
-        private suspend fun baseRoute(): Route {
-            val known = replan?.road?.track ?: return routes.route(stops, options)
-            ask { routes.route(stops, options) }?.let { return it }
-            roadsDown = true
-            val from = known.along.indexOfFirst { it >= replan.distanceM - BEHIND_M }.coerceAtLeast(0)
-            val to = known.along.indexOfLast { it <= replan.distanceM + AHEAD_M }.coerceAtLeast(from)
-            val places = mutableListOf(known.points.nearest(stops.first(), from, to).index)
-            for (stop in stops.subList(1, stops.lastIndex)) places += known.points.nearest(stop, places.last()).index
-            return known.route(stops, places + known.points.lastIndex)
-        }
-
-        /** A route through [places] along this road, with a straight line between the road and a place beside it. */
-        private fun Track.route(places: List<LatLon>, indices: List<Int>): Route {
-            fun side(from: LatLon, to: LatLon): RouteStep? {
-                val metres = distanceM(from, to) * DETOUR_FACTOR
-                return if (metres < NEW_ROAD_M) null else RouteStep(metres, metres / DETOUR_MS, listOf(from, to))
+            weatherNote = when {
+                new != null -> null
+                known != null -> "No new weather. The plan uses the forecast of the running plan"
+                else -> Climate.note(start)
             }
-            val legs = (1..places.lastIndex).map { leg ->
-                val (from, to) = indices[leg - 1] to indices[leg]
-                val steps = listOfNotNull(side(places[leg - 1], points[from])) +
-                    (from until to).map {
-                        // The driver's own speed is in the known times, and the planner puts it in again.
-                        val seconds = (seconds[it + 1] - seconds[it]) * if (ferry[it]) 1.0 else preferences.speedPercent / 100
-                        RouteStep(along[it + 1] - along[it], seconds, listOf(points[it], points[it + 1]), ferry[it])
-                    } + listOfNotNull(side(points[to], places[leg]))
-                val time = steps.sumOf { it.staticDurationS }
-                RouteLeg(steps.sumOf { it.distanceM }, time, time, steps)
-            }
-            val line = legs.flatMap { it.steps }.flatMap { it.points }
-            return Route(line.filterIndexed { i, point -> i == 0 || point != line[i - 1] }.ifEmpty { listOf(places.first(), places.last()) }, legs)
+            forecast = known ?: Climate.along(track, start)
         }
+
+        private suspend fun <T : Any> ask(source: suspend () -> T): T? = ask(replan, source)
 
         private fun weatherAt(point: LatLon) = forecast.near(point)
 
@@ -381,9 +467,17 @@ class Planner(
             .maxByOrNull { (plug, kw) -> min(kw, if (plug == VehiclePlug.TYPE2) vehicle.acKw else vehicle.dcKw) }
             ?.let { (plug, kw) -> Plugged(charger, plug, kw, Charging(vehicle, plug, kw)) }
 
+        /** Not a place on a ferry, because the car cannot leave it there. */
+        private fun nearestRoad(place: LatLon, from: Int, to: Int): Spot {
+            val spot = base.points.nearest(place, from, to)
+            val ferry = base.ferries.find { spot.index >= it.from && spot.index < it.to } ?: return spot
+            return listOf(from to ferry.from, ferry.to to to).filter { (a, b) -> a < b }
+                .map { (a, b) -> base.points.nearest(place, a, b) }.minByOrNull { it.distanceM } ?: spot
+        }
+
         private fun candidate(plugged: Plugged, from: Int, to: Int): Node? {
             val charger = plugged.charger
-            val spot = base.points.nearest(charger.position, from, to)
+            val spot = nearestRoad(charger.position, from, to)
             if (spot.distanceM > CORRIDOR_M) return null
             val distance = spot.distanceM * DETOUR_FACTOR
             val seconds = distance / DETOUR_MS
@@ -394,7 +488,26 @@ class Planner(
         }
 
         private fun leg(from: Node, to: Node) = verified[from to to]
-            ?: Leg(base, from.index, to.index, vehicle.batteryWh, from.detour, to.detour)
+            ?: Leg(base, from.index, to.index, vehicle.batteryWh, from.detour, listOfNotNull(to.detour, usual, surprises[from], surprises[to]).sum())
+
+        private fun List<Detour>.sum() = if (size == 1) single() else Detour(sumOf { it.distanceM }, sumOf { it.seconds }, sumOf { it.wh })
+
+        /** Compares the checked legs with their guesses. The search picks what looks best, so its guesses are mostly too kind. */
+        private fun learn(choice: Choice) {
+            for (pair in choice.nodes.zipWithNext()) {
+                val (from, to) = pair
+                val real = verified.getValue(pair)
+                val guess = Leg(base, from.index, to.index, vehicle.batteryWh, from.detour, to.detour)
+                val more = Detour(real.distanceM - guess.distanceM, real.seconds - guess.seconds, real.wh - guess.wh)
+                excess[pair] = more
+                // Nobody knows which end it was.
+                if (more.distanceM > SURPRISE_M) for (node in listOf(from, to)) if (node.kind == StopKind.CHARGER) surprises[node] = more
+            }
+            val normal = excess.values.filter { it.distanceM <= SURPRISE_M }
+            if (normal.isEmpty()) return
+            fun mean(value: (Detour) -> Double) = max(0.0, normal.sumOf(value) / normal.size)
+            usual = Detour(mean { it.distanceM }, mean { it.seconds }, mean { it.wh })
+        }
 
         /** Asks for the real road through the chosen stops and keeps its legs. */
         private suspend fun verify(choice: Choice): Route {
@@ -406,7 +519,7 @@ class Planner(
             }
             if (asked == null) roadsDown = true
             val route = asked?.let { parts -> Route(parts.flatMap { it.points }, parts.flatMap { it.legs }) }
-                ?: baseDrive.track.route(choice.nodes.map { it.position }, choice.nodes.map { it.index })
+                ?: baseDrive.track.through(choice.nodes.map { it.position }, choice.nodes.map { it.index }, preferences)
             val track = cut(route, preferences)
             checked = Drive(track, heights(track, baseDrive), vehicle, preferences).also { it.forecast = baseDrive.forecast }
             val road = track.road(consumption, checked.heights, correction, ::weatherAt)
@@ -415,6 +528,7 @@ class Planner(
                 verified[pair] = Leg(road, from, road.legEnds[i], vehicle.batteryWh, measured = true)
                 from = road.legEnds[i]
             }
+            learn(choice)
             return route
         }
 
@@ -429,7 +543,7 @@ class Planner(
                 val arrival = max(0.0, walk.end)
                 val departure = max(arrival, choice.chargeTo[i] ?: arrival)
                 val seconds = if (choice.chargeTo[i] == null) 0.0 else node.plugged!!.charging.seconds(arrival, departure)
-                visits += Visit(node, leg, arrival, departure, seconds, search.passes(choice.nodes[i - 1], walk, node))
+                visits += Visit(node, leg, arrival, departure, seconds, search.passes(choice.nodes[i - 1], walk, node), leg.ferries(battery))
                 battery = departure
             }
             return visits
@@ -468,6 +582,7 @@ class Planner(
                 correction = correction,
                 note = listOfNotNull(
                     visits[1].takeIf { firstMinimum != null && status == PlanStatus.OK && it.arrival < minimum(it.node)!! }?.let(::lowNote),
+                    ferryNote(visits),
                     note,
                     heightsNote(drive ?: baseDrive),
                     weatherNote,
@@ -478,9 +593,17 @@ class Planner(
         }
 
         private fun heightsNote(drive: Drive): String? {
-            val metres = drive.heights.guessed.indices.sumOf { if (drive.heights.guessed[it]) drive.track.along[it + 1] - drive.track.along[it] else 0.0 }
+            val metres = drive.heights.guessed.indices.sumOf { if (drive.heights.guessed[it] && !drive.track.ferry[it]) drive.track.along[it + 1] - drive.track.along[it] else 0.0 }
             if (metres < 1000) return null
-            return "Heights are missing for ${(metres / 1000).roundToInt()} km. The plan counts $CAREFUL_CLIMB_M_PER_KM m of climb for each of them"
+            return "Heights are missing for ${(metres / 1000).roundToInt()} km. The plan counts ${drive.heights.climbMPerKm} m of climb for each of them"
+        }
+
+        private fun ferryNote(visits: List<Visit>): String? {
+            val ferries = visits.flatMap { it.ferries }
+            if (ferries.isEmpty()) return null
+            val names = ferries.mapNotNull { it.name }.distinct()
+            val which = if (names.isEmpty()) "a ferry" else "the ferry ${names.joinToString(" and ")}"
+            return "This plan takes $which. It does not know the timetable, so check the departure and book before you go"
         }
 
         private fun lowNote(first: Visit) =
@@ -519,6 +642,7 @@ class Planner(
                     PlanCharger(it.charger.id, it.charger.name, it.charger.network, it.plug, it.powerKw, it.charger.attribution)
                 },
                 minimumPercent = minimum(node),
+                ferries = visit.ferries,
             )
         }
     }
@@ -531,6 +655,7 @@ class Planner(
         val departure: Double,
         val chargeSeconds: Double,
         val valid: Boolean,
+        val ferries: List<PlanFerry> = emptyList(),
     ) {
         val distanceM get() = leg?.distanceM ?: 0.0
         val driveSeconds get() = leg?.seconds ?: 0.0
@@ -539,5 +664,9 @@ class Planner(
 
 private fun noCharger(fromM: Double, toM: Double) =
     "No charger within range between km ${(fromM / 1000).roundToInt()} and ${(toM / 1000).roundToInt()}"
+
+/** Not a word about chargers, because there can be many. The real road was longer than every guess. */
+private fun tooFar(fromM: Double, toM: Double) =
+    "The battery gets too low between km ${(fromM / 1000).roundToInt()} and ${(toM / 1000).roundToInt()}, and no other way was found in time"
 
 private fun percent(value: Double) = "${value.toBigDecimal().setScale(1, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()}%"

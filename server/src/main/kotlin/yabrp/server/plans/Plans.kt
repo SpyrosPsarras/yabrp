@@ -162,7 +162,7 @@ class Plans(
         val old = saved[id] ?: return null
         val trip = trip(old)
         val now = clock()
-        val (rest, replan) = trip.lock.withLock {
+        val (rest, replan, start) = trip.lock.withLock {
             val tracker = trip.tracker
             tracker.add(LiveSample(now.seconds(), request.batteryPercent, lat = request.lat, lon = request.lon))
             val driven = request.distanceM ?: tracker.distanceM
@@ -171,9 +171,13 @@ class Plans(
             val learned = request.correction?.let { given ->
                 trip.profiles.getOrNull(request.profileVersion)?.let { given.after(it, trip.profiles.last(), driven) } ?: given
             } ?: tracker.correction
-            stopsAhead(old, driven, request) to Replan(learned, trip.drive, driven)
+            // On board, the car can only go on from the other port.
+            val landing = trip.drive.landing(driven)
+            val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
+            val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
+            Triple(listOf(here) + stopsAhead(old, driven, request) + old.trace.request.stops.last(), Replan(learned, trip.drive, driven), start)
         }
-        val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = now.toKotlinInstant())
+        val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant())
         val response = create(plan, old.vehicle, replan, id)
         trip.lock.withLock {
             val status = trip.tracker.status()
@@ -187,18 +191,17 @@ class Plans(
         return response
     }
 
-    /** Where the car is, and the user's stops it has not reached. */
+    /** The user's stops between here and the destination. */
     private fun stopsAhead(old: Saved, drivenM: Double, request: ReplanRequest): List<Stop> {
         val stops = old.trace.request.stops
         val along = old.response.plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
         val planned = old.response.plan.stops.zip(along).filter { (stop, _) -> stop.kind == StopKind.STOP }
-        val left = stops.subList(1, stops.lastIndex).zip(planned).filter { (stop, there) ->
+        return stops.subList(1, stops.lastIndex).zip(planned).filter { (stop, there) ->
             val (visit, at) = there
             // At a charger it may still have to charge.
             val charges = stop.chargeHere && request.batteryPercent < (visit.departurePercent ?: 0.0) - 5
             at > drivenM + if (charges) -AT_STOP_M else AT_STOP_M
-        }
-        return listOf(Stop(request.lat, request.lon, "Your position")) + left.map { it.first } + stops.last()
+        }.map { it.first }
     }
 
     private fun trip(plan: Saved): Trip {

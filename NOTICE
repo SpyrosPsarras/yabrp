@@ -9,7 +9,8 @@ Copyright the original authors, Apache License 2.0,
 https://www.apache.org/licenses/LICENSE-2.0
 
 2. Icons from Lucide 1.96.0, https://lucide.dev, in
-server/src/main/resources/testpage/index.html.
+server/src/main/resources/testpage/index.html and android/src/main/res/drawable
+(every file except ic_app.xml and ic_mark.xml).
 
 ISC License
 
@@ -51,6 +52,9 @@ SOFTWARE.
 
 3. Country borders from Natural Earth 5.1.2, https://www.naturalearthdata.com, in
 server/src/main/resources/borders.txt, simplified. Public domain.
+
+4. Mean temperatures from the NCEP/NCAR Reanalysis, provided by NOAA PSL, Boulder,
+Colorado, USA, https://psl.noaa.gov, in server/src/main/resources/climate.txt, rounded.
 
 Add the copyright notice and licence of any copied code, table or data set here,
 in the same commit that adds it. Section 16 of the design lists which sources

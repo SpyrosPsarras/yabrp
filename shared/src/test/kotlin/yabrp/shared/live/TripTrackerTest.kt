@@ -200,6 +200,81 @@ class TripTrackerTest {
         near(real, car.next.arrivalPercent, 2.0)
     }
 
+    /** The ship leaves the straight line by [offKm] and tells its place, with a battery that stands still. */
+    private fun TestCar.sail(toKm: Double, offKm: Double, fixes: Boolean = true) {
+        val from = km
+        while (km < toKm) {
+            km = minOf(toKm, km + 20.0 * 5 / 3600)
+            utc += 5
+            val part = (km - from) / (toKm - from)
+            if (fixes) tracker.add(sample(eastKm = offKm * sin(part * Math.PI)))
+        }
+    }
+
+    @Test
+    fun `on a ferry nothing is learned and nothing is warned, also when the ship makes a bend`() {
+        val car = car(ferryPlan())
+        car.drive(40.0)
+        car.stand(30.0, 0.0)
+        val before = car.status
+        for (offKm in listOf(0.5, 8.0)) {
+            val trip = car(ferryPlan())
+            trip.drive(40.0)
+            trip.stand(30.0, 0.0)
+            val correction = trip.status.correction
+            trip.sail(59.9, offKm)
+            assertEquals(correction, trip.status.correction, "$offKm")
+            assertTrue(trip.status.onFerry, "${trip.status}")
+            assertFalse(trip.status.offRoute)
+            assertEquals(emptyList(), trip.status.notices)
+            near(trip.percent, trip.status.batteryPercent, 0.6)
+            trip.drive(98.0)
+            assertFalse(trip.status.onFerry)
+            near(1.0, trip.driving, 0.06, "$offKm")
+            assertEquals(emptyList(), trip.status.notices)
+            near(trip.percent, trip.status.batteryPercent, 1.0)
+        }
+        assertFalse(before.onFerry)
+    }
+
+    @Test
+    fun `a ferry without any position or battery value is no lost battery`() {
+        val car = car(ferryPlan())
+        car.drive(40.0, driving = 1.2)
+        val before = car.driving
+        car.sail(60.0, 0.0, fixes = false)
+        car.drive(63.0, driving = 1.2)
+        near(before, car.driving, 0.05)
+        near(car.percent, car.status.batteryPercent, 1.0)
+        car.drive(98.0, driving = 1.2)
+        near(1.2, car.driving, 0.06)
+        assertFalse(car.status.offRoute)
+    }
+
+    @Test
+    fun `who drives away from the port instead is off the route`() {
+        val car = car(ferryPlan())
+        car.drive(40.0)
+        repeat(200) {
+            car.utc += 5
+            car.percent -= 0.05
+            car.tracker.add(car.sample(eastKm = 0.1 * it))
+        }
+        assertTrue(car.status.offRoute && car.status.replan)
+    }
+
+    @Test
+    fun `a plan that starts at the arrival port waits for the car on board`() {
+        val car = car(plan())
+        val tracker = TripTracker(plan(), onStep = steps::add)
+        for (i in 0..100) tracker.add(car.sample(eastKm = 30.0 - i * 0.3).copy(utc = car.utc + i * 60))
+        assertFalse(tracker.status().offRoute)
+        assertTrue(steps.none { it.kind == StepKind.WARNING }, "$steps")
+        val lost = TripTracker(plan())
+        for (i in 0..100) lost.add(car.sample(eastKm = 30.0 + i).copy(utc = car.utc + i * 60, soc = 90.0 - i / 5))
+        assertTrue(lost.status().offRoute)
+    }
+
     @Test
     fun `a traffic jam does not promise slow driving for the whole trip`() {
         val car = car()

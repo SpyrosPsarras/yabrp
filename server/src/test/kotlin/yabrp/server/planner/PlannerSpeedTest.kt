@@ -89,6 +89,22 @@ class PlannerSpeedTest {
     }
 
     @Test
+    fun `a long plan survives chargers on the wrong side of the motorway`() {
+        // One charger in 12 is 25 km further than it looks, both ways. A plan has 15 to 20 stops, so most first plans meet one.
+        val plans = List(10) { seed ->
+            val random = Random(seed)
+            val chargers = Array(1_500) { charger("C$it", random.nextDouble(1_600.0), listOf(50.0, 150.0, 300.0).random(random), random.nextDouble(-0.2, 0.2)) }
+            val far = chargers.filter { random.nextInt(12) == 0 }.map { it.position }.toSet()
+            val roads = FakeRoutes { _, a, b -> abs(a.km - b.km) + 25 * listOf(a, b).count { it in far } }
+            plan(stop(0.0), stop(1_600.0), chargers = FakeChargers(*chargers), routes = roads, vehicle = eGolf()).also { assertTrue(roads.calls.size <= 9) }
+        }
+
+        assertEquals(List(10) { PlanStatus.OK }, plans.map { it.status }, plans.mapNotNull { it.reason }.joinToString())
+        assertTrue(plans.count { it.alternatives.isNotEmpty() } >= 8, "${plans.map { it.alternatives.size }}")
+        for (plan in plans) for (other in plan.alternatives) assertTrue(other.totals.totalMinutes > plan.totals!!.totalMinutes - 1.1)
+    }
+
+    @Test
     fun `a plan that is stopped stops at once and leaves the best plan so far`() {
         var best: Plan? = null
         val time = measureTime {

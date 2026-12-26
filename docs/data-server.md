@@ -15,9 +15,12 @@ Without any key, a yabrp server gets its chargers from the shared data server. T
 | `YABRP_OCM_KEY` | Every country without a NOBIL key comes straight from Open Charge Map |
 | `YABRP_CHARGER_SOURCE=own` | Only your own keys. The shared data server is never asked |
 | `YABRP_CHARGER_SOURCE=shared` | Only the data server, also when a key is set |
+| `YABRP_CHARGER_SOURCE=open` | The best source without the shared data server: your keys first, then the official registers of Germany, the Netherlands and France, then OpenStreetMap |
 | `YABRP_CHARGER_SOURCE=osm` | OpenStreetMap through an Overpass server, no key |
 | `YABRP_DATA_URL` | The address of another data server, for example your own |
-| `YABRP_CHARGER_COUNTRIES` | The countries to keep up to date, for example `NO,SE` |
+| `YABRP_CHARGER_COUNTRIES` | Not needed. Countries to load before the first trip, for example `NO,SE` |
+
+A trip loads the countries on its road that are not there yet, and the plan waits up to 20 seconds for them. If one takes longer or fails, the plan names it, for example "yabrp has no charger data for Germany yet". A country that was loaded once stays up to date every day.
 
 If a download fails or looks wrong, the old chargers stay and the log says why.
 
@@ -26,7 +29,7 @@ If a download fails or looks wrong, the old chargers stay and the log says why.
 | Setting | Meaning |
 |---|---|
 | `YABRP_DATA_COUNTRIES` | Required. The countries to serve, for example `NO,SE,DK` |
-| `YABRP_NOBIL_KEY`, `YABRP_OCM_KEY` | Optional keys. A country without a keyed source comes from OpenStreetMap |
+| `YABRP_NOBIL_KEY`, `YABRP_OCM_KEY` | Optional keys. Without a key, Germany, the Netherlands and France come from their official registers, and the others from OpenStreetMap |
 | `YABRP_DATA_DIR` | The data folder, `/data` by default |
 | `YABRP_DATA_BEHIND_PROXY=1` | Set it behind a reverse proxy, and only there. The rate limit then counts the last address in `X-Forwarded-For`. Without it, all visitors share the limit of the proxy's address |
 | `YABRP_DATA_HOST` | The address to listen on, all by default |

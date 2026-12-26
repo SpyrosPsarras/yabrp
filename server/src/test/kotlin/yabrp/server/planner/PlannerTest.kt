@@ -275,9 +275,9 @@ class PlannerTest {
 
     @Test
     fun `a failing verify raises the charge before it drops the charger`() {
-        // The real road from B is 10 km longer. On estimates, the charger next door is now faster than B.
+        // The real road from B is 10 km longer.
         val routes = FakeRoutes { call, from, to -> abs(to.km - from.km) + if (call > 0 && abs(from.km - 150) < 0.1) 10 else 0 }
-        val plan = plan(start, end, chargers = FakeChargers(b, charger("C", 130.0, 95.0)), routes = routes)
+        val plan = plan(start, end, chargers = FakeChargers(b, charger("C", 130.0, 60.0)), routes = routes)
 
         assertEquals(PlanStatus.OK, plan.status)
         assertEquals(listOf("Start", "B", "End"), plan.names)
@@ -285,6 +285,17 @@ class PlannerTest {
         assertEquals(15.0, plan.stops[2].arrivalPercent!!, 1e-6)
         assertEquals(250_000.0, plan.totals!!.distanceM, 1e-3)
         assertEquals(3, routes.calls.size)
+    }
+
+    @Test
+    fun `what looks faster than a checked plan is checked too`() {
+        // B is best on estimates. Its real road is 10 km longer, so C next door wins.
+        val routes = FakeRoutes { call, from, to -> abs(to.km - from.km) + if (call > 0 && abs(from.km - 150) < 0.1) 10 else 0 }
+        val plan = plan(start, end, chargers = FakeChargers(b, charger("C", 130.0, 95.0)), routes = routes)
+
+        assertEquals(listOf("Start", "C", "End"), plan.names)
+        assertEquals(4, routes.calls.size)
+        assertTrue(plan.alternatives.all { it.totals.totalMinutes >= plan.totals!!.totalMinutes })
     }
 
     @Test
@@ -408,7 +419,7 @@ class PlannerTest {
 
         assertEquals(4, routes.calls)
         assertTrue(heights.calls.first().size <= 512, "${heights.calls.map { it.size }}")
-        assertTrue(heights.calls.sumOf { it.size } <= 600, "${heights.calls.map { it.size }}")
+        assertTrue(heights.calls.drop(1).all { it.size <= 60 }, "${heights.calls.map { it.size }}")
     }
 
     @Test
@@ -427,7 +438,7 @@ class PlannerTest {
             listOf("Roads", "Heights", "Weather", "Test data"),
             plan(start, short, chargers = FakeChargers(b), routes = routes, elevations = heights, weather = weather).sources,
         )
-        assertEquals(listOf("Roads", "Heights"), plan(start, short, routes = routes, elevations = heights, weather = broken).sources)
+        assertEquals(listOf("Roads", "Heights", Climate.CREDIT), plan(start, short, routes = routes, elevations = heights, weather = broken).sources)
     }
 
     @Test
@@ -445,17 +456,94 @@ class PlannerTest {
     }
 
     @Test
-    fun `a ferry uses only the heating`() {
+    fun `a ferry costs no energy and the plan says that it takes one`() {
         val ferry = object : RouteSource {
             override suspend fun route(waypoints: List<LatLon>, options: RouteOptions) = Route(
                 waypoints,
-                listOf(RouteLeg(100_000.0, 3600.0, 3600.0, listOf(RouteStep(100_000.0, 3600.0, waypoints, ferry = true)))),
+                listOf(RouteLeg(100_000.0, 3600.0, 3600.0, listOf(RouteStep(100_000.0, 3600.0, waypoints, ferry = true, name = "Here - There", boardingS = 1200.0)))),
             )
         }
         val plan = plan(start, stop(100.0, "End"), routes = ferry, preferences = testLimits.copy(maxSpeedKmh = 50.0))
 
         assertEquals(90.0, plan.stops.last().arrivalPercent!!, 1e-6)
         assertEquals(60.0, plan.totals!!.driveMinutes, 1e-6)
+        assertContains(plan.note!!, "ferry Here - There")
+        val step = plan.stops.last().ferries.single()
+        assertEquals(listOf(40.0, 20.0, 90.0, 0.0), listOf(step.crossingMinutes, step.boardingMinutes, step.batteryPercent, step.afterM).map { Math.round(it * 1e6) / 1e6 })
+        // The car is off, also in the cold.
+        val cold = plan(start, stop(100.0, "End"), routes = ferry, weather = FakeWeather(Weather(-10.0, 0.0, 0.0, 0.0)), vehicle = eGolf())
+        assertEquals(90.0, cold.stops.last().arrivalPercent!!, 1e-6)
+    }
+
+    /** The road is 400 km. A ferry from km 40 to km 360 takes 200 minutes, so the car drives 80 km. */
+    private class Sea(private val ferryMinutes: Double = 200.0) : RouteSource {
+        val roads = FakeRoutes()
+        val asked = mutableListOf<RouteOptions>()
+
+        override suspend fun ferries(waypoints: List<LatLon>) = listOf(FerryGuess("A - B", 80_000.0, 80_000 / KMH_110 + ferryMinutes * 60))
+
+        override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
+            asked += options
+            if (options.ferry == null) return roads.route(waypoints, options)
+            val legs = waypoints.zipWithNext { a, b ->
+                fun road(from: LatLon, to: LatLon) = ((to.km - from.km) * 1000).let { RouteStep(it, it / KMH_110, listOf(from, to)) }
+                val steps = if (a.km < 40 && b.km > 360) {
+                    listOf(road(a, at(40.0)), RouteStep(320_000.0, ferryMinutes * 60, listOf(at(40.0), at(360.0)), true, "A - B"), road(at(360.0), b))
+                } else {
+                    listOf(road(a, b))
+                }
+                val seconds = steps.sumOf { it.staticDurationS }
+                RouteLeg(steps.sumOf { it.distanceM }, seconds, seconds, steps)
+            }
+            return Route(legs.flatMap { leg -> leg.steps.flatMap { it.points } }, legs)
+        }
+    }
+
+    // 1% at 40 kW is 36 seconds, so the road needs 220 minutes of driving and more than an hour of charging.
+    private val slowCar = testCar.copy(dcKw = 40.0)
+    private val shore = FakeChargers(*Array(9) { charger("C$it", 40.0 * it + 20, 40.0) })
+
+    @Test
+    fun `a ferry that saves charging wins although the road is less driving`() {
+        // 80 km of driving and the ferry take 244 minutes, the road 218 without the charging.
+        val plan = plan(start, stop(400.0, "End"), chargers = shore, vehicle = slowCar, routes = Sea())
+
+        assertEquals(PlanStatus.OK, plan.status, plan.reason)
+        assertEquals(listOf("Start", "End"), plan.names)
+        val ferry = plan.stops.last().ferries.single()
+        assertEquals("A - B", ferry.name)
+        assertEquals(40_000.0, ferry.afterM, 200.0)
+        assertEquals(70.0, ferry.batteryPercent, 0.2)
+        assertEquals(50.0, plan.stops.last().arrivalPercent!!, 0.2)
+
+        val road = plan.alternatives.first()
+        assertEquals("Without ferry", road.name)
+        assertContains(plan.note!!, "ferry A - B")
+        assertNull(road.note)
+        assertFalse(road.estimated)
+        assertTrue(road.polyline!!.isNotEmpty())
+        assertTrue(road.stops.none { it.ferries.isNotEmpty() })
+        assertTrue(road.totals.totalMinutes > plan.totals!!.totalMinutes)
+    }
+
+    @Test
+    fun `a ferry that is a bit slower is an alternative, a far slower one is not`() {
+        val near = plan(start, stop(400.0, "End"), chargers = shore, vehicle = slowCar, routes = Sea(ferryMinutes = 280.0))
+        assertTrue(near.stops.none { it.ferries.isNotEmpty() })
+        assertEquals("With the ferry A - B", near.alternatives.first().name)
+
+        val far = plan(start, stop(400.0, "End"), chargers = shore, vehicle = slowCar, routes = Sea(ferryMinutes = 900.0))
+        assertTrue(far.alternatives.all { it.name == null })
+    }
+
+    @Test
+    fun `without ferries nobody asks for one`() {
+        val sea = Sea()
+        val plan = plan(start, stop(400.0, "End"), chargers = shore, routes = sea, preferences = testLimits.copy(avoidFerries = true))
+
+        assertEquals(PlanStatus.OK, plan.status, plan.reason)
+        assertTrue(sea.asked.all { it.avoidFerries && it.ferry == null })
+        assertTrue(plan.alternatives.all { it.name == null })
     }
 
     @Test
@@ -472,6 +560,21 @@ class PlannerTest {
     }
 
     @Test
+    fun `the weather of a long trip is that of the hour of passing, with the charging before it`() {
+        val weather = FakeWeather()
+        val plan = plan(start, stop(400.0, "End"), chargers = shore, vehicle = slowCar, weather = weather)
+
+        val times = weather.calls.single().second
+        val asked = java.time.Duration.between(times.first(), times.last()).seconds / 60.0
+        val driving = 400 / 110.0 * 60
+        // The battery has 90%, the road takes 200%: 110% more at 36 seconds each.
+        assertEquals(driving + 66, asked, 1.0)
+        assertTrue(abs(plan.totals!!.totalMinutes - asked) < 45)
+        // No charge is needed in the first 180 km.
+        assertEquals(driving / 19, java.time.Duration.between(times[0], times[1]).seconds / 60.0, 0.1)
+    }
+
+    @Test
     fun `failing weather does not stop the plan`() {
         val broken = object : WeatherSource {
             override suspend fun weather(points: List<LatLon>, times: List<java.time.Instant>) = throw SourceException("WEATHER_UNAVAILABLE", "down")
@@ -480,8 +583,24 @@ class PlannerTest {
 
         assertEquals(PlanStatus.OK, plan.status)
         assertFalse(plan.weatherIncluded)
-        // 15 °C and no wind.
-        assertEquals(90 - 50 * (0.4 + 0.6 * 293.15 / 288.15), plan.stops.last().arrivalPercent!!, 1e-6)
+        // At 20 °C without wind it is 40%.
+        assertTrue(plan.stops.last().arrivalPercent!! < 38, "${plan.stops.last()}")
+        assertContains(plan.note!!, "no weather forecast")
+        assertContains(plan.sources.joinToString(), "NOAA")
+    }
+
+    @Test
+    fun `without a forecast the weather is that of the place and the month, on the cold side`() {
+        assertEquals(listOf(-5, 13), listOf(12, 7).map { Climate.meanC(LatLon(59.9, 10.8), it) })
+        assertEquals(12, Climate.meanC(LatLon(38.0, 23.7), 12))
+        // The table starts at Greenwich and goes east.
+        assertEquals(Climate.meanC(LatLon(51.5, 0.0), 1), Climate.meanC(LatLon(51.5, -0.1), 1))
+        assertTrue(Climate.meanC(LatLon(39.7, -105.0), 1) in -15..5)
+
+        val road = Track(listOf(at(0.0), at(100.0)), doubleArrayOf(0.0, 100_000.0), doubleArrayOf(0.0, 100_000.0), doubleArrayOf(0.0, 3600.0), booleanArrayOf(false), listOf(1))
+        val (_, weather) = Climate.along(road, java.time.Instant.parse("2026-12-26T12:00:00Z")).first()
+        assertEquals(-8.0, weather.temperatureC)
+        assertEquals(0.0, weather.windFromDeg, 1e-6)
     }
 
     @Test

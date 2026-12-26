@@ -65,6 +65,27 @@ data class PlanStop(
     val charger: PlanCharger? = null,
     /** The user's minimum battery % for arriving here. Null at the origin. */
     val minimumPercent: Double? = null,
+    /** On the drive to this stop. Its distance and time include them. */
+    val ferries: List<PlanFerry> = emptyList(),
+)
+
+/** A ferry or a car train. Nobody knows its timetable here, and the battery stays as it is on board. */
+@Serializable
+data class PlanFerry(
+    /** The two ports. Null when the route source does not tell. */
+    val name: String?,
+    val crossingMinutes: Double,
+    /** From the time to be there until it leaves. 0 when nobody knows. */
+    val boardingMinutes: Double,
+    val distanceM: Double,
+    /** From the stop before to the port. */
+    val afterM: Double,
+    val afterMinutes: Double,
+    val batteryPercent: Double,
+    val fromLat: Double,
+    val fromLon: Double,
+    val toLat: Double,
+    val toLon: Double,
 )
 
 @Serializable
@@ -90,4 +111,15 @@ data class PlanTotals(
 data class BatteryPoint(val distanceM: Double, val percent: Double)
 
 @Serializable
-data class PlanAlternative(val stops: List<PlanStop>, val totals: PlanTotals)
+data class PlanAlternative(
+    val stops: List<PlanStop>,
+    val totals: PlanTotals,
+    /** What makes it different, for the user, for example "Without ferry". Null when it only has other chargers. */
+    val name: String? = null,
+    /** False when a route source has checked the road. */
+    val estimated: Boolean = true,
+    /** Null when it is about the road of the plan. */
+    val polyline: String? = null,
+    /** Replaces the note of the plan when [estimated] is false. */
+    val note: String? = null,
+)

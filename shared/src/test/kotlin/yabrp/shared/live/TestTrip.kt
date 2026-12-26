@@ -6,6 +6,7 @@ import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.BatteryPoint
 import yabrp.shared.plan.EnergyProfile
 import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.StopKind
@@ -55,6 +56,24 @@ fun plan(chargerKm: Int = 100, endKm: Int = 180, chargerMinimum: Double = 10.0, 
     drive(chargerKm, endKm)
     val end = stop(StopKind.DESTINATION, endKm, chargerKm).copy(arrivalPercent = percent, minimumPercent = 15.0)
     return Plan(PlanStatus.OK, stops = listOf(origin, charger, end), polyline = encodePolyline(List(endKm + 1) { at(it.toDouble()) }), battery = battery, profile = profile)
+}
+
+/** The same trip with a ferry between these km, at 20 km/h. */
+fun ferryPlan(fromKm: Int = 40, toKm: Int = 60, start: Double = 90.0): Plan {
+    val road = plan(start = start)
+    fun List<Int>.sea(value: Int) = mapIndexed { i, it -> if (i in fromKm * 2 until toKm * 2) value else it }
+    val profile = road.profile!!.let { it.copy(seconds = it.seconds.sea(90), airWh = it.airWh.sea(0), rollWh = it.rollWh.sea(0), hillWh = it.hillWh.sea(0), heatWh = it.heatWh.sea(0)) }
+    val points = (toKm - fromKm) * 150 / 320.0
+    val sea = (toKm - fromKm) * 1000.0
+    val port = at(fromKm.toDouble())
+    val other = at(toKm.toDouble())
+    val ferry = PlanFerry("A - B", sea / 1000 * 3, 0.0, sea, fromKm * 1000.0, fromKm / PLAN_KMH * 60, 0.0, port.lat, port.lon, other.lat, other.lon)
+    val battery = road.battery.map { point ->
+        val passed = ((point.distanceM / 1000 - fromKm) / (toKm - fromKm)).coerceIn(0.0, 1.0)
+        if (point.distanceM <= 100_000) point.copy(percent = point.percent + points * passed) else point
+    }
+    val charger = road.stops[1].let { it.copy(arrivalPercent = it.arrivalPercent!! + points, ferries = listOf(ferry)) }
+    return road.copy(profile = profile, battery = battery, stops = listOf(road.stops[0], charger, road.stops[2]))
 }
 
 /** Drives along the plan, with its own battery, and tells the tracker what the car sees. */

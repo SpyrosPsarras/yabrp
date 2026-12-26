@@ -15,6 +15,8 @@ import yabrp.shared.api.Status
 import yabrp.shared.api.VehicleSummary
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.Stop
 import yabrp.shared.share.ShareKind
 import yabrp.shared.share.ShareParser
@@ -22,19 +24,23 @@ import yabrp.shared.share.Shared
 import yabrp.shared.share.SharedPlace
 import java.io.IOException
 import kotlin.math.roundToInt
+import kotlin.time.Instant
 
-enum class Screen { SETUP, CAR, FORM, SEARCH, PLAN, NAVIGATION }
+enum class Screen { SETUP, CAR, HOME, FORM, SEARCH, PLAN, STOP, NAVIGATION }
 
 /** What the state of the Google key means for the map. The SDK takes one key per app run. */
 enum class MapKey { NONE, READY, RESTART }
 
-enum class Look(val label: String) { DARK("Dark"), LIGHT("Light"), DEVICE("Follow the device") }
+enum class Look(val label: String) { DARK("Dark"), LIGHT("Light"), DEVICE("Device") }
 
 /** Without a position it is the phone's own position. */
 @Serializable
 data class Place(val label: String, val lat: Double? = null, val lon: Double? = null, val placeId: String? = null)
 
 val HERE = Place("Current position")
+
+/** What a plan was made from. */
+data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?)
 
 data class AppState(
     val look: Look = Look.DARK,
@@ -53,14 +59,35 @@ data class AppState(
     /** From, stops, to. Null is not chosen yet. */
     val stops: List<Place?> = listOf(HERE, null),
     val battery: Int = 80,
+    /** Null means now. */
+    val leaveAt: Long? = null,
+    val preferences: Preferences = Preferences(),
+    /** Networks that the user can prefer or avoid: those of the plans so far, and those added by name. */
+    val networks: Set<String> = emptySet(),
+    /** The last chosen places, the newest first. */
+    val recent: List<Place> = emptyList(),
     /** The place that the search fills. */
     val searchFor: Int = 0,
     val searchText: String = "",
     /** Null before the first search. */
     val results: List<SearchResult>? = null,
     val plan: PlanResponse? = null,
+    /** When the car leaves in this plan. */
+    val planStart: Long = 0,
+    val planned: Trip? = null,
+    /** 0 is the plan itself, the others are its alternatives. */
+    val shown: Int = 0,
+    /** The stop whose details are open. */
+    val chosenStop: Int = 0,
 ) {
     val canPlan get() = vehicle != null && null !in stops
+    val trip get() = Trip(stops, battery, vehicle, preferences, leaveAt)
+
+    /** The trip or a setting is not the one of the plan any more. */
+    val changed get() = plan != null && canPlan && planned != trip
+    /** The alternative on the screen, or null for the plan itself. */
+    val alternative get() = plan?.plan?.alternatives?.getOrNull(shown - 1)
+    val shownStops: List<PlanStop> get() = alternative?.stops ?: plan?.plan?.stops.orEmpty()
 }
 
 /** Remembers texts across restarts. Null removes one. */
@@ -71,7 +98,10 @@ interface Store {
 
 /** A good plan and when it was made. */
 @Serializable
-private data class SavedPlan(val atMs: Long, val response: PlanResponse)
+private data class SavedPlan(val atMs: Long, val response: PlanResponse, val startMs: Long = atMs)
+
+@Serializable
+private data class SavedPlace(val atMs: Long, val place: Place)
 
 /** The state of the app. The phone and the car screen show the same one. */
 class Model(
@@ -89,6 +119,7 @@ class Model(
 
     private fun client() = YabrpClient(store["server"].orEmpty(), store["token"].orEmpty())
     private fun set(change: AppState.() -> AppState) = mutable.update { it.change() }
+    private inline fun <reified T> write(name: String, value: T) { store[name] = json.encodeToString(value) }
     private inline fun <reified T> read(name: String): T? = store[name]?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
 
     private fun start(): AppState {
@@ -98,9 +129,14 @@ class Model(
         // The route line and shared positions come from Google, and may stay for 30 days (design P58).
         if (saved != null && now() - saved.atMs > KEEP_MS) store["plan"] = null
         val plan = saved?.response?.takeIf { store["plan"] != null }
-        val state = AppState(screen = if (vehicle == null) Screen.CAR else Screen.FORM, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle)
-        return if (plan == null) state else state.withPlan(plan)
+        val state = AppState(
+            screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle,
+            preferences = read<Preferences>("preferences") ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
+        )
+        return if (plan == null) state else state.withPlan(plan).run { copy(planStart = saved.startMs, planned = trip) }
     }
+
+    private fun recent() = read<List<SavedPlace>>("recent").orEmpty().filter { now() - it.atMs <= KEEP_MS }
 
     /** The form shows the trip of the plan, without the chargers that yabrp chose. */
     private fun AppState.withPlan(response: PlanResponse): AppState {
@@ -163,6 +199,10 @@ class Model(
 
     fun openCars() {
         set { copy(screen = Screen.CAR) }
+        loadCars()
+    }
+
+    fun loadCars() {
         if (state.value.vehicles.isEmpty()) work("Loading cars") {
             val vehicles = client().vehicles()
             set { copy(vehicles = vehicles) }
@@ -171,9 +211,12 @@ class Model(
 
     fun chooseCar(vehicle: VehicleSummary) {
         store["vehicle"] = json.encodeToString(vehicle)
-        set { copy(screen = Screen.FORM, vehicle = vehicle, error = null) }
+        // In the settings, the user stays where they are.
+        set { copy(screen = if (screen == Screen.CAR) Screen.HOME else screen, vehicle = vehicle, error = null) }
         waitingShare?.let { waitingShare = null; share(it) }
     }
+
+    fun openForm() = set { copy(screen = Screen.FORM, error = null, notice = null) }
 
     fun openSearch(index: Int) = set { copy(screen = Screen.SEARCH, searchFor = index, searchText = "", results = null, error = null, notice = null) }
 
@@ -188,9 +231,16 @@ class Model(
     }
 
     /** The address text of Google's search may not appear next to a map, so the stop keeps the typed text (design F11). */
-    fun pick(result: SearchResult) = put(Place(state.value.searchText.replaceFirstChar { it.uppercase() }, result.lat, result.lon, result.placeId))
+    fun pick(result: SearchResult) {
+        val place = Place(state.value.searchText.replaceFirstChar { it.uppercase() }, result.lat, result.lon, result.placeId)
+        // Positions come from Google, and may stay for 30 days (design P58).
+        val recent = (listOf(SavedPlace(now(), place)) + recent().filter { it.place.label != place.label }).take(6)
+        write("recent", recent)
+        set { copy(recent = recent.map { it.place }) }
+        put(place)
+    }
 
-    fun useHere() = put(HERE)
+    fun pick(place: Place) = put(place)
 
     private fun put(place: Place) {
         job?.cancel()
@@ -206,6 +256,37 @@ class Model(
 
     fun removeStop(index: Int) = set { if (index in 1 until stops.lastIndex) copy(stops = stops.filterIndexed { i, _ -> i != index }) else this }
 
+    fun moveStop(from: Int, to: Int) = set { if (from in stops.indices && to in stops.indices) copy(stops = stops.toMutableList().apply { add(to, removeAt(from)) }) else this }
+
+    fun reverse() = set { copy(stops = stops.reversed()) }
+
+    fun setLeaveAt(time: Long?) = set { copy(leaveAt = time) }
+
+    fun prefer(change: Preferences.() -> Preferences) {
+        set { copy(preferences = preferences.change()) }
+        // Only what differs from the defaults is written, so a new default reaches everybody who never chose one.
+        write("preferences", state.value.preferences)
+    }
+
+    /** [good] true prefers the network, false avoids it, null has no opinion. */
+    fun setNetwork(name: String, good: Boolean?) {
+        fun Set<String>.without() = filterNot { it.equals(name, ignoreCase = true) }.toSet()
+        prefer {
+            copy(
+                preferredNetworks = preferredNetworks.without() + setOfNotNull(name.takeIf { good == true }),
+                avoidedNetworks = avoidedNetworks.without() + setOfNotNull(name.takeIf { good == false }),
+            )
+        }
+        remember(listOf(name))
+    }
+
+    private fun remember(names: List<String>) {
+        val all = (state.value.networks + names).distinctBy { it.lowercase() }.sortedBy { it.lowercase() }.toSet()
+        if (all == state.value.networks) return
+        write("networks", all)
+        set { copy(networks = all) }
+    }
+
     fun setBattery(percent: Int) = set { copy(battery = percent.coerceIn(0, 100)) }
 
     fun plan() {
@@ -218,7 +299,7 @@ class Model(
                 return@work set { copy(error = "yabrp does not know where you are. Switch on location for yabrp, or search for the start.") }
             }
             val stops = now.stops.filterNotNull().map { Stop(it.lat ?: here!!.first, it.lon ?: here!!.second, it.label, it.placeId) }
-            show(client().plan(PlanRequest(stops, now.battery.toDouble(), vehicle.id)))
+            show(now, client().plan(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.preferences)))
         }
     }
 
@@ -226,25 +307,43 @@ class Model(
     fun useAlternative(index: Int) {
         val now = state.value
         val vehicle = now.vehicle ?: return
-        val stops = now.plan?.plan?.alternatives?.getOrNull(index)?.stops ?: return
+        val plan = now.plan?.plan ?: return
+        val stops = plan.alternatives.getOrNull(index)?.stops ?: return
+        val ferry = stops.any { it.ferries.isNotEmpty() }
+        // Otherwise the server takes the ferry again, because it is faster.
+        val dry = !ferry && plan.stops.any { it.ferries.isNotEmpty() }
         work("Checking this plan", SLOW) {
             val request = PlanRequest(
                 stops.map { Stop(it.lat, it.lon, it.name, chargeHere = it.charger != null) },
                 stops.first().departurePercent ?: now.battery.toDouble(),
-                vehicle.id,
+                vehicle.id, departure(now), now.preferences.run { if (dry) copy(avoidFerries = true) else this },
             )
             val response = client().plan(request)
             val problem = problem(response.plan)
-            if (problem == null) show(response) else set { copy(error = "This way to charge does not work now. ${problem.second}") }
+            when {
+                problem != null -> set { copy(error = "This way does not work now. ${problem.second}") }
+                // The server cannot be told to take a ferry, only to avoid it.
+                ferry && response.plan.stops.none { it.ferries.isNotEmpty() } -> set { copy(error = "The server plans the road without the ferry, because it is faster. This plan stays as it is.") }
+                else -> show(now, response)
+            }
         }
     }
 
-    private fun show(response: PlanResponse) {
-        if (response.plan.status == PlanStatus.OK) store["plan"] = json.encodeToString(SavedPlan(now(), response))
-        set { copy(screen = Screen.PLAN, plan = response) }
+    /** A time that has passed means now. */
+    private fun departure(state: AppState) = state.leaveAt?.takeIf { it > now() }?.let(Instant::fromEpochMilliseconds)
+
+    private fun show(asked: AppState, response: PlanResponse) {
+        val start = departure(asked)?.toEpochMilliseconds() ?: now()
+        if (response.plan.status == PlanStatus.OK) write("plan", SavedPlan(now(), response, start))
+        remember((listOf(response.plan.stops) + response.plan.alternatives.map { it.stops }).flatten().mapNotNull { it.charger?.network })
+        set { copy(screen = Screen.PLAN, plan = response, planStart = start, planned = asked.trip, shown = 0) }
     }
 
     fun openPlan() = set { if (plan == null) this else copy(screen = Screen.PLAN, error = null, notice = null) }
+
+    fun showPlan(index: Int) = set { copy(shown = index.coerceIn(0, plan?.plan?.alternatives?.size ?: 0)) }
+
+    fun openStop(index: Int) = set { copy(screen = Screen.STOP, chosenStop = index.coerceIn(0, (shownStops.size - 1).coerceAtLeast(0))) }
 
     fun openNavigation() = set { copy(screen = Screen.NAVIGATION) }
 
@@ -258,11 +357,14 @@ class Model(
         cancel()
         val now = state.value
         val to = when (now.screen) {
-            Screen.FORM -> return false
-            Screen.SETUP -> if (now.connected) Screen.FORM else return false
-            Screen.CAR -> if (now.vehicle == null) Screen.SETUP else Screen.FORM
-            Screen.SEARCH, Screen.PLAN -> Screen.FORM
-            Screen.NAVIGATION -> Screen.PLAN
+            Screen.HOME -> return false
+            Screen.SETUP -> if (now.connected) if (now.vehicle == null) Screen.CAR else Screen.HOME else return false
+            Screen.CAR -> if (now.vehicle == null) Screen.SETUP else Screen.HOME
+            Screen.FORM -> Screen.HOME
+            // From the home screen the search is the first step, so there is no trip to go back to.
+            Screen.SEARCH -> if (now.stops.last() == null && now.stops.size == 2) Screen.HOME else Screen.FORM
+            Screen.PLAN -> Screen.FORM
+            Screen.STOP, Screen.NAVIGATION -> Screen.PLAN
         }
         // A stop that was added but never chosen goes away again.
         val stops = now.stops.filterIndexed { i, place -> place != null || i == 0 || i == now.stops.lastIndex }

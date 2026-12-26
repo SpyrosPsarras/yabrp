@@ -40,6 +40,13 @@ class Drive internal constructor(
         }
     }
 
+    /** For a car on board: the port it gets to, and the seconds until then. */
+    fun landing(distanceM: Double): Pair<LatLon, Double>? {
+        val ferry = track.ferries.find { distanceM > track.along[it.from] + 200 && distanceM < track.along[it.to] - 50 } ?: return null
+        val here = track.along.indexOfFirst { it >= distanceM }
+        return track.points[ferry.to] to track.seconds[ferry.to] - track.seconds[here]
+    }
+
     internal fun profile(weather: (LatLon) -> Weather): EnergyProfile {
         val energy = List(track.points.size - 1) { track.energy(it, consumption, heights, weather) }
         return EnergyProfile(
@@ -81,12 +88,16 @@ class Drive internal constructor(
     }
 }
 
+internal fun Track.weatherSamples(from: Int): List<Int> {
+    val length = points.lastIndex - from
+    return List(WEATHER_POINTS) { from + (it * length / (WEATHER_POINTS - 1.0)).roundToInt() }.distinct()
+}
+
 /** Asks for the weather at up to 20 places from the point [from] to the end, for the time the car passes them. */
-internal suspend fun WeatherSource.along(track: Track, from: Int, start: Instant): List<Pair<LatLon, Weather>> {
-    val length = track.points.lastIndex - from
-    val samples = List(WEATHER_POINTS) { from + (it * length / (WEATHER_POINTS - 1.0)).roundToInt() }.distinct()
+internal suspend fun WeatherSource.along(track: Track, from: Int, start: Instant, chargingS: (Int) -> Double = { 0.0 }): List<Pair<LatLon, Weather>> {
+    val samples = track.weatherSamples(from)
     val points = samples.map { track.points[it] }
-    return points.zip(weather(points, samples.map { start.plusMillis(((track.seconds[it] - track.seconds[from]) * 1000).toLong()) }))
+    return points.zip(weather(points, samples.map { start.plusMillis(((track.seconds[it] - track.seconds[from] + chargingS(it)) * 1000).toLong()) }))
 }
 
 // shortcut: the nearest forecast in space, so a road driven twice gets one hour's weather. Upgrade for long return trips.
