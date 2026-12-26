@@ -126,6 +126,17 @@ private fun NotificationManagerCompat.notifyIfAllowed(id: Int, notification: Not
     }
 }
 
+/** Short, because a banner cuts off long lines. */
+fun headline(notice: Notice): String {
+    val now = percent(notice.percent ?: 0.0)
+    return when (notice.kind) {
+        NoticeKind.LOW_ARRIVAL -> "Arrive with only $now"
+        NoticeKind.LOW_ON_THE_WAY -> "Down to $now on the way"
+        NoticeKind.OFF_ROUTE -> "Off the planned road"
+        NoticeKind.SURPLUS -> if (notice.canSkip) "You can skip a charge stop" else "More battery than planned"
+    }
+}
+
 /** Warnings and news while another app is in front (design 5.7, rule 6). Each one shows once. */
 class Notifier(private val context: Context) {
     private var warned: Notice? = null
@@ -139,22 +150,22 @@ class Notifier(private val context: Context) {
             warned = notice
         } else if (warned.let { it == null || it.kind != notice.kind || it.stopIndex != notice.stopIndex || it.sinceUtc != notice.sinceUtc }) {
             warned = notice
-            post(WARNING_ID, if (notice.kind == NoticeKind.SURPLUS) NEWS else WARNINGS, notice.text)
+            post(WARNING_ID, if (notice.kind == NoticeKind.SURPLUS) NEWS else WARNINGS, headline(notice), notice.text)
         }
         if (!state.liveLost || inFront) {
             if (told) NotificationManagerCompat.from(context).cancel(LOST_ID)
             told = state.liveLost
         } else if (!told) {
             told = true
-            post(LOST_ID, NEWS, "Live battery lost. yabrp goes on with an estimate. Tap to try again.")
+            post(LOST_ID, NEWS, "Live battery lost", "yabrp goes on with an estimate. Tap to try again.")
         }
     }
 
-    private fun post(id: Int, channel: String, text: String) {
+    private fun post(id: Int, channel: String, title: String, text: String) {
         channels(context)
         val urgent = channel == WARNINGS
         val car = CarPendingIntent.getCarApp(context, id, Intent(Intent.ACTION_VIEW).setClassName(context, CarService::class.java.name), PendingIntent.FLAG_UPDATE_CURRENT)
-        val builder = NotificationCompat.Builder(context, channel).setSmallIcon(R.drawable.ic_navigate).setContentTitle("yabrp").setContentText(text)
+        val builder = NotificationCompat.Builder(context, channel).setSmallIcon(R.drawable.ic_navigate).setContentTitle(title).setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(openPhone(context)).setAutoCancel(true).setOnlyAlertOnce(true)
             .setPriority(if (urgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .extend(CarAppExtender.Builder().setContentIntent(car).setImportance(if (urgent) NotificationManagerCompat.IMPORTANCE_HIGH else NotificationManagerCompat.IMPORTANCE_DEFAULT).build())

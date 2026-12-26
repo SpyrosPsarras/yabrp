@@ -10,7 +10,9 @@ import android.os.Looper
 import androidx.car.app.HandshakeInfo
 import androidx.car.app.navigation.model.MessageInfo
 import androidx.car.app.navigation.model.NavigationTemplate
+import androidx.car.app.ScreenManager
 import androidx.car.app.testing.ScreenController
+import androidx.car.app.testing.SessionController
 import androidx.car.app.testing.TestCarContext
 import androidx.car.app.versioning.CarAppApiLevels
 import androidx.lifecycle.Lifecycle
@@ -18,7 +20,6 @@ import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,6 +31,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import yabrp.android.App
 import yabrp.android.CarMap
+import yabrp.android.CarSession
 import yabrp.android.Store
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
@@ -178,6 +180,7 @@ class DrivingTest {
         val note = shown().single()
         assertEquals("warnings", note.channelId)
         assertTrue("Charger A" in note.extras.getCharSequence("android.text").toString())
+        assertTrue(Regex("Arrive with only \\d+%").matches(note.extras.getCharSequence("android.title").toString()))
         assertEquals(NotificationManager.IMPORTANCE_HIGH, app.getSystemService(NotificationManager::class.java).getNotificationChannel("warnings").importance)
         driving.screenShows(phone = false)
         assertEquals("gone when yabrp comes to the front", emptyList<Any>(), shown())
@@ -206,9 +209,23 @@ class DrivingTest {
         val template = car().second.onGetTemplate() as NavigationTemplate
         val info = template.navigationInfo as MessageInfo
         assertTrue("${info.title}", Regex("Demo\\. Battery \\d+%, live").matches(info.title.toString()))
-        assertTrue("${info.text}", Regex("Charger A, \\d+ km, Arrive \\d+%, plan 43%").matches(info.text.toString()))
+        assertTrue("${info.text}", Regex("Arrive \\d+%, plan 43%").matches(info.text.toString()))
         assertEquals(listOf("Replan", "End"), template.actionStrip!!.actions.map { it.title.toString() })
-        assertNotNull(template.destinationTravelEstimate)
+        assertEquals("Charger A", template.destinationTravelEstimate!!.tripText.toString())
+    }
+
+    @Test
+    fun `a car screen that opens during a drive shows the drive`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        val car = TestCarContext.createCarContext(app)
+        car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+        val controller = SessionController(CarSession(), car, Intent()).moveToState(Lifecycle.State.STARTED)
+        wait(1.0)
+        assertTrue(car.getCarService(ScreenManager::class.java).top is DriveScreen)
+        driving.end()
+        wait(1.0)
+        assertFalse(car.getCarService(ScreenManager::class.java).top is DriveScreen)
+        controller.moveToState(Lifecycle.State.DESTROYED)
     }
 
     @Test
@@ -219,8 +236,18 @@ class DrivingTest {
         wait(0.5)
         // The test host does not keep alerts, so this checks what goes to it.
         val alert = screen.warning(state.notice!!)
-        assertTrue("Charger A" in alert.title.toString())
+        assertTrue(alert.title.toString().startsWith("Arrive with only"))
+        assertTrue("Charger A" in alert.subtitle.toString())
+        val advice = screen.message(offlineAdvice(state.plan!!.plan, state.status!!))
+        assertEquals("No connection to your server, so no new plan", advice.title.toString())
+        assertTrue(advice.subtitle.toString(), "slower" in advice.subtitle.toString())
         assertEquals(listOf("Replan", "Ignore"), alert.actions.map { it.title.toString() })
+        // The alert goes away after 10 seconds. The card keeps the warning until the driver answers.
+        val template = screen.onGetTemplate() as NavigationTemplate
+        assertTrue((template.navigationInfo as MessageInfo).title.toString().startsWith("Arrive with only"))
+        assertEquals(listOf("Replan", "Ignore", "End"), template.actionStrip!!.actions.map { it.title.toString() })
+        driving.live.ignore()
+        assertTrue(((screen.onGetTemplate() as NavigationTemplate).navigationInfo as MessageInfo).title.toString().startsWith("Demo. Battery"))
         controller.moveToState(Lifecycle.State.DESTROYED)
     }
 }

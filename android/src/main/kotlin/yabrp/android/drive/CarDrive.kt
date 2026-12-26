@@ -6,7 +6,6 @@ import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.Alert
-import androidx.car.app.model.CarText
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.MessageInfo
 import androidx.car.app.navigation.model.NavigationTemplate
@@ -39,7 +38,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
     init {
         lifecycleScope.launch {
             // The car counts how often a screen changes, so it changes only when the text does.
-            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { carText(it) to it.replanning } }
+            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning) } } }
                 .distinctUntilChanged().collect { invalidate() }
         }
         lifecycleScope.launch { driving.live.state.map { it.position }.distinctUntilChanged().collect(map::car) }
@@ -52,6 +51,8 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
             }
 
             override fun onStop(owner: LifecycleOwner) = driving.screenHides()
+
+            override fun onDestroy(owner: LifecycleOwner) = map.car(null)
         })
     }
 
@@ -60,11 +61,16 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         show(warning(notice))
     }
 
-    fun warning(notice: Notice): Alert = Alert.Builder(WARNING, CarText.create(notice.text), ALERT_MS)
+    fun warning(notice: Notice): Alert = Alert.Builder(WARNING, androidx.car.app.model.CarText.create(headline(notice)), ALERT_MS).setSubtitle(androidx.car.app.model.CarText.create(notice.text))
         .addAction(button("Replan") { driving.live.replan() })
         .addAction(button(if (notice.kind == NoticeKind.SURPLUS) "OK" else "Ignore") { driving.live.ignore() }).build()
 
-    private fun tell(message: String) = show(Alert.Builder(MESSAGE, CarText.create(message), ALERT_MS).addAction(button("OK") { driving.live.clearMessage() }).build())
+    private fun tell(message: String) = show(message(message))
+
+    /** The car cuts off a long title, so what to do goes into the second line. */
+    fun message(message: String): Alert = Alert.Builder(MESSAGE, androidx.car.app.model.CarText.create(message.substringBefore(". ")), ALERT_MS)
+        .apply { message.substringAfter(". ", "").takeIf { it != "" }?.let { setSubtitle(androidx.car.app.model.CarText.create(it)) } }
+        .addAction(button("OK") { driving.live.clearMessage() }).build()
 
     private fun show(alert: Alert) = carContext.getCarService(AppManager::class.java).showAlert(alert)
 
@@ -73,14 +79,15 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val state = driving.live.state.value
         val turn = turns.turn
         val step = turn?.currentStep
-        val (battery, next) = if (state.running) carText(state) else turns.lines
+        val car = if (state.running) carText(state) else turns.lines.let { (battery, next) -> CarText(battery, next, next.removePrefix("Next: ")) }
         val atStop = turns.arrived || state.running && state.atCharger
         val actions = ActionStrip.Builder()
         if (atStop) actions.addAction(button("Continue") { driving.goOn() })
         else if (state.running) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
+        if (state.notice != null) actions.addAction(button(if (state.notice.kind == NoticeKind.SURPLUS) "OK" else "Ignore") { driving.live.ignore() })
         actions.addAction(button("End") { driving.end() })
         val template = NavigationTemplate.Builder().setActionStrip(actions.build()).setMapActionStrip(mapActions(carContext, map))
-        val facts = MessageInfo.Builder(battery).apply { if (next.isNotEmpty()) setText(next) }.build()
+        val facts = MessageInfo.Builder(car.title).apply { if (car.text.isNotEmpty()) setText(car.text) }.build()
         template.setNavigationInfo(
             when {
                 atStop || !turns.running && state.running -> facts
@@ -89,12 +96,13 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
                 else -> RoutingInfo.Builder().setCurrentStep(carStep(step), distance(turn.distanceToCurrentStepMeters)).build()
             },
         )
-        val text = "${next.removePrefix("Next: ")}. $battery"
         val ahead = state.status?.stops?.firstOrNull()
         if (turn != null && !atStop) {
+            // The card above has the turn, so everything goes here.
+            val text = "${car.next}. ${car.title}" + if (state.running) ". ${car.text}" else ""
             template.setDestinationTravelEstimate(estimate(turn.distanceToNextDestinationMeters, turn.timeToNextDestinationSeconds, text))
         } else if (ahead != null && !atStop) {
-            template.setDestinationTravelEstimate(estimate(ahead.distanceM.toInt(), secondsTo(state), text))
+            template.setDestinationTravelEstimate(estimate(ahead.distanceM.toInt(), secondsTo(state), car.next))
         }
         return template.build()
     }
@@ -105,17 +113,22 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
     }
 }
 
-/** Battery, and the next stop. Short, because a car cuts off long lines. */
-fun carText(state: DriveState): Pair<String, String> {
+class CarText(val title: String, val text: String, val next: String)
+
+/** For the car: a title, one line, and the next stop. Short, because a car cuts off long lines. A warning stays in the title until it is answered. */
+fun carText(state: DriveState): CarText {
     val facts = facts(state)
     val source = when {
         state.status == null -> "waiting for GPS"
         state.status.batteryLive -> "live"
         else -> "estimate"
     }
-    val next = listOf(facts.next, facts.distance, facts.arrival, facts.planned).filter { it != "" }.joinToString(", ")
-    val reason = state.reason?.takeIf { !facts.atCharger }?.let { ". ${it.replaceFirstChar(Char::uppercase)}" }.orEmpty()
-    return (if (state.demo) "Demo. " else "") + "Battery ${facts.battery}, $source" to next + reason
+    val battery = (if (state.demo) "Demo. " else "") + "Battery ${facts.battery}, $source"
+    val arrival = listOf(facts.arrival, facts.planned).filter { it != "" }.joinToString(", ")
+    val reason = state.reason?.takeIf { !facts.atCharger }?.replaceFirstChar(Char::uppercase)
+    val title = state.notice?.let(::headline) ?: battery
+    val text = listOfNotNull(if (state.notice == null) arrival else battery, reason).filter { it != "" }.joinToString(". ")
+    return CarText(title, text, facts.next)
 }
 
 /** The drive to the next stop at the planned speed, corrected with the speed of this trip. */

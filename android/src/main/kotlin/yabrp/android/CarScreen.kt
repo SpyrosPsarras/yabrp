@@ -56,6 +56,7 @@ import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import yabrp.android.drive.DriveScreen
@@ -103,6 +104,9 @@ class CarSession : Session(), DefaultLifecycleObserver {
 
     override fun onCarConfigurationChanged(newConfiguration: Configuration) = map.draw()
 
+    /** The first screen is there only now. A drive that began before the car screen opened would not show without this. */
+    override fun onStart(owner: LifecycleOwner) = sync(Guidance.state.value, carContext.driving.live.state.value.running)
+
     override fun onDestroy(owner: LifecycleOwner) {
         if (::map.isInitialized) map.tearDown()
     }
@@ -137,10 +141,10 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
     private val model = carContext.model
 
     init {
-        lifecycleScope.launch { model.state.map { it.plan to it.mapKey }.distinctUntilChanged().collect { invalidate() } }
-        lifecycleScope.launch { Guidance.state.map { it.message }.distinctUntilChanged().collect { invalidate() } }
-        lifecycleScope.launch { carContext.driving.live.state.map { it.message }.distinctUntilChanged().collect { invalidate() } }
-        lifecycleScope.launch { model.state.map { it.carBattery?.percent?.roundToInt() }.distinctUntilChanged().collect { invalidate() } }
+        lifecycleScope.launch { model.state.map { it.plan to it.mapKey }.distinctUntilChanged().drop(1).collect { invalidate() } }
+        lifecycleScope.launch { Guidance.state.map { it.message }.distinctUntilChanged().drop(1).collect { invalidate() } }
+        lifecycleScope.launch { carContext.driving.live.state.map { it.message }.distinctUntilChanged().drop(1).collect { invalidate() } }
+        lifecycleScope.launch { model.state.map { it.carBattery?.percent?.roundToInt() }.distinctUntilChanged().drop(1).collect { invalidate() } }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = map.follow(false)
         })
@@ -251,6 +255,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     private var sketch: RouteSketch? = null
     private var free: Rect? = null
     private var following = false
+    private var car: Pair<Double, Double>? = null
 
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
         container = surfaceContainer
@@ -309,14 +314,15 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     fun draw() {
         val plan = model.state.value.plan?.plan
-        sketch?.run { dark = carContext.isDarkMode; show(plan) }
+        sketch?.run { dark = carContext.isDarkMode; show(plan); car = this@CarMap.car }
         map?.show(plan, (container?.dpi ?: 160) / 160f, carContext.isDarkMode)
         camera()
     }
 
     /** The car on the sketch. Google's map draws it by itself. */
     fun car(position: LatLon?) {
-        sketch?.car = position?.let { it.lat to it.lon }
+        car = position?.let { it.lat to it.lon }
+        sketch?.car = car
     }
 
     fun follow(on: Boolean) {
