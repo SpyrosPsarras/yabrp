@@ -23,6 +23,7 @@ import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.CarIcon
 import androidx.car.app.model.CarText
+import androidx.car.app.model.DateTimeWithZone
 import androidx.car.app.model.Distance
 import androidx.car.app.model.Header
 import androidx.car.app.model.ItemList
@@ -54,12 +55,12 @@ import com.google.android.gms.maps.GoogleMap
 import com.google.android.libraries.mapsplatform.turnbyturn.model.NavState
 import com.google.android.libraries.mapsplatform.turnbyturn.model.StepInfo
 import com.google.android.libraries.navigation.NavigationViewForAuto
+import java.util.TimeZone
+import kotlin.math.ln
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import yabrp.shared.api.PlanResponse
-import java.time.ZonedDateTime
-import kotlin.math.ln
 
 class CarService : CarAppService() {
     override fun createHostValidator(): HostValidator =
@@ -263,7 +264,7 @@ private fun distance(metres: Int?): Distance {
 
 fun estimate(metres: Int?, seconds: Int?, text: String? = null): TravelEstimate {
     val left = (seconds ?: 0).coerceAtLeast(0).toLong()
-    return TravelEstimate.Builder(distance(metres), ZonedDateTime.now().plusSeconds(left)).setRemainingTimeSeconds(left)
+    return TravelEstimate.Builder(distance(metres), DateTimeWithZone.create(System.currentTimeMillis() + left * 1000, TimeZone.getDefault())).setRemainingTimeSeconds(left)
         .apply { text?.let { setTripText(CarText.create(it)) } }.build()
 }
 

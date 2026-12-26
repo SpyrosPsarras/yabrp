@@ -1,15 +1,15 @@
 package yabrp.android
 
 import android.Manifest
-import android.app.Activity
 import android.content.res.Configuration
-import android.os.Build
 import android.graphics.Color.TRANSPARENT as Transparent
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -91,10 +91,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import kotlin.math.roundToInt
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanStop
-import kotlin.math.roundToInt
 
 private val LIGHT = lightColorScheme(
     primary = Color(0xFF00695C), onPrimary = Color.White, primaryContainer = Color(0xFFB2DFDB), onPrimaryContainer = Color(0xFF00201B),
@@ -112,7 +112,7 @@ fun YabrpApp(model: Model) {
     val state by model.state.collectAsState()
     val drive by Guidance.state.collectAsState()
     val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme() }
-    val activity = LocalContext.current as ComponentActivity
+    val activity = LocalActivity.current as ComponentActivity
     // The icons of the status bar must stand out from the app, not from the device setting.
     LaunchedEffect(dark) { SystemBarStyle.auto(Transparent, Transparent) { dark }.let { activity.enableEdgeToEdge(it, it) } }
     CompositionLocalProvider(LocalDark provides dark) { MaterialTheme(if (dark) DARK else LIGHT) {
@@ -463,7 +463,7 @@ private fun Credits(response: PlanResponse) = Column(verticalArrangement = Arran
 @Composable
 private fun NavigateBar(state: AppState, response: PlanResponse, drive: Drive, model: Model) {
     if (problem(response.plan) != null) return
-    val activity = LocalContext.current as Activity
+    val activity = LocalActivity.current!!
     val app = activity.applicationContext as App
     val start = { Guidance.start(app, response, activity) }
     val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { start() }

@@ -17,6 +17,8 @@ class TinyServer(private val answer: (Asked) -> Pair<Int, String>) : AutoCloseab
         thread(isDaemon = true) {
             while (!socket.isClosed) runCatching {
                 socket.accept().use { client ->
+                    // A connection can still slip in while close() runs.
+                    if (socket.isClosed) return@use
                     val input = client.getInputStream()
                     fun line() = buildString {
                         while (true) {
