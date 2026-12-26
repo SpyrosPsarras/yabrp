@@ -11,10 +11,14 @@ import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import yabrp.server.api.apiRoutes
 import yabrp.server.api.installErrorReplies
 import yabrp.server.chargers.ChargerStore
+import yabrp.server.chargers.refreshChargers
 import yabrp.server.db.Database
 import yabrp.server.db.migrate
 import yabrp.server.google.ExternalSources
@@ -25,15 +29,18 @@ import java.nio.file.Path
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import yabrp.server.chargers.main as importChargers
+import yabrp.server.dataserver.main as dataServer
 
 const val VERSION = "0.1"
 
 fun main(args: Array<String>) {
+    if (args.firstOrNull() == "data-server") return dataServer()
     if (args.firstOrNull() == "import-chargers") return importChargers(args.drop(1).toTypedArray())
     val env = System.getenv()
     val dataDir = Path.of(env["YABRP_DATA_DIR"] ?: "/data")
     val database = Database(dataDir.resolve("yabrp.db"))
     database.migrate()
+    CoroutineScope(Dispatchers.IO).launch { refreshChargers(env, dataDir, ChargerStore(database)) }
     embeddedServer(Netty, host = listenAddress(env), port = 8080) { module(database, env) }.start(wait = true)
 }
 
