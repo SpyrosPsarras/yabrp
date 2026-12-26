@@ -160,7 +160,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
 
     private fun rows(response: PlanResponse): ItemList {
         val plan = response.plan
-        val lines = stopLines(plan.stops)
+        val lines = stopLines(plan.stops).zip(plan.stops)
         val rows = mutableListOf<Row>()
         fun row(title: String, vararg texts: String?) = Row.Builder().setTitle(title).also { row -> texts.filterNotNull().forEach { row.addText(it) } }
         val trouble = Guidance.state.value.message ?: problem(plan)?.second
@@ -168,13 +168,13 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
             val totals = plan.totals
             val battery = plan.stops.first().departurePercent?.let { "Start with ${percent(it)}" } ?: "Your trip"
             rows += if (trouble != null) row("Cannot drive this plan", trouble).build()
-                else row(battery, totals?.let { "${kilometres(it.distanceM)}, ${duration(it.totalMinutes)} with charging" }).build()
+                else row(battery, totals?.let { "${kilometres(it.distanceM)}, ${duration(it.totalMinutes)}" }).build()
         }
         val limit = carContext.getCarService(ConstraintManager::class.java).getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
         val room = limit - rows.size
         val left = lines.drop(first)
         val shown = if (left.size <= room) left else left.take(room - 1)
-        shown.forEach { rows += row("${it.marker}  ${it.name}", it.battery, listOfNotNull(it.drive, it.charger).joinToString(", ")).build() }
+        shown.forEach { (line, stop) -> rows += row("${line.marker}  ${line.name}", *carLines(stop).toTypedArray()).build() }
         if (shown.size < left.size) {
             rows += Row.Builder().setTitle("${left.size - shown.size} more stops").setBrowsable(true)
                 .setOnClickListener { screenManager.push(PlanScreen(carContext, map, first + shown.size)) }.build()

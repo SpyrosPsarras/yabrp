@@ -48,6 +48,14 @@ class PlanTextTest {
     }
 
     @Test
+    fun `the car gets lines that fit beside its map`() {
+        assertEquals(listOf("Arrive 21%, leave 71%", "Charge 28 min, 120 km drive"), carLines(TRIP[1]))
+        assertEquals(listOf("Arrive 40%", "60 km drive"), carLines(TRIP[2]))
+        assertEquals(listOf("Battery empty", "150 km drive"), carLines(TRIP[3].copy(arrivalPercent = -12.0)))
+        for (line in TRIP.drop(1).flatMap(::carLines)) assertTrue(line, line.length <= 28)
+    }
+
+    @Test
     fun `a stop that the car cannot reach has no negative battery`() {
         assertEquals("Battery empty before this stop", stopLines(listOf(TRIP[0], TRIP[3].copy(arrivalPercent = -12.0)))[1].battery)
     }

@@ -51,6 +51,16 @@ fun stopLines(stops: List<PlanStop>): List<StopLine> = stops.mapIndexed { i, sto
     )
 }
 
+/** Shorter than on the phone, because a car cuts off long lines. */
+fun carLines(stop: PlanStop): List<String> {
+    val arrival = stop.arrivalPercent ?: 0.0
+    val leave = stop.departurePercent?.takeIf { stop.chargeMinutes > 0 }
+    return listOf(
+        if (arrival < 0) "Battery empty" else "Arrive ${percent(arrival)}" + leave?.let { ", leave ${percent(it)}" }.orEmpty(),
+        (if (leave == null) "" else "Charge ${duration(stop.chargeMinutes)}, ") + "${kilometres(stop.distanceM)} drive",
+    )
+}
+
 fun title(plan: Plan): String? = if (plan.stops.isEmpty()) null else stopLines(plan.stops).let { "${it.first().name} to ${it.last().name}" }
 
 /** Headline and reason when the plan cannot be driven. */

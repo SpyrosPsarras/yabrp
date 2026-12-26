@@ -83,7 +83,7 @@ class CarScreenTest {
         assertTrue(template is MapWithContentTemplate)
         val rows = rows(template)
         assertEquals(listOf("Start with 80%", "1  Charger A", "B  Dombås"), rows.map { it.title.toString() })
-        assertEquals("Arrive 21%, charge 28 min to 71%", rows[1].texts[0].toString())
+        assertEquals("Arrive 21%, leave 71%", rows[1].texts[0].toString())
     }
 
     @Test
