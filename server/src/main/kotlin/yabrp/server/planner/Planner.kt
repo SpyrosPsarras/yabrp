@@ -41,8 +41,11 @@ private const val MAX_DROP_PERCENT = 3.0
 private const val ALTERNATIVES = 3
 private val ALTERNATIVES_TIME = 3.seconds
 
-/** After a verify failed, the next plan keeps this much more on roads that no verify has seen. Else it runs into the same guess again. */
-private const val RESERVE_PERCENT = 3.0
+/** A leg this much longer than its guess has a charger on the wrong side of the motorway or far from an exit. */
+private const val SURPRISE_M = 5000.0
+
+/** Less than this is no reason to check another plan or to hide an alternative. */
+private const val CLEARLY_FASTER_S = 60.0
 
 /** What the advice for a gap tries. */
 private const val LOW_ARRIVAL_PERCENT = 5.0
@@ -102,6 +105,7 @@ class Planner(
         private val asked = mutableMapOf<LatLon, Double>()
         private lateinit var forecast: List<Pair<LatLon, Weather>>
         private var weatherIncluded = false
+        private var weatherNote: String? = null
         private lateinit var nodes: List<Node>
         private lateinit var search: Search
         private var emergency = false
@@ -110,10 +114,17 @@ class Planner(
         /** What verify measured. It replaces the estimates. */
         private val verified = mutableMapOf<Pair<Node, Node>, Leg>()
 
+        /** How much longer the checked legs are than their guesses, and what that says about the other ones. */
+        private val excess = mutableMapOf<Pair<Node, Node>, Detour>()
+        private val surprises = mutableMapOf<Node, Detour>()
+        private var usual: Detour? = null
+
         /** What a valid plan came to. */
         private inner class Checked(val choice: Choice, val visits: List<Visit>, val route: Route, val drive: Drive) {
-            val cost = visits.sumOf { it.driveSeconds + it.chargeSeconds + if (it.node.plugged == null) 0.0 else search.stopCost }
+            val cost = cost(visits)
         }
+
+        private fun cost(visits: List<Visit>) = visits.sumOf { it.driveSeconds + search.stopCost(it.node, it.chargeSeconds) }
 
         suspend fun plan(onValid: (Planned) -> Unit): Planned {
             val baseRoute = routes.route(stops, options)
@@ -123,7 +134,7 @@ class Planner(
             base = track.road(consumption, baseDrive.heights, correction, ::weatherAt)
 
             val near = chargers.near(baseRoute.points, CORRIDOR_M)
-            credits = (listOfNotNull(routes.credit, elevations.credit, weather.credit.takeIf { weatherIncluded }) + near.map { it.attribution }).distinct()
+            credits = (listOfNotNull(routes.credit, elevations.credit, if (weatherIncluded) weather.credit else Climate.CREDIT) + near.map { it.attribution }).distinct()
             nodes = nodes(near)
             nodes.filter { it.kind != StopKind.CHARGER }.zip(request.stops)
                 .firstOrNull { (node, stop) -> stop.chargeHere && node.plugged == null }
@@ -154,10 +165,19 @@ class Planner(
                 }
                 if (attempt < RETRIES && (!valid || dropped)) {
                     // First the same chargers with another charge, only then other ones.
-                    val next = search.best { it.charger.id in choice.chargerIds }.takeIf { it.gap == null }
-                        ?: best(RESERVE_PERCENT * (attempt + 1)).takeIf { it.gap == null }
+                    val next = search.best(attempt + 1) { it.charger.id in choice.chargerIds }.takeIf { it.gap == null }
+                        ?: (attempt + 1 downTo 0).firstNotNullOfOrNull { careful -> best(careful).takeIf { it.gap == null } }
                         ?: best()
                     if (next.gap == null) {
+                        found = next
+                        continue
+                    }
+                }
+                if (attempt < RETRIES && valid) {
+                    // With what the check taught, another plan can look faster now. Then it has to prove it.
+                    val next = best()
+                    val visits = drive(next.choice)
+                    if (next.gap == null && visits.drop(1).any { !it.leg!!.measured } && cost(visits) < bestSoFar!!.cost - CLEARLY_FASTER_S) {
                         found = next
                         continue
                     }
@@ -166,21 +186,23 @@ class Planner(
                 val slow = chosen.nodes.any { it.plugged?.slow == true }
                 val others = mutableListOf<Choice>()
                 withTimeoutOrNull(ALTERNATIVES_TIME) { search.alternatives(chosen, ALTERNATIVES, others) { slow || !it.slow } }
+                // The checks are used up, so nobody knows whether these are really faster.
+                bestSoFar?.let { best -> others.removeAll { cost(drive(it)) < best.cost - CLEARLY_FASTER_S } }
                 bestSoFar?.let { return result(PlanStatus.OK, null, it.visits, it.route, estimated = false, others, note, it.drive) }
                 val failing = real.indexOfFirst { !it.valid }
                 val from = real.take(failing).sumOf { it.distanceM }
-                return result(PlanStatus.INVALID, noCharger(from, from + real[failing].distanceM), real, route, estimated = false, others)
+                return result(PlanStatus.INVALID, tooFar(from, from + real[failing].distanceM), real, route, estimated = false, others)
             }
             error("The last attempt always returns")
         }
 
         /** A car that can charge fast uses a slow AC socket only when it cannot get there without. */
-        private suspend fun best(reserve: Double = 0.0): Found {
-            val fast = search.best(reserve) { !it.slow }
+        private suspend fun best(careful: Int = 0): Found {
+            val fast = search.best(careful) { !it.slow }
             if (fast.gap == null) return fast
-            val all = search.best(reserve)
+            val all = search.best(careful)
             if (all.gap == null) return all
-            if (replan != null && !emergency && reserve == 0.0) {
+            if (replan != null && !emergency && careful == 0) {
                 emergency = true
                 search = search(firstMinimum = min(preferences.minArrivalChargerPercent, EMERGENCY_PERCENT))
                 return best()
@@ -261,10 +283,12 @@ class Planner(
         }
 
         private suspend fun loadWeather(track: Track) {
+            val start = options.departure ?: Instant.now()
             forecast = try {
-                weather.along(track, 0, options.departure ?: Instant.now()).also { weatherIncluded = true }
+                weather.along(track, 0, start).also { weatherIncluded = true }
             } catch (_: SourceException) {
-                listOf(track.points.first() to Weather(15.0, 0.0, 0.0, 0.0))
+                weatherNote = Climate.note(start)
+                Climate.along(track, start)
             }
         }
 
@@ -314,7 +338,26 @@ class Planner(
         }
 
         private fun leg(from: Node, to: Node) = verified[from to to]
-            ?: Leg(base, from.index, to.index, vehicle.batteryWh, from.detour, to.detour)
+            ?: Leg(base, from.index, to.index, vehicle.batteryWh, from.detour, listOfNotNull(to.detour, usual, surprises[from], surprises[to]).sum())
+
+        private fun List<Detour>.sum() = if (size == 1) single() else Detour(sumOf { it.distanceM }, sumOf { it.seconds }, sumOf { it.wh })
+
+        /** Compares the checked legs with their guesses. The search picks what looks best, so its guesses are mostly too kind. */
+        private fun learn(choice: Choice) {
+            for (pair in choice.nodes.zipWithNext()) {
+                val (from, to) = pair
+                val real = verified.getValue(pair)
+                val guess = Leg(base, from.index, to.index, vehicle.batteryWh, from.detour, to.detour)
+                val more = Detour(real.distanceM - guess.distanceM, real.seconds - guess.seconds, real.wh - guess.wh)
+                excess[pair] = more
+                // Nobody knows which end it was.
+                if (more.distanceM > SURPRISE_M) for (node in listOf(from, to)) if (node.kind == StopKind.CHARGER) surprises[node] = more
+            }
+            val normal = excess.values.filter { it.distanceM <= SURPRISE_M }
+            if (normal.isEmpty()) return
+            fun mean(value: (Detour) -> Double) = max(0.0, normal.sumOf(value) / normal.size)
+            usual = Detour(mean { it.distanceM }, mean { it.seconds }, mean { it.wh })
+        }
 
         /** Asks for the real road through the chosen stops and keeps its legs. */
         private suspend fun verify(choice: Choice): Route {
@@ -331,6 +374,7 @@ class Planner(
                 verified[pair] = Leg(road, from, road.legEnds[i], vehicle.batteryWh, measured = true)
                 from = road.legEnds[i]
             }
+            learn(choice)
             return route
         }
 
@@ -382,7 +426,7 @@ class Planner(
                 sources = credits,
                 profile = drive?.profile(::weatherAt),
                 correction = correction,
-                note = listOfNotNull(if (emergency && status == PlanStatus.OK) lowNote(visits[1]) else null, note).joinToString(". ").ifEmpty { null },
+                note = listOfNotNull(if (emergency && status == PlanStatus.OK) lowNote(visits[1]) else null, note, weatherNote).joinToString(". ").ifEmpty { null },
             )
             return Planned(plan, drive)
         }
@@ -443,5 +487,9 @@ class Planner(
 
 private fun noCharger(fromM: Double, toM: Double) =
     "No charger within range between km ${(fromM / 1000).roundToInt()} and ${(toM / 1000).roundToInt()}"
+
+/** Not a word about chargers, because there can be many. The real road was longer than every guess. */
+private fun tooFar(fromM: Double, toM: Double) =
+    "The battery gets too low between km ${(fromM / 1000).roundToInt()} and ${(toM / 1000).roundToInt()}, and no other way was found in time"
 
 private fun percent(value: Double) = "${value.toBigDecimal().setScale(1, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()}%"

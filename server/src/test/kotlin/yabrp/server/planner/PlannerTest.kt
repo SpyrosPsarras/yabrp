@@ -275,9 +275,9 @@ class PlannerTest {
 
     @Test
     fun `a failing verify raises the charge before it drops the charger`() {
-        // The real road from B is 10 km longer. On estimates, the charger next door is now faster than B.
+        // The real road from B is 10 km longer.
         val routes = FakeRoutes { call, from, to -> abs(to.km - from.km) + if (call > 0 && abs(from.km - 150) < 0.1) 10 else 0 }
-        val plan = plan(start, end, chargers = FakeChargers(b, charger("C", 130.0, 95.0)), routes = routes)
+        val plan = plan(start, end, chargers = FakeChargers(b, charger("C", 130.0, 60.0)), routes = routes)
 
         assertEquals(PlanStatus.OK, plan.status)
         assertEquals(listOf("Start", "B", "End"), plan.names)
@@ -285,6 +285,17 @@ class PlannerTest {
         assertEquals(15.0, plan.stops[2].arrivalPercent!!, 1e-6)
         assertEquals(250_000.0, plan.totals!!.distanceM, 1e-3)
         assertEquals(3, routes.calls.size)
+    }
+
+    @Test
+    fun `what looks faster than a checked plan is checked too`() {
+        // B is best on estimates. Its real road is 10 km longer, so C next door wins.
+        val routes = FakeRoutes { call, from, to -> abs(to.km - from.km) + if (call > 0 && abs(from.km - 150) < 0.1) 10 else 0 }
+        val plan = plan(start, end, chargers = FakeChargers(b, charger("C", 130.0, 95.0)), routes = routes)
+
+        assertEquals(listOf("Start", "C", "End"), plan.names)
+        assertEquals(4, routes.calls.size)
+        assertTrue(plan.alternatives.all { it.totals.totalMinutes >= plan.totals!!.totalMinutes })
     }
 
     @Test
@@ -408,7 +419,7 @@ class PlannerTest {
 
         assertEquals(4, routes.calls)
         assertTrue(heights.calls.first().size <= 512, "${heights.calls.map { it.size }}")
-        assertTrue(heights.calls.sumOf { it.size } <= 600, "${heights.calls.map { it.size }}")
+        assertTrue(heights.calls.drop(1).all { it.size <= 60 }, "${heights.calls.map { it.size }}")
     }
 
     @Test
@@ -427,7 +438,7 @@ class PlannerTest {
             listOf("Roads", "Heights", "Weather", "Test data"),
             plan(start, short, chargers = FakeChargers(b), routes = routes, elevations = heights, weather = weather).sources,
         )
-        assertEquals(listOf("Roads", "Heights"), plan(start, short, routes = routes, elevations = heights, weather = broken).sources)
+        assertEquals(listOf("Roads", "Heights", Climate.CREDIT), plan(start, short, routes = routes, elevations = heights, weather = broken).sources)
     }
 
     @Test
@@ -480,8 +491,24 @@ class PlannerTest {
 
         assertEquals(PlanStatus.OK, plan.status)
         assertFalse(plan.weatherIncluded)
-        // 15 °C and no wind.
-        assertEquals(90 - 50 * (0.4 + 0.6 * 293.15 / 288.15), plan.stops.last().arrivalPercent!!, 1e-6)
+        // At 20 °C without wind it is 40%.
+        assertTrue(plan.stops.last().arrivalPercent!! < 37, "${plan.stops.last()}")
+        assertContains(plan.note!!, "no weather forecast")
+        assertContains(plan.sources.joinToString(), "NOAA")
+    }
+
+    @Test
+    fun `without a forecast the weather is that of the place and the month, on the cold side`() {
+        assertEquals(listOf(-5, 13), listOf(12, 7).map { Climate.meanC(LatLon(59.9, 10.8), it) })
+        assertEquals(12, Climate.meanC(LatLon(38.0, 23.7), 12))
+        // The table starts at Greenwich and goes east.
+        assertEquals(Climate.meanC(LatLon(51.5, 0.0), 1), Climate.meanC(LatLon(51.5, -0.1), 1))
+        assertTrue(Climate.meanC(LatLon(39.7, -105.0), 1) in -15..5)
+
+        val road = Track(listOf(at(0.0), at(100.0)), doubleArrayOf(0.0, 100_000.0), doubleArrayOf(0.0, 100_000.0), doubleArrayOf(0.0, 3600.0), booleanArrayOf(false), listOf(1))
+        val (_, weather) = Climate.along(road, java.time.Instant.parse("2026-12-26T12:00:00Z")).first()
+        assertEquals(-10.0, weather.temperatureC)
+        assertEquals(0.0, weather.windFromDeg, 1e-6)
     }
 
     @Test

@@ -408,7 +408,6 @@ const views = {
         h('div', { style: 'height: 12px' }),
         plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
         plan.note && message({ info: true, text: plan.note + '.' }),
-        !plan.weatherIncluded && message({ info: true, text: 'Weather not included. Planned with 15 °C and no wind.' }),
         picked > 0 ? message({ info: true, text: 'An estimate. The map shows the road of the best plan.' })
           : estimated && message({ info: true, text: 'An estimate. The road to the chargers was not checked.' }),
         list, phone.matches && h('div', {}, h('h2', {}, 'Battery along the way'), chart(), h('h2', {}, 'All numbers'), table()),

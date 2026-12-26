@@ -69,6 +69,7 @@ internal class Leg(
     val measured: Boolean = false,
 ) {
     val distanceM get() = wayOut.distanceM + road.along[to] - road.along[from] + wayIn.distanceM
+    val wh get() = wayOut.wh + road.used[to] - road.used[from] + wayIn.wh
     val seconds get() = wayOut.seconds + road.seconds[to] - road.seconds[from] + wayIn.seconds
 
     /** The battery walk of design 8.2. */

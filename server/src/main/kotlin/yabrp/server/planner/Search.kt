@@ -12,6 +12,10 @@ internal const val EPSILON = 1e-6
 
 private const val CHARGE_STEP_PERCENT = 5
 
+/** By how many plans failed. The last one has to survive a charger on the wrong side of the motorway. */
+private val RESERVE_PERCENT = listOf(0.0, 3.0, 15.0)
+private const val DOUBT_SECONDS = 300.0
+
 /** Network preferences multiply the charge time in the search, not in the plan. */
 private const val PREFERRED_NETWORK = 0.8
 private const val AVOIDED_NETWORK = 2.0
@@ -61,7 +65,7 @@ internal class Search(
     private val chargeLevels = (CHARGE_STEP_PERCENT..100 step CHARGE_STEP_PERCENT).map { it.toDouble() }
         .filter { it < preferences.maxChargePercent } + preferences.maxChargePercent
     /** What a stop costs in seconds, without the charging. */
-    val stopCost = preferences.stopOverheadMinutes * 60 + when (preferences.chargeStops) {
+    private val stopCost = preferences.stopOverheadMinutes * 60 + when (preferences.chargeStops) {
         ChargeStops.OPTIMAL -> 0
         ChargeStops.FEWER -> 15 * 60
         ChargeStops.FEWEST -> 45 * 60
@@ -83,8 +87,15 @@ internal class Search(
         return walk.lowest >= floor - EPSILON && walk.end >= arrival - EPSILON
     }
 
-    /** Keeps [reserve] % more in the battery on every leg that is only an estimate. */
-    suspend fun best(reserve: Double = 0.0, allowed: (Plugged) -> Boolean = { true }): Found {
+    /** What a stop costs in the search, in seconds: the charging with the network preferences and the overhead. */
+    fun stopCost(node: Node, chargeSeconds: Double) =
+        if (node.plugged == null) 0.0 else stopCost + chargeSeconds * networkFactor[nodes.indexOf(node)]
+
+    /**
+     * With [careful] above 0, after that many plans that failed on the real road, it keeps more in the battery on legs that are only
+     * an estimate and prefers the checked ones. Else a long plan gets as many new surprises as the one before.
+     */
+    suspend fun best(careful: Int = 0, allowed: (Plugged) -> Boolean = { true }): Found {
         val states = Array(nodes.size) { arrayOfNulls<State>(101) }
         states[0][start.toInt()] = State(0, start, 0.0, null, null)
         for (from in nodes.indices) {
@@ -102,12 +113,13 @@ internal class Search(
                 val isCharger = target.kind == StopKind.CHARGER
                 if (isCharger && !allowed(target.plugged!!)) continue
                 val leg = leg(node, target)
-                val spare = if (leg.measured) 0.0 else reserve
+                val spare = if (leg.measured) 0.0 else RESERVE_PERCENT[careful]
+                val doubt = if (leg.measured) 0.0 else careful * DOUBT_SECONDS
                 for (departure in departures) {
                     val walk = leg.walk(departure.battery)
                     // With less battery it fails too.
                     if (!passes(node, walk, target, spare)) break
-                    val cost = departure.cost + leg.seconds
+                    val cost = departure.cost + leg.seconds + doubt
                     val bucket = (walk.end + EPSILON).toInt().coerceIn(0, 100)
                     val known = states[to][bucket]
                     if (known == null || cost < known.cost - EPSILON || cost < known.cost + EPSILON && walk.end > known.battery) {
