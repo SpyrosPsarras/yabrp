@@ -2,4 +2,23 @@
 <resources>
     <!-- Google's navigation view needs AppCompat colours. -->
     <style name="AppTheme" parent="Theme.AppCompat.NoActionBar" />
+
+    <!-- Android's date and time dialogs in our accent colour. -->
+    <style name="TimeDialogDark" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#B7A3FF</item>
+        <item name="android:colorPrimary">#B7A3FF</item>
+        <item name="android:textColorPrimaryInverse">#1A1430</item>
+    </style>
+    <style name="TimeDialogLight" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#5A3FC0</item>
+        <item name="android:colorPrimary">#5A3FC0</item>
+    </style>
+
+    <!-- The colours that a car may use for our buttons. The names in Theme.kt are accent and charge. -->
+    <style name="CarTheme">
+        <item name="carColorPrimary">#5A3FC0</item>
+        <item name="carColorPrimaryDark">#B7A3FF</item>
+        <item name="carColorSecondary">#0C746B</item>
+        <item name="carColorSecondaryDark">#5FD0C5</item>
+    </style>
 </resources>

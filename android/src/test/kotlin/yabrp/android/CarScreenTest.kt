@@ -36,8 +36,9 @@ import yabrp.shared.plan.PlanTotals
 
 class TestApp : App() {
     override fun newStore() = object : Store {
-        override fun get(name: String): String? = null
-        override fun set(name: String, value: String?) = Unit
+        private val saved = mutableMapOf<String, String?>()
+        override fun get(name: String) = saved[name]
+        override fun set(name: String, value: String?) { saved[name] = value }
     }
 }
 

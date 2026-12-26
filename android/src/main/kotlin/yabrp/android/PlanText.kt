@@ -2,9 +2,15 @@ package yabrp.android
 
 import yabrp.shared.api.Status
 import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.PlanTotals
 import yabrp.shared.plan.StopKind
+import yabrp.shared.plan.VehiclePlug
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
@@ -30,6 +36,33 @@ fun kilometres(metres: Double): String = when {
     metres < 10_000 -> String.format(Locale.ROOT, "%.1f km", metres / 1000)
     else -> "${(metres / 1000).roundToInt()} km"
 }
+
+val PlanFerry.minutes get() = boardingMinutes + crossingMinutes
+
+/** Of the drive to this stop, without its ferries. */
+val PlanStop.roadMinutes get() = driveMinutes - ferries.sumOf { it.minutes }
+val PlanStop.roadM get() = distanceM - ferries.sumOf { it.distanceM }
+
+/** When the car arrives at each stop and leaves it. The extra time of a charge stop is what the total has more than driving and charging. */
+fun schedule(stops: List<PlanStop>, totals: PlanTotals, start: Long): List<Pair<Long, Long>> {
+    val extra = (totals.totalMinutes - totals.driveMinutes - totals.chargeMinutes) / stops.count { it.charger != null }.coerceAtLeast(1)
+    var time = start.toDouble()
+    return stops.map { stop ->
+        time += stop.driveMinutes * 60_000
+        val arrive = time.toLong()
+        if (stop.charger != null) time += (stop.chargeMinutes + extra) * 60_000
+        arrive to time.toLong()
+    }
+}
+
+/** The time of day, with the weekday when it is not the day of [start]. */
+fun clock(time: Long, start: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+    val at = Instant.ofEpochMilli(time).atZone(zone)
+    val sameDay = at.toLocalDate() == Instant.ofEpochMilli(start).atZone(zone).toLocalDate()
+    return DateTimeFormatter.ofPattern(if (sameDay) "HH:mm" else "EEE HH:mm", Locale.ENGLISH).format(at)
+}
+
+fun plugName(plug: VehiclePlug) = when (plug) { VehiclePlug.CCS2 -> "CCS"; VehiclePlug.CHADEMO -> "CHAdeMO"; VehiclePlug.TYPE2 -> "Type 2" }
 
 fun percent(value: Double) = "${value.roundToInt()}%"
 
@@ -57,7 +90,7 @@ fun carLines(stop: PlanStop): List<String> {
     val leave = stop.departurePercent?.takeIf { stop.chargeMinutes > 0 }
     return listOf(
         if (arrival < 0) "Battery empty" else "Arrive ${percent(arrival)}" + leave?.let { ", leave ${percent(it)}" }.orEmpty(),
-        (if (leave == null) "" else "Charge ${duration(stop.chargeMinutes)}, ") + "${kilometres(stop.distanceM)} drive",
+        (if (leave == null) "" else "Charge ${duration(stop.chargeMinutes)}, ") + kilometres(stop.distanceM) + if (stop.ferries.isEmpty()) " drive" else ", ferry",
     )
 }
 
@@ -135,20 +168,25 @@ fun decodePolyline(text: String): List<Pair<Double, Double>> {
     return points
 }
 
-/** Puts latitude and longitude on a flat picture with north up, as large as fits. */
-fun project(points: List<Pair<Double, Double>>, width: Float, height: Float): List<Pair<Float, Float>> {
-    if (points.isEmpty()) return emptyList()
-    val south = points.minOf { it.first }
-    val north = points.maxOf { it.first }
-    val west = points.minOf { it.second }
-    val east = points.maxOf { it.second }
-    // A degree of longitude gets shorter towards the poles.
-    val shrink = cos((south + north) / 2 * PI / 180)
-    val scale = min(width / max((east - west) * shrink, 1e-6), height / max(north - south, 1e-6))
-    return points.map { (lat, lon) ->
-        (width / 2 + (lon - (west + east) / 2) * shrink * scale).toFloat() to (height / 2 - (lat - (south + north) / 2) * scale).toFloat()
-    }
+/** Puts latitude and longitude on a flat picture with north up, so that [points] are as large as fits. */
+class Flat(points: List<Pair<Double, Double>>, private val width: Float, private val height: Float) {
+    private val lat = (points.minOf { it.first } + points.maxOf { it.first }) / 2
+    private val lon = (points.minOf { it.second } + points.maxOf { it.second }) / 2
+
+    /** A degree of longitude gets shorter towards the poles. */
+    private val shrink = cos(lat * PI / 180)
+
+    /** Pixels for a degree of latitude. */
+    val scale = min(width / max((points.maxOf { it.second } - points.minOf { it.second }) * shrink, 1e-6), height / max(points.maxOf { it.first } - points.minOf { it.first }, 1e-6))
+
+    fun x(lon: Double) = (width / 2 + (lon - this.lon) * shrink * scale).toFloat()
+    fun y(lat: Double) = (height / 2 - (lat - this.lat) * scale).toFloat()
+    fun lonAt(x: Float) = lon + (x - width / 2) / (shrink * scale)
+    fun latAt(y: Float) = lat - (y - height / 2) / scale
 }
+
+fun project(points: List<Pair<Double, Double>>, width: Float, height: Float): List<Pair<Float, Float>> =
+    if (points.isEmpty()) emptyList() else Flat(points, width, height).run { points.map { (lat, lon) -> x(lon) to y(lat) } }
 
 /** What the driver sees next to the map: the battery, and what comes next. [leg] counts the finished drives. */
 fun driveLines(stops: List<PlanStop>, leg: Int, remainingM: Double?, arrived: Boolean): Pair<String, String> {
@@ -174,7 +212,7 @@ fun thin(points: List<Pair<Float, Float>>, step: Float): List<Pair<Float, Float>
 
 fun mapNote(key: MapKey): String? = when (key) {
     MapKey.READY -> null
-    MapKey.NONE -> "Sketch only. The real map needs a Google key on your server."
+    MapKey.NONE -> "Route sketch. The road map needs a Google key."
     MapKey.RESTART -> "The Google key of your server changed. Close yabrp and open it again to use it."
 }
 

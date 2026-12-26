@@ -9,7 +9,8 @@ Copyright the original authors, Apache License 2.0,
 https://www.apache.org/licenses/LICENSE-2.0
 
 2. Icons from Lucide 1.96.0, https://lucide.dev, in
-server/src/main/resources/testpage/index.html.
+server/src/main/resources/testpage/index.html and android/src/main/res/drawable
+(every file except ic_app.xml and ic_mark.xml).
 
 ISC License
 

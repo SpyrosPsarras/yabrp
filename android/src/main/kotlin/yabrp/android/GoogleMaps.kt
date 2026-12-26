@@ -1,35 +1,57 @@
 package yabrp.android
 
+import android.content.Context
+import android.graphics.Rect
+import androidx.compose.ui.graphics.toArgb
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.GoogleMap
 import com.google.android.gms.maps.model.BitmapDescriptorFactory
+import com.google.android.gms.maps.model.Dot
+import com.google.android.gms.maps.model.Gap
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.LatLngBounds
 import com.google.android.gms.maps.model.MapColorScheme
 import com.google.android.gms.maps.model.MarkerOptions
 import com.google.android.gms.maps.model.PolylineOptions
-import yabrp.shared.plan.Plan
 
-/** The route line and the numbered stops. */
-fun GoogleMap.show(plan: Plan?, density: Float, dark: Boolean) {
+/** The route line and the labels of the stops. A tap gives the number of the stop. */
+fun GoogleMap.show(context: Context, scene: Scene, density: Float, dark: Boolean, tap: ((Int) -> Unit)? = null) {
     clear()
+    val c = colours(dark)
     setMapColorScheme(if (dark) MapColorScheme.DARK else MapColorScheme.LIGHT)
     uiSettings.isMapToolbarEnabled = false
-    if (plan == null) return
-    val line = decodePolyline(plan.polyline).map { LatLng(it.first, it.second) }
-    addPolyline(PolylineOptions().addAll(line).color(ROUTE_COLOR).width(5 * density))
-    stopLines(plan.stops).zip(plan.stops).forEach { (text, stop) ->
+    fun line(points: List<Pair<Double, Double>>, color: Int, width: Float, z: Float) =
+        PolylineOptions().addAll(points.map { LatLng(it.first, it.second) }).color(color).width(width * density).zIndex(z)
+    if (scene.road.isNotEmpty()) {
+        addPolyline(line(scene.road, c.panel.toArgb(), 10f, 1f))
+        addPolyline(line(scene.road, c.accent.toArgb(), 6f, 2f).apply { if (scene.estimate) pattern(listOf(Dot(), Gap(8 * density))) })
+        scene.failed.forEach { addPolyline(line(it, c.bad.toArgb(), 6f, 3f)) }
+    }
+    scene.crossings.forEach { sea ->
+        val way = listOf(sea.from, sea.to)
+        addPolyline(line(way, c.panel.toArgb(), 10f, 4f))
+        addPolyline(line(way, c.accent.toArgb(), 4f, 5f).pattern(listOf(Dot(), Gap(6 * density))))
         addMarker(
-            MarkerOptions().position(LatLng(stop.lat, stop.lon)).title(text.name).snippet(text.battery).anchor(0.5f, 0.5f)
-                .icon(BitmapDescriptorFactory.fromBitmap(markerBitmap(density, text.marker, markerColor(stop)))),
+            MarkerOptions().position(LatLng(sea.middle.first, sea.middle.second)).contentDescription("Ferry ${sea.name}").anchor(0.5f, 1f)
+                .icon(BitmapDescriptorFactory.fromBitmap(pinBitmap(context, density, sea.pin, c))),
         )
     }
+    scene.pins.forEachIndexed { i, pin ->
+        addMarker(
+            MarkerOptions().position(LatLng(pin.lat, pin.lon)).contentDescription("${pin.name}, ${pin.text}").anchor(0.5f, 1f).zIndex(if (pin.chosen) 1000f else i.toFloat())
+                .icon(BitmapDescriptorFactory.fromBitmap(pinBitmap(context, density, pin, c))),
+        )?.tag = i
+    }
+    setOnMarkerClickListener { marker -> (marker.tag as? Int)?.let { tap?.invoke(it) }; true }
 }
 
-/** Moves the camera so that the whole trip fits into a map of this size. */
-fun GoogleMap.fit(plan: Plan?, width: Int, height: Int) {
-    val points = decodePolyline(plan?.polyline.orEmpty()) + plan?.stops.orEmpty().map { it.lat to it.lon }
-    if (points.isEmpty() || width <= 0 || height <= 0) return
+/** Moves the camera so that everything fits into the part of the map that nothing covers. */
+fun GoogleMap.fit(points: List<Pair<Double, Double>>, width: Int, height: Int, covered: Rect = Rect(), density: Float = 1f) {
+    val wide = width - covered.left - covered.right
+    val high = height - covered.top - covered.bottom
+    if (points.isEmpty() || wide <= 0 || high <= 0) return
+    setPadding(covered.left, covered.top, covered.right, covered.bottom)
+    if (points.distinct().size == 1) return moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(points[0].first, points[0].second), 11f))
     val box = LatLngBounds.builder().apply { points.forEach { include(LatLng(it.first, it.second)) } }.build()
-    moveCamera(CameraUpdateFactory.newLatLngBounds(box, width, height, minOf(width, height) / 8))
+    moveCamera(CameraUpdateFactory.newLatLngBounds(box, wide, high, minOf((44 * density).toInt(), minOf(wide, high) / 4)))
 }
