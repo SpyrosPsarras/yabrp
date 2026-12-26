@@ -5,7 +5,7 @@ Date: 2026-12-25. Revised the same day: search, storage, free-tier caps, price t
 
 ## How to read this
 
-- `D1`..`D9` are the owner's decisions. This document does not reopen them. D9 is new, see below.
+- `D1`..`D10` are the owner's decisions. This document does not reopen them. D9 and D10 are new, see below.
 - `N1`..`N7` are the navigation questions settled in 3.6.
 - `P1`..`Pn` are proposed choices made by the design author. Each has one line of reasoning. Reject any of them by code.
 - `F1`..`Fn` are findings from re-checking sources on 2026-12-25 and 2026-12-26.
@@ -16,6 +16,8 @@ Date: 2026-12-25. Revised the same day: search, storage, free-tier caps, price t
 
 D9, 2026-12-26, in the owner's words: "i want only one app to be open in my phone and on the android auto". Directions run inside yabrp, on the phone and in Android Auto. Driving never depends on the Google Maps app being open. D9 replaces the part of D6 that sent directions to Google Maps.
 
+D10, 2026-12-26, in the owner's words: "do it like holyarrs. i dont want to be charged, so whoever is using the mobile app only without self hosting, wont work, but whoever wants to self host and does not want to create nobil keys or any other keys we might add in the future i want to have the same experience as holyarrs and serve them on their behalf on our servers." So a self-hosted server gets its charger data from the project's shared data server, with no key and no sign-up. An own key or an own data server can replace it. The phone app never talks to the shared server, and does not work without a yabrp server. Google stays out of it: every self-hoster keeps their own Google key. Section 6.8 has the design.
+
 Nothing here is legal advice. Where Google's terms matter, the text quotes them and links them. The owner must read those clauses himself.
 
 ## Short version
@@ -25,7 +27,7 @@ yabrp plans EV trips with charge stops on a Google map and navigates them turn b
 What the user gets:
 
 - S0: nothing yet. The owner tests Google's Navigation SDK on the car screen, the key set at runtime, route tokens and sharing in a throwaway Play app (I1).
-- S1, S2: a self-hosted server that plans from `curl`, with setup page, users, metrics and traces.
+- S1, S2: a self-hosted server that plans from `curl`, with setup page, users, metrics and traces. Charger data comes from the project's shared data server, without a key (D10).
 - S3: plans and turn-by-turn on the phone. Search, share from Google Maps, edit stops, then Navigate.
 - S4: the same in Android Auto. Plan view, then turn-by-turn on the car screen with the plan's charge stops and battery %. One app.
 - S5: live battery from the e-Golf dongle as soon as the app opens, or from HTTP tools. Warnings show inside yabrp's navigation screen when a stop looks unreachable.
@@ -41,7 +43,7 @@ What it does not do, and why:
 - After 29 days a plan loses its route line, and stops from search or share lose their coordinates. Google allows 30 days of caching (9.1).
 - The dongle never reads in the background on its own. It sends one check when yabrp opens on the phone or in the car, reads only while the car is on and not charging, and stops at the first sign of off. An Android Auto connection alone starts nothing (11.7).
 
-A self-hoster needs a machine with Docker and about 1 GB RAM, a Google Cloud billing account with one server key and one Android key, and Tailscale or a domain for HTTPS. Google costs nothing only if no other project on the same billing account uses Routes, Elevation, Geocoding or the Navigation SDK (F23).
+A self-hoster needs a machine with Docker and about 1 GB RAM, a Google Cloud billing account with one server key and one Android key, and Tailscale or a domain for HTTPS. Google's are the only keys they need (D10). Google costs nothing only if no other project on the same billing account uses Routes, Elevation, Geocoding or the Navigation SDK (F23).
 
 Choices most worth your attention:
 
@@ -53,8 +55,9 @@ Choices most worth your attention:
 - P66 to P68: Navigation SDK inside yabrp, the self-hoster's Android key set at runtime, route tokens from the server.
 - P70, P72: the car app becomes a navigation app. Battery and warnings show inside its navigation screen.
 - P2: replan only after a tap until S6. P63: I1 uses a throwaway Play app.
+- P76 to P80: the shared data server serves whole countries only, logs no requests, and is never trusted blindly.
 
-Open questions: Q4 (app ID, after R14), Q7 (public name, after R14), Q10 (public release on the pre-GA car SDK, before S7). Q1 to Q3 and Q5 follow the proposed answers. Q6, Q8, Q9 and Q11 are closed.
+Open questions: Q4 (app ID, after R14), Q7 (public name, after R14), Q10 (public release on the pre-GA car SDK, before S7), Q12 (where the shared data server runs), Q13 (tell NOBIL about it). Q1 to Q3 and Q5 follow the proposed answers. Q6, Q8, Q9 and Q11 are closed.
 
 What you must do, and when:
 
@@ -63,6 +66,7 @@ What you must do, and when:
 3. Before the public Play app: run the R14 check, then answer Q4 (app ID), Q7 and Q10.
 4. S3 to S5: phone, car and dongle checklists in I11, I12, I13, I15, I16, I28, I29. Navigation drive tests need a passenger to run the phone. The I15 alarm and 12 V tests need a safe time and place. They include opening yabrp next to the locked car.
 5. S7: Play Console release, privacy policy, demo server (I20).
+6. Before others self-host: choose where the shared data server runs and its address (Q12), then keep it running (I31).
 
 ## 1. Intent
 
@@ -87,7 +91,7 @@ ABRP plans EV trips with charge stops. Its best parts sit behind a subscription:
 2. A routing engine or map data on the server (D5).
 3. iOS, CarPlay, Apple Watch.
 4. Android Automotive OS apps built into cars. See F4.
-5. A hosted service run by the project for the public. The demo server in S7 exists only for Play review.
+5. A hosted yabrp for people who do not self-host. The demo server in S7 exists only for Play review. The shared data server (D10) gives charger data to self-hosted servers. It plans nothing and has no users.
 6. ABRP's 1,400+ measured vehicle models and paid car-maker cloud links. Section 4 gives the reason for each.
 
 ### 1.4 Anti-goals
@@ -173,6 +177,10 @@ Reported by earlier research, not re-checked: internal testing has no car review
 - **F17.** ABRP's [telemetry API](https://abetterrouteplanner.com/resources/api/telemetry) (OpenAPI 3.0.3, server `https://api.iternio.com/1`), re-checked. `/tlm/send` takes `token` and `tlm` (one point as JSON). "All endpoints accept HTTP GET or POST. Parameters are URL-encoded, in the query string (GET) or the body (POST), or sent as a JSON body." The app key goes in `api_key` or in an `Authorization` header with the `APIKEY` scheme. `/tlm/bulk` takes `{"data":[{"token":..., "tlm_list":[...]}]}`. "Nothing is strictly required". The first nine fields "are high priority": `utc` (seconds), `soc` ("The value shown on the dashboard is preferred"), `power` ("Positive is output, negative is input (charging)"), `speed` (km/h), `lat`, `lon`, `is_charging`, `is_dcfc`, `is_parked`. Others include `voltage`, `current` ("Positive is output, negative is input"), `odometer`, `soh`, `batt_temp`, `ext_temp`, `elevation`, `heading`, `capacity`, `car_model`. "The ideal rate is one point every 5 seconds." Consumption calibration "needs at least `speed`, `power` and `is_charging` every 10 seconds or faster". Replies are HTTP 200 with `status` and optional `errors`; HTTP codes signal only serious errors.
 - **F18.** Open geocoders. The public Nominatim server allows "an absolute maximum of 1 request per second" summed over all users of one application, and bans "Auto-complete search" ([usage policy](https://operations.osmfoundation.org/policies/nominatim/)). Every yabrp server would count as one application. Running Nominatim yourself needs "a minimum of 2GB of RAM" and a planet import needs "at least 1TB" of disk ([installation](https://nominatim.org/release-docs/latest/admin/Installation/)). The main Overpass server says use in apps that only read OSM data "is strongly discouraged" ([Overpass API wiki](https://wiki.openstreetmap.org/wiki/Overpass_API)). Geofabrik country extracts on 2026-12-25: Norway 1.3 GB, Greece 328 MB, Germany 4.6 GB ([Geofabrik Europe](https://download.geofabrik.de/europe.html)).
 - **F19.** OpenStreetMap tags fixed speed cameras as `highway=speed_camera` ([wiki](https://wiki.openstreetmap.org/wiki/Tag:highway%3Dspeed_camera)). German law §23(1c) StVO: a driver must not operate a device meant to show traffic enforcement, and on multi-purpose devices "dürfen die entsprechenden Gerätefunktionen nicht verwendet werden" ([gesetze-im-internet.de](https://www.gesetze-im-internet.de/stvo_2013/__23.html)). Other countries have their own rules, not checked here.
+- **F36.** NOBIL's API terms ([documentation, revision 2026-08-16](https://info.nobil.no/images/API_NOBIL_Documentation_v3_20260816.pdf), page 2): the API "is intended for internal use only and for integration into systems where the data undergoes further processing". "End users must not have direct access to API calls, responses, or keys." "Data from the API must be processed, cached, or wrapped in an intermediate service before being made available to end users." "Violation of these terms may result in immediate termination of API access." The full export is `datadump.php` with `countrycode` and an optional `fromdate`. Replies name "Creative Commons 4.0 Unported License" as the rights. A station can carry `Contact_info`, `User_comment` and the names of the people who edited it.
+- **F37.** Open Charge Map's [reference data](https://github.com/openchargemap/ocm-export/blob/main/data/referencedata.json), read 2026-12-26, has a licence text and an `IsOpenDataLicensed` flag per data provider. The flag alone is not safe: it is set for a provider under "Attribution-NonCommercial-ShareAlike 3.0", and for two with only "Public Data redistributed by agreement" and "General public data".
+- **F38.** [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) for whoever publishes a database made from OpenStreetMap: keep it under ODbL (4.4), include the licence or its address and keep the notices (4.2), and offer the whole derived database in a machine readable form, free of charge on the internet (4.6). A collection of separate databases does not have to be ODbL as a whole (4.5a).
+- **F39.** [HolyArrs](https://github.com/HolyArrs/HolyArrs) gives each install its own metadata server by default, with no key. `HOLYARRS_METADATA_MODE` switches to own keys, `HOLYARRS_METADATA_URL` to another server, and a page lists what the install sends ([metadata](https://github.com/HolyArrs/HolyArrs/blob/main/docs/library/metadata.md)). yabrp copies this behaviour, without the install token and the install count. HolyArrs is AGPL-3.0, so yabrp copies no code or text.
 
 ### 3.5 If Google objects later (R4)
 
@@ -313,7 +321,7 @@ Detailed steps are in section 6.2. In short:
 1. Create a Google Cloud project, enable 5 APIs, make one server key and one Android key, set daily quotas.
 2. Put both keys in `.env` and run `docker compose up -d`.
 3. Open the setup link that the log prints, from a browser on the home network. Create the admin account.
-4. The setup page checks the server key and starts the charger import. The app checks the Android key at its first start and reports back (6.6).
+4. The setup page checks the server key and starts the charger import from the shared data server. That needs no key (D10). The app checks the Android key at its first start and reports back (6.6).
 
 ```
 yabrp setup                                     server v0.3.0
@@ -330,8 +338,8 @@ Monthly guard            Routes Pro 0 / 4500   Elevation 0 / 4500
                          Geocoding 0 / 9000    Navigation 0 / 900
 
 Charger data
-  Open Charge Map        importing NO, SE ... 41%
-  NOBIL                  waiting for key
+  Shared data server     NO 2831 stations, SE importing ...
+  Own keys               none, not needed
 Public address           https://yabrp.example.net   reachable: not tested
 --------------------------------------------------------------
 [Add a user]  -> shows a QR code with server address + invite code
@@ -532,7 +540,7 @@ Navigation view, `NavigationTemplate`:
 
 One container: `yabrp`, from `ghcr.io/<owner>/yabrp` (P3: GitHub's registry fits a GitHub project and is free for public images). Images for amd64 and arm64, so it runs on a Raspberry Pi 4 or 5.
 
-Inside it: the API server, the planner, the admin pages, the charger importer on a timer, and SQLite in `/data`.
+Inside it: the API server, the planner, the admin pages, the charger importer on a timer, and SQLite in `/data`. The same image runs the shared data server when it is started with `data-server` (6.8). A self-hoster does not need that.
 
 No database container, no Redis, no queue (P4: one household has one writer; SQLite with a nightly snapshot covers it).
 
@@ -549,7 +557,7 @@ You need a machine with Docker and about 1 GB of free RAM (P5: estimate for a JV
    4. Under Google Maps Platform > Quotas, set daily caps: Routes 150, Elevation 150, Geocoding 300, Navigation SDK 30 (P6). Even in a 31-day month with every call billed, that is 150 × 31 = 4,650 under the 5,000 free Pro calls, and 300 × 31 = 9,300 under the 10,000 free Essentials calls (F13), and 30 × 31 = 930 under the 1,000 free navigation destinations (F28). The server's key checks, 4 a day per API, count inside these caps. If the console offers no daily cap for an API, the server's own daily guard (6.7) still holds the same numbers. Google refreshes daily quotas at midnight Pacific time (F23). For the Navigation SDK the docs do not say whether the quota counts requests or destinations. If it counts requests, 30 a day is a loose backstop, and the server guard (6.7) is the tight one.
    5. Google counts the free amounts per billing account, across all its projects (F23). If another project on the same billing account already uses Routes, Elevation, Geocoding or the Navigation SDK, lower these caps and the server's monthly guards (6.7) by that use. The server cannot see other projects. Without that, the zero-cost promise does not hold.
    6. Set a budget alert at 1 USD. It covers the whole billing account.
-2. Optional: register at Open Charge Map and copy your API key (whether it is required is unconfirmed, R11). For Norway, request a NOBIL API key ([NOBIL API](https://info.nobil.no/api)).
+2. Charger data needs nothing. It comes from the shared data server (D10, 6.8). Optional: use your own Open Charge Map or NOBIL key instead ([NOBIL API](https://info.nobil.no/api)).
 3. On the server:
    ```sh
    mkdir yabrp && cd yabrp
@@ -608,9 +616,10 @@ Two recipes in the guide, Tailscale first (P12, proposed answer to Q2: it opens 
 ### 6.5 Charger data refresh
 
 - First import at setup for the countries in `YABRP_CHARGER_COUNTRIES`.
-- Then daily at 03:00 local time, fetching only changes since the last run if the source supports it (Open Charge Map's change filter is unverified, R11).
+- Then once a day, counted from the start of the server plus up to an hour at random, so that all households do not ask at the same moment. After a failure it tries again within 1 to 2 hours.
 - The admin page shows source, row count, last success and last error. A metric exposes data age (section 12).
-- Sources at v1: Open Charge Map everywhere, plus NOBIL for Norway and Sweden when a NOBIL key is set (P13, following the proposed answer to Q5). When both list the same charger, NOBIL wins in Norway (P13).
+- Sources at v1: the shared data server for every country, or a source with an own key. A NOBIL key covers Norway and Sweden, an Open Charge Map key every country. When both are set, NOBIL wins in its two countries (P13). A country always has one source, so no charger is listed twice.
+- `YABRP_CHARGER_SOURCE` forces a choice: `shared`, `own` (the shared server is never asked) or `osm`. `YABRP_DATA_URL` points to another data server. All settings are in [docs/data-server.md](../../data-server.md).
 - If an import fails, yabrp keeps the old data and shows "Charger data is 4 days old".
 
 ### 6.6 Keys and how the user learns a key is wrong
@@ -619,8 +628,9 @@ Two recipes in the guide, Tailscale first (P12, proposed answer to Q2: it opens 
 |---|---|---|---|
 | Google server key: Routes, Elevation, Geocoding | `.env` on the server | Self-hoster | Never |
 | Google Android key: Navigation SDK, Maps SDK for Android | `.env` on the server, restricted to the yabrp package, the Play signing certificate and those two APIs. Sent to the app at login (P67) | Self-hoster. 1,000 navigation destinations free a month (F28). Maps without a map ID are free (F13, F23) | Yes, by design. Android restrictions limit it to the yabrp app |
-| Open Charge Map key | `.env`, optional | Free | Never |
-| NOBIL key | `.env`, for Norway and Sweden | Free | Never |
+| Open Charge Map key | `.env`, optional. Not needed with the shared data server | Free | Never |
+| NOBIL key | `.env`, optional, for Norway and Sweden. Not needed with the shared data server | Free | Never |
+| The project's own NOBIL and Open Charge Map keys | Only on the shared data server. No self-hoster and no app ever gets them (D10) | Free. The project pays for the server | Never |
 | Google browser key, web planner only (S6) | `.env`, restricted to the server's address | Self-hoster, 10,000 free map loads a month | Only to the web planner page |
 
 - At startup and every 6 hours, the server makes one small call per Google API and records the result: OK, key invalid, API not enabled, billing disabled, quota exceeded, IP not allowed. It stores the time of the last check, so restarts do not add checks: at most 4 a day per API, 124 in a 31-day month (P53). The Routes check is a two-point route without traffic, so it bills Essentials, not Pro. Each check counts in the guard and the daily quota.
@@ -652,6 +662,51 @@ Each user also has a rate limit of 30 plans an hour (P15: stops a stolen account
 
 The Google Cloud quotas from step 1.4 are the real backstop. The guard is the readable one.
 
+### 6.8 The shared data server (D10)
+
+The project runs one data server on the internet. It holds the keys, imports each source once a day and serves the result to every yabrp server. Settings, a compose example and the addresses are in [docs/data-server.md](../../data-server.md).
+
+```
+ NOBIL, Open Charge Map, OpenStreetMap
+        | once a day, with the project's keys
+ +------v-------------------+   HTTPS, whole countries   +---------------------+         +-------+
+ | Shared data server       | -------------------------> | Self-hoster's yabrp | <-----> | Phone |
+ | import, clean, 1 file    |   list + NO.json.gz ...    | check, then SQLite  |         +-------+
+ | per country              |                            +---------------------+
+ +--------------------------+
+```
+
+How it works:
+
+- It is the yabrp server program with the argument `data-server` (P76). It uses no database.
+- `/v1/countries.json` lists the countries with source, licence, credit, time of the last good import, number of stations, size and SHA-256. `/v1/chargers/NO.json.gz` is one country. Nothing else can be asked for (P77). So the server cannot learn where someone drives.
+- A yabrp server reads the list once a day. It downloads a country only when its SHA-256 changed. Other clients can use the `ETag`.
+- The data is in yabrp's own format: ID, name, position, network, plugs, power, number of plugs, time of the last change and credit. Contact fields, comments, editor names and addresses are never read into it. A name or network text with an email address or 8 or more digits in a row, such as a phone number, is dropped (P78). A person's name in the owner field of a station cannot be recognised. Look for it in the first real NOBIL import (I30).
+- If an import fails, the last good file stays, also after a restart. An import with less than half of the stations of the day before counts as failed.
+- The yabrp server trusts nothing (P79). It limits the size before and after unpacking. It checks the SHA-256, format version, country, every number, text and ID, and the number of stations. Only then it replaces the country, in one transaction. Otherwise the old chargers stay. The SHA-256 comes from the same server as the file, so it finds damage, not an attacker. HTTPS protects the way. Someone who takes over the data server could send plausible wrong chargers, but no code and nothing outside the charger table.
+- A new keyed source is one importer and one entry in `Sources.kt`. Both programs read that list.
+
+Which source a country gets on the data server: NOBIL for Norway and Sweden, then Open Charge Map, each only when the project has its key. Otherwise OpenStreetMap (P80). OpenStreetMap is worth serving: it works today without a key, and one import a day replaces one per household on a free Overpass server. It is a stopgap for small countries. Norway and Sweden work. Germany timed out after 3 minutes on 2026-12-26. Large countries need Open Charge Map or country extracts (P51).
+
+What the shared server sees: the public IP address of the yabrp server, the time, the countries it asks for, and the program name and version. It sees no account, no install ID, no position, no route and no car. It logs only its own imports. For the rate limit it keeps addresses in memory for some minutes. The reverse proxy in front of it sees the same, so its access log must be off or short. The countries can hint at a holiday abroad. A self-hoster who does not want that uses own keys or an own data server.
+
+Protection: 30 MB per address in 10 minutes and 60 requests at most, 100 MB a minute for everyone together, then HTTP 429. No input except the country and the version. The container runs as non-root, read-only except `/data`. Metrics are on a separate port that is not published.
+
+Traffic, measured on 2026-12-26 with OpenStreetMap data: Norway 2,831 stations, 89 kB. Sweden 3,731 stations, 104 kB. The list for both is under 1 kB. If both files change every day, 1,000 installs with both countries take 0.2 GB a day and 6 GB a month, in 3,000 requests a day. Real NOBIL files can be larger. The server used under 300 MB of memory with `-Xmx384m`. A full NOBIL export was not tested, because there is no key yet.
+
+What a self-hoster notices when it goes wrong:
+
+| Case | What happens | What the self-hoster notices |
+|---|---|---|
+| The shared server is down | The old chargers stay. The yabrp server tries again every 1 to 2 hours | Plans work as before. The log says so, and the data gets older on the admin page (I7). A new install has no chargers and says "There are no chargers yet" |
+| Someone abuses it | The address limit stops one visitor, the total limit protects the line | Nothing, or HTTP 429 and a later try |
+| NOBIL ends the access | The last good file stays while the project looks for a solution. Without the key, Norway and Sweden switch to Open Charge Map or OpenStreetMap at the next import | Old data, then other stations, and other credit in the charger details. An own NOBIL key brings NOBIL back |
+| The project stops running it | Like down, but for good | The chargers get old. An own key, `YABRP_CHARGER_SOURCE=osm` or an own data server fixes it with one setting |
+
+A gap for I7: the yabrp server knows when it last asked, but does not store how old the data on the shared server is. The list has that time as `imported`. The status and admin page must show it, or a source that stopped stays hidden.
+
+Later: live charger status (I21), not in this version. The design would stay the same. The data server keeps one connection to NOBIL's real-time stream, which sends `nobilId`, `evseUId` and `status` for each change, and holds the latest status in memory. It serves one small file per country, for example `/v1/status/NO.json.gz`, made new every minute or so. The yabrp server asks for the whole country, never for the stations on a route. It must ask on a fixed schedule and not only during a trip, because otherwise the server learns when someone drives. That is far more traffic than one file a day, so it is a setting that is off by default. The charger file then needs the `evseUId` of each connector. Check the terms of the real-time product first. They are separate from F36.
+
 ## 7. Architecture
 
 ### 7.1 Parts
@@ -665,8 +720,8 @@ The Google Cloud quotas from step 1.4 are the real backstop. The guard is the re
  | Live data: dongle, GPS |               | Google client + guard        |---> Routes, Elevation,
  +-----------+------------+               | Weather client               |     Geocoding (server key)
              |                            | Charger importer             |---> Open-Meteo
-             | Bluetooth Classic          | Admin pages (HTML)           |---> Open Charge Map, NOBIL
-     OBD dongle in car                    | SQLite /data                 |
+             | Bluetooth Classic          | Admin pages (HTML)           |---> Shared data server (6.8), or
+     OBD dongle in car                    | SQLite /data                 |     own keys: Open Charge Map, NOBIL
                                           +--------------^---------------+
                                                          | HTTP telemetry, native and ABRP format
                                                  other tools, e.g. bridges
@@ -848,7 +903,7 @@ Weather failure is not fatal. The plan runs with 15 °C and no wind and says "we
 
 ### 9.1 What is stored
 
-All in SQLite in `/data` on the self-hoster's server. Nothing goes to the project or the owner. The rule (P46): store the route line for 29 days and yabrp's own numbers as long as the user wants. Never store Google's durations, distances, steps, maneuvers or raw responses.
+All in SQLite in `/data` on the self-hoster's server. None of it goes to the project or the owner. The shared data server sees only which countries an IP address downloads (6.8). The rule (P46): store the route line for 29 days and yabrp's own numbers as long as the user wants. Never store Google's durations, distances, steps, maneuvers or raw responses.
 
 | Data | Contents | Kept | Notes |
 |---|---|---|---|
@@ -862,7 +917,8 @@ All in SQLite in `/data` on the self-hoster's server. Nothing goes to the projec
 | Elevation | Never on disk | Memory during a plan or active trip | F1 |
 | Route tokens | Never on disk, on the server or the phone | Memory until the app has started guidance with them | No caching permission (N7) |
 | Navigation SDK data | Times, distances, steps, road-snapped positions | Never stored. Memory while shown | The SDK allows 30 days for lat/lng (F34). yabrp needs none of it (P73) |
-| Chargers | Source, source ID, licence, attribution, position, plugs, power, network, updated time | Replaced on import | |
+| Chargers | Source, source ID, licence, attribution, position, plugs, power, network, updated time | Replaced on import | The last downloaded file of each country stays in `/data/charger-cache`, so an unchanged country is not downloaded again |
+| On the shared data server | One cleaned file per country. The last OpenStreetMap reply for a day | Replaced on import | No user data, no request log (6.8) |
 | OSM extras, S8 | Amenities near chargers, speed cameras | Replaced on import | ODbL, P51 |
 | Telemetry samples | The fields of 11.2. Positions come from Android's location API, not the Navigation SDK (P73). Samples read outside a trip have no position (11.3) | 30 days, configurable | P33: long enough to learn, short enough to limit exposure |
 | Trip and charge summaries | Distance, energy, start and end %, curve points, no route trace | Until deleted | Feeds S6 learning without keeping where you drove |
@@ -883,8 +939,9 @@ Users can delete their own plans, trips and telemetry in the app. Deleting a use
 | Source | Licence | What yabrp does |
 |---|---|---|
 | Google Navigation SDK with its bundled Maps SDK, Routes, Elevation, Geocoding | Google terms | The SDK shows Google's attribution. Google's NOTICE and LICENSES texts sit in the app's legal screen (F31). No Routes step text or Geocoding text on our map |
-| Open Charge Map | Own contributions CC BY 4.0. Imported data keeps its provider's licence | Show "Open Charge Map" and the data provider for each charger in the details sheet |
-| NOBIL | CC BY 4.0 (earlier research, not re-checked) | Same, attribution in charger details |
+| Open Charge Map | Own contributions CC BY 4.0. Imported data keeps its provider's licence | Show "Open Charge Map" and the data provider for each charger in the details sheet. The shared data server passes on only stations whose provider is marked as open data and names CC BY, CC0 or the Open Government Licence. Non-commercial, share-alike, no-derivatives and unclear ones stay out (F37). An own key gets all of them |
+| NOBIL | CC BY 4.0 (F36: the replies say "Creative Commons 4.0 Unported License") | Same, attribution in charger details. The shared data server serves it cleaned, with credit, licence address and a note that yabrp changed it. That is the "intermediate service" of NOBIL's terms (F36, Q13) |
+| OpenStreetMap, chargers on the shared data server | ODbL | The country file is a derived database. It stays under ODbL, names the licence and the credit inside the file, and anyone can download it whole (F38). One file never mixes OpenStreetMap with another source |
 | OpenStreetMap, S8 | ODbL | Attribution. Data stays on the self-hoster's server. No dumps in the repo |
 | Greek official registry | Licence not found | Not used until a licence is found (Q5) |
 | open-ev-data | CDLA-Permissive-2.0 | Bundle the derived catalogue with the licence text and a notice |
@@ -924,6 +981,12 @@ An "About and data sources" screen in the app and on the admin page lists all of
 - Retention from 9.1.
 - yabrp sends location only to the user's own server. During guidance the Navigation SDK routes from the phone's position, so Google receives it, under the terms the user accepted in the navigation terms dialog (N5, Q11). The consent screen says so.
 - No third-party crash or analytics SDK (P37: no Firebase Crashlytics or similar; Play Console vitals report crashes without location).
+
+### 10.4 The shared data server
+
+- It holds the project's NOBIL and Open Charge Map keys. The NOBIL key travels in the form body, the Open Charge Map key in a header, never in an address. Error messages leave out the key and the text of a reply. A test looks for the key and for contact details in the files, the log, the metrics and on the disk.
+- It has no users, no login and no personal data. What it sees about its visitors is in 6.8.
+- Limits, container settings and the checks on the receiving side are in 6.8.
 
 ## 11. Live data
 
@@ -1090,6 +1153,7 @@ On the private metrics port:
 - `yabrp_charger_data_age_seconds{source}`, `yabrp_chargers{source}`
 - `yabrp_telemetry_samples_total{source}`, `yabrp_telemetry_rejected_total{source,reason}`, `yabrp_live_sessions`
 - `yabrp_arrival_error_points` histogram, from real trips
+- On the shared data server only: `yabrp_data_requests_total{status}`, `yabrp_data_sent_bytes_total`, `yabrp_data_import_failures_total`, `yabrp_data_stations{country,source}`, `yabrp_data_age_seconds{country,source}`. None has an address
 - `yabrp_navigation_destinations_total`, `yabrp_route_token_status_total{status}`, `yabrp_android_key_errors_total{error}`
 
 ### 12.4 Health
@@ -1158,6 +1222,10 @@ Each issue that needs him lists his steps as a checklist, so he can run them in 
 | R17 | A car heads-up notification does not show while another car app is in front, or opening yabrp's car screen cannot start the `connectedDevice` service, or a tap on Navigate there cannot start guidance with the location type (F24, F25, F27) | Warnings wait for yabrp's navigation view and show on the phone. The car screen asks the driver to open yabrp on the phone once, which starts the dongle reading and lets Navigate start the trip | I1 checks 9 and 10 |
 | R18 | Route tokens from the server's project do not work with the Android key, or the SDK often reports the token as not applied (F30) | Guidance still goes to yabrp's stops, maybe on other roads, and yabrp offers a replan. If tokens fail completely, the app passes the ordered stops to `setDestinations` instead. Same billing, still counted by the server, but the roads may differ from the plan | I1 check 5. Token status in traces (12.1) |
 | R19 | Navigation billing differs from the docs: `setDestinationsWithToken`, `continueToNextDestination` or reroutes bill differently, or the Cloud quota counts requests instead of destinations (F28) | The guard counts those calls too, and the limits in 6.2 and 6.7 change | I1 check 6: compare the next day's Cloud billing with the calls sent |
+| R20 | The shared data server is down for long, or the owner stops running it | New installs have no chargers. Others keep old data. One setting switches to own keys, OpenStreetMap or an own data server (6.8) | Stop the server for a day and check a running and a new install (I31) |
+| R21 | NOBIL ends the project's access, or reads its terms so that serving other people's servers is not allowed (F36) | Remove the key. Norway and Sweden switch to Open Charge Map or OpenStreetMap, with worse data. Self-hosters can use an own NOBIL key | Tell NOBIL what the key is for and keep the answer (Q13) |
+| R22 | Abuse or success makes the shared server cost money | Lower the limits, or put a cache in front of it. The files allow caching for an hour | Watch `yabrp_data_sent_bytes_total` for a month (I31) |
+| R23 | Someone takes over the shared data server and sends wrong chargers | The checks stop damaged and impossible data, not plausible lies. Sign the files with a key that is not on the server | No test. Look at it again when more than a few households depend on it |
 
 ## 15. Delivery
 
@@ -1169,7 +1237,7 @@ Each stage is useful on its own. The last column says what the owner's car and p
 |---|---|---|---|
 | S0 | Risks R1 to R3, R17, R18 and R19 settled, and the technical side of R10 | I1 | Nothing new. He knows whether Navigation SDK guidance works on his car screen |
 | S1 | A plan from `curl` with a user token, against a server with fake or real Google | I2, I3, I4, I5, I6, I8, I9 | Nothing new. Plans exist as JSON |
-| S2 | A self-hosted server with setup, admin, metrics, trace viewer | I7, I17 | Nothing new. The server runs at home |
+| S2 | A self-hosted server with setup, admin, metrics, trace viewer. The shared data server runs, so charger data needs no key | I7, I17, I30, I31 | Nothing new. The server runs at home |
 | S3 | Plans and turn-by-turn on the phone: search, share-in, edit stops, navigate with the plan's charge stops. Battery typed in | I10, I11, I12, I28 | The phone in a holder plans and navigates the trip in one app. Android Auto does not show yabrp yet |
 | S4 | Android Auto: plan view and turn-by-turn on the car screen, with charger pins and arrival %. Battery typed in or estimated | I13, I29 | The car screen plans and navigates in yabrp. One app on phone and car. First usable car product |
 | S5 | Live battery from the dongle and from HTTP, correction, replan prompts and warnings in the navigation views | I14, I15, I16, I19 | Live battery % on the car screen, and a warning with Replan when a charger looks out of reach |
@@ -1211,6 +1279,8 @@ Each stage is useful on its own. The last column says what the owner's car and p
 | I27 | Retired with S9 (D9). Its work is in I1, I28 and I29 | none | none |
 | I28 | Phone navigation: Navigation SDK on the runtime Android key (P67), `/navigate` with route tokens (N3), yabrp panel on `NavigationView`, arrival and Continue at chargers, input lock while moving (P75), token and key reports | I1, I6, I10, I11 | Yes: I28 drive check below |
 | I29 | Car navigation: `NavigationTemplate` with `NavigationViewForAuto`, or G4 if I1 says so; travel estimate with battery, `Alert`, the car duties of N4, `geo:` intents | I13, I28 | Yes: I29 car checklist below |
+| I30 | Shared data server and the download on the yabrp server (6.8), then a check of the first real NOBIL and Open Charge Map imports: fields, size, memory, names of people | I4 | Yes: put the NOBIL key in the secret store |
+| I31 | Run the shared data server: address in `SHARED_DATA_SERVER`, HTTPS, alerts on data age, the R20 test | I7, I30 | Yes: Q12, Q13 |
 
 Each issue gets one agent thread (D8). Each issue states its acceptance checks, the test command an agent runs, and the owner's checklist if it needs one.
 
@@ -1278,6 +1348,7 @@ I15 owner checklist (settles R7 and R15):
 - I28 needs I1, I6, I10 and I11. I13 needs I1 and I11, and runs in parallel with I28. I29 follows I13 and I28.
 - I14 needs I8 and I9 and runs in parallel with all of S3 and S4.
 - I15 needs I10 and I14. I16 needs I6, I15, I28 and I29. I19 needs only I14.
+- I30 needs only I4. I31 needs I7 for the image, and must be done before anyone outside the household self-hosts.
 - S8 issues start after S3 and run in parallel with S4 to S7. They do not block the public release.
 
 I1 is throwaway. Its code lives on a branch that is never merged. Its findings go into `docs/spikes/2026-xx-car-navigation-key-share.md` without personal places.
@@ -1294,6 +1365,7 @@ I1 is throwaway. Its code lives on a branch that is never merged. Its findings g
 - Charger and map data stay outside the repo. Self-hosters' servers download them, and the licences in 9.2 apply there.
 - Google's Navigation SDK is proprietary and used under Google's terms. The app shows Google's NOTICE and LICENSES texts (F31). It is a dependency, not code in the repo.
 - Ferrostar (BSD) is not used (N1).
+- HolyArrs is AGPL-3.0 (F39). yabrp follows its idea of a default data server. Copy nothing.
 - An MIT licence allows anyone to publish a copy of the app. The owner's Play listing is his alone. Self-hosters' Android keys are restricted to the yabrp package and its Play signing certificate, so a fork needs its own package name and its own keys.
 
 ## 17. Left to the builder
@@ -1321,7 +1393,7 @@ I1 is throwaway. Its code lives on a branch that is never merged. Its findings g
 | P10 | Nightly `VACUUM INTO`, keep 7 |
 | P11 | App refuses `http://` outside the LAN |
 | P12 | Two HTTPS recipes: Tailscale first, then Caddy |
-| P13 | Open Charge Map plus NOBIL at v1; NOBIL wins in Norway |
+| P13 | Open Charge Map plus NOBIL at v1; NOBIL wins in Norway and Sweden. Both reach self-hosters through the shared data server unless they set an own key (D10) |
 | P14 | Hard daily and monthly Google guard per SKU, under the free amounts |
 | P15 | 30 plans an hour per user |
 | P16 | Kotlin and Ktor on the server |
@@ -1384,6 +1456,11 @@ I1 is throwaway. Its code lives on a branch that is never merged. Its findings g
 | P73 | Telemetry positions from Android's location API, never from the Navigation SDK; nothing from the SDK is stored |
 | P74 | "Export to Google Maps" stays as an optional export in the plan menu, never part of driving |
 | P75 | While navigating and moving, the phone offers only the navigation view and big buttons; search and editing wait for a stop |
+| P76 | The shared data server is the same program and image, started with `data-server` |
+| P77 | It serves whole countries only, logs no requests and has no install ID |
+| P78 | Cleaned data in yabrp's own format; texts with an email address or phone number are dropped |
+| P79 | The yabrp server checks size, SHA-256, format and every value before it replaces a country, and keeps the old data otherwise |
+| P80 | OpenStreetMap is served for countries without a keyed source, in files of its own under ODbL |
 
 P51 detail: the server downloads the country extract weekly, keeps only amenities within 300 m of a charger and `highway=speed_camera` nodes, and deletes the download. Norway is 1.3 GB, Germany 4.6 GB (F18), so it is opt-in. The public Overpass server is not an option (F18). I23 checks Geofabrik's download terms.
 
@@ -1402,3 +1479,5 @@ Ordered by how much the answer changes what gets built. "Proposed" answers are d
 - **Q9.** Closed: accepted by the owner on 2026-12-26. A server without an Android key gives the app no map and no navigation, because the app ships with no key (P67). Is that acceptable? Proposed: yes. The guide makes the Android key a required setup step. The other way, an owner's map key in the build, brings his key back into the app (anti-goal 3).
 - **Q10.** New. Should the public Play release (S7) wait until Google marks Navigation SDK support for Android Auto as GA? Proposed: no. Release with the preview, keep G4 ready, and switch if Google objects (F3, R10).
 - **Q11.** Closed: accepted by the owner on 2026-12-26. During guidance, Google receives the phone's position through the Navigation SDK (anti-goal 5). Do you accept that as part of D9? Proposed: yes. The consent screen and the privacy policy say so, and yabrp itself still sends location only to the user's server.
+- **Q12.** New. Where does the shared data server run, and at which address? The code has a placeholder that never resolves. Proposed: a small server or cluster with a fixed address outside the home network, because every yabrp server in the world connects to it. It needs about 0.6 GB of memory and little traffic (6.8).
+- **Q13.** New. Should the project tell NOBIL that its key feeds a data server for other people's yabrp servers? Proposed: yes, before I31. The terms ask for exactly such a service in between (F36), but NOBIL has not confirmed this reading, and it can end the access at once.
