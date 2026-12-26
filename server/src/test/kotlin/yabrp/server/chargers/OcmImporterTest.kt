@@ -77,6 +77,35 @@ class OcmImporterTest {
     }
 
     @Test
+    fun `for sharing, only sites with a clear open licence are kept`() {
+        val licences = listOf(
+            "Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0)" to true,
+            "Provided by Bundesnetzagentur.de under the CC-BY 4.0 license" to true,
+            "http://creativecommons.org/licenses/by/3.0" to true,
+            "CC-0" to true,
+            "Licensed under CC0 by data sharing agreement" to true,
+            "Contains public sector information licensed under the Open Government Licence v2.0." to true,
+            // Open Charge Map marks this one as open data too.
+            "Licensed under Attribution-NonCommercial-ShareAlike 3.0 : http://creativecommons.org/licenses/by-nc-sa/3.0/" to false,
+            "CC BY-SA 4.0" to false,
+            "CC BY-ND 4.0" to false,
+            "Public Data redistributed by agreement" to false,
+            "General public data" to false,
+            "" to false,
+        )
+        sites = licences.mapIndexed { index, (licence, _) -> site(index + 1).replace("CC BY 4.0", licence) } +
+            site(90).replace("\"IsOpenDataLicensed\":true", "\"IsOpenDataLicensed\":false") +
+            site(91).replace("\"IsOpenDataLicensed\":true,", "")
+        val sharing = OcmImporter(HttpClient(engine), "test-key", forSharing = true)
+
+        assertEquals(
+            licences.mapIndexedNotNull { index, (_, open) -> "ocm:${index + 1}".takeIf { open } },
+            runBlocking { sharing.chargers("NO") }.map { it.id },
+        )
+        assertEquals(sites.size, import().size)
+    }
+
+    @Test
     fun `the key is in the header and never in the address`() {
         import()
 
@@ -99,7 +128,7 @@ class OcmImporterTest {
         """{"ID":1,"ConnectionTypeID":$type,"StatusType":{"IsOperational":true,"ID":50},"PowerKW":50,"Quantity":2}"""
 
     private fun site(id: Int, operational: Boolean = true, usage: Int = 4, connections: String = connection(33)) =
-        """{"ID":$id,"DataProvider":{"Title":"Test provider","License":"CC BY 4.0","ID":1},
+        """{"ID":$id,"DataProvider":{"Title":"Test provider","License":"CC BY 4.0","IsOpenDataLicensed":true,"ID":1},
         "OperatorInfo":{"Title":"Test operator","ID":2},"UsageTypeID":$usage,
         "StatusType":{"IsOperational":$operational,"ID":50},
         "AddressInfo":{"ID":3,"Title":"Test site","Latitude":59.5,"Longitude":10.5},

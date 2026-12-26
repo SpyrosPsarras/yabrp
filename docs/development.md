@@ -11,6 +11,7 @@ Each issue works in its own package, with tests in the same package under `src/t
 | I5 Google and weather clients | `yabrp.server.google`, `yabrp.server.weather` | none | `0004_google_usage.sql` |
 | I8 accounts | `yabrp.server.accounts` | `yabrp.shared.accounts` | `0001_accounts.sql` |
 | I9 vehicles | `yabrp.server.vehicles` | `yabrp.shared.vehicles` | `0002_vehicles.sql` |
+| I30 shared data server | `yabrp.server.dataserver`, and the download in `yabrp.server.chargers` | none | none |
 
 Files that several issues touch:
 
@@ -40,5 +41,7 @@ The Google cache (`google-cache.db`, design 9.1) does not use these migrations. 
 | Gradle version and checksum | `gradle/wrapper/gradle-wrapper.properties` |
 | Temporary application ID | `android/build.gradle.kts` |
 | Temporary app name | `android/src/main/res/values/strings.xml` |
+
+The list of charger sources is `Sources.kt` in `yabrp.server.chargers`. [data-server.md](data-server.md) says how to add one and how to run the data server.
 
 Never add `play-services-maps`. The Navigation SDK contains the Maps SDK, and `android/build.gradle.kts` excludes the separate one.
