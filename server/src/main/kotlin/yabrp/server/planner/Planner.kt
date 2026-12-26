@@ -360,10 +360,18 @@ class Planner(
             return DoubleArray(track.points.size) { i -> interpolate(all, track.along[i], { along[it] }, { road[it] }) }
         }
 
+        /** A first guess of the charging before a point of the road, because a forecast must be for the hour of passing. */
+        private fun chargingS(point: Int): Double {
+            val track = baseDrive.track
+            val sea = track.ferries.sumOf { track.along[min(it.to, point)] - track.along[min(it.from, point)] }
+            val wh = (track.along[point] - sea) / 1000 * vehicle.referenceWhPerKm - request.startBatteryPercent / 100 * vehicle.batteryWh
+            return max(0.0, wh) * 3.6 / vehicle.dcKw / vehicle.chargeEfficiency
+        }
+
         private suspend fun loadWeather(track: Track) {
             val start = options.departure ?: Instant.now()
             forecast = try {
-                weather.along(track, 0, start).also { weatherIncluded = true }
+                weather.along(track, 0, start, ::chargingS).also { weatherIncluded = true }
             } catch (_: SourceException) {
                 weatherNote = Climate.note(start)
                 Climate.along(track, start)

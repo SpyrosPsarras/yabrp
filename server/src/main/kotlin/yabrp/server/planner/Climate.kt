@@ -10,11 +10,13 @@ private const val DEGREES_PER_CELL = 2.5
 private const val COLUMNS = 144
 private const val ROWS = 73
 
-/** About one day in five is colder than this below the mean. An estimate. */
-private const val COLDER_C = 5
-
-/** 5 m/s at the height of a weather station. An estimate, on the windy side for most roads. */
-private const val HEAD_WIND_MS = 3.0
+/**
+ * Together these cost as much as the weather of four days in five at most, in December in Aalborg, Hamburg, Bonn, Munich, Oslo and
+ * Trondheim, within 5 Wh/km. Worked out from the mean wind speeds of the same reanalysis, wind from any side and days that differ by
+ * 4 °C. At 110 km/h the head wind costs 12 Wh/km and the cold 4. 5 °C and 3 m/s would be one day in twenty.
+ */
+private const val COLDER_C = 3
+private const val HEAD_WIND_MS = 1.5
 
 /**
  * Careful weather for a plan without a forecast: colder than usual for the place and the month, with a head wind.
@@ -45,7 +47,7 @@ internal object Climate {
     }
 
     fun note(start: Instant) = "There is no weather forecast. This plan is careful: " +
-        "$COLDER_C °C colder than usual in ${java.time.Month.of(month(start)).getDisplayName(TextStyle.FULL, Locale.ENGLISH)}, with a head wind"
+        "$COLDER_C °C colder than usual in ${java.time.Month.of(month(start)).getDisplayName(TextStyle.FULL, Locale.ENGLISH)}, with a light head wind"
 
     private fun month(time: Instant) = time.atZone(ZoneOffset.UTC).monthValue
 }

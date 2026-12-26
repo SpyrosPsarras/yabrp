@@ -47,6 +47,7 @@ class BundesnetzagenturImporter(private val client: HttpClient) : ChargerImporte
             fun column(name: String) = head.indexOf(name).also { check(it >= 0) { "The list of the Bundesnetzagentur has no column $name" } }
             val (operator, shown, status, kw) = listOf("Betreiber", "Anzeigename (Karte)", "Status", "Nennleistung Ladeeinrichtung [kW]").map(::column)
             val (lat, lon, place) = listOf("Breitengrad", "Längengrad", "Standortbezeichnung").map(::column)
+            val (street, number, town) = listOf("Straße", "Hausnummer", "Ort").map(::column)
             val points = head.indices.filter { head[it].startsWith("Steckertypen") }
 
             val stations = Stations("bnetza", BNETZA_CREDIT)
@@ -61,7 +62,8 @@ class BundesnetzagenturImporter(private val client: HttpClient) : ChargerImporte
                     }
                 }
                 val network = row[shown].ifBlank { row[operator] }
-                stations.add(row[operator] to position, row[0], row[place].ifBlank { network }, position, network, plugs)
+                val name = placeName(row[place], "${row[street]} ${row[number].takeUnless { it == "0" }.orEmpty()}", row[town])
+                stations.add(row[operator] to position, row[0], name, position, network, plugs)
             }
             stations.all()
         }
@@ -81,6 +83,8 @@ class NdwImporter(private val client: HttpClient) : ChargerImporter {
     private class Location(
         val id: String,
         val name: String? = null,
+        val address: String? = null,
+        val city: String? = null,
         val country: String? = null,
         val publish: Boolean = true,
         val operator: Operator? = null,
@@ -125,7 +129,7 @@ class NdwImporter(private val client: HttpClient) : ChargerImporter {
                 val plugs = location.evses.filter { it.status !in notThere }.flatMap { it.connectors }
                     .mapNotNull { socket -> socket.kw()?.let { Connector(plugs[socket.standard] ?: Plug.OTHER, it, null) } }
                 val network = location.operator?.name
-                stations.add(location.id, location.id, location.name ?: network, position, network, plugs)
+                stations.add(location.id, location.id, placeName(location.name, location.address, location.city), position, network, plugs)
             }
             stations.all()
         }
@@ -162,10 +166,30 @@ class IrveImporter(private val client: HttpClient) : ChargerImporter {
                 }
                 val network = field("nom_enseigne").ifEmpty { field("nom_operateur") }
                 val updated = runCatching { LocalDate.parse(field("date_maj")).atStartOfDay().toInstant(ZoneOffset.UTC) }.getOrNull()
-                stations.add(id, id, field("nom_station").ifEmpty { network }, position, network, plugs, updated)
+                stations.add(id, id, placeName(field("nom_station"), field("adresse_station"), ""), position, network, plugs, updated)
             }
             stations.all()
         }
+}
+
+private val legalForm = Regex("""[\s,]+((?i:gmbh|mbh)|AG|SE|KG|OHG|UG|eG|e\.? ?K\.?|e\.Kfm\.|B\.?V\.?|N\.?V\.?|SAS|SA|A/S|AS|AB|\(haftungsbeschränkt\)|&|und|Co\.? ?KG|Co\.?)$""")
+private val country = Regex("""\s+(Deutschland|Germany|Nederland|Netherlands|France)$""")
+
+/** "Fastned Deutschland GmbH & Co. KG" has Fastned on its sign. */
+internal fun brand(company: String): String {
+    val name = generateSequence(company.trim()) { it.replace(legalForm, "") }.zipWithNext().first { (before, after) -> before == after }.first
+    return name.replace(country, "")
+}
+
+private val word = Regex("""\p{L}{4}""")
+private val code = Regex("""[_*]|\d{4}|\d\p{Lu}\d""")
+private val anyPlace = Regex("""(?i)(.*[\s-])?(parkplatz|tankstelle|ladestation)""")
+
+/** What the register calls the place, when a driver can read it, else the street. With the town. */
+private fun placeName(place: String?, street: String?, town: String?): String {
+    val known = place.orEmpty().trim().takeIf { word in it && code !in it && !anyPlace.matches(it) } ?: street.orEmpty().trim()
+    val where = town.orEmpty().trim()
+    return if (known.contains(where, ignoreCase = true)) known else listOf(known, where).filter { it.isNotEmpty() }.joinToString()
 }
 
 /** Puts the rows of a register together. Rows with the same key are one station. */
@@ -176,9 +200,9 @@ private class Stations(private val source: String, private val credit: String) {
         val full = "$source:${id.replace(Regex("[^A-Za-z0-9_/-]"), "_").take(60)}"
         val old = stations[key]
         stations[key] = when {
-            old == null -> Charger(full, name.orEmpty().trim().ifEmpty { "Charging station" }, position, network?.trim()?.ifEmpty { null }, plugs, source, credit, updated)
-            // The smallest ID and a real name, so that the order of the rows does not matter.
-            else -> old.copy(id = minOf(old.id, full), name = if (old.name == old.network && !name.isNullOrBlank()) name.trim() else old.name, connectors = old.connectors + plugs)
+            old == null -> Charger(full, name.orEmpty().trim().ifEmpty { "Charging station" }, position, network?.let(::brand)?.ifEmpty { null }, plugs, source, credit, updated)
+            // The smallest ID, so that the order of the rows does not matter.
+            else -> old.copy(id = minOf(old.id, full), connectors = old.connectors + plugs)
         }
     }
 

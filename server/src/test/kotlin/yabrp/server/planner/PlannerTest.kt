@@ -560,6 +560,21 @@ class PlannerTest {
     }
 
     @Test
+    fun `the weather of a long trip is that of the hour of passing, with the charging before it`() {
+        val weather = FakeWeather()
+        val plan = plan(start, stop(400.0, "End"), chargers = shore, vehicle = slowCar, weather = weather)
+
+        val times = weather.calls.single().second
+        val asked = java.time.Duration.between(times.first(), times.last()).seconds / 60.0
+        val driving = 400 / 110.0 * 60
+        // The battery has 90%, the road takes 200%: 110% more at 36 seconds each.
+        assertEquals(driving + 66, asked, 1.0)
+        assertTrue(abs(plan.totals!!.totalMinutes - asked) < 45)
+        // No charge is needed in the first 180 km.
+        assertEquals(driving / 19, java.time.Duration.between(times[0], times[1]).seconds / 60.0, 0.1)
+    }
+
+    @Test
     fun `failing weather does not stop the plan`() {
         val broken = object : WeatherSource {
             override suspend fun weather(points: List<LatLon>, times: List<java.time.Instant>) = throw SourceException("WEATHER_UNAVAILABLE", "down")
@@ -569,7 +584,7 @@ class PlannerTest {
         assertEquals(PlanStatus.OK, plan.status)
         assertFalse(plan.weatherIncluded)
         // At 20 °C without wind it is 40%.
-        assertTrue(plan.stops.last().arrivalPercent!! < 37, "${plan.stops.last()}")
+        assertTrue(plan.stops.last().arrivalPercent!! < 38, "${plan.stops.last()}")
         assertContains(plan.note!!, "no weather forecast")
         assertContains(plan.sources.joinToString(), "NOAA")
     }
@@ -584,7 +599,7 @@ class PlannerTest {
 
         val road = Track(listOf(at(0.0), at(100.0)), doubleArrayOf(0.0, 100_000.0), doubleArrayOf(0.0, 100_000.0), doubleArrayOf(0.0, 3600.0), booleanArrayOf(false), listOf(1))
         val (_, weather) = Climate.along(road, java.time.Instant.parse("2026-12-26T12:00:00Z")).first()
-        assertEquals(-10.0, weather.temperatureC)
+        assertEquals(-8.0, weather.temperatureC)
         assertEquals(0.0, weather.windFromDeg, 1e-6)
     }
 
