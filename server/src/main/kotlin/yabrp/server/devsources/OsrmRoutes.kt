@@ -16,6 +16,7 @@ import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteSource
 import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
+import java.nio.file.Path
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val NAME = "The public OSRM test server"
@@ -24,12 +25,20 @@ private const val NAME = "The public OSRM test server"
 private const val MAX_SNAP_M = 5_000
 
 /**
+ * The server's profile drives at 80% of the speed limit (speed_reduction in its car.lua), 88 km/h on a 110 km/h motorway.
+ * That hides a quarter of the energy there. With this factor the car drives at 94% of the limit.
+ */
+// shortcut: one factor for all roads, an estimate. Google has real speeds.
+private const val TIME_FACTOR = 0.85
+
+/**
  * Roads from the OSRM server of FOSSGIS, without traffic. Data © OpenStreetMap contributors, ODbL.
  * Its policy: a user agent that names the application, one request a second, no heavy use.
  * https://fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/
  */
-class OsrmRoutes(http: HttpClient) : RouteSource {
-    private val server = PublicServer(NAME, http, Pace(limit = 1, window = 1_100.milliseconds))
+class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
+    override val credit = "Roads: © OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright. Routing: OSRM server of FOSSGIS"
+    private val server = PublicServer(NAME, http, Pace(limit = 1, window = 1_100.milliseconds), cache)
 
     override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
         require(waypoints.size >= 2) { "A route needs an origin and a destination" }
@@ -54,21 +63,15 @@ class OsrmRoutes(http: HttpClient) : RouteSource {
         return Route(points.filterIndexed { index, point -> index == 0 || point != points[index - 1] }, legs)
     }
 
-    private fun leg(leg: JsonObject) = RouteLeg(
-        distanceM = metres(leg),
-        durationS = seconds(leg),
-        staticDurationS = seconds(leg),
-        steps = leg.getValue("steps").jsonArray.map { it.jsonObject }.filter { metres(it) > 0 }.map { step ->
-            RouteStep(
-                metres(step),
-                seconds(step),
-                decodePolyline(step.getValue("geometry").jsonPrimitive.content),
-                ferry = step.getValue("mode").jsonPrimitive.content == "ferry",
-            )
-        },
-    )
+    private fun leg(leg: JsonObject): RouteLeg {
+        val steps = leg.getValue("steps").jsonArray.map { it.jsonObject }.filter { metres(it) > 0 }.map { step ->
+            val ferry = step.getValue("mode").jsonPrimitive.content == "ferry"
+            val line = decodePolyline(step.getValue("geometry").jsonPrimitive.content)
+            RouteStep(metres(step), step.getValue("duration").jsonPrimitive.double * if (ferry) 1.0 else TIME_FACTOR, line, ferry)
+        }
+        val seconds = steps.sumOf { it.staticDurationS }
+        return RouteLeg(metres(leg), seconds, seconds, steps)
+    }
 
     private fun metres(part: JsonObject) = part.getValue("distance").jsonPrimitive.double
-
-    private fun seconds(part: JsonObject) = part.getValue("duration").jsonPrimitive.double
 }

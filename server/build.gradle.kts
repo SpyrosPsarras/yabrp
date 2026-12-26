@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.serialization)
     application
 }
 
@@ -18,6 +19,8 @@ dependencies {
     implementation(libs.ktor.server.netty)
     implementation(libs.ktor.server.content.negotiation)
     implementation(libs.ktor.serialization.json)
+    implementation(libs.ktor.server.status.pages)
+    implementation(libs.ktor.server.body.limit)
     implementation(libs.sqlite.jdbc)
     runtimeOnly(libs.logback)
 

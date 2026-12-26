@@ -38,6 +38,26 @@ class ChargerStore(private val database: Database) : ChargerSource {
                 }
             }
             insert(db, country, chargers)
+            db.prepareStatement("INSERT OR REPLACE INTO charger_import VALUES (?, ?)").use {
+                it.setString(1, country)
+                it.setLong(2, Instant.now().epochSecond)
+                it.executeUpdate()
+            }
+        }
+    }
+
+    /** How many stations a plan can use, and when the last import was. */
+    suspend fun summary(): Pair<Int, Instant?> = withContext(Dispatchers.IO) {
+        database.transaction { db ->
+            db.createStatement().use { query ->
+                query.executeQuery(
+                    "SELECT (SELECT count(DISTINCT charger_row) FROM charger_connector), (SELECT max(imported) FROM charger_import)",
+                ).use {
+                    it.next()
+                    val imported = it.getLong(2).takeUnless { _ -> it.wasNull() }
+                    it.getInt(1) to imported?.let(Instant::ofEpochSecond)
+                }
+            }
         }
     }
 

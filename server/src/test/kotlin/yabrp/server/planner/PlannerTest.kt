@@ -157,26 +157,27 @@ class PlannerTest {
 
     @Test
     fun `a climb that empties the battery fails the leg although the descent restores it`() {
-        // At the top, km 16, the battery is 31 - 8 - climb. At the end it is 31 - 15 = 16 again.
+        // At the top, km 20, the battery is 36 - 10 - climb. At the end it is 36 - 20 = 16 again.
         fun over(heightM: Double) = plan(
-            start, stop(30.0, "End"), start = 31.0,
-            elevations = FakeElevations { heightM * minOf(it.km / 16, (30 - it.km) / 14) },
+            start, stop(40.0, "End"), start = 36.0,
+            elevations = FakeElevations { heightM * (1 - abs(it.km - 20) / 20) },
+            preferences = Preferences(minArrivalChargerPercent = 11.0),
         )
 
         assertEquals(PlanStatus.OK, over(1200.0).status)
 
-        val plan = over(1400.0)
+        val plan = over(1560.0)
         assertEquals(PlanStatus.INVALID, plan.status)
         assertEquals(16.0, plan.stops.last().arrivalPercent!!, 1e-6)
         assertFalse(plan.stops.last().validStep)
-        assertEquals(9.0, plan.battery.minOf { it.percent }, 0.2)
+        assertEquals(10.4, plan.battery.minOf { it.percent }, 0.2)
         assertNotNull(plan.reason)
     }
 
     @Test
     fun `energy above 100 percent is lost`() {
-        // 4.8 km down 1000 m gives 10 - 2.4 points, but there is room for 2. Then 10 flat km.
-        val plan = plan(start, stop(14.8, "End"), start = 98.0, elevations = FakeElevations { maxOf(0.0, 1000 * (1 - it.km / 4.8)) })
+        // 12 km down 900 m gives 9 - 6 points, but there is room for 2. Then 10 flat km.
+        val plan = plan(start, stop(22.0, "End"), start = 98.0, elevations = FakeElevations { maxOf(0.0, 900 * (1 - it.km / 12)) })
 
         assertEquals(95.0, plan.stops.last().arrivalPercent!!, 1e-6)
         assertEquals(100.0, plan.battery.maxOf { it.percent }, 1e-9)
@@ -305,12 +306,65 @@ class PlannerTest {
         plan(start, end, chargers = FakeChargers(b), elevations = onRoad)
         assertEquals(1, onRoad.calls.size)
 
-        // The way to the charger climbs 200 m, which is 2 points.
-        val hill = FakeElevations { 100 * it.eastKm }
+        // The way to the charger climbs 100 m, which is 1 point.
+        val hill = FakeElevations { 50 * it.eastKm }
         val plan = plan(start, end, chargers = FakeChargers(charger("Hill", 150.0, 100.0, eastKm = 2.0)), elevations = hill)
         assertEquals(2, hill.calls.size)
         assertTrue(hill.calls[1].all { it.eastKm > 0.049 })
-        assertEquals(90 - 75 - 2.0, plan.stops[1].arrivalPercent!!, 0.06)
+        assertEquals(90 - 75 - 1.0, plan.stops[1].arrivalPercent!!, 0.06)
+    }
+
+    @Test
+    fun `a tunnel costs no climb`() {
+        val mountain = FakeElevations { if (it.km in 40.0..46.0) 1000.0 else 0.0 }
+        val plan = plan(start, stop(100.0, "End"), elevations = mountain)
+
+        assertEquals(40.0, plan.stops.last().arrivalPercent!!, 1e-6)
+        // Without a climb, km 43 is at 90 - 21.5.
+        assertEquals(68.5, plan.battery.minBy { abs(it.distanceM - 43_000) }.percent, 0.1)
+    }
+
+    @Test
+    fun `a plan asks for about 512 heights per 400 km, with every detour and retry`() {
+        // Each charger is 4 km beside the road. Every call finds a longer way, so verify runs three times.
+        val routes = object : RouteSource {
+            var calls = 0
+            override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
+                val legs = waypoints.zipWithNext { a, b ->
+                    val line = listOf(a, at(a.km), at(b.km), b).distinct()
+                    val metres = line.zipWithNext(::distanceM).sum() + 5000 * calls
+                    RouteLeg(metres, metres / KMH_110, metres / KMH_110, listOf(RouteStep(metres, metres / KMH_110, line)))
+                }
+                calls++
+                return Route(legs.flatMap { leg -> leg.steps.flatMap { it.points } }, legs)
+            }
+        }
+        val chargers = List(20) { charger("C$it", 20.0 + it * 18, 100.0, eastKm = 4.0) }
+        val heights = FakeElevations()
+        plan(start, stop(400.0, "End"), chargers = FakeChargers(*chargers.toTypedArray()), routes = routes, elevations = heights)
+
+        assertEquals(4, routes.calls)
+        assertTrue(heights.calls.first().size <= 512, "${heights.calls.map { it.size }}")
+        assertTrue(heights.calls.sumOf { it.size } <= 600, "${heights.calls.map { it.size }}")
+    }
+
+    @Test
+    fun `the plan credits every source it used`() {
+        val routes = object : RouteSource by FakeRoutes() { override val credit = "Roads" }
+        val heights = object : ElevationSource by FakeElevations() { override val credit = "Heights" }
+        val weather = object : WeatherSource by FakeWeather() { override val credit = "Weather" }
+        val broken = object : WeatherSource {
+            override val credit = "Weather"
+            override suspend fun weather(points: List<LatLon>, times: List<java.time.Instant>) = throw SourceException("WEATHER_UNAVAILABLE", "down")
+        }
+        val short = stop(100.0, "End")
+
+        // The search looked at the charger data, also when the trip needs no charge.
+        assertEquals(
+            listOf("Roads", "Heights", "Weather", "Test data"),
+            plan(start, short, chargers = FakeChargers(b), routes = routes, elevations = heights, weather = weather).sources,
+        )
+        assertEquals(listOf("Roads", "Heights"), plan(start, short, routes = routes, elevations = heights, weather = broken).sources)
     }
 
     @Test

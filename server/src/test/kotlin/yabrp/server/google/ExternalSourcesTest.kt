@@ -62,6 +62,16 @@ class ExternalSourcesTest {
     }
 
     @Test
+    fun `every real source has a credit`() {
+        for (env in listOf(mapOf("YABRP_SOURCES" to "dev"), mapOf("YABRP_GOOGLE_SERVER_KEY" to "made-up-key"))) {
+            val sources = sources(env)
+            assertContains(sources.weather.credit!!, "Open-Meteo")
+            assertContains(sources.routes.credit!!, if ("YABRP_SOURCES" in env) "OpenStreetMap" else "Google")
+            assertContains(sources.elevation.credit!!, if ("YABRP_SOURCES" in env) "Open-Meteo" else "Google")
+        }
+    }
+
+    @Test
     fun `fake never touches the network`() {
         callAll(sources(mapOf("YABRP_SOURCES" to "fake")))
 

@@ -69,10 +69,15 @@ class Planner(
         private val stops = request.stops.map { LatLon(it.lat, it.lon) }
 
         private lateinit var base: Road
+        private lateinit var baseTrack: Track
         private lateinit var baseHeights: DoubleArray
+
+        /** What the elevation source said, so that a retry of verify does not ask again. */
+        private val asked = mutableMapOf<LatLon, Double>()
         private lateinit var forecast: List<Pair<LatLon, Weather>>
         private var weatherIncluded = false
         private lateinit var search: Search
+        private lateinit var credits: List<String>
 
         /** What verify measured. It replaces the estimates. */
         private val verified = mutableMapOf<Pair<Node, Node>, Leg>()
@@ -80,11 +85,13 @@ class Planner(
         suspend fun plan(): Plan {
             val baseRoute = routes.route(stops, options)
             val track = cut(baseRoute, preferences)
+            baseTrack = track
             baseHeights = heights(track)
             loadWeather(track)
             base = track.road(consumption, baseHeights, ::weatherAt)
 
             val near = chargers.near(baseRoute.points, CORRIDOR_M)
+            credits = (listOfNotNull(routes.credit, elevations.credit, weather.credit.takeIf { weatherIncluded }) + near.map { it.attribution }).distinct()
             val nodes = nodes(near)
             nodes.filter { it.kind != StopKind.CHARGER }.zip(request.stops)
                 .firstOrNull { (node, stop) -> stop.chargeHere && node.plugged == null }
@@ -120,23 +127,31 @@ class Planner(
             error("The last attempt always returns")
         }
 
-        private suspend fun heights(track: Track): DoubleArray {
+        /**
+         * The road's height at each point. Only places that are not on the [known] road cost an elevation call.
+         * Every leg end is a sample, because a charger can sit on a hill beside the road.
+         */
+        private suspend fun heights(track: Track, known: Track? = null): DoubleArray {
             val samples = mutableListOf(0)
             for (i in track.points.indices) {
                 // Half a metre, because the distances are sums of fractions.
-                if (track.along[i] - track.along[samples.last()] >= HEIGHT_EVERY_M - 0.5) samples += i
+                if (track.along[i] - track.along[samples.last()] >= HEIGHT_EVERY_M - 0.5 || i in track.legEnds && i != samples.last()) samples += i
             }
-            if (samples.last() != track.points.lastIndex) samples += track.points.lastIndex
-            val known = elevations.elevations(samples.map { track.points[it] })
-            val heights = DoubleArray(track.points.size)
-            heights[0] = known[0]
-            for (s in 1 until samples.size) {
-                val a = samples[s - 1]
-                val b = samples[s]
-                val length = track.along[b] - track.along[a]
-                for (i in a + 1..b) heights[i] = known[s - 1] + (known[s] - known[s - 1]) * (track.along[i] - track.along[a]) / length
+            val terrain = arrayOfNulls<Double>(samples.size)
+            if (known != null) {
+                samples.forEachIndexed { s, i ->
+                    val spot = known.points.nearest(track.points[i])
+                    if (spot.distanceM <= NEW_ROAD_M) {
+                        val height = baseHeights[spot.index]
+                        terrain[s] = if (spot.part == 0.0) height else height + (baseHeights[spot.index + 1] - height) * spot.part
+                    }
+                }
             }
-            return heights
+            val new = samples.indices.filter { terrain[it] == null && track.points[samples[it]] !in asked }.map { track.points[samples[it]] }.distinct()
+            if (new.isNotEmpty()) asked += new.zip(elevations.elevations(new))
+            val along = samples.map { track.along[it] }
+            val road = roadHeights(along, samples.mapIndexed { s, i -> terrain[s] ?: asked.getValue(track.points[i]) })
+            return DoubleArray(track.points.size) { i -> interpolate(along.indices.toList(), track.along[i], { along[it] }, { road[it] }) }
         }
 
         private suspend fun loadWeather(track: Track) {
@@ -209,27 +224,13 @@ class Planner(
                 .map { routes.route(it, options) }
             val route = Route(parts.flatMap { it.points }, parts.flatMap { it.legs })
             val track = cut(route, preferences)
-            val road = track.road(consumption, verifiedHeights(track), ::weatherAt)
+            val road = track.road(consumption, heights(track, known = baseTrack), ::weatherAt)
             var from = 0
             choice.nodes.zipWithNext().forEachIndexed { i, pair ->
                 verified[pair] = Leg(road, from, road.legEnds[i], vehicle.batteryWh)
                 from = road.legEnds[i]
             }
             return route
-        }
-
-        /** Only new road costs an elevation call. */
-        private suspend fun verifiedHeights(track: Track): DoubleArray {
-            val spots = track.points.map { base.points.nearest(it) }
-            val new = spots.indices.filter { spots[it].distanceM > NEW_ROAD_M }
-            val asked = if (new.isEmpty()) emptyList() else elevations.elevations(new.map { track.points[it] })
-            val heights = DoubleArray(spots.size) {
-                val spot = spots[it]
-                val height = baseHeights[spot.index]
-                if (spot.part == 0.0) height else height + (baseHeights[spot.index + 1] - height) * spot.part
-            }
-            new.forEachIndexed { i, point -> heights[point] = asked[i] }
-            return heights
         }
 
         /** Drives the choice on the best knowledge so far. */
@@ -275,7 +276,7 @@ class Planner(
                 battery = battery(visits),
                 alternatives = alternatives.map { PlanAlternative(it.map(::stop), totals(it)) },
                 weatherIncluded = weatherIncluded,
-                sources = (alternatives.flatten() + visits).mapNotNull { it.node.plugged?.charger?.attribution }.distinct(),
+                sources = credits,
             )
         }
 

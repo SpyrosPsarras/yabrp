@@ -14,6 +14,8 @@ private const val MAX_POINTS = 512
 
 /** Google's terms do not allow keeping these heights on disk (F1). */
 class GoogleElevation(private val api: GoogleApi) : ElevationSource {
+    override val credit = "Google Maps"
+
     override suspend fun elevations(points: List<LatLon>): List<Double> = points.chunked(MAX_POINTS).flatMap { part ->
         api.call(Sku.ELEVATION, { key ->
             get("https://maps.googleapis.com/maps/api/elevation/json") {

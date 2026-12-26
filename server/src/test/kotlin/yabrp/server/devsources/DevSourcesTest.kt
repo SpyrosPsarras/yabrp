@@ -10,12 +10,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.testTimeSource
+import org.junit.jupiter.api.io.TempDir
 import yabrp.server.google.Place
 import yabrp.server.google.encodePolyline
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
+import java.nio.file.Path
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -25,6 +27,9 @@ import kotlin.time.Duration.Companion.seconds
 
 /** All replies are made up, in the format of the services' documentation. */
 class DevSourcesTest {
+    @TempDir
+    lateinit var dir: Path
+
     private val requests = mutableListOf<HttpRequestData>()
     private val oslo = LatLon(59.9111, 10.7528)
     private val trondheim = LatLon(63.4305, 10.3951)
@@ -37,11 +42,12 @@ class DevSourcesTest {
         assertEquals(listOf(oslo, middle, trondheim), route.points)
         val leg = route.legs.single()
         assertEquals(500.0, leg.distanceM)
-        assertEquals(50.0, leg.durationS)
-        assertEquals(50.0, leg.staticDurationS)
+        // OSRM drives at 80% of the speed limit, real cars at about 94%. A ferry keeps its time.
+        assertEquals(20 * 0.85 + 30, leg.durationS, 1e-9)
+        assertEquals(leg.durationS, leg.staticDurationS)
         // The arrival step has no length and is left out.
         assertEquals(
-            listOf(RouteStep(300.0, 20.0, listOf(oslo, middle)), RouteStep(200.0, 30.0, listOf(middle, trondheim), ferry = true)),
+            listOf(RouteStep(300.0, 20 * 0.85, listOf(oslo, middle)), RouteStep(200.0, 30.0, listOf(middle, trondheim), ferry = true)),
             leg.steps,
         )
         assertTrue(requests.single().url.toString().contains("/10.7528,59.9111;10.3951,63.4305?"))
@@ -112,13 +118,24 @@ class DevSourcesTest {
     }
 
     @Test
-    fun `a long line asks for 500 points and fills in the rest by distance`() {
+    fun `a reply on disk needs no request after a restart`() {
+        val points = List(3) { LatLon(60.0 + it, 10.0) }
+
+        val first = runBlocking { OpenMeteoElevation(heights(), dir).elevations(points) }
+        val second = runBlocking { OpenMeteoElevation(heights(), dir).elevations(points) }
+
+        assertEquals(first, second)
+        assertEquals(1, requests.size)
+    }
+
+    @Test
+    fun `a long line asks for 400 points and fills in the rest by distance`() {
         // Uneven spacing, on a slope that is even in distance.
         val points = List(3000) { LatLon(60.0 + it / 1000.0 + (it % 2) * 0.0004, 10.0) }
 
         val heights = runBlocking { OpenMeteoElevation(heights()).elevations(points) }
 
-        assertEquals(5, requests.size)
+        assertEquals(4, requests.size)
         assertEquals(3000, heights.size)
         for ((point, height) in points zip heights) assertTrue(abs(point.lat - height) < 1e-6, "$point $height")
     }

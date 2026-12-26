@@ -40,6 +40,8 @@ private val fieldMask = listOf(
 private const val MAX_WAYPOINTS = 27
 
 class GoogleRoutes(private val api: GoogleApi, private val clock: Clock = Clock.systemUTC()) : RouteSource {
+    override val credit = "Google Maps"
+
     override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
         require(waypoints.size >= 2) { "A route needs an origin and a destination" }
         var departure = options.departure

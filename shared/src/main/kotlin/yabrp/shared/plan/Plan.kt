@@ -20,7 +20,7 @@ data class Plan(
     /** The next best plans, best first. Their numbers are estimates. */
     val alternatives: List<PlanAlternative> = emptyList(),
     val weatherIncluded: Boolean = false,
-    /** The charger data sources to credit. */
+    /** The roads, heights, weather and charger data to credit. */
     val sources: List<String> = emptyList(),
 )
 

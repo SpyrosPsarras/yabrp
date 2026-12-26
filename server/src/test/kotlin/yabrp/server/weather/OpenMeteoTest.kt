@@ -27,6 +27,7 @@ class OpenMeteoTest {
         val weather = runBlocking { source().weather(listOf(LatLon(59.9, 10.7), LatLon(63.4, 10.4)), times) }
 
         // The made-up temperature is the latitude plus the hour. Rain covers the hour before its time stamp.
+        // 5 m/s at 10 m height is 3 m/s at the car.
         assertEquals(listOf(Weather(59.9 + 8, 3.0, 90.0, 9.0), Weather(63.4 + 10, 3.0, 90.0, 10.0)), weather)
         val asked = requests.single().url.parameters
         assertEquals("2026-07-10T08:00", asked["start_hour"])
@@ -87,7 +88,7 @@ class OpenMeteoTest {
                 val hours = times.map { (it.epochSecond / 3600 % 24).toInt() }
                 val places = request.url.latitudes().map { lat ->
                     """{"hourly":{"time":${times.map { it.epochSecond }},"temperature_2m":${hours.map { lat + it }},
-                    "wind_speed_10m":${hours.map { 3.0 }},"wind_direction_10m":${hours.map { 90 }},"precipitation":$hours}}"""
+                    "wind_speed_10m":${hours.map { 5 }},"wind_direction_10m":${hours.map { 90 }},"precipitation":$hours}}"""
                 }
                 respond(places.singleOrNull() ?: places.toString())
             },

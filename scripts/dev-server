@@ -1,0 +1,39 @@
+#!/bin/sh
+# Starts a server for tests on port 8080, with the free test sources and OpenStreetMap chargers in Norway.
+# usage: scripts/dev-server [stop]
+# YABRP_SERVER_DIST: folder of a server that is already built. Without it, Gradle builds one here.
+# YABRP_DATA_DIR: folder for the database, the answers of the test servers and the log. Keep it outside the repository.
+set -eu
+cd "$(dirname "$0")/.."
+export YABRP_DATA_DIR="${YABRP_DATA_DIR:-$HOME/.local/share/yabrp-dev}"
+export YABRP_SOURCES="${YABRP_SOURCES:-dev}" YABRP_CHARGER_SOURCE="${YABRP_CHARGER_SOURCE:-osm}"
+export JAVA_OPTS="${JAVA_OPTS:--Xmx512m}"
+mkdir -p "$YABRP_DATA_DIR"
+pid="$YABRP_DATA_DIR/server.pid" log="$YABRP_DATA_DIR/server.log"
+
+if [ -f "$pid" ]; then
+    kill "$(cat "$pid")" 2>/dev/null && echo "Stopped the old server" && sleep 2
+    rm -f "$pid"
+fi
+[ "${1:-}" != stop ] || exit 0
+
+if [ -z "${YABRP_SERVER_DIST:-}" ]; then
+    ./gradlew -q :server:installDist
+    YABRP_SERVER_DIST=server/build/install/server
+fi
+[ -f "$YABRP_DATA_DIR/yabrp.db" ] || "$YABRP_SERVER_DIST/bin/server" import-chargers NO
+
+setsid nohup "$YABRP_SERVER_DIST/bin/server" >"$log" 2>&1 </dev/null &
+echo $! >"$pid"
+for _ in $(seq 30); do
+    kill -0 "$(cat "$pid")" 2>/dev/null || break
+    if curl -fs http://127.0.0.1:8080/healthz >/dev/null; then
+        echo "yabrp runs on http://127.0.0.1:8080, log: $log, stop: scripts/dev-server stop"
+        exit
+    fi
+    sleep 1
+done
+echo "The server did not start, see $log" >&2
+tail -n 5 "$log" >&2
+rm -f "$pid"
+exit 1
