@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -28,6 +29,27 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // The Google key is tied to the signature, so every build needs the same debug key. Without the file Android makes its own.
+    val debugKey = file("${System.getProperty("user.home")}/.local/sdk/yabrp-debug.keystore")
+    if (debugKey.exists()) signingConfigs.getByName("debug").storeFile = debugKey
+
+    buildTypes {
+        // Shows the car screen on the Android Automotive emulator. Never published, because yabrp does not target such cars (design F4).
+        create("carTest") {
+            initWith(getByName("debug"))
+            matchingFallbacks += "debug"
+        }
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+}
+
+androidComponents {
+    // The library for Android Automotive needs it.
+    beforeVariants(selector().withBuildType("carTest")) { it.minSdk = 29 }
 }
 
 // The Navigation SDK contains the Maps SDK. Both in one app do not work (design F31).
@@ -42,8 +64,13 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.core.ktx)
     implementation(libs.car.app)
+    debugImplementation(libs.car.app.projected)
+    releaseImplementation(libs.car.app.projected)
+    "carTestImplementation"(libs.car.app.automotive)
     implementation(libs.navigation.sdk)
     coreLibraryDesugaring(libs.desugar)
 
     testImplementation(libs.junit4)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.car.app.testing)
 }
