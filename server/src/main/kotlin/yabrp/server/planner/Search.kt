@@ -43,6 +43,8 @@ internal class Search(
     private val nodes: List<Node>,
     private val start: Double,
     private val preferences: Preferences,
+    /** Replaces every minimum on the first leg. For a car that is already on its way with a low battery. */
+    private val firstMinimum: Double? = null,
     private val leg: (Node, Node) -> Leg,
 ) {
     /** The best way to arrive at a node with this battery %, to the whole percent. */
@@ -67,7 +69,8 @@ internal class Search(
         }
     }
 
-    fun passes(walk: Walk, to: Node): Boolean {
+    fun passes(from: Node, walk: Walk, to: Node): Boolean {
+        if (firstMinimum != null && from.kind == StopKind.ORIGIN) return walk.lowest >= firstMinimum - EPSILON
         val floor = preferences.minArrivalChargerPercent
         val arrival = if (to.kind == StopKind.DESTINATION) preferences.minArrivalDestinationPercent else floor
         return walk.lowest >= floor - EPSILON && walk.end >= arrival - EPSILON
@@ -89,7 +92,7 @@ internal class Search(
                 for (departure in departures) {
                     val walk = leg.walk(departure.battery)
                     // With less battery it fails too.
-                    if (!passes(walk, target)) break
+                    if (!passes(node, walk, target)) break
                     val cost = departure.cost + leg.seconds
                     val bucket = (walk.end + EPSILON).toInt().coerceIn(0, 100)
                     val known = states[to][bucket]

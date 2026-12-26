@@ -1,5 +1,6 @@
 package yabrp.server.planner
 
+import yabrp.shared.geo.distanceM
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.Preferences
 import kotlin.math.abs

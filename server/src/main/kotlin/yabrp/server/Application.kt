@@ -23,8 +23,10 @@ import yabrp.server.db.migrate
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.externalSources
 import yabrp.server.plans.Plans
+import yabrp.server.plans.Telemetry
 import yabrp.shared.Health
 import java.nio.file.Path
+import java.time.Instant
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import yabrp.server.chargers.main as importChargers
@@ -62,6 +64,7 @@ fun Application.module(
     sources: ExternalSources = externalSources(database, env),
     // The free test servers can make a plan wait a minute for its turn.
     timeLimit: Duration = 2.minutes,
+    clock: () -> Instant = Instant::now,
 ) {
     // With the defaults, so that a reader other than the app sees every field.
     install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
@@ -70,10 +73,11 @@ fun Application.module(
     val named = env.setting("YABRP_SOURCES")
     val sourcesName = named ?: if (env.setting("YABRP_GOOGLE_SERVER_KEY") == null) "missing" else "google"
     val chargers = ChargerStore(database)
-    val plans = Plans(sources, sourcesName, chargers, timeLimit)
+    val plans = Plans(sources, sourcesName, chargers, timeLimit, clock)
+    val telemetry = Telemetry(clock)
     routing {
         get("/healthz") { call.respond(Health("ok")) }
-        apiRoutes(plans, sources.places, chargers, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"), env.token())
+        apiRoutes(plans, telemetry, sources.places, chargers, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"), env.token())
 
         if (named != null) staticResources("/", "testpage")
 

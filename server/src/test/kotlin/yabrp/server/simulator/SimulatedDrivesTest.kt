@@ -1,0 +1,143 @@
+package yabrp.server.simulator
+
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import yabrp.server.chargers.ChargerStore
+import yabrp.server.db.Database
+import yabrp.server.google.externalSources
+import yabrp.server.planner.FakeChargers
+import yabrp.server.planner.FakeElevations
+import yabrp.server.planner.FakeRoutes
+import yabrp.server.planner.Weather
+import yabrp.server.planner.charger
+import yabrp.server.planner.stop
+import yabrp.shared.plan.Stop
+import java.nio.file.Path
+import java.util.Locale
+import kotlin.io.path.exists
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertTrue
+
+private const val SEEDS = 4
+private const val GAP = "40 minutes without data, 20% more"
+
+/**
+ * Does the correction help? A car with its own physics drives plans with the disturbances of real trips.
+ * Each drive runs with several seeds for the sensors. The tables print to the test output.
+ */
+class SimulatedDrivesTest {
+    private val headWind = Weather(5.0, 9.0, 0.0, 0.0)
+
+    private val drives = listOf(
+        Drive("as planned"),
+        Drive("as planned, 0.4 point steps", batteryStep = 0.4),
+        Drive("20% more all the way", Habits(thirst = 1.2)),
+        Drive("head wind, never in the forecast", real = headWind),
+        Drive("head wind, in the next forecast", real = headWind, forecastLearns = true),
+        Drive("15 °C colder, more heating", Habits(extraHeatKw = 1.5), real = Weather(-10.0, 0.0, 0.0, 0.0)),
+        Drive("15% faster", Habits(speed = 1.15)),
+        Drive(GAP, Habits(thirst = 1.2), gapAt = 0.1),
+        Drive("charged 15 points more", leg = 2, extraCharge = 15.0),
+        Drive("left the route, 20% more", Habits(thirst = 1.2), leaveAt = 0.4),
+    )
+    private val calmNames = setOf("as planned", "as planned, 0.4 point steps", "charged 15 points more")
+
+    @BeforeTest
+    fun quiet() = Locale.setDefault(Locale.ROOT)
+
+    /** A made-up road, 110 km/h, with a charger every 10 km. */
+    private fun world(height: (Double) -> Double): World {
+        val km = yabrp.server.planner.at(1.0).lat - 60
+        return World(FakeRoutes(), FakeElevations { height((it.lat - 60) / km) }, FakeChargers(*Array(40) { charger("C$it", it * 10 + 5.0, 50.0) }))
+    }
+
+    private fun simulator(height: (Double) -> Double) = Simulator(world(height), Trip(stop(0.0, "Start"), stop(230.0, "End"), 95.0))
+
+    private class Errors(val name: String, val runs: List<Outcome>) {
+        fun mean(share: Double, guess: (Guess) -> Double) = runs.map { it.error(share, guess) }.average()
+
+        fun worst(share: Double, guess: (Guess) -> Double) = runs.maxOf { it.error(share, guess) }
+
+        override fun toString() = "| $name | " + listOf(0.25, 0.5, 0.75, 0.95).joinToString(" | ") { share ->
+            "%.1f / %.1f / %.1f".format(mean(share) { it.corrected }, mean(share) { it.plain }, mean(share) { it.naive })
+        } + " | %.1f |".format(listOf(0.25, 0.5, 0.75).maxOf { share -> worst(share) { it.corrected } })
+    }
+
+    private fun run(title: String, simulator: Simulator, drives: List<Drive>): Map<String, Errors> = runBlocking {
+        val all = drives.map { drive -> Errors(drive.name, List(SEEDS) { simulator.run(drive, seed = it + 1) }) }
+        println("\n## $title\nArrival %, corrected (battery now minus the plan, naive ratio)")
+        println("| Drive | start | 25% | 50% | 75% | 95% | real | factor | notices |\n|---|---|---|---|---|---|---|---|---|")
+        all.forEach { println(it.runs.first().row(it.name)) }
+        println("\nMean error in points over $SEEDS drives: corrected / battery now minus the plan / naive ratio")
+        println("| Drive | 25% | 50% | 75% | 95% | worst corrected |\n|---|---|---|---|---|---|")
+        all.forEach { println(it) }
+        all.associateBy { it.name }
+    }
+
+    private fun judge(results: Map<String, Errors>, calm: Set<String>) {
+        for ((name, errors) in results) {
+            if (name in calm) {
+                assertCalm(errors)
+            } else {
+                if (name == GAP) {
+                    // The gap covers most of the leg. After it the car must be understood, from two looks at the battery.
+                    assertTrue(errors.mean(0.95) { it.corrected } <= 1.5, "$name: $errors")
+                    assertTrue(errors.runs.all { it.guesses.last().factor in 1.1..1.3 }, "$name: ${errors.runs.map { it.guesses.last().factor }}")
+                    continue
+                }
+                // Within 1.5 points is as good as whole battery points allow.
+                for (share in listOf(0.5, 0.75)) {
+                    assertTrue(errors.mean(share) { it.corrected } <= max(1.5, errors.mean(share) { it.plain } * 0.6), "$name helps too little: $errors")
+                }
+                assertTrue(errors.mean(0.75) { it.corrected } <= 2.5, "$name: $errors")
+            }
+        }
+    }
+
+    /** As good as the battery % allows, which comes in whole points and late, and never far from 1. */
+    private fun assertCalm(errors: Errors) {
+        for ((share, limit) in listOf(0.25 to 2.0, 0.5 to 1.5, 0.75 to 1.5)) assertTrue(errors.mean(share) { it.corrected } <= limit, "does harm: $errors")
+        assertTrue(errors.runs.none { run -> run.notices.any { "low" in it } }, "warns without a reason: $errors")
+        assertTrue(errors.runs.all { run -> run.factors.all { it in 0.9..1.1 } }, "$errors ${errors.runs.map { it.factors.min() to it.factors.max() }}")
+    }
+
+    @Test
+    fun `made-up hills`() = judge(run("Made-up hills", simulator { 200 + 120 * sin(it / 9) + 50 * sin(it / 2.3) }, drives), calmNames)
+
+    @Test
+    fun `a long climb and a long descent are no surprise`() {
+        val up: (Double) -> Double = { km -> minOf(km, 60.0) * 15 - (km - 60).coerceIn(0.0, 60.0) * 15 }
+        val asPlanned = Drive("as planned")
+        val more = Drive("20% more all the way", Habits(thirst = 1.2))
+        for ((title, height) in listOf("Climb of 900 m, then descent" to up, "Descent of 900 m, then climb" to { km -> 900 - up(km) })) {
+            val results = run(title, simulator(height), listOf(asPlanned, more))
+            assertCalm(results.getValue(asPlanned.name))
+            // This motor wastes 20% on the climb too. After a descent nobody can know that, so here the correction only has to be better.
+            val thirsty = results.getValue(more.name)
+            for (share in listOf(0.25, 0.5, 0.75)) assertTrue(thirsty.mean(share) { it.corrected } < thirsty.mean(share) { it.plain }, "$thirsty")
+        }
+    }
+
+    /**
+     * Real roads and hills. Needs a copy of the data folder of scripts/dev-server in server/build/sim-data. What is not in its
+     * cache comes from the free servers, once.
+     */
+    @Test
+    fun `Oslo to Trondheim and Oslo to Bergen`() {
+        val data = Path.of("build/sim-data")
+        assumeTrue(data.resolve("yabrp.db").exists(), "No data folder in $data")
+        val database = Database(data.resolve("yabrp.db"))
+        val sources = externalSources(database, mapOf("YABRP_SOURCES" to "dev", "YABRP_DATA_DIR" to data.toString()))
+        val world = World(sources.routes, sources.elevation, ChargerStore(database))
+        val oslo = Stop(59.9133, 10.739, "Oslo")
+        // The wind blows against the direction of the trip.
+        fun against(from: Double) = drives.map { if (it.real === headWind) it.copy(real = headWind.copy(windFromDeg = from)) else it }
+        val north = run("Oslo to Trondheim", Simulator(world, Trip(oslo, Stop(63.4305, 10.3951, "Trondheim"), 90.0)), against(0.0))
+        val west = run("Oslo to Bergen", Simulator(world, Trip(oslo, Stop(60.3913, 5.3221, "Bergen"), 90.0)), against(280.0))
+        judge(north, calmNames)
+        judge(west, calmNames)
+    }
+}

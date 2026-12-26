@@ -1,5 +1,7 @@
 package yabrp.server.planner
 
+import yabrp.shared.geo.distanceM
+import yabrp.shared.plan.Correction
 import yabrp.shared.plan.Preferences
 import kotlin.math.ceil
 import kotlin.math.max
@@ -10,26 +12,31 @@ private const val SEGMENT_M = 200.0
 /** Only for a leg without any time. */
 private const val FALLBACK_MS = 50 / 3.6
 
-/** A route cut into segments of at most 200 m, with the car's own speed. Arrays count from the start, one value per point. */
-internal class Track(val points: List<LatLon>, val along: DoubleArray, val seconds: DoubleArray, val ferry: BooleanArray, val legEnds: List<Int>) {
-    fun road(consumption: Consumption, heights: DoubleArray, weather: (LatLon) -> Weather): Road {
-        val wh = DoubleArray(points.size - 1) {
-            consumption.segmentWh(
-                along[it + 1] - along[it],
-                seconds[it + 1] - seconds[it],
-                heights[it + 1] - heights[it],
-                headingDeg(points[it], points[it + 1]),
-                weather(points[it]),
-                ferry[it],
-            )
-        }
+/**
+ * A route cut into segments of at most 200 m, with the car's own speed. Arrays count from the start, one value per point.
+ * [drawn] is the length of the drawn line, where [along] is the length the route source gives.
+ */
+internal class Track(val points: List<LatLon>, val along: DoubleArray, val drawn: DoubleArray, val seconds: DoubleArray, val ferry: BooleanArray, val legEnds: List<Int>) {
+    fun road(consumption: Consumption, heights: DoubleArray, correction: Correction, weather: (LatLon) -> Weather): Road {
+        val wh = DoubleArray(points.size - 1) { energy(it, consumption, heights, weather).wh(correction) }
         return Road(points, along, seconds, legEnds, wh)
     }
+
+    /** The energy from a point to the next one. */
+    fun energy(segment: Int, consumption: Consumption, heights: DoubleArray, weather: (LatLon) -> Weather) = consumption.segment(
+        along[segment + 1] - along[segment],
+        seconds[segment + 1] - seconds[segment],
+        heights[segment + 1] - heights[segment],
+        headingDeg(points[segment], points[segment + 1]),
+        weather(points[segment]),
+        ferry[segment],
+    )
 }
 
 internal fun cut(route: Route, preferences: Preferences): Track {
     val points = mutableListOf(route.points.first())
     val along = mutableListOf(0.0)
+    val drawn = mutableListOf(0.0)
     val seconds = mutableListOf(0.0)
     val ferry = mutableListOf<Boolean>()
     val legEnds = mutableListOf<Int>()
@@ -40,18 +47,21 @@ internal fun cut(route: Route, preferences: Preferences): Track {
             val pieces = ceil(step.distanceM / SEGMENT_M - 1e-6).toInt().coerceAtLeast(1)
             val time = driveSeconds(leg, step, preferences)
             val startAlong = along.last()
+            val startDrawn = drawn.last()
+            val length = step.points.zipWithNext(::distanceM).sum()
             val startSeconds = seconds.last()
             spread(step.points, pieces).forEachIndexed { i, point ->
                 val part = (i + 1.0) / pieces
                 points += point
                 along += startAlong + step.distanceM * part
+                drawn += startDrawn + length * part
                 seconds += startSeconds + time * part
                 ferry += step.ferry
             }
         }
         legEnds += points.lastIndex
     }
-    return Track(points, along.toDoubleArray(), seconds.toDoubleArray(), ferry.toBooleanArray(), legEnds)
+    return Track(points, along.toDoubleArray(), drawn.toDoubleArray(), seconds.toDoubleArray(), ferry.toBooleanArray(), legEnds)
 }
 
 /** Traffic slows the whole leg (P47), then the driver's own limits count. */

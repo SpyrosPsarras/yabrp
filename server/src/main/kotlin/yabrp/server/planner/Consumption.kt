@@ -1,9 +1,9 @@
 package yabrp.server.planner
 
+import yabrp.shared.plan.Correction
 import yabrp.shared.plan.VehicleProfile
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.max
 
 private const val GRAVITY = 9.81
 private const val REFERENCE_TEMPERATURE_C = 20.0
@@ -11,6 +11,14 @@ private const val REFERENCE_MS = 110 / 3.6
 
 /** Below this the road counts as dry. */
 private const val RAIN_MM_PER_HOUR = 0.1
+
+/**
+ * The energy of a road segment, split so that the live correction can change one part. Air and rolling are what the segment would
+ * cost more if they doubled, also on a descent, where less of it comes back. The hill is the rest of the driving energy.
+ */
+internal class Energy(val airWh: Double, val rollWh: Double, val hillWh: Double, val heatWh: Double) {
+    fun wh(correction: Correction) = correction.wh(airWh, rollWh, hillWh, heatWh)
+}
 
 /** The energy one road segment takes from the battery. Design 8.2. */
 internal class Consumption(private val vehicle: VehicleProfile) {
@@ -27,9 +35,18 @@ internal class Consumption(private val vehicle: VehicleProfile) {
         headingDeg: Double,
         weather: Weather,
         ferry: Boolean = false,
-    ): Double {
+    ) = segment(distanceM, seconds, climbM, headingDeg, weather, ferry).wh(Correction.NONE)
+
+    fun segment(
+        distanceM: Double,
+        seconds: Double,
+        climbM: Double,
+        headingDeg: Double,
+        weather: Weather,
+        ferry: Boolean = false,
+    ): Energy {
         val auxWh = auxKw(weather.temperatureC) * seconds / 3.6
-        if (ferry || distanceM <= 0) return auxWh
+        if (ferry || distanceM <= 0) return Energy(0.0, 0.0, 0.0, auxWh)
 
         val headWind = weather.windMs * cos(Math.toRadians(weather.windFromDeg - headingDeg))
         val airSpeed = (distanceM / seconds + headWind) / REFERENCE_MS
@@ -40,12 +57,16 @@ internal class Consumption(private val vehicle: VehicleProfile) {
         val grade = vehicle.massKg * GRAVITY * climbM / distanceM
 
         val wheelWh = distanceM * (air + rolling * rain + grade) / 3600
-        val moveWh = if (wheelWh > 0) {
-            wheelWh / vehicle.driveEfficiency
-        } else {
-            max(wheelWh * vehicle.regenEfficiency, -vehicle.regenMaxKw * seconds / 3.6)
+        val mostBackWh = vehicle.regenMaxKw * seconds / 3.6
+        // How much a bit more force at the wheels costs at the battery. Nothing while the brakes take the rest anyway.
+        val (moveWh, share) = when {
+            wheelWh > 0 -> wheelWh / vehicle.driveEfficiency to 1 / vehicle.driveEfficiency
+            wheelWh * vehicle.regenEfficiency > -mostBackWh -> wheelWh * vehicle.regenEfficiency to vehicle.regenEfficiency
+            else -> -mostBackWh to 0.0
         }
-        return moveWh + auxWh
+        val airWh = distanceM * air / 3600 * share
+        val rollWh = distanceM * rolling * rain / 3600 * share
+        return Energy(airWh, rollWh, moveWh - airWh - rollWh, auxWh)
     }
 
     private fun auxKw(temperatureC: Double) = interpolate(vehicle.auxTable, temperatureC, { it.temperatureC }, { it.kw })

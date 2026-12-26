@@ -21,6 +21,8 @@ import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
+import yabrp.shared.geo.decodePolyline
+import yabrp.shared.geo.encodePolyline
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.PrintStream

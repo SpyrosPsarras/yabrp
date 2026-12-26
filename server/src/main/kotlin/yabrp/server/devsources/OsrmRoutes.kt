@@ -7,7 +7,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import yabrp.server.google.SOURCE_UNAVAILABLE
-import yabrp.server.google.decodePolyline
 import yabrp.server.google.orFail
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Route
@@ -16,6 +15,7 @@ import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteSource
 import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
+import yabrp.shared.geo.decodePolyline
 import java.nio.file.Path
 import kotlin.time.Duration.Companion.milliseconds
 
