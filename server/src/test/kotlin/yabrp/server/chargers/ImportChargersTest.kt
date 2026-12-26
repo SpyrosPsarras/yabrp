@@ -50,6 +50,7 @@ class ImportChargersTest {
         assertIs<SharedImporter>(importer("NO", key + ("YABRP_CHARGER_SOURCE" to "shared")))
         assertIs<OsmImporter>(importer("NO", key + osm))
         assertIs<NobilImporter>(importer("NO", key + ("YABRP_CHARGER_SOURCE" to "own")))
+        assertIs<BundesnetzagenturImporter>(importer("DE", key + ("YABRP_CHARGER_SOURCE" to "open")))
         assertFailsWith<IllegalStateException> { importer("GR", key + ("YABRP_CHARGER_SOURCE" to "own")) }
         assertFailsWith<IllegalStateException> { importer("NO", key + ("YABRP_CHARGER_SOURCE" to "typo")) }
     }

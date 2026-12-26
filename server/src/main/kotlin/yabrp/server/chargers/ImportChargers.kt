@@ -149,7 +149,8 @@ interface ChargerImporter {
 }
 
 /**
- * YABRP_CHARGER_SOURCE is `shared`, `own` for only sources with a key of your own, or `osm`. Without it, a country comes
+ * YABRP_CHARGER_SOURCE is `shared`, `own` for only sources with a key of your own, `open` for the best source without the shared
+ * data server, or `osm`. Without it, a country comes
  * from the source that has your key, and else from the shared data server.
  */
 // shortcut: one source per country, so there are no duplicates. Match stations by position and network
@@ -160,8 +161,9 @@ fun chargerImporter(country: String, env: Map<String, String>, client: HttpClien
         null -> own
         "shared" -> null
         "own" -> checkNotNull(own) { "No own key for $country. Set YABRP_NOBIL_KEY (Norway and Sweden) or YABRP_OCM_KEY" }
+        "open" -> bestSource(country, env)
         "osm" -> sources.single { it.name == "osm" }
-        else -> error("YABRP_CHARGER_SOURCE can be shared, own or osm")
+        else -> error("YABRP_CHARGER_SOURCE can be shared, own, open or osm")
     }
     return source?.open(Access(client, env, dataDir, forSharing = false))
         ?: SharedImporter(client, env.setting("YABRP_DATA_URL") ?: SHARED_DATA_SERVER, dataDir.resolve("charger-cache"))
