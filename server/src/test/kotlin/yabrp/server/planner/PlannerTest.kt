@@ -70,7 +70,7 @@ class PlannerTest {
     fun `the charge stop setting trades time for fewer stops`() {
         // One stop at A takes 27 min. Two at 400 kW take 2.7 min together, and one of them alone does not reach.
         val chargers = FakeChargers(a, charger("X", 60.0, 400.0), charger("Y", 180.0, 400.0))
-        fun names(setting: ChargeStops) = plan(start, end, chargers = chargers, preferences = Preferences(chargeStops = setting)).names
+        fun names(setting: ChargeStops) = plan(start, end, chargers = chargers, preferences = testLimits.copy(chargeStops = setting)).names
 
         assertEquals(listOf("Start", "X", "Y", "End"), names(ChargeStops.OPTIMAL))
         assertEquals(listOf("Start", "X", "Y", "End"), names(ChargeStops.FEWER))
@@ -79,15 +79,15 @@ class PlannerTest {
 
     @Test
     fun `filters and networks decide which chargers count`() {
-        fun first(chargers: FakeChargers, preferences: Preferences = Preferences()) = plan(start, end, chargers = chargers, preferences = preferences).names[1]
+        fun first(chargers: FakeChargers, preferences: Preferences = testLimits) = plan(start, end, chargers = chargers, preferences = preferences).names[1]
 
         assertEquals("A", first(FakeChargers(a, charger("Wrong plug", 150.0, 100.0, plug = Plug.CHADEMO))))
-        assertEquals("C", first(FakeChargers(a, c), Preferences(minChargerKw = 45.0)))
+        assertEquals("C", first(FakeChargers(a, c), testLimits.copy(minChargerKw = 45.0)))
         // Near equal, so the network decides.
         val near = charger("D", 140.0, 90.0, network = "Net")
         assertEquals("B", first(FakeChargers(b, near)))
-        assertEquals("D", first(FakeChargers(b, near), Preferences(preferredNetworks = setOf("net"))))
-        assertEquals("D", first(FakeChargers(charger("B", 150.0, 100.0, network = "Bad"), near), Preferences(avoidedNetworks = setOf("Bad"))))
+        assertEquals("D", first(FakeChargers(b, near), testLimits.copy(preferredNetworks = setOf("net"))))
+        assertEquals("D", first(FakeChargers(charger("B", 150.0, 100.0, network = "Bad"), near), testLimits.copy(avoidedNetworks = setOf("Bad"))))
     }
 
     @Test
@@ -97,7 +97,7 @@ class PlannerTest {
             charger("X", 120.0, 100.0), charger("X avoided", 120.0, 150.0, network = "Bad"),
             charger("Y", 230.0, 100.0), charger("Y slow", 230.0, 80.0),
         )
-        val plan = plan(start, stop(330.0, "End"), chargers = chargers, preferences = Preferences(avoidedNetworks = setOf("Bad")))
+        val plan = plan(start, stop(330.0, "End"), chargers = chargers, preferences = testLimits.copy(avoidedNetworks = setOf("Bad")))
 
         assertEquals(listOf("X", "Y"), plan.names.drop(1).dropLast(1))
         // Y slow: 50 x 14.4 s + 40 x 18 s = 24 min. X avoided: 35 x 9.6 s + 55 x 14.4 s = 18.8 min, but it counts as 24.4.
@@ -161,7 +161,7 @@ class PlannerTest {
         fun over(heightM: Double) = plan(
             start, stop(40.0, "End"), start = 36.0,
             elevations = FakeElevations { heightM * (1 - abs(it.km - 20) / 20) },
-            preferences = Preferences(minArrivalChargerPercent = 11.0),
+            preferences = testLimits.copy(minArrivalChargerPercent = 11.0),
         )
 
         assertEquals(PlanStatus.OK, over(1200.0).status)
@@ -373,8 +373,8 @@ class PlannerTest {
         val short = stop(100.0, "End")
         for (plan in listOf(
             plan(start, short, routes = FakeRoutes(traffic = 2.0)),
-            plan(start, short, preferences = Preferences(speedPercent = 50.0)),
-            plan(start, short, preferences = Preferences(maxSpeedKmh = 55.0)),
+            plan(start, short, preferences = testLimits.copy(speedPercent = 50.0)),
+            plan(start, short, preferences = testLimits.copy(maxSpeedKmh = 55.0)),
         )) {
             assertEquals(90 - 27.5, plan.stops.last().arrivalPercent!!, 1e-6)
             assertEquals(100 / 55.0 * 60, plan.totals!!.driveMinutes, 1e-6)
@@ -389,7 +389,7 @@ class PlannerTest {
                 listOf(RouteLeg(100_000.0, 3600.0, 3600.0, listOf(RouteStep(100_000.0, 3600.0, waypoints, ferry = true)))),
             )
         }
-        val plan = plan(start, stop(100.0, "End"), routes = ferry, preferences = Preferences(maxSpeedKmh = 50.0))
+        val plan = plan(start, stop(100.0, "End"), routes = ferry, preferences = testLimits.copy(maxSpeedKmh = 50.0))
 
         assertEquals(90.0, plan.stops.last().arrivalPercent!!, 1e-6)
         assertEquals(60.0, plan.totals!!.driveMinutes, 1e-6)
@@ -437,7 +437,7 @@ class PlannerTest {
     @Test
     fun `the avoid options reach the route source on every call`() {
         val routes = FakeRoutes()
-        plan(start, end, chargers = FakeChargers(b), routes = routes, preferences = Preferences(avoidTolls = true, avoidFerries = true))
+        plan(start, end, chargers = FakeChargers(b), routes = routes, preferences = testLimits.copy(avoidTolls = true, avoidFerries = true))
 
         assertEquals(List(2) { RouteOptions(null, avoidTolls = true, avoidHighways = false, avoidFerries = true) }, routes.options)
     }

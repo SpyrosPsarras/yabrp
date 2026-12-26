@@ -783,7 +783,7 @@ D6 said the owner probably owns the app's map key. Navigation changes that: a ke
 - Start battery %: live, typed, or the last known value with its age.
 - Vehicle: usable battery kWh, battery health %, reference consumption Wh/km at 110 km/h, charge curve, plug types, max AC and DC kW, mass.
 - Load: extra mass for passengers, cargo, trailer.
-- Preferences: minimum arrival % at chargers (default 10%), at destination (default 15%), maximum charge % (default 80%), charge-stop setting Optimal, Fewer or Fewest, minimum charger power, plug filter, preferred and avoided networks, overhead per stop (default 5 min), speed factor (default 100% of traffic speed), max speed, avoid tolls, highways, ferries. (P24: defaults are close to ABRP's published ideas and easy to change.)
+- Preferences: minimum arrival % at chargers (default 10%), at destination (default 10%), maximum charge % (default 100%), charge-stop setting Optimal, Fewer or Fewest, minimum charger power, plug filter, preferred and avoided networks, overhead per stop (default 5 min), speed factor (default 100% of traffic speed), max speed, avoid tolls, highways, ferries. (P24: the battery limits are ABRP's own defaults, read on its website 8.0.5 on 2026-12-26, because yabrp should feel like ABRP.)
 - Locked stops from editing.
 
 ### 8.2 Consumption model
