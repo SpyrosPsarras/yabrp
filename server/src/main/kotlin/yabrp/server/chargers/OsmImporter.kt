@@ -23,6 +23,8 @@ import kotlin.io.path.moveTo
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
+internal const val OSM_CREDIT = "© OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright"
+
 private val cacheTime = Duration.ofDays(1)
 
 private val plugs = mapOf(
@@ -36,7 +38,7 @@ private val socket = Regex("socket:([a-z0-9_]+)")
 private val power = Regex("""(\d+(?:[.,]\d+)?)\s*(kw|w)?""", RegexOption.IGNORE_CASE)
 private val publicAccess = setOf(null, "yes", "permissive", "public", "customers")
 
-/** OpenStreetMap charging stations through an Overpass server. For tests without a key, not the default. */
+/** OpenStreetMap charging stations through an Overpass server. Needs no key. */
 class OsmImporter(private val client: HttpClient, private val url: String, private val cacheDir: Path) : ChargerImporter {
     override suspend fun chargers(country: String): List<Charger> {
         val file = cacheDir.resolve("osm-$country.json")
@@ -85,7 +87,7 @@ class OsmImporter(private val client: HttpClient, private val url: String, priva
             network = network,
             connectors = tags.keys.flatMap { connectors(tags, it) },
             source = "osm",
-            attribution = "© OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright",
+            attribution = OSM_CREDIT,
             updated = null,
         )
     }

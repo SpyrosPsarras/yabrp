@@ -21,11 +21,18 @@ private val plugs = mapOf("2" to Plug.CHADEMO, "25" to Plug.TYPE2, "1036" to Plu
 /** Restricted access, notice required. */
 private val privateUsage = setOf("2", "3")
 
+private val openLicence = Regex("""\bCC[- ]?0\b|\bCC[- ]BY\b|/licenses/by/|Creative Commons Attribution|Open Government Licence""", RegexOption.IGNORE_CASE)
+private val limitedLicence = Regex("""\b(NC|SA|ND)\b|NonCommercial|ShareAlike|NoDeriv""", RegexOption.IGNORE_CASE)
+
 /**
  * Open Charge Map, one country.
  * Written from the API description 3.1. It never ran against the real service, because there is no key yet.
  */
-class OcmImporter(private val client: HttpClient, private val apiKey: String) : ChargerImporter {
+class OcmImporter(
+    private val client: HttpClient,
+    private val apiKey: String,
+    private val forSharing: Boolean = false,
+) : ChargerImporter {
     override suspend fun chargers(country: String): List<Charger> {
         val sites = mutableListOf<JsonObject>()
         var last = 0L
@@ -59,6 +66,7 @@ class OcmImporter(private val client: HttpClient, private val apiKey: String) : 
         if (closed(site) || site.text("UsageTypeID") in privateUsage) return null
         val network = site.child("OperatorInfo")?.title()
         val provider = site.child("DataProvider")
+        if (forSharing && !mayBeShared(provider)) return null
         return Charger(
             id = "ocm:${site.text("ID")}",
             name = address.title() ?: network ?: "Charging station",
@@ -73,6 +81,12 @@ class OcmImporter(private val client: HttpClient, private val apiKey: String) : 
             attribution = listOfNotNull("Open Charge Map", provider?.title(), provider?.text("License")).joinToString(),
             updated = site.text("DateLastStatusUpdate")?.let { runCatching { Instant.parse(it) }.getOrNull() },
         )
+    }
+
+    /** The flag alone is not enough: Open Charge Map also sets it for a provider with a non-commercial licence. */
+    private fun mayBeShared(provider: JsonObject?): Boolean {
+        val licence = provider?.text("License") ?: return false
+        return provider.text("IsOpenDataLicensed") == "true" && openLicence in licence && limitedLicence !in licence
     }
 
     private fun connector(connection: JsonObject): Connector? {

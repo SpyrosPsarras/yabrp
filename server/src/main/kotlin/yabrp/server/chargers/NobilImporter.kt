@@ -15,6 +15,8 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+internal const val NOBIL_CREDIT = "NOBIL by Enova, CC BY 4.0, https://nobil.no"
+
 /** With the country codes that NOBIL uses. */
 internal val nobilCountries = mapOf("NO" to "NOR", "SE" to "SWE")
 
@@ -77,7 +79,7 @@ class NobilImporter(private val client: HttpClient, private val apiKey: String) 
             network = facts.text("Owned_by"),
             connectors = connectors(attributes?.child("conn")),
             source = "nobil",
-            attribution = "NOBIL by Enova, CC BY 4.0, https://nobil.no",
+            attribution = NOBIL_CREDIT,
             // The documentation does not name the time zone. Norwegian time is a guess.
             updated = facts.text("Updated")?.let {
                 runCatching { LocalDateTime.parse(it, updatedFormat).atZone(ZoneId.of("Europe/Oslo")).toInstant() }.getOrNull()

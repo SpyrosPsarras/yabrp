@@ -5,6 +5,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.io.TempDir
 import yabrp.server.db.Database
 import yabrp.server.db.migrate
@@ -13,6 +14,7 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 
 class ImportChargersTest {
@@ -26,20 +28,39 @@ class ImportChargersTest {
     private val osm = mapOf("YABRP_CHARGER_SOURCE" to "osm")
 
     @Test
-    fun `NOBIL has Norway and Sweden, Open Charge Map has the rest`() {
-        val keys = mapOf("YABRP_NOBIL_KEY" to "a", "YABRP_OCM_KEY" to "b")
-
-        assertIs<NobilImporter>(importer("NO", keys))
-        assertIs<NobilImporter>(importer("SE", keys))
-        assertIs<OcmImporter>(importer("GR", keys))
-        assertIs<OcmImporter>(importer("NO", keys - "YABRP_NOBIL_KEY"))
+    fun `without a key every country comes from the shared server`() {
+        assertIs<SharedImporter>(importer("NO", mapOf()))
+        assertIs<SharedImporter>(importer("NO", mapOf("YABRP_NOBIL_KEY" to " ", "YABRP_OCM_KEY" to "")))
     }
 
     @Test
-    fun `OpenStreetMap is used only when it is named`() {
-        assertIs<OsmImporter>(importer("NO", osm + ("YABRP_NOBIL_KEY" to "a")))
-        assertFailsWith<IllegalStateException> { importer("NO", mapOf("YABRP_OCM_KEY" to "")) }
-        assertFailsWith<IllegalStateException> { importer("NO", mapOf("YABRP_CHARGER_SOURCE" to "typo", "YABRP_OCM_KEY" to "b")) }
+    fun `an own key is used for the countries of its source`() {
+        val nobil = mapOf("YABRP_NOBIL_KEY" to "a")
+
+        assertIs<NobilImporter>(importer("NO", nobil))
+        assertIs<NobilImporter>(importer("SE", nobil + ("YABRP_OCM_KEY" to "b")))
+        assertIs<OcmImporter>(importer("GR", nobil + ("YABRP_OCM_KEY" to "b")))
+        assertIs<SharedImporter>(importer("GR", nobil))
+    }
+
+    @Test
+    fun `the setting names the source`() {
+        val key = mapOf("YABRP_NOBIL_KEY" to "a")
+
+        assertIs<SharedImporter>(importer("NO", key + ("YABRP_CHARGER_SOURCE" to "shared")))
+        assertIs<OsmImporter>(importer("NO", key + osm))
+        assertIs<NobilImporter>(importer("NO", key + ("YABRP_CHARGER_SOURCE" to "own")))
+        assertFailsWith<IllegalStateException> { importer("GR", key + ("YABRP_CHARGER_SOURCE" to "own")) }
+        assertFailsWith<IllegalStateException> { importer("NO", key + ("YABRP_CHARGER_SOURCE" to "typo")) }
+    }
+
+    @Test
+    fun `an error never shows a key or the reply`() {
+        val env = mapOf("YABRP_NOBIL_KEY" to "secret-key")
+
+        assertEquals("bad header ***", reason(IllegalArgumentException("bad header secret-key"), env))
+        val parse = assertFailsWith<Exception> { Json.parseToJsonElement("""{"Contact_info":"Kari 99887766" broken""") }
+        assertFalse("Kari" in reason(parse, env))
     }
 
     @Test

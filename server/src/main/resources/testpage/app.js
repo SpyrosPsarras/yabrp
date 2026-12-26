@@ -1,0 +1,732 @@
+const $ = id => document.getElementById(id)
+const phone = matchMedia('(max-width: 800px)'), deviceDark = matchMedia('(prefers-color-scheme: dark)')
+
+// What the browser remembers. The numbers are the defaults of PlanRequest.
+const usual = {
+  minArrivalChargerPercent: 10, minArrivalDestinationPercent: 15, maxChargePercent: 80, chargeStops: 'optimal', minChargerKw: 0,
+  preferredNetworks: [], avoidedNetworks: [], stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null,
+}
+const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [] }
+try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
+kept.settings = { ...usual, ...kept.settings }
+function keep() { try { localStorage.yabrp = JSON.stringify(kept) } catch { /* works without storage too */ } }
+
+let token = sessionStorage.token, cars = [], server = null, problem = null
+let view = 'home', target = 1, chosenStop = 0
+let leaveAt = ''
+let result = null // { plans, plan, asked, start }, where plans[0] is the plan itself and the others are its alternatives
+let picked = 0, planning = null, moreOpen = false
+
+// ---- Small helpers
+
+/** Makes an element. Text stays text, never HTML, because names come from open data. */
+function h(tag, props, ...children) {
+  const element = document.createElement(tag)
+  for (const [name, value] of Object.entries(props ?? {})) {
+    if (name.startsWith('on')) element.addEventListener(name.slice(2), value)
+    else if (name === 'style') element.style.cssText = value
+    else if (value === true) element.setAttribute(name, '')
+    else if (value != null && value !== false) element.setAttribute(name, value)
+  }
+  element.append(...children.flat(Infinity).filter(child => child != null && child !== false))
+  return element
+}
+function drawing(tag, attributes, ...children) {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', tag)
+  for (const name in attributes) element.setAttribute(name, attributes[name])
+  element.append(...children)
+  return element
+}
+const icon = name => drawing('svg', { class: 'icon', 'aria-hidden': 'true' }, drawing('use', { href: '#i-' + name }))
+/** [key] finds the button again after the panel is drawn anew, so the keyboard focus stays there. */
+const button = (className, key, onclick, ...children) => h('button', { type: 'button', class: className, 'data-key': key, onclick }, ...children)
+const round = (name, label, onclick, className = 'round') => {
+  const element = button(className, label, onclick, icon(name))
+  element.setAttribute('aria-label', label)
+  element.title = label
+  return element
+}
+const say = text => { $('live').textContent = text }
+
+const minutes = m => { m = Math.round(m); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min` }
+const percent = p => `${Math.round(p)}%`
+const km = m => `${Math.round(m / 1000)} km`
+const clock = time => new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const day = time => new Date(time).toDateString() === new Date(result.start).toDateString() ? clock(time) : `${new Date(time).toLocaleDateString([], { weekday: 'short' })} ${clock(time)}`
+const shortName = label => label.split(',')[0]
+/** Only the first plan is worked out in full, the others are estimates. */
+const total = (one, i) => (i ? '~' : '') + minutes(one.totals.totalMinutes)
+const credits = text => h('p', { class: 'note credits' }, 'Data: ', text.split(/(https:\/\/[^\s,]*[^\s,.])/).map((bit, i) => i % 2 ? h('a', { href: bit, target: '_blank', rel: 'noopener' }, bit.slice(8)) : bit))
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+// ---- Server
+
+let asking = null
+async function api(path, body, signal) {
+  const headers = { ...(body && { 'Content-Type': 'application/json' }), ...(token && { Authorization: 'Bearer ' + token }) }
+  let reply, json
+  const used = token
+  try {
+    reply = await fetch('/api/v1' + path, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body), signal })
+    json = await reply.json()
+  } catch (error) {
+    if (error.name === 'AbortError') throw error
+    throw new Error('The yabrp server does not answer. Check that it runs and that this device can reach it.')
+  }
+  if (reply.status === 401) {
+    if (used === token) await (asking ??= askToken(!!used).finally(() => { asking = null }))
+    return api(path, body, signal)
+  }
+  if (!reply.ok) throw new Error(`${json.message} (${json.code})`)
+  return json
+}
+
+function askToken(wrong) {
+  return new Promise((resolve, reject) => {
+    let given = false
+    const input = h('input', { class: 'box', type: 'password', autocomplete: 'current-password', 'aria-label': 'Access token', required: true, autofocus: true })
+    const form = h('form', { onsubmit: event => { event.preventDefault(); token = sessionStorage.token = input.value.trim(); given = true; closeDialog() } },
+      h('p', { class: 'note', style: 'margin: 0 0 12px' }, wrong ? 'The server did not accept that token. Try again.' : 'This server asks for its access token. Whoever runs the server has it.'),
+      input, h('p', { style: 'height: 12px' }), h('button', { class: 'primary' }, 'Continue'))
+    openDialog(() => ({ title: 'Access token', content: [form], closed: () => given ? resolve() : reject(new Error('The server needs its access token.')) }))
+  })
+}
+
+async function connect() {
+  problem = null
+  try {
+    [server, cars] = await Promise.all([api('/status'), api('/vehicles/catalogue')])
+    if (!cars.some(car => car.id === kept.car)) kept.car = cars[0]?.id
+  } catch (error) { problem = { title: 'No connection', text: error.message, again: connect } }
+  render()
+}
+
+// ---- Settings that the user can see change
+
+function setNetwork(name, how) {
+  const { settings } = kept, without = list => list.filter(other => other.toLowerCase() !== name.toLowerCase())
+  settings.preferredNetworks = without(settings.preferredNetworks)
+  settings.avoidedNetworks = without(settings.avoidedNetworks)
+  if (how === 'prefer') settings.preferredNetworks.push(name)
+  if (how === 'avoid') settings.avoidedNetworks.push(name)
+  kept.networks = [...without(kept.networks), name].sort((a, b) => a.localeCompare(b))
+  keep()
+}
+const networkChoice = name => {
+  const has = list => list.some(other => other.toLowerCase() === name.toLowerCase())
+  return has(kept.settings.preferredNetworks) ? 'prefer' : has(kept.settings.avoidedNetworks) ? 'avoid' : ''
+}
+
+function request() {
+  return {
+    stops: kept.trip.map(({ label, lat, lon, placeId }) => ({ label, lat, lon, placeId })),
+    startBatteryPercent: kept.battery, vehicleId: kept.car,
+    departure: leaveAt ? new Date(leaveAt).toISOString() : null, preferences: kept.settings,
+  }
+}
+const changed = () => result && kept.trip.every(Boolean) && JSON.stringify(request()) !== result.asked
+
+// ---- Controls
+
+function slider(label, value, { min = 0, max = 100, step = 1, unit = '%', text = v => v + unit }, onchange, leading) {
+  const output = h('output', {}, text(value))
+  const input = h('input', { type: 'range', min, max, step, value, 'aria-label': label, 'aria-valuetext': text(value) })
+  const paint = () => input.style.setProperty('--part', (input.value - min) / (max - min))
+  input.addEventListener('input', () => { output.textContent = text(+input.value); input.setAttribute('aria-valuetext', text(+input.value)); paint(); onchange(+input.value); keep() })
+  paint()
+  return h('div', { class: 'slider' }, h('div', { class: 'row' }, h('span', { class: 'row' }, leading, label), output), input)
+}
+
+function segments(label, options, value, onchange) {
+  const box = h('div', { class: 'segments', role: 'group', 'aria-label': label })
+  const paint = now => box.querySelectorAll('button').forEach((one, i) => one.setAttribute('aria-pressed', options[i][0] === now))
+  box.append(...options.map(([key, text]) => button('', `${label} ${text}`, () => { paint(key); onchange(key); keep() }, text)))
+  paint(value)
+  return box
+}
+
+const set = name => value => { kept.settings[name] = value }
+const chargeStops = () => segments('Charge stops', [['optimal', 'Optimal'], ['fewer', 'Fewer'], ['fewest', 'Fewest']], kept.settings.chargeStops, set('chargeStops'))
+const arriveWith = () => slider('Arrive at destination with', kept.settings.minArrivalDestinationPercent, { max: 80 }, set('minArrivalDestinationPercent'))
+const networkCount = () => [...kept.settings.preferredNetworks, ...kept.settings.avoidedNetworks].length || 'None'
+
+// ---- Dialogs. A stack of pages, so that Back goes to the page before.
+
+let pages = [], opener = null
+function openDialog(page) {
+  if (!pages.length) opener = document.activeElement?.dataset.key
+  pages.push(page)
+  drawDialog()
+  if (!$('dialog').open) $('dialog').showModal()
+}
+function drawDialog() {
+  const { title, content, side } = pages.at(-1)()
+  const heading = h('h1', { id: 'dialog-title', tabindex: -1 }, title)
+  $('dialog').classList.toggle('side', !!side)
+  $('dialog').replaceChildren(
+    h('header', {}, pages.length > 1 ? round('arrow-left', 'Back', () => { pages.pop(); drawDialog() }) : h('span'), heading, round('x', 'Close', closeDialog)),
+    h('div', { class: 'content' }, content))
+  if ($('dialog').open) heading.focus()
+}
+function closeDialog() { $('dialog').close() }
+$('dialog').addEventListener('close', () => {
+  const closed = pages.at(-1)?.().closed
+  pages = []
+  closed?.()
+  render()
+  document.querySelector(`[data-key="${CSS.escape(opener ?? '')}"]`)?.focus()
+})
+$('dialog').addEventListener('click', event => { if (event.target === $('dialog')) closeDialog() })
+
+const item = (name, text, value, onclick) => button('item', text, onclick, name && icon(name), h('span', { class: 'grow' }, text), h('span', { class: 'muted' }, value), icon('chevron-right'))
+const card = (...children) => h('div', { class: 'card' }, children)
+
+const settingsPage = () => ({
+  title: 'Settings', side: true, content: [
+    h('div', { class: 'list' },
+      item('car', 'Vehicle', '', () => openDialog(vehiclePage)),
+      item('zap', 'Charging', '', () => openDialog(chargingPage)),
+      item('route', 'Routing', '', () => openDialog(routingPage))),
+    h('div', { class: 'list' }, item('monitor', 'Appearance', { dark: 'Dark', light: 'Light', device: 'Device' }[kept.look], () => openDialog(lookPage))),
+    h('div', { class: 'list' }, item('info', 'About and data', '', () => openDialog(aboutPage))),
+  ],
+})
+const vehiclePage = () => ({
+  title: 'Vehicle', side: true, content: [
+    h('h2', {}, 'Your car'),
+    h('div', { class: 'list' }, cars.map(car => {
+      const row = button('item', car.id, () => { kept.car = car.id; keep(); drawDialog() }, icon('car'), h('span', { class: 'grow' }, car.name), car.id === kept.car && icon('check'))
+      row.setAttribute('aria-pressed', car.id === kept.car)
+      return row
+    })),
+    h('h2', {}, 'How you drive'),
+    card(slider('Speed, compared with traffic', kept.settings.speedPercent, { min: 70, max: 130 }, set('speedPercent')),
+      slider('Maximum speed', kept.settings.maxSpeedKmh ?? 160, { min: 60, max: 160, step: 5, text: v => v === 160 ? 'No limit' : `${v} km/h` }, v => { kept.settings.maxSpeedKmh = v === 160 ? null : v })),
+  ],
+})
+const chargingPage = () => ({
+  title: 'Charging', side: true, content: [
+    h('h2', {}, 'Chargers'),
+    h('div', { class: 'list' }, item('', 'Charging networks', networkCount(), () => openDialog(networksPage))),
+    card(slider('Minimum charger power', kept.settings.minChargerKw, { max: 300, step: 10, text: v => v ? `${v} kW` : 'Any' }, set('minChargerKw')),
+      slider('Charge to at most', kept.settings.maxChargePercent, { min: 50 }, set('maxChargePercent')),
+      slider('Extra time per stop', kept.settings.stopOverheadMinutes, { max: 30, unit: ' min' }, set('stopOverheadMinutes'))),
+    h('h2', {}, 'Lowest battery on arrival'),
+    card(slider('At a charger', kept.settings.minArrivalChargerPercent, { max: 50 }, set('minArrivalChargerPercent')),
+      slider('At the destination', kept.settings.minArrivalDestinationPercent, { max: 80 }, set('minArrivalDestinationPercent'))),
+  ],
+})
+const routingPage = () => ({
+  title: 'Routing', side: true, content: [
+    h('h2', {}, 'Charge stops'), chargeStops(),
+    h('p', { class: 'note' }, 'Optimal is the shortest total time. Fewer and Fewest accept a longer trip to stop less often.'),
+  ],
+})
+const lookPage = () => ({
+  title: 'Appearance', side: true, content: [
+    segments('Appearance', [['dark', 'Dark'], ['light', 'Light'], ['device', 'Device']], kept.look, value => { kept.look = value; paintLook() }),
+    h('p', { class: 'note' }, 'Device follows the dark or light setting of your phone or computer.'),
+  ],
+})
+const aboutPage = () => ({
+  title: 'About and data', side: true, content: [
+    card(h('p', {}, 'yabrp plans trips for electric cars on your own server. This is its test page.'),
+      h('p', { class: 'note' }, server ? `Version ${server.version}. Sources: ${server.sources}. ${server.chargers} usable charging stations.` : 'The server does not answer.')),
+    card(h('p', { class: 'small' }, 'Place search: Photon by Komoot, © OpenStreetMap contributors. Map: © OpenStreetMap contributors. Icons: Lucide, ISC License.')),
+    h('p', { class: 'note' }, 'Your trip, places and settings stay in this browser.'),
+    h('p', { style: 'height: 12px' }),
+    button('secondary', 'forget', () => { localStorage.removeItem('yabrp'); location.reload() }, icon('trash-2'), 'Forget them'),
+  ],
+})
+const networksPage = () => {
+  const { preferredNetworks, avoidedNetworks } = kept.settings
+  const names = [...new Set([...kept.networks, ...preferredNetworks, ...avoidedNetworks])]
+  const input = h('input', { class: 'box', 'aria-label': 'Name of a network', placeholder: 'Name of a network', maxlength: 100, required: true })
+  return {
+    title: 'Charging networks', side: true, content: [
+      names.length ? names.map(name => card(h('div', { class: 'title', style: 'margin-bottom: 10px' }, name), networkSwitch(name)))
+        : h('p', { class: 'note' }, 'Networks from your plans appear here. You can also add one by name.'),
+      h('h2', {}, 'Add a network'),
+      h('form', { onsubmit: event => { event.preventDefault(); const name = input.value.trim(); if (name) { setNetwork(name, 'prefer'); drawDialog() } } },
+        input, h('p', { class: 'note' }, 'Write it as the charger data does, for example Mer.'), h('p', { style: 'height: 12px' }), h('button', { class: 'secondary' }, icon('plus'), 'Add as preferred')),
+    ],
+  }
+}
+const networkSwitch = (name, then) => segments(`Network ${name}`, [['prefer', 'Prefer'], ['', 'No choice'], ['avoid', 'Avoid']], networkChoice(name), how => { setNetwork(name, how); then?.() })
+
+const optionsPage = () => ({
+  title: 'Plan options', content: [
+    h('h2', {}, 'Charge stops'), chargeStops(), h('p', { style: 'height: 16px' }), arriveWith(),
+    h('h2', {}, 'Chargers'),
+    h('div', { class: 'list' },
+      item('', 'Charging networks', networkCount(), () => openDialog(networksPage)),
+      item('', 'Power, limits and time per stop', '', () => openDialog(chargingPage)),
+      item('', 'Speed', kept.settings.speedPercent + '%', () => openDialog(vehiclePage))),
+  ],
+})
+
+/** The menu of one place of the trip. */
+const placePage = i => () => {
+  const last = kept.trip.length - 1, place = kept.trip[i]
+  const move = to => { kept.trip.splice(to, 0, ...kept.trip.splice(i, 1)); keep(); closeDialog(); drawMap() }
+  const search = () => { closeDialog(); go('search', i) }
+  const content = [h('div', { class: 'row title', style: 'margin: 4px 0 14px' }, icon(i === 0 ? 'navigation' : i === last ? 'flag' : 'map-pin'), place?.label ?? 'No place yet')]
+  if (i === 0) {
+    const when = h('input', { class: 'box', type: 'datetime-local', 'aria-label': 'Leave at', value: leaveAt, style: 'margin-top: 10px', oninput: event => { leaveAt = event.target.value } })
+    when.hidden = !leaveAt
+    const now = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000 + 3600000).toISOString().slice(0, 16)
+    content.push(
+      card(batterySlider('Battery when you leave'), h('div', { class: 'chips', style: 'margin: 0 -3px -3px' }, [80, 90, 100].map(value => button('chip', `battery ${value}`, () => { kept.battery = value; keep(); drawDialog() }, value + '%')))),
+      h('h2', {}, 'Departure'),
+      segments('Departure', [['now', 'Leave now'], ['at', 'Leave at']], leaveAt ? 'at' : 'now', how => { leaveAt = when.value = how === 'at' ? now() : ''; when.hidden = how !== 'at' }), when)
+  }
+  if (i === last) content.push(card(arriveWith()))
+  content.push(h('div', { class: 'list', style: 'margin-top: 16px' },
+    item('search', 'Change this place', '', search),
+    i > 0 && item('arrow-up', 'Move earlier', '', () => move(i - 1)),
+    i < last && item('arrow-down', 'Move later', '', () => move(i + 1)),
+    last > 1 && item('trash-2', 'Remove', '', () => { kept.trip.splice(i, 1); keep(); closeDialog(); drawMap() })))
+  return { title: i === 0 ? 'Start' : i === last ? 'Destination' : `Stop ${i}`, content }
+}
+
+// ---- The panel, one function per view
+
+const batterySlider = label => slider(label, kept.battery, {}, value => { kept.battery = value }, icon('battery-medium'))
+const message = ({ title, text, again, info }) => h('div', { class: info ? 'message info' : 'message', role: info ? null : 'alert' }, icon(info ? 'info' : 'triangle-alert'),
+  h('div', { class: 'grow' }, title && h('b', {}, title), text, again && button('secondary', 'again', again, 'Try again')))
+const optionsButton = () => round('sliders-horizontal', 'Plan options', () => openDialog(optionsPage))
+const heading = text => h('h1', { tabindex: -1 }, text)
+const vehicleCard = () => card(
+  h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, cars.find(car => car.id === kept.car)?.name ?? 'No car yet'), round('settings', 'Vehicle settings', () => openDialog(vehiclePage))),
+  batterySlider('Battery now'))
+
+const views = {
+  home: () => {
+    const [from, to] = [kept.trip[0], kept.trip.at(-1)]
+    return {
+      wide: true,
+      head: [button('field', 'where', () => go('search', kept.trip.length - 1), h('span', { class: 'mark', 'aria-hidden': 'true' }, markIcon()), 'Where to?'), optionsButton()],
+      body: [problem && message(problem), vehicleCard(), from && to && button('secondary', 'last trip', () => go('edit'), icon('history'), h('span', { class: 'one-line' }, `${shortName(from.label)} to ${shortName(to.label)}`))],
+    }
+  },
+
+  search: () => {
+    const input = h('input', { value: '', maxlength: 200, placeholder: target === 0 ? 'Where do you start?' : 'Where to?', 'aria-label': target === 0 ? 'Search a start' : 'Search a place', enterkeyhint: 'search', autocomplete: 'off' })
+    const list = h('div', {})
+    const pick = place => { kept.trip[target] = place; kept.recent = [place, ...kept.recent.filter(old => old.label !== place.label)].slice(0, 6); keep(); go('edit', 0, true) }
+    const show = (places, name) => list.replaceChildren(h('div', { class: 'list' }, places.map(place => button('item', place.label, () => pick(place), icon(name),
+      h('span', { class: 'grow' }, shortName(place.label), h('span', { class: 'muted small', style: 'display: block' }, place.label.split(', ').slice(1).join(', ')))))))
+    const recent = () => kept.recent.length ? show(kept.recent, 'history') : list.replaceChildren(h('p', { class: 'note', style: 'text-align: center; padding: 16px' }, 'Your last places appear here.'))
+    let timer, shown = '', found = []
+    // Waits until the typing stops, because the search server of the test sources is a free one.
+    const look = async () => {
+      clearTimeout(timer)
+      const text = input.value.trim()
+      if (!text) { shown = ''; return recent() }
+      if (text === shown) return
+      shown = text
+      found = []
+      list.replaceChildren(h('p', { class: 'note', style: 'text-align: center; padding: 16px' }, 'Searching…'))
+      try {
+        const places = (await api('/destinations/search', { text })).filter(place => place.label)
+        if (shown !== text) return
+        found = places
+        if (found.length) show(found, 'map-pin')
+        else list.replaceChildren(message({ info: true, text: `No place found for "${text}".` }))
+        say(found.length ? `${count(found.length, 'place')} found` : 'No place found')
+      } catch (error) {
+        if (shown !== text) return
+        shown = ''
+        list.replaceChildren(message({ title: 'The search failed', text: error.message, again: look }))
+      }
+    }
+    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(look, input.value.trim().length > 2 || !input.value ? 700 : 2000) })
+    input.addEventListener('keydown', event => { if (event.key === 'Enter') found.length && input.value.trim() === shown ? pick(found[0]) : look() })
+    recent()
+    return { wide: true, full: true, focus: input, head: [h('div', { class: 'field' }, icon('search'), input), round('x', 'Close the search', back)], body: [list] }
+  },
+
+  edit: () => {
+    const last = kept.trip.length - 1
+    const rows = kept.trip.map((place, i) => {
+      const special = i === 0 && (leaveAt || kept.battery !== 90)
+      return h('div', { class: 'stop-row' },
+        h('span', { class: 'grip', 'aria-hidden': 'true', onpointerdown: event => drag(event, i) }, icon('grip-horizontal')),
+        button('item', `place ${i}`, () => go('search', i), icon(i === 0 ? 'navigation' : i === last ? 'flag' : 'map-pin'),
+          h('span', { class: place ? 'grow one-line' : 'grow one-line muted' }, place?.label ?? (i === 0 ? 'Choose a start' : 'Choose a place'))),
+        round('ellipsis-vertical', `More for ${i === 0 ? 'the start' : i === last ? 'the destination' : `stop ${i}`}`, () => openDialog(placePage(i)), special ? 'round dot' : 'round'))
+    })
+    const body = h('div', {}, problem && message(problem), h('div', { class: 'list', id: 'trip' }, rows),
+      h('div', { class: 'row', style: 'justify-content: space-between; margin: -6px 0 6px' },
+        last < 26 && button('plain', 'add', () => { kept.trip.splice(last, 0, null); go('search', last) }, icon('plus'), 'Add stop'),
+        button('plain', 'swap', () => { kept.trip.reverse(); keep(); render(); drawMap() }, icon('arrow-up-down'), 'Reverse')),
+      vehicleCard())
+    body.inert = !!planning
+    return {
+      low: 390 + 49 * kept.trip.length, title: 'Your trip', head: [round('arrow-left', 'Back', back), heading('Your trip'), optionsButton()], body: [body],
+      foot: planning
+        ? [h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Planning'), h('span', { id: 'passed', class: 'muted', 'aria-hidden': 'true' })),
+          h('div', { class: 'busy' }), h('p', { class: 'note', style: 'margin: -4px 0 12px' }, 'A new long trip can take over a minute.'), button('secondary', 'plan', () => planning.abort(), icon('x'), 'Cancel')]
+        : [button('primary', 'plan', plan, 'Plan')],
+    }
+  },
+
+  plan: () => {
+    const { plans, plan } = result, { stops, estimated } = plans[picked], times = schedule(plans[picked])
+    const select = i => { if (i !== picked) { picked = i; render(true); drawMap() } }
+    const cards = h('div', { class: 'plans', role: 'group', 'aria-label': 'Plans' }, plans.map((one, i) => {
+      const box = card(h('div', { class: 'row' }, h('span', { class: 'grow title' }, total(one, i)),
+        h('span', { class: i || plan.status === 'ok' ? 'badge' : 'badge fails' }, i ? 'Estimate' : plan.status === 'ok' ? 'Best plan' : 'Does not work')),
+      h('div', { class: 'facts' }, fact('car', minutes(one.totals.driveMinutes), 'Driving'), fact('battery-charging', minutes(one.totals.chargeMinutes), 'Charging'),
+        fact('route', km(one.totals.distanceM), 'Distance'), fact('plug-zap', count(one.stops.filter(stop => stop.charger).length, 'charge stop'), '')))
+      if (i !== picked) box.classList.add('phone')
+      return box
+    }))
+    let settle
+    cards.addEventListener('scroll', () => { clearTimeout(settle); settle = setTimeout(() => { if (phone.matches && cards.clientWidth) select(Math.min(plans.length - 1, Math.round(cards.scrollLeft / (cards.clientWidth + 12)))) }, 120) })
+    const list = h('div', { class: 'stops' }, stops.flatMap((stop, i) => [
+      i > 0 && h('div', { class: stop.validStep ? 'leg' : 'leg fails' }, `${minutes(stop.driveMinutes)} · ${km(stop.distanceM)}${stop.validStep ? '' : ' · the battery does not reach'}`),
+      stopCard(stop, i, times[i], stops.length)]))
+    return {
+      low: plans.length > 1 ? 276 : 206,
+      title: 'Plan', head: [round('arrow-left', 'Back to the trip', back), heading(shortName(stops.at(-1).name)), optionsButton()],
+      body: [
+        plans.length > 1 && h('div', { class: 'chips desk', role: 'group', 'aria-label': 'Plans' }, plans.map((one, i) => {
+          const chip = button('chip', `plan ${i}`, () => select(i), total(one, i))
+          chip.setAttribute('aria-pressed', i === picked)
+          return chip
+        })),
+        cards,
+        plans.length > 1 && h('div', { class: 'row phone', style: 'justify-content: space-between; margin-top: 8px' },
+          round('chevron-left', 'Previous plan', () => select((picked + plans.length - 1) % plans.length), 'round'),
+          h('div', { class: 'dots', 'aria-hidden': 'true' }, plans.map((_, i) => h('i', { class: i === picked ? 'on' : '' }))),
+          round('chevron-right', 'Next plan', () => select((picked + 1) % plans.length), 'round')),
+        h('div', { style: 'height: 12px' }),
+        plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '. Try a fuller battery, a lower battery on arrival, a lower charger power or a lower speed.' }),
+        !plan.weatherIncluded && message({ info: true, text: 'Weather not included. Planned with 15 °C and no wind.' }),
+        picked > 0 ? message({ info: true, text: 'An estimate. The map shows the road of the best plan.' })
+          : estimated && message({ info: true, text: 'An estimate. The road to the chargers was not checked.' }),
+        list, phone.matches && h('div', {}, h('h2', {}, 'Battery along the way'), chart(), h('h2', {}, 'All numbers'), table()),
+        credits(`${plan.sources.join('. ')}.`),
+      ],
+      foot: changed() ? [button('primary', 'plan', planAgain, 'Plan again')] : [],
+    }
+  },
+
+  stop: () => {
+    const { stops } = result.plans[picked], stop = stops[chosenStop], { charger } = stop, time = schedule(result.plans[picked])[chosenStop]
+    const line = (name, value) => value != null && h('div', {}, h('dt', {}, name), h('dd', {}, value))
+    return {
+      low: 410, title: stop.name, head: [h('span'), heading(charger?.network ?? shortName(stop.name)), round('x', 'Close this stop', back)],
+      body: [
+        h('p', { class: 'title' }, stop.name),
+        charger && h('p', { class: 'row', style: 'margin-top: 6px' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), `${Math.round(charger.powerKw)} kW`), h('span', { class: 'muted' }, { CCS2: 'CCS', CHADEMO: 'CHAdeMO', TYPE2: 'Type 2' }[charger.plug])),
+        !stop.validStep && h('div', { style: 'margin-top: 12px' }, message({ text: 'The battery does not reach this stop with enough left.' })),
+        h('dl', { class: 'grid' },
+          line('Arrive', stop.arrivalPercent != null ? `${percent(stop.arrivalPercent)}, ${day(time.arrive)}` : null),
+          line('Leave', stop.departurePercent != null ? `${percent(stop.departurePercent)}, ${day(time.leave)}` : null),
+          line('Charging', charger ? minutes(stop.chargeMinutes) : null),
+          line('From the start', km(stops.slice(0, chosenStop + 1).reduce((sum, one) => sum + one.distanceM, 0)))),
+        charger?.network && [h('h2', {}, `${charger.network} in your plans`), networkSwitch(charger.network, () => render(true))],
+        charger && credits(charger.attribution),
+      ],
+      foot: changed() ? [button('primary', 'plan', planAgain, 'Plan again')] : [],
+    }
+  },
+}
+const markIcon = () => drawing('svg', { viewBox: '0 0 28 28', fill: 'none', stroke: 'currentColor', 'stroke-width': 3.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, drawing('path', { d: 'M8 7l6 8 6-8M14 15v7' }))
+const fact = (name, text, label) => h('span', {}, icon(name), label && h('span', { class: 'hidden' }, label), text)
+
+function stopCard(stop, i, time, length) {
+  const { charger } = stop, open = () => { chosenStop = i; go('stop') }
+  if (!charger) {
+    return button(stop.validStep ? 'card stop' : 'card stop fails', `stop ${i}`, open,
+      h('div', { class: 'row' }, icon(i === 0 ? 'navigation' : i === length - 1 ? 'flag' : 'map-pin'), h('span', { class: 'grow name', style: 'margin: 0' }, shortName(stop.name)), h('span', { class: 'muted' }, day(i ? time.arrive : time.leave))),
+      h('div', { class: 'row battery' }, icon('battery-medium'), h('b', {}, percent(stop.arrivalPercent ?? stop.departurePercent))))
+  }
+  return button(stop.validStep ? 'card stop' : 'card stop fails', `stop ${i}`, open,
+    h('div', { class: 'row' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), `${Math.round(charger.powerKw)} kW`), h('span', { class: 'grow' }), h('span', { class: 'muted' }, day(time.arrive))),
+    h('div', { class: 'name' }, charger.network ?? stop.name),
+    charger.network && charger.network !== stop.name && h('div', { class: 'muted small' }, stop.name),
+    h('div', { class: 'row battery' }, icon('battery-charging'), h('b', {}, `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}`), h('span', { class: 'muted' }, minutes(stop.chargeMinutes))))
+}
+
+/** When the car arrives and leaves. The extra time of a charge stop is what the total has more than driving and charging. */
+function schedule({ stops, totals }) {
+  const extra = (totals.totalMinutes - totals.driveMinutes - totals.chargeMinutes) / (stops.filter(stop => stop.charger).length || 1)
+  let time = result.start
+  return stops.map(stop => {
+    const arrive = time += stop.driveMinutes * 60000
+    if (stop.charger) time += (stop.chargeMinutes + extra) * 60000
+    return { arrive, leave: time }
+  })
+}
+
+function chart() {
+  const { stops } = result.plans[picked]
+  let passed = 0
+  // An alternative has no battery line, so this one is straight between its stops.
+  const line = picked ? stops.flatMap(stop => { passed += stop.distanceM; return [stop.arrivalPercent, stop.departurePercent].filter(p => p != null).map(p => ({ distanceM: passed, percent: p })) }) : result.plan.battery
+  const width = phone.matches ? 380 : Math.max(420, innerWidth - 570), height = 170, left = 40, bottom = 24, top = 8, right = 8, end = line.at(-1).distanceM || 1
+  const x = m => left + m / end * (width - left - right), y = p => height - bottom - p / 100 * (height - bottom - top)
+  const points = line.map(p => `${x(p.distanceM).toFixed(1)},${y(p.percent).toFixed(1)}`).join(' ')
+  const label = `Battery from ${percent(line[0].percent)} to ${percent(line.at(-1).percent)}, lowest ${percent(Math.min(...line.map(p => p.percent)))}`
+  const svg = drawing('svg', { class: 'chart', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': label })
+  for (const p of [0, 25, 50, 75, 100]) svg.append(drawing('line', { class: 'rule', x1: left, x2: width - right, y1: y(p), y2: y(p) }), drawing('text', { x: left - 6, y: y(p) + 4, 'text-anchor': 'end' }, p + '%'))
+  const floor = y(JSON.parse(result.asked).preferences.minArrivalChargerPercent)
+  svg.append(drawing('line', { class: 'floor', x1: left, x2: width - right, y1: floor, y2: floor }))
+  for (const part of [0, .25, .5, .75, 1]) svg.append(drawing('text', { x: x(end * part), y: height - 6, 'text-anchor': part === 1 ? 'end' : part ? 'middle' : 'start' }, km(end * part)))
+  svg.append(drawing('polygon', { class: 'under', points: `${x(0)},${y(0)} ${points} ${x(end)},${y(0)}` }), drawing('polyline', { class: 'curve', points }))
+  return svg
+}
+
+function table() {
+  const one = result.plans[picked], times = schedule(one), { totals } = one
+  const cells = (tag, values) => h('tr', {}, values.map((value, i) => h(i ? tag : 'th', { scope: i ? (tag === 'th' ? 'col' : null) : tag === 'th' ? 'col' : 'row' }, value ?? '')))
+  return h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'All numbers' }, h('table', {},
+    h('thead', {}, cells('th', ['Stop', 'Arrive', 'Leave', 'Charging', 'Next leg', 'Driving', 'Arrival', 'Departure'])),
+    h('tbody', {}, one.stops.map((stop, i) => cells('td', [
+      shortName(stop.name), stop.arrivalPercent != null ? percent(stop.arrivalPercent) : '', stop.departurePercent != null ? percent(stop.departurePercent) : '', stop.charger ? minutes(stop.chargeMinutes) : '',
+      one.stops[i + 1] ? km(one.stops[i + 1].distanceM) : '', one.stops[i + 1] ? minutes(one.stops[i + 1].driveMinutes) : '', i ? day(times[i].arrive) : '', i < one.stops.length - 1 ? day(times[i].leave) : '']))),
+    h('tfoot', {}, cells('td', ['Total', '', '', minutes(totals.chargeMinutes), km(totals.distanceM), minutes(totals.driveMinutes), minutes(totals.totalMinutes), '']))))
+}
+
+// ---- Drawing the page
+
+/** [stay] keeps the scroll position, for a change inside the same view. */
+function render(stay) {
+  const key = document.activeElement?.dataset?.key, scroll = stay ? $('body').scrollTop : 0
+  const { head, body, foot = [], wide, low, full, focus } = views[view]()
+  $('head').className = wide ? 'wide' : ''
+  $('head').replaceChildren(...head)
+  $('body').replaceChildren(...body.flat().filter(Boolean))
+  $('foot').replaceChildren(...foot)
+  $('panel').dataset.view = view
+  sheet.low = low
+  sheet.set(full ? true : sheet.high)
+  $('body').scrollTop = scroll
+  const cards = document.querySelector('.plans')
+  if (cards && phone.matches) cards.scrollLeft = picked * (cards.clientWidth + 12)
+  const showMore = (view === 'plan' || view === 'stop') && moreOpen && !phone.matches
+  $('more').hidden = !showMore
+  if (showMore) $('more').replaceChildren(h('div', { class: 'row', style: 'margin-bottom: 8px' }, h('span', { class: 'grow title' }, 'Battery and table'), round('x', 'Close battery and table', () => { moreOpen = false; render(true); drawMap() })), chart(), h('div', { style: 'height: 8px' }), table())
+  const planned = view === 'plan' || view === 'stop'
+  $('tools').replaceChildren(round('menu', 'Settings', () => openDialog(settingsPage)),
+    ...(planned || view === 'edit' ? [round('maximize', 'Show the whole trip', () => { if (view === 'stop') bounds = L.latLngBounds(decode(result.plan.polyline)); fit() })] : []),
+    ...(planned && !phone.matches ? [round('chart-spline', 'Battery and table', () => { moreOpen = !moreOpen; render(true); drawMap() })] : []))
+  if (key) document.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true })
+  return focus
+}
+
+/** Moves to another view. Every step is in the browser history, so the back gesture of a phone works. */
+function go(next, i, replace) {
+  view = next
+  if (i != null) target = i
+  history[replace ? 'replaceState' : 'pushState']({ view, target, chosenStop }, '')
+  enter()
+}
+const back = () => history.back()
+addEventListener('popstate', event => {
+  const { state } = event
+  if ($('dialog').open) closeDialog()
+  if (view === 'edit') planning?.abort()
+  view = state?.view ?? 'home'
+  if ((view === 'plan' || view === 'stop') && !result) view = 'edit'
+  target = state?.target ?? 1
+  chosenStop = state?.chosenStop ?? 0
+  enter()
+})
+function enter() {
+  // Without a choice, an added stop goes away again.
+  if (view !== 'search') kept.trip = kept.trip.filter((place, i, all) => place || i === 0 || i === all.length - 1)
+  target = Math.min(target, kept.trip.length - 1)
+  if (view !== 'edit' && view !== 'search') problem = null
+  sheet.high = false
+  const focus = render()
+  ;(focus ?? $('head').querySelector('h1'))?.focus()
+  drawMap()
+}
+addEventListener('keydown', event => { if (event.key === 'Escape' && !$('dialog').open && !planning && view !== 'home') back() })
+
+/** The sheet of the phone: low, high, or as tall as its content when [low] is not set. */
+const sheet = {
+  low: null, high: false,
+  top: () => innerHeight - 56,
+  set(high) {
+    sheet.high = !!high
+    const height = high ? sheet.top() : sheet.low && Math.min(sheet.low, innerHeight * .6)
+    $('panel').style.setProperty('--sheet', height ? height + 'px' : 'auto')
+    $('handle').setAttribute('aria-expanded', sheet.high)
+  },
+  height: () => sheet.high ? sheet.top() : sheet.low ? Math.min(sheet.low, innerHeight * .6) : $('panel').offsetHeight,
+  drag(event) {
+    if (!phone.matches || event.button) return
+    const from = event.clientY, before = $('panel').offsetHeight, panel = $('panel'), at = event.currentTarget
+    let now = before
+    at.setPointerCapture(event.pointerId)
+    const move = e => { now = Math.max(120, Math.min(sheet.top(), before + from - e.clientY)); panel.classList.add('dragging'); panel.style.setProperty('--sheet', now + 'px') }
+    const end = () => {
+      at.removeEventListener('pointermove', move)
+      panel.classList.remove('dragging')
+      const moved = now - before
+      if (Math.abs(moved) > 8) sheet.set(Math.abs(moved) > 50 ? moved > 0 : sheet.high)
+      else if (at === $('handle')) sheet.set(!sheet.high)
+    }
+    at.addEventListener('pointermove', move)
+    at.addEventListener('pointerup', end, { once: true })
+    at.addEventListener('pointercancel', end, { once: true })
+  },
+}
+$('handle').addEventListener('pointerdown', event => sheet.drag(event))
+$('handle').addEventListener('click', event => { if (!event.detail) sheet.set(!sheet.high) }) // the keyboard
+$('head').addEventListener('pointerdown', event => { if (event.target.tagName === 'H1') sheet.drag({ ...pick(event), currentTarget: event.target }) })
+const pick = ({ clientY, pointerId, button }) => ({ clientY, pointerId, button })
+
+/** Moves a place of the trip up or down by its grip. */
+function drag(event, from) {
+  event.preventDefault()
+  const rows = [...$('trip').children], row = rows[from], start = event.clientY, height = row.offsetHeight
+  let to = from
+  row.classList.add('moving')
+  const move = e => {
+    to = Math.max(0, Math.min(rows.length - 1, from + Math.round((e.clientY - start) / height)))
+    rows.forEach((other, i) => { other.style.transform = i === from ? `translateY(${e.clientY - start}px)` : i > from && i <= to ? `translateY(${-height}px)` : i < from && i >= to ? `translateY(${height}px)` : '' })
+  }
+  const end = () => { removeEventListener('pointermove', move); kept.trip.splice(to, 0, ...kept.trip.splice(from, 1)); keep(); render(true); drawMap() }
+  addEventListener('pointermove', move)
+  addEventListener('pointerup', end, { once: true })
+}
+
+// ---- Map
+
+const map = L.map('map', { zoomControl: false }).setView([62, 10], 5)
+map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>')
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+}).addTo(map)
+const layer = L.layerGroup().addTo(map)
+let bounds = null
+
+function decode(line) {
+  const points = []
+  let i = 0, lat = 0, lon = 0
+  const next = () => {
+    let value = 0, shift = 0, byte
+    do { byte = line.charCodeAt(i++) - 63; value |= (byte & 31) << shift; shift += 5 } while (byte >= 32)
+    return value & 1 ? ~(value >> 1) : value >> 1
+  }
+  while (i < line.length) points.push([(lat += next()) / 1e5, (lon += next()) / 1e5])
+  return points
+}
+
+/** The part of the road between two distances. */
+function part(points, from, to) {
+  let passed = 0
+  return points.filter((point, i) => { if (i) passed += map.distance(points[i - 1], point); return passed >= from && passed <= to })
+}
+
+function drawMap() {
+  layer.clearLayers()
+  const style = getComputedStyle(document.documentElement), colour = name => style.getPropertyValue(name).trim()
+  const pin = (place, name, text, className, i, open) => {
+    const label = h('span', { class: `pin ${className}` }, icon(name), text)
+    const marker = L.marker([place.lat, place.lon], { icon: L.divIcon({ html: label, className: '', iconSize: [0, 0] }), title: shortName(place.name ?? place.label), alt: `${shortName(place.name ?? place.label)} ${text}`, zIndexOffset: className.includes('chosen') ? 1000 : i, keyboard: !!open, interactive: !!open })
+    if (open) marker.on('click', open)
+    marker.addTo(layer)
+  }
+  if ((view === 'plan' || view === 'stop') && result) {
+    const { stops } = result.plans[picked], points = decode(result.plan.polyline)
+    const line = (track, color, options) => L.polyline(track, { color, weight: 6, interactive: false, ...options }).addTo(layer)
+    line(points, colour('--panel'), { weight: 10, opacity: .8 })
+    line(points, colour('--accent'), picked ? { opacity: .55, dashArray: '2 10' } : {})
+    let passed = 0
+    stops.forEach((stop, i) => {
+      if (!stop.validStep && !picked) line(part(points, passed, passed + stop.distanceM), colour('--bad'))
+      passed += stop.distanceM
+      const kind = `${stop.charger ? 'charge' : ''} ${stop.validStep ? '' : 'fails'} ${view === 'stop' && chosenStop === i ? 'chosen' : ''}`
+      pin(stop, stop.charger ? 'zap' : i === 0 ? 'navigation' : i === stops.length - 1 ? 'flag' : 'map-pin', stop.charger ? minutes(stop.chargeMinutes) : percent(stop.arrivalPercent ?? stop.departurePercent), kind, i, () => { const replace = view === 'stop'; chosenStop = i; go('stop', null, replace) })
+    })
+    bounds = L.latLngBounds([...points, ...stops.map(stop => [stop.lat, stop.lon])])
+  } else {
+    const places = kept.trip.filter(Boolean)
+    if (view === 'edit') kept.trip.forEach((place, i) => place && pin(place, i === 0 ? 'navigation' : i === kept.trip.length - 1 ? 'flag' : 'map-pin', shortName(place.label), '', i))
+    bounds = places.length ? L.latLngBounds(places.map(place => [place.lat, place.lon])) : null
+  }
+  const shown = `${view === 'stop' ? 'plan' : view} ${picked} ${moreOpen} ${JSON.stringify(view === 'edit' ? kept.trip : result?.asked)}`
+  if (view === 'stop') { const stop = result.plans[picked].stops[chosenStop]; bounds = L.latLngBounds([[stop.lat, stop.lon]]); fitted = ''; fit(11) }
+  else if (shown !== fitted && (view === 'edit' || view === 'plan')) { fitted = shown; fit() }
+}
+let fitted = ''
+/** Shows the whole trip in the part of the map that nothing covers. */
+function fit(maxZoom = 13) {
+  if (!bounds) return
+  map.invalidateSize({ animate: false })
+  const wide = !phone.matches
+  map.fitBounds(bounds, { animate: false, maxZoom, paddingTopLeft: wide ? [490, 60] : [50, 80],
+    paddingBottomRight: wide ? [110, $('more').hidden ? 50 : $('more').offsetHeight + 50] : [90, Math.min(sheet.height(), innerHeight - 200) + 20] })
+}
+
+function paintLook() {
+  document.documentElement.dataset.theme = kept.look === 'device' ? (deviceDark.matches ? 'dark' : 'light') : kept.look
+  document.querySelector('meta[name=theme-color]').content = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim()
+  drawMap()
+}
+deviceDark.addEventListener('change', paintLook)
+function paintSize() {
+  map.attributionControl.setPosition(phone.matches ? 'topleft' : 'bottomright')
+  map.invalidateSize()
+  render(true)
+  fit()
+}
+phone.addEventListener('change', paintSize)
+let resizing
+addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => { sheet.set(sheet.high); if (!$('more').hidden) render(true) }, 150) })
+
+// ---- Planning
+
+function planAgain() {
+  view = 'edit'
+  history.pushState({ view, target, chosenStop }, '')
+  enter()
+  plan()
+}
+
+async function plan() {
+  const missing = kept.trip.findIndex(place => !place)
+  if (missing >= 0) return go('search', missing)
+  problem = null
+  const mine = planning = new AbortController(), began = Date.now(), asked = request()
+  render()
+  sheet.set(false)
+  say('Planning. This can take over a minute.')
+  const ticking = setInterval(() => { if ($('passed')) $('passed').textContent = `${Math.round((Date.now() - began) / 1000)} s` }, 500)
+  try {
+    const { plan } = await api('/plans', asked, mine.signal)
+    planning = null
+    if (plan.stops.length) {
+      result = { plan, plans: [plan, ...plan.alternatives], asked: JSON.stringify(asked), start: asked.departure ? Date.parse(asked.departure) : Date.now() }
+      for (const stop of result.plans.flatMap(one => one.stops)) if (stop.charger?.network && !kept.networks.includes(stop.charger.network)) kept.networks.push(stop.charger.network)
+      kept.networks.sort((a, b) => a.localeCompare(b))
+      keep()
+      picked = 0
+      go('plan')
+      say(plan.status === 'ok' ? `Plan ready. ${minutes(plan.totals.totalMinutes)}, ${count(plan.stops.filter(stop => stop.charger).length, 'charge stop')}.` : `This trip does not work. ${plan.reason}`)
+      return
+    }
+    problem = { title: plan.status === 'error' ? 'The plan failed' : 'No plan found', text: `${plan.reason}${plan.code ? ` (${plan.code})` : ''}` }
+  } catch (error) {
+    planning = null
+    if (error.name === 'AbortError') say('Planning cancelled')
+    else problem = { title: 'The plan failed', text: error.message }
+  } finally {
+    clearInterval(ticking)
+  }
+  if (view === 'edit') { render(); if (problem && phone.matches) sheet.set(true) }
+}
+
+// ---- Start
+
+history.replaceState({ view: 'home' }, '')
+paintLook()
+paintSize()
+connect()

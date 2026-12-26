@@ -21,6 +21,7 @@ import yabrp.server.google.Place
 import yabrp.server.google.PlaceSearch
 import yabrp.server.google.externalSources
 import yabrp.server.listenAddress
+import yabrp.server.listenPort
 import yabrp.server.module
 import yabrp.server.planner.Charger
 import yabrp.server.planner.Connector
@@ -36,6 +37,7 @@ import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.api.VehicleSummary
+import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.PlanStatus
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
@@ -43,6 +45,7 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -257,9 +260,39 @@ class ApiTest {
     }
 
     @Test
+    fun `the port is 8080 unless YABRP_PORT names one`() {
+        assertEquals(8080, listenPort(mapOf("YABRP_PORT" to " ")))
+        assertEquals(8090, listenPort(mapOf("YABRP_PORT" to "8090")))
+        for (wrong in listOf("0", "65536", "web")) assertFailsWith<IllegalStateException> { listenPort(mapOf("YABRP_PORT" to wrong)) }
+    }
+
+    @Test
+    fun `a plan takes every setting of the test page`() = server {
+        val settings = """"departure":"2027-01-04T08:00:00.000Z","preferences":{"minArrivalChargerPercent":12,"minArrivalDestinationPercent":20,
+            "maxChargePercent":85,"chargeStops":"fewer","minChargerKw":50,"preferredNetworks":["Test"],"avoidedNetworks":["Other"],
+            "stopOverheadMinutes":7,"speedPercent":95,"maxSpeedKmh":100}"""
+        val reply = post("/plans", trip().trim().dropLast(1) + ",$settings}")
+
+        assertEquals(200, reply.status.value, reply.bodyAsText())
+        val created = reply.read<PlanResponse>()
+        val asked = client.get("/api/v1/plans/${created.id}/trace").read<PlanTrace>().request
+        assertEquals("2027-01-04T08:00:00Z", asked.departure.toString())
+        assertEquals(ChargeStops.FEWER, asked.preferences.chargeStops)
+        assertEquals(100.0, asked.preferences.maxSpeedKmh)
+        assertEquals(setOf("Test"), asked.preferences.preferredNetworks)
+    }
+
+    @Test
     fun `the test page is there for test sources only`() {
-        server { assertContains(client.get("/").bodyAsText(), "<html") }
-        server(emptyMap()) { assertEquals(404, client.get("/").status.value) }
+        val files = listOf("/" to ContentType.Text.Html, "/app.js" to ContentType.Text.JavaScript, "/style.css" to ContentType.Text.CSS)
+        server {
+            for ((path, type) in files) {
+                val reply = client.get(path)
+                assertEquals(200, reply.status.value, path)
+                assertTrue(reply.contentType()!!.match(type), "$path is ${reply.contentType()}")
+            }
+        }
+        server(emptyMap()) { for ((path) in files) assertEquals(404, client.get(path).status.value, path) }
     }
 
     @Test
