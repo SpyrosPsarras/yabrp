@@ -23,6 +23,12 @@ import kotlin.math.roundToInt
 /** Design 8.4 step 3. Open-Meteo counts each point as a call, against 600 a minute and 10,000 a day. */
 private const val MAX_POINTS = 20
 
+/**
+ * Forecasts give the wind at 10 m. Over open land the wind grows with the logarithm of the height above 3 cm (the roughness of
+ * grass), so at 1 m it is ln(1 / 0.03) / ln(10 / 0.03) = 0.6 of that. Without this, a tail wind promises too much range.
+ */
+private const val WIND_AT_CAR = 0.6
+
 private val hourFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm").withZone(ZoneOffset.UTC)
 
 /** The free Open-Meteo forecast, without a key. For non-commercial use, data under CC BY 4.0. */
@@ -58,7 +64,7 @@ class OpenMeteoWeather(private val http: HttpClient) : WeatherSource {
                 val nearest = time.plusSeconds(1800).truncatedTo(HOURS)
                 Weather(
                     temperatureC = value("temperature_2m", nearest),
-                    windMs = value("wind_speed_10m", nearest),
+                    windMs = value("wind_speed_10m", nearest) * WIND_AT_CAR,
                     windFromDeg = value("wind_direction_10m", nearest),
                     // The rain of the hour that ends at this time.
                     rainMmPerHour = value("precipitation", nextHour(time)),

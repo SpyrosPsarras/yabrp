@@ -42,11 +42,12 @@ class DevSourcesTest {
         assertEquals(listOf(oslo, middle, trondheim), route.points)
         val leg = route.legs.single()
         assertEquals(500.0, leg.distanceM)
-        assertEquals(50.0, leg.durationS)
-        assertEquals(50.0, leg.staticDurationS)
+        // OSRM drives at 80% of the speed limit, real cars at about 94%. A ferry keeps its time.
+        assertEquals(20 * 0.85 + 30, leg.durationS, 1e-9)
+        assertEquals(leg.durationS, leg.staticDurationS)
         // The arrival step has no length and is left out.
         assertEquals(
-            listOf(RouteStep(300.0, 20.0, listOf(oslo, middle)), RouteStep(200.0, 30.0, listOf(middle, trondheim), ferry = true)),
+            listOf(RouteStep(300.0, 20 * 0.85, listOf(oslo, middle)), RouteStep(200.0, 30.0, listOf(middle, trondheim), ferry = true)),
             leg.steps,
         )
         assertTrue(requests.single().url.toString().contains("/10.7528,59.9111;10.3951,63.4305?"))

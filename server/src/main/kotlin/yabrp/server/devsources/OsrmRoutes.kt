@@ -25,6 +25,13 @@ private const val NAME = "The public OSRM test server"
 private const val MAX_SNAP_M = 5_000
 
 /**
+ * The server's profile drives at 80% of the speed limit (speed_reduction in its car.lua), 88 km/h on a 110 km/h motorway.
+ * That hides a quarter of the energy there. With this factor the car drives at 94% of the limit.
+ */
+// shortcut: one factor for all roads, an estimate. Google has real speeds.
+private const val TIME_FACTOR = 0.85
+
+/**
  * Roads from the OSRM server of FOSSGIS, without traffic. Data © OpenStreetMap contributors, ODbL.
  * Its policy: a user agent that names the application, one request a second, no heavy use.
  * https://fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/
@@ -56,21 +63,15 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
         return Route(points.filterIndexed { index, point -> index == 0 || point != points[index - 1] }, legs)
     }
 
-    private fun leg(leg: JsonObject) = RouteLeg(
-        distanceM = metres(leg),
-        durationS = seconds(leg),
-        staticDurationS = seconds(leg),
-        steps = leg.getValue("steps").jsonArray.map { it.jsonObject }.filter { metres(it) > 0 }.map { step ->
-            RouteStep(
-                metres(step),
-                seconds(step),
-                decodePolyline(step.getValue("geometry").jsonPrimitive.content),
-                ferry = step.getValue("mode").jsonPrimitive.content == "ferry",
-            )
-        },
-    )
+    private fun leg(leg: JsonObject): RouteLeg {
+        val steps = leg.getValue("steps").jsonArray.map { it.jsonObject }.filter { metres(it) > 0 }.map { step ->
+            val ferry = step.getValue("mode").jsonPrimitive.content == "ferry"
+            val line = decodePolyline(step.getValue("geometry").jsonPrimitive.content)
+            RouteStep(metres(step), step.getValue("duration").jsonPrimitive.double * if (ferry) 1.0 else TIME_FACTOR, line, ferry)
+        }
+        val seconds = steps.sumOf { it.staticDurationS }
+        return RouteLeg(metres(leg), seconds, seconds, steps)
+    }
 
     private fun metres(part: JsonObject) = part.getValue("distance").jsonPrimitive.double
-
-    private fun seconds(part: JsonObject) = part.getValue("duration").jsonPrimitive.double
 }
