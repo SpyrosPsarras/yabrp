@@ -34,6 +34,9 @@ private const val LEARN_EVERY_M = 2_000.0
  */
 private const val BATTERY_NOISE = 1.0
 
+/** The same error stays in the next values, so 2 km more are not a new look at the battery. Each comparison counts with this doubt. */
+private const val COMPARE_NOISE = 1.5
+
 /** Before the trip, two out of three cars are within this share of the model. */
 private const val DRIVING_SPREAD = 0.15
 
@@ -50,6 +53,12 @@ private const val MAX_SPEED = 1.25
 /** Slower than this share of the plan is a traffic jam, not the driver. */
 private const val JAM_SPEED = 0.5
 private const val SMOOTH_M = 20_000.0
+
+/** The speed of the plan counts as much as this much air drag: 20 km at 90 km/h. A slow road through a town has little of it. */
+private const val SPEED_PRIOR_WH = 1_400.0
+
+/** Two out of three drivers are within this share of the planned speed. */
+private const val SPEED_SPREAD = 0.1
 
 /** Less movement than this in 2 minutes is standing. */
 private const val STILL_M = 100.0
@@ -136,6 +145,11 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     private var driving = start.driving
     private var speed = start.speed
+
+    // The mean of the real speed against the plan, weighed by the air drag of the plan, because that is what the speed changes.
+    private var speedWeight = SPEED_PRIOR_WH
+    private var speedSum = SPEED_PRIOR_WH * start.speed
+    private var speedPrior = SPEED_PRIOR_WH
 
     // What is certain about the battery, in Wh, at the last comparison, and how the errors of both numbers go together.
     private var battery = plan.battery.first().percent / 100 * fullWh
@@ -267,7 +281,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         batteryVar += -2 * driven * bothVar + driven * driven * drivingVar + (HILL_NOISE * part.hillWh).pow(2)
         bothVar -= driven * drivingVar
         drivingVar = min(drivingVar + DRIFT_PER_20_KM.pow(2) * metres / SMOOTH_M, DRIVING_SPREAD.pow(2))
-        val doubt = batteryVar + wh(BATTERY_NOISE).pow(2)
+        val doubt = batteryVar + wh(COMPARE_NOISE).pow(2)
         val difference = wh(soc!!) - expected
         val batteryShare = batteryVar / doubt
         val drivingShare = bothVar / doubt
@@ -278,7 +292,14 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         bothVar *= 1 - batteryShare
         batteryVar *= 1 - batteryShare
 
-        if (!gapSinceMark && realSpeed > JAM_SPEED) speed = (speed + (1 - exp(-metres / SMOOTH_M)) * (realSpeed - speed)).coerceIn(MIN_SPEED, MAX_SPEED)
+        if (!gapSinceMark && realSpeed > JAM_SPEED) {
+            val keep = exp(-metres / SMOOTH_M)
+            speedWeight = speedWeight * keep + part.airWh
+            // Twice the planned speed on a street says that the plan was wrong about the street, not that the driver is that fast.
+            speedSum = speedSum * keep + part.airWh * realSpeed.coerceIn(MIN_SPEED, MAX_SPEED)
+            speedPrior *= keep
+            speed = (speedSum / speedWeight).coerceIn(MIN_SPEED, MAX_SPEED)
+        }
         markM = along
         markTime = time
         gapSinceMark = false
@@ -309,6 +330,15 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     }
 
     private class Arrival(val index: Int, val percent: Double, val lowest: Double)
+
+    /** How far the arrival at the next stop may be off, in points: two out of three times it is less. */
+    private fun doubt(arrival: Arrival): Double {
+        val part = road.between(along, stopM[arrival.index])
+        val drive = part.drivingWh(speed) + if (standing || relevel) 0.0 else road.between(markM, along).drivingWh(speed)
+        val battery = batteryVar - 2 * drive * bothVar + drive * drive * drivingVar
+        val fast = 2 * driving * part.airWh * SPEED_SPREAD * speedPrior / speedWeight
+        return max(0.0, battery + fast * fast).let(::sqrt) / fullWh * 100
+    }
 
     /** The battery at each stop ahead. It charges as planned, except at the stop [without]. */
     private fun arrivals(road: EnergyRoad, startWh: Double, correction: Correction, without: Int = -1): List<Arrival> {
@@ -400,14 +430,15 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         fun notice(kind: NoticeKind, percent: Double, plannedPercent: Double, minimum: Double, text: String) =
             Notice(kind, time, arrival.index, max(0.0, percent), plannedPercent, minimum, text = text)
 
-        val limit = min(minimum + LOW_MARGIN, plannedPercent - LOW_BELOW_PLAN)
-        if (arrival.percent < limit + if (isOn(NoticeKind.LOW_ARRIVAL, arrival.index)) LOW_END else 0.0) {
+        val limit = max(minimum, min(minimum + LOW_MARGIN, plannedPercent - LOW_BELOW_PLAN))
+        val doubt = doubt(arrival)
+        if (arrival.percent < limit + if (isOn(NoticeKind.LOW_ARRIVAL, arrival.index)) LOW_END else -doubt) {
             val than = if (arrival.percent < minimum) "below" else "close to"
             return notice(NoticeKind.LOW_ARRIVAL, arrival.percent, plannedPercent, minimum, "Arrive ${stop.name} at ${text(max(0.0, arrival.percent))}, $than your ${text(minimum)}. Replan?")
         }
         val plannedLowest = plan.battery.filter { it.distanceM > along && it.distanceM <= stopM[arrival.index] }.minOfOrNull { it.percent } ?: plannedPercent
         val floor = min(profile.floorPercent, plannedLowest - LOW_BELOW_PLAN)
-        if (arrival.lowest < floor + if (isOn(NoticeKind.LOW_ON_THE_WAY, arrival.index)) LOW_END else 0.0) {
+        if (arrival.lowest < floor + if (isOn(NoticeKind.LOW_ON_THE_WAY, arrival.index)) LOW_END else -doubt) {
             return notice(
                 NoticeKind.LOW_ON_THE_WAY, arrival.lowest, plannedLowest, profile.floorPercent,
                 "Down to ${text(max(0.0, arrival.lowest))} on the way to ${stop.name}, below your ${text(profile.floorPercent)}. Replan?",
@@ -420,8 +451,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         val stop = plan.stops[arrival.index]
         val more = arrival.percent - (stop.arrivalPercent ?: 0.0)
         val on = isOn(NoticeKind.SURPLUS, arrival.index)
-        val canSkip = stop.kind == StopKind.CHARGER && canSkip(arrival.index, if (on) SKIP_END else SKIP_START)
-        if (!canSkip && more < if (on) SURPLUS_END else SURPLUS_START) return null
+        val canSkip = stop.kind == StopKind.CHARGER && canSkip(arrival.index, if (on) SKIP_END else SKIP_START + doubt(arrival))
+        if (!canSkip && more < if (on) SURPLUS_END else SURPLUS_START + doubt(arrival)) return null
         val text = "Arrive ${stop.name} at ${text(arrival.percent)}, planned ${text(stop.arrivalPercent ?: 0.0)}. " +
             if (canSkip) "You can skip this stop" else "You can charge less there"
         return Notice(NoticeKind.SURPLUS, time, arrival.index, arrival.percent, stop.arrivalPercent, minimum(stop), canSkip, text)

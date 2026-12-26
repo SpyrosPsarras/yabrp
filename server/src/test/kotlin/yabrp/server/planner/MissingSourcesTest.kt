@@ -115,6 +115,30 @@ class MissingSourcesTest {
     }
 
     @Test
+    fun `a replan goes below the minimum when only the real road shows that nothing else is in reach`() = runTest {
+        // The estimates arrive with 10%, the real roads are 5% longer. There are more chargers than tries.
+        val longer = FakeRoutes { call, a, b -> abs(b.km - a.km) * if (call == 0) 1.0 else 1.05 }
+        val near = FakeChargers(*Array(6) { charger("C$it", 39.0 + it * 0.2, 100.0) })
+        val request = PlanRequest(listOf(stop(0.0), stop(100.0, "End")), 30.2, "car")
+        suspend fun plan(replan: Replan?) = Planner(longer.also { it.calls.clear() }, FakeElevations(), FakeWeather(), near).planned(request, car, replan).plan
+        assertEquals(PlanStatus.INVALID, plan(null).status)
+        val rest = plan(Replan(Correction.NONE, null))
+        assertEquals(PlanStatus.OK, rest.status, rest.reason)
+        assertTrue(rest.stops[1].arrivalPercent!! in 9.0..9.8, "${rest.stops[1]}")
+        assertContains(rest.note!!, "below your 10%")
+    }
+
+    @Test
+    fun `a low replan takes the charger that keeps the most battery, not the fastest one`() = runTest {
+        val two = FakeChargers(charger("Near", 41.0, 50.0), charger("Far", 53.0, 1000.0))
+        val request = PlanRequest(listOf(stop(0.0), stop(100.0, "End")), 30.0, "car")
+        val plan = Planner(FakeRoutes(), FakeElevations(), FakeWeather(), two).planned(request, car, Replan(Correction.NONE, null)).plan
+        assertEquals(PlanStatus.OK, plan.status, plan.reason)
+        assertEquals("Near", plan.stops[1].name)
+        assertEquals(9.5, plan.stops[1].arrivalPercent!!, 0.01)
+    }
+
+    @Test
     fun `a replan waits 10 seconds for a source, not longer`() = runTest {
         val first = planned(stop(0.0))
         val silent = object : RouteSource {

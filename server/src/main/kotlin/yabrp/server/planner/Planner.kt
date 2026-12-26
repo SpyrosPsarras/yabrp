@@ -51,6 +51,9 @@ private const val LOW_SPEED_KMH = 80.0
 /** A car on its way may go this low to its first charger, when nothing else is in reach. */
 private const val EMERGENCY_PERCENT = 3.0
 
+/** After the real roads broke the minimum: a bit lower, lower, as low as it may. */
+private val LOWER_STEPS = listOf(1.0, 2.0, 100.0)
+
 /** A driver who waits for a replan gets one from what is known when a source takes longer. */
 private val SOURCE_LIMIT = 10.seconds
 
@@ -116,7 +119,8 @@ class Planner(
         private var weatherNote: String? = null
         private lateinit var nodes: List<Node>
         private lateinit var search: Search
-        private var emergency = false
+        /** Below the minimum: how low the car may arrive at its first charger. Null as long as the minimum holds. */
+        private var firstMinimum: Double? = null
         private lateinit var credits: List<String>
 
         /** What verify measured. It replaces the estimates. */
@@ -150,7 +154,10 @@ class Planner(
             }
             val note = chargers.missing(baseRoute.points)
             var bestSoFar: Checked? = null
-            for (attempt in 0..RETRIES) {
+            var attempt = -1
+            var lowered = 0
+            while (true) {
+                attempt++
                 val choice = found.choice
                 val estimate = drive(choice)
                 val route = verify(choice)
@@ -174,6 +181,15 @@ class Planner(
                         continue
                     }
                 }
+                // The estimates kept the minimum and the real roads do not. The driver still needs a charger, with one more verify for each step.
+                if (bestSoFar == null && replan != null && lowered < LOWER_STEPS.size && lower(LOWER_STEPS[lowered++])) {
+                    val next = best()
+                    if (next.gap == null) {
+                        found = next
+                        attempt = RETRIES - 1
+                        continue
+                    }
+                }
                 val chosen = bestSoFar?.choice ?: choice
                 val slow = chosen.nodes.any { it.plugged?.slow == true }
                 val others = mutableListOf<Choice>()
@@ -183,7 +199,6 @@ class Planner(
                 val from = real.take(failing).sumOf { it.distanceM }
                 return result(PlanStatus.INVALID, noCharger(from, from + real[failing].distanceM), real, route, estimated = false, others)
             }
-            error("The last attempt always returns")
         }
 
         /** A car that can charge fast uses a slow AC socket only when it cannot get there without. */
@@ -192,17 +207,21 @@ class Planner(
             if (fast.gap == null) return fast
             val all = search.best(reserve)
             if (all.gap == null) return all
-            if (replan != null && !emergency && reserve == 0.0) {
-                emergency = true
-                search = search(firstMinimum = min(preferences.minArrivalChargerPercent, EMERGENCY_PERCENT))
-                return best()
-            }
+            if (replan != null && reserve == 0.0 && lower(1.0)) return best()
             // A slow socket at the start of the same gap helps nobody.
             return if (all.gap.second === fast.gap.second) fast else all
         }
 
-        private fun search(firstMinimum: Double? = null) =
-            Search(nodes, request.startBatteryPercent, preferences, ::reach, firstMinimum, ::leg)
+        /** Lets the car arrive [points] lower at its first charger. False when it is at the lowest already. */
+        private fun lower(points: Double): Boolean {
+            val now = firstMinimum ?: preferences.minArrivalChargerPercent
+            if (now <= EMERGENCY_PERCENT) return false
+            firstMinimum = max(EMERGENCY_PERCENT, now - points)
+            search = search()
+            return true
+        }
+
+        private fun search() = Search(nodes, request.startBatteryPercent, preferences, ::reach, firstMinimum, ::leg)
 
         /** The last point of the base road before the battery falls below [floor]. */
         private fun reach(from: Node, battery: Double, floor: Double): Int {
@@ -448,7 +467,7 @@ class Planner(
                 profile = drive?.profile(::weatherAt),
                 correction = correction,
                 note = listOfNotNull(
-                    if (emergency && status == PlanStatus.OK) lowNote(visits[1]) else null,
+                    visits[1].takeIf { firstMinimum != null && status == PlanStatus.OK && it.arrival < minimum(it.node)!! }?.let(::lowNote),
                     note,
                     heightsNote(drive ?: baseDrive),
                     weatherNote,

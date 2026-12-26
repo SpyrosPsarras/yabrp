@@ -20,14 +20,14 @@ const val PLAN_KMH = 90.0
 /** A made-up straight road to the north. */
 fun at(km: Double, eastKm: Double = 0.0) = LatLon(60 + km / KM_PER_DEGREE, 10 + eastKm / KM_PER_DEGREE * 2)
 
-/** Per km: 80 Wh air, 50 Wh rolling, 20 Wh heating, and 5 Wh for each metre up, of which 3 come back on the way down. */
-fun profile(km: Int, airWh: Double = 80.0, heatWh: Double = 20.0, heightM: (Double) -> Double = { 0.0 }) = EnergyProfile(
+/** The plan drives at 45 km/h for the first [townKm] and at 90 after it. Per km: 80 Wh air, 50 Wh rolling, 20 Wh heating, and 5 Wh for each metre up, of which 3 come back on the way down. */
+fun profile(km: Int, townKm: Int = 0, airWh: Double = 80.0, heatWh: Double = 20.0, heightM: (Double) -> Double = { 0.0 }) = EnergyProfile(
     batteryWh = BATTERY_WH,
     floorPercent = 10.0,
     distanceM = List(km * 2) { 500 },
     lineM = List(km * 2) { 500 },
-    seconds = List(km * 2) { (1800 / PLAN_KMH).roundToInt() },
-    airWh = List(km * 2) { (airWh / 2).roundToInt() },
+    seconds = List(km * 2) { (1800 / PLAN_KMH).roundToInt() * if (it < townKm * 2) 2 else 1 },
+    airWh = List(km * 2) { (airWh / 2 / if (it < townKm * 2) 4 else 1).roundToInt() },
     rollWh = List(km * 2) { 25 },
     hillWh = List(km * 2) { hillWh(heightM(it / 2.0 + 0.5) - heightM(it / 2.0)).roundToInt() },
     heatWh = List(km * 2) { (heatWh / 2).roundToInt() },
@@ -37,8 +37,8 @@ fun profile(km: Int, airWh: Double = 80.0, heatWh: Double = 20.0, heightM: (Doub
 private fun hillWh(climb: Double) = if (climb > 0) climb * 5 else climb * 3
 
 /** Leaves with 90%, charges to 80% at a charger after [chargerKm], and goes on to [endKm]. */
-fun plan(chargerKm: Int = 100, endKm: Int = 180, chargerMinimum: Double = 10.0, start: Double = 90.0, heightM: (Double) -> Double = { 0.0 }): Plan {
-    val profile = profile(endKm, heightM = heightM)
+fun plan(chargerKm: Int = 100, endKm: Int = 180, chargerMinimum: Double = 10.0, start: Double = 90.0, townKm: Int = 0, heightM: (Double) -> Double = { 0.0 }): Plan {
+    val profile = profile(endKm, townKm, heightM = heightM)
     val battery = mutableListOf(BatteryPoint(0.0, start))
     var percent = start
     fun drive(from: Int, to: Int) {
@@ -72,7 +72,7 @@ class TestCar(val tracker: TripTracker, private val profile: EnergyProfile, var 
         while (km < toKm - 1e-9) {
             val i = (km * 2 + 1e-6).toInt().coerceAtMost(profile.distanceM.lastIndex)
             val part = minOf(kmh * 5 / 3600, toKm - km) * 2
-            val speed = kmh / PLAN_KMH
+            val speed = kmh * profile.seconds[i] / 1800
             val seconds = part * 1800 / kmh
             percent -= (part * (driving * (profile.rollWh[i] + profile.airWh[i] * speed * speed) + profile.hillWh[i]) + heatKw * seconds / 3.6) / BATTERY_WH * 100
             km += part / 2

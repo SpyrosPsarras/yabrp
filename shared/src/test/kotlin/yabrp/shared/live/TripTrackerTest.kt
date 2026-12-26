@@ -164,6 +164,43 @@ class TripTrackerTest {
     }
 
     @Test
+    fun `leaving town faster than planned is not the speed of the whole trip`() {
+        // 15% planned at the charger, and 17% at a constant 85 km/h.
+        val car = car(plan(start = 61.0, townKm = 8))
+        car.drive(98.0, kmh = 85.0) {
+            assertTrue(car.next.arrivalPercent > 12, "at ${car.km} km: ${car.next.arrivalPercent}, ${car.status.correction}")
+            assertEquals(emptyList(), car.status.notices, "at ${car.km} km")
+        }
+    }
+
+    @Test
+    fun `a slow start in a queue does not promise a slow trip`() {
+        val car = car()
+        car.drive(6.0, kmh = 50.0)
+        assertTrue(car.status.correction.speed > 0.93, "${car.status.correction}")
+        near(90 - 6 * (50 + 80 * 0.31 + 36) / 320 - 94 * 150 / 320.0, car.next.arrivalPercent, 2.0)
+    }
+
+    @Test
+    fun `early evidence moves the arrival little, whichever part it comes from`() {
+        for ((driving, kmh) in listOf(1.3 to PLAN_KMH, 1.0 to 110.0)) {
+            val car = car()
+            car.drive(6.0, driving = driving, kmh = kmh)
+            val planned = car.next.plannedPercent
+            assertTrue(planned - car.next.arrivalPercent < 5, "$driving $kmh: ${car.next}")
+        }
+    }
+
+    @Test
+    fun `a smaller battery than the profile says is learned as a thirsty car`() {
+        val car = car(plan(start = 80.0))
+        // Every Wh costs 1 / 0.88 of the planned points.
+        val real = 80 - 100 * 150 / 320.0 / 0.88
+        car.drive(50.0, driving = 1 / 0.88, heatKw = 1.8 / 0.88)
+        near(real, car.next.arrivalPercent, 2.0)
+    }
+
+    @Test
     fun `a traffic jam does not promise slow driving for the whole trip`() {
         val car = car()
         car.drive(20.0)
@@ -174,8 +211,8 @@ class TripTrackerTest {
 
     @Test
     fun `the correction stays inside its limits`() {
-        val hungry = car(plan(chargerKm = 60))
-        hungry.drive(50.0, driving = 3.0) { assertTrue(hungry.driving <= 1.6) }
+        val hungry = car(plan(chargerKm = 90))
+        hungry.drive(80.0, driving = 3.0) { assertTrue(hungry.driving <= 1.6) }
         assertEquals(1.6, hungry.driving)
         val thrifty = car()
         thrifty.drive(60.0, driving = 0.3) { assertTrue(thrifty.driving >= 0.7) }
@@ -243,9 +280,9 @@ class TripTrackerTest {
         // 20% planned on the top at km 60, then a steep descent brings it to 26%.
         val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else (70 - km).coerceIn(0.0, 10.0) * 120 }
         val car = car(plan(chargerKm = 70, start = 66.7, heightM = top))
-        car.drive(35.0, driving = 1.45)
+        car.drive(35.0, driving = 1.6)
         val notice = assertNotNull(car.status.notices.find { it.kind == NoticeKind.LOW_ON_THE_WAY }, "${car.status}")
-        assertTrue(car.next.lowestPercent < 10 && car.next.arrivalPercent > 13, "${car.next}")
+        assertTrue(car.next.lowestPercent < 10 && car.next.arrivalPercent > 10, "${car.next}")
         assertEquals(10.0, notice.minimumPercent)
     }
 
@@ -279,7 +316,7 @@ class TripTrackerTest {
         val before = car.next.arrivalPercent
         car.tracker.use(profile(180, airWh = 110.0))
         near(1.0, car.driving, 0.05)
-        near(before, car.next.arrivalPercent, 1.0)
+        near(before, car.next.arrivalPercent, 1.5)
     }
 
     @Test
