@@ -93,6 +93,9 @@ class LiveDrive(
         arrivedAt = null
     }
 
+    /** A drive that cannot start, with the reason. */
+    fun refuse(reason: String) = mutable.update { if (it.running) it else DriveState(message = reason) }
+
     fun stop() {
         tracker = null
         mutable.value = DriveState()
@@ -164,7 +167,7 @@ class LiveDrive(
                     problem != null -> "${problem.second} The old plan stays."
                     else -> {
                         follow(response)
-                        mutable.update { DriveState(response, it.demo, position = it.position) }
+                        mutable.update { DriveState(response, it.demo, position = it.position, replanning = true) }
                         tracker?.add(LiveSample(time, status.batteryPercent, lat = here.lat, lon = here.lon))
                         refresh()
                         onPlan(response)

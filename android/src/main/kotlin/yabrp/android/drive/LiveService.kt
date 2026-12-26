@@ -1,0 +1,172 @@
+package yabrp.android.drive
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.IBinder
+import android.util.Log
+import androidx.car.app.notification.CarAppExtender
+import androidx.car.app.notification.CarNotificationManager
+import androidx.car.app.notification.CarPendingIntent
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import yabrp.android.CarService
+import yabrp.android.MainActivity
+import yabrp.android.R
+import yabrp.android.TAG
+import yabrp.android.percent
+import yabrp.shared.api.Notice
+import yabrp.shared.api.NoticeKind
+
+const val SHOW_DRIVE = "yabrp.SHOW_DRIVE"
+private const val STOP = "yabrp.STOP"
+private const val ONGOING = "drive"
+private const val WARNINGS = "warnings"
+private const val NEWS = "news"
+
+/** Keeps yabrp alive with the screen off, while it reads the dongle or follows a trip (design 11.3). */
+class LiveService : Service() {
+    private val scope = MainScope()
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        running = this
+        scope.launch {
+            combine(driving.live.state, driving.dongle.sample) { state, sample -> ongoingText(state, sample?.soc) }.distinctUntilChanged()
+                .collect { if (types != 0) NotificationManagerCompat.from(this@LiveService).notifyIfAllowed(ID, ongoing(this@LiveService)) }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == STOP) {
+            if (driving.live.state.value.running) driving.end() else driving.dongle.stop()
+        } else {
+            show(types)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun show(types: Int) = ServiceCompat.startForeground(this, ID, ongoing(this), types)
+
+    override fun onDestroy() {
+        scope.cancel()
+        running = null
+    }
+
+    companion object {
+        /** The Navigation SDK uses the same number, so the driver sees one notification. */
+        const val ID = 1
+        private var running: LiveService? = null
+        private var types = 0
+
+        /** Starts, changes or stops the service. False when Android does not allow it, because no yabrp screen is open. */
+        fun run(context: Context, types: Int): Boolean {
+            this.types = types
+            if (types == 0) {
+                running?.stopSelf()
+                return true
+            }
+            return try {
+                running?.show(types) ?: ContextCompat.startForegroundService(context, Intent(context, LiveService::class.java))
+                true
+            } catch (e: RuntimeException) { // ForegroundServiceStartNotAllowedException, SecurityException
+                Log.w(TAG, "The live service did not start: ${e.javaClass.simpleName}")
+                false
+            }
+        }
+
+        fun ongoing(context: Context): Notification {
+            val state = context.driving.live.state.value
+            val (title, text) = ongoingText(state, context.driving.dongle.sample.value?.soc)
+            channels(context)
+            val stop = PendingIntent.getService(context, 0, Intent(context, LiveService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
+            return NotificationCompat.Builder(context, ONGOING).setSmallIcon(R.drawable.ic_navigate).setContentTitle(title).setContentText(text)
+                .setContentIntent(openPhone(context)).setOngoing(true).setSilent(true).setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .addAction(0, if (state.running) "End drive" else "Stop", stop).build()
+        }
+    }
+}
+
+fun ongoingText(state: DriveState, soc: Double?): Pair<String, String> {
+    if (!state.running) return (soc?.let { "Battery ${percent(it)}, live" } ?: "Reading the battery") to "yabrp reads the car while it is on"
+    val facts = facts(state)
+    val demo = if (state.demo) "Demo. " else ""
+    return "${demo}Battery ${facts.battery}, ${facts.source}" to listOf(facts.next, facts.distance, facts.arrival).filter { it != "" }.joinToString(", ")
+}
+
+private fun channels(context: Context) = NotificationManagerCompat.from(context).createNotificationChannelsCompat(
+    listOf(
+        NotificationChannelCompat.Builder(ONGOING, NotificationManagerCompat.IMPORTANCE_LOW).setName("Drive and live battery").build(),
+        NotificationChannelCompat.Builder(WARNINGS, NotificationManagerCompat.IMPORTANCE_HIGH).setName("Battery warnings").build(),
+        NotificationChannelCompat.Builder(NEWS, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("Trip news").build(),
+    ),
+)
+
+private fun openPhone(context: Context) = PendingIntent.getActivity(
+    context, 1, Intent(context, MainActivity::class.java).setAction(SHOW_DRIVE), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+)
+
+private fun NotificationManagerCompat.notifyIfAllowed(id: Int, notification: Notification) {
+    // Up to Android 12 the permission does not exist, and Android says yes.
+    if (areNotificationsEnabled()) try {
+        notify(id, notification)
+    } catch (_: SecurityException) {
+        // The user took the permission back just now.
+    }
+}
+
+/** Warnings and news while another app is in front (design 5.7, rule 6). Each one shows once. */
+class Notifier(private val context: Context) {
+    private var warned: Notice? = null
+    private var told = false
+
+    fun show(state: DriveState, inFront: Boolean) {
+        val notice = state.notice
+        if (notice == null || inFront) {
+            if (warned != null) NotificationManagerCompat.from(context).cancel(WARNING_ID)
+            // Seen on the screen, so it is no news later.
+            warned = notice
+        } else if (warned.let { it == null || it.kind != notice.kind || it.stopIndex != notice.stopIndex || it.sinceUtc != notice.sinceUtc }) {
+            warned = notice
+            post(WARNING_ID, if (notice.kind == NoticeKind.SURPLUS) NEWS else WARNINGS, notice.text)
+        }
+        if (!state.liveLost || inFront) {
+            if (told) NotificationManagerCompat.from(context).cancel(LOST_ID)
+            told = state.liveLost
+        } else if (!told) {
+            told = true
+            post(LOST_ID, NEWS, "Live battery lost. yabrp goes on with an estimate. Tap to try again.")
+        }
+    }
+
+    private fun post(id: Int, channel: String, text: String) {
+        channels(context)
+        val urgent = channel == WARNINGS
+        val car = CarPendingIntent.getCarApp(context, id, Intent(Intent.ACTION_VIEW).setClassName(context, CarService::class.java.name), PendingIntent.FLAG_UPDATE_CURRENT)
+        val builder = NotificationCompat.Builder(context, channel).setSmallIcon(R.drawable.ic_navigate).setContentTitle("yabrp").setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(openPhone(context)).setAutoCancel(true).setOnlyAlertOnce(true)
+            .setPriority(if (urgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .extend(CarAppExtender.Builder().setContentIntent(car).setImportance(if (urgent) NotificationManagerCompat.IMPORTANCE_HIGH else NotificationManagerCompat.IMPORTANCE_DEFAULT).build())
+        if (NotificationManagerCompat.from(context).areNotificationsEnabled()) try {
+            CarNotificationManager.from(context).notify(id, builder)
+        } catch (_: SecurityException) {
+            // The user took the permission back just now.
+        }
+    }
+
+    private companion object {
+        const val WARNING_ID = 2
+        const val LOST_ID = 3
+    }
+}

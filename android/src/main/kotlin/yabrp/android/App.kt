@@ -23,6 +23,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import yabrp.android.drive.Driving
+import yabrp.android.drive.LiveService
 import yabrp.shared.share.ShareParser
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -36,11 +38,15 @@ import kotlin.coroutines.resume
 open class App : Application() {
     lateinit var model: Model
         private set
+    lateinit var driving: Driving
+        private set
 
     override fun onCreate() {
         super.onCreate()
         // The model sets the stored Google key at once, before any map can start (design 7.4).
-        model = Model(newStore(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), ::useGoogleKey, ::locate, ShareParser::expand)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        model = Model(newStore(), scope, ::useGoogleKey, ::locate, ShareParser::expand)
+        driving = Driving(this, scope)
         model.refresh()
     }
 
@@ -55,6 +61,8 @@ open class App : Application() {
         if (key == null) return MapKey.NONE
         return try {
             NavigationApi.setApiKey(key)
+            // The driver sees one notification for guidance and live battery (design 11.3).
+            NavigationApi.initForegroundServiceManagerProvider(this, LiveService.ID) { LiveService.ongoing(this) }
             NavigationApi.setBluetoothLocationSnappingEnabled(false)
             googleKey = key
             MapKey.READY

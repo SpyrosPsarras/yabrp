@@ -30,6 +30,9 @@ enum class MapKey { NONE, READY, RESTART }
 
 enum class Look(val label: String) { DARK("Dark"), LIGHT("Light"), DEVICE("Follow the device") }
 
+/** The battery % that the car said, or that yabrp worked out during a trip. */
+data class CarBattery(val percent: Double, val live: Boolean, val atMs: Long)
+
 /** Without a position it is the phone's own position. */
 @Serializable
 data class Place(val label: String, val lat: Double? = null, val lon: Double? = null, val placeId: String? = null)
@@ -53,6 +56,10 @@ data class AppState(
     /** From, stops, to. Null is not chosen yet. */
     val stops: List<Place?> = listOf(HERE, null),
     val battery: Int = 80,
+    /** The user moved the slider, so the car does not move it. */
+    val batteryTyped: Boolean = false,
+    /** The last value of the car. Null means that it never said one. */
+    val carBattery: CarBattery? = null,
     /** The place that the search fills. */
     val searchFor: Int = 0,
     val searchText: String = "",
@@ -87,7 +94,7 @@ class Model(
     private var job: Job? = null
     private var waitingShare: String? = null
 
-    private fun client() = YabrpClient(store["server"].orEmpty(), store["token"].orEmpty())
+    fun client() = YabrpClient(store["server"].orEmpty(), store["token"].orEmpty())
     private fun set(change: AppState.() -> AppState) = mutable.update { it.change() }
     private inline fun <reified T> read(name: String): T? = store[name]?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
 
@@ -206,7 +213,11 @@ class Model(
 
     fun removeStop(index: Int) = set { if (index in 1 until stops.lastIndex) copy(stops = stops.filterIndexed { i, _ -> i != index }) else this }
 
-    fun setBattery(percent: Int) = set { copy(battery = percent.coerceIn(0, 100)) }
+    fun setBattery(percent: Int) = set { copy(battery = percent.coerceIn(0, 100), batteryTyped = true) }
+
+    fun carBattery(value: CarBattery) = set { copy(carBattery = value, battery = if (batteryTyped) battery else value.percent.roundToInt()) }
+
+    fun useCarBattery() = set { copy(batteryTyped = false, battery = carBattery?.percent?.roundToInt() ?: battery) }
 
     fun plan() {
         val now = state.value
@@ -237,6 +248,12 @@ class Model(
             val problem = problem(response.plan)
             if (problem == null) show(response) else set { copy(error = "This way to charge does not work now. ${problem.second}") }
         }
+    }
+
+    /** A new plan for the trip that runs. The screen stays. */
+    fun replace(response: PlanResponse) {
+        store["plan"] = json.encodeToString(SavedPlan(now(), response))
+        set { copy(plan = response) }
     }
 
     private fun show(response: PlanResponse) {

@@ -124,9 +124,11 @@ fun offlineAdvice(plan: Plan, status: LiveStatus): String {
     if (profile == null || next == null) return "$start $again"
     val target = status.distanceM + next.distanceM
     fun arrival(slower: Double) = status.batteryPercent - points(profile, status.distanceM, target, status.correction.copy(speed = max(0.5, status.correction.speed * slower)))
-    if (arrival(1.0) >= next.minimumPercent + 1) return "$start The old plan still works: you arrive at ${next.name} with ${percent(arrival(1.0))}. $again"
+    // The margin below which yabrp warns, or the advice would say that all is well right after a warning.
+    val goal = next.minimumPercent + 3
+    if (arrival(1.0) >= goal) return "$start The old plan still works: you arrive at ${next.name} with ${percent(arrival(1.0))}. $again"
 
-    val slower = listOf(5, 10, 15, 20, 25, 30).firstOrNull { arrival(1 - it / 100.0) >= next.minimumPercent + 1 }
+    val slower = listOf(5, 10, 15, 20, 25, 30).firstOrNull { arrival(1 - it / 100.0) >= goal }
     val charger = otherCharger(plan, status, target, profile)
     val advice = listOfNotNull(
         slower?.let { "Drive about $it% slower, then you arrive at ${next.name} with ${percent(arrival(1 - it / 100.0))}." },

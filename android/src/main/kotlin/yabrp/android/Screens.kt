@@ -92,6 +92,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlin.math.roundToInt
+import yabrp.android.drive.DemoButton
+import yabrp.android.drive.DongleSettings
+import yabrp.android.drive.DrivingScreen
+import yabrp.android.drive.StartBattery
+import yabrp.android.drive.driving
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanStop
@@ -111,15 +116,16 @@ private val DARK = darkColorScheme(
 fun YabrpApp(model: Model) {
     val state by model.state.collectAsState()
     val drive by Guidance.state.collectAsState()
+    val live by LocalContext.current.driving.live.state.collectAsState()
     val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme() }
     val activity = LocalActivity.current as ComponentActivity
     // The icons of the status bar must stand out from the app, not from the device setting.
     LaunchedEffect(dark) { SystemBarStyle.auto(Transparent, Transparent) { dark }.let { activity.enableEdgeToEdge(it, it) } }
     CompositionLocalProvider(LocalDark provides dark) { MaterialTheme(if (dark) DARK else LIGHT) {
         BackHandler(state.screen != Screen.FORM && (state.connected || state.screen != Screen.SETUP)) { model.back() }
-        // Guidance can start or end in the car too.
-        LaunchedEffect(drive.running) {
-            if (drive.running) model.openNavigation() else if (state.screen == Screen.NAVIGATION) model.back()
+        // A drive can start or end in the car too.
+        LaunchedEffect(live.running) {
+            if (live.running) model.openNavigation() else if (state.screen == Screen.NAVIGATION) model.back()
         }
         Surface(Modifier.fillMaxSize()) {
             when (state.screen) {
@@ -128,7 +134,7 @@ fun YabrpApp(model: Model) {
                 Screen.FORM -> FormScreen(state, model)
                 Screen.SEARCH -> SearchScreen(state, model)
                 Screen.PLAN -> PlanResultScreen(state, drive, model)
-                Screen.NAVIGATION -> DriveView(state, drive, model)
+                Screen.NAVIGATION -> DrivingScreen(state.mapKey, drive) { model.back() }
             }
         }
         state.busy?.let { Waiting(it, state.waitHint, model::cancel) }
@@ -221,6 +227,7 @@ private fun SetupScreen(state: AppState, model: Model) {
             keyboardActions = KeyboardActions { connect() },
         )
         Button(connect, Modifier.fillMaxWidth().heightIn(56.dp), enabled = server.isNotBlank()) { Text("Connect") }
+        if (state.connected) DongleSettings()
         Text("Look", style = MaterialTheme.typography.titleMedium)
         Look.entries.forEach { look ->
             Row(
@@ -298,6 +305,7 @@ private fun FormScreen(state: AppState, model: Model) {
                     Text("Battery at the start", Modifier.weight(1f))
                     Text("${state.battery}%", style = MaterialTheme.typography.headlineSmall)
                 }
+                StartBattery(state, model)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton({ model.setBattery(state.battery - 1) }) { Icon(painterResource(R.drawable.ic_remove), "One percent less") }
                     Slider(
@@ -465,10 +473,11 @@ private fun NavigateBar(state: AppState, response: PlanResponse, drive: Drive, m
     if (problem(response.plan) != null) return
     val activity = LocalActivity.current!!
     val app = activity.applicationContext as App
-    val start = { Guidance.start(app, response, activity) }
+    val live by app.driving.live.state.collectAsState()
+    val start = { app.driving.begin(response, activity) }
     val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { start() }
     val blocked = navigateBlocked(state.mapKey, response.plan)
-    val here = drive.running && drive.planId == response.id
+    val here = live.running
     Surface(shadowElevation = 8.dp) {
         Column(Modifier.fillMaxWidth().padding(16.dp, 12.dp).navigationBarsPadding(), Arrangement.spacedBy(6.dp)) {
             Button(
@@ -476,32 +485,15 @@ private fun NavigateBar(state: AppState, response: PlanResponse, drive: Drive, m
                     val wanted = App.LOCATION + if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.POST_NOTIFICATIONS) else emptyArray()
                     if (here) model.openNavigation() else ask.launch(wanted)
                 },
-                Modifier.fillMaxWidth().heightIn(56.dp), enabled = blocked == null,
+                Modifier.fillMaxWidth().heightIn(56.dp),
             ) {
                 Icon(painterResource(R.drawable.ic_navigate), null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (here) "Back to navigation" else "Navigate")
+                Text(if (here) "Back to the drive" else if (blocked == null) "Navigate" else "Start drive")
             }
-            blocked?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        }
-    }
-}
-
-/** Google's guidance with yabrp's battery panel under it. Big buttons only, because the car moves (design 5.7). */
-@Composable
-private fun DriveView(state: AppState, drive: Drive, model: Model) = Column(Modifier.fillMaxSize()) {
-    if (state.mapKey == MapKey.READY) NavigationMap(state.plan?.plan, Modifier.weight(1f).fillMaxWidth()) else Spacer(Modifier.weight(1f))
-    val (battery, next) = drive.lines
-    Surface(shadowElevation = 8.dp) {
-        Column(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), Arrangement.spacedBy(8.dp)) {
-            drive.message?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
-            Text(battery, style = MaterialTheme.typography.headlineSmall)
-            if (next.isNotEmpty()) Text(next, style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton({ model.back() }, Modifier.weight(1f).heightIn(56.dp)) { Text("Stops") }
-                if (drive.arrived) Button(Guidance::next, Modifier.weight(1f).heightIn(56.dp)) { Text("Continue") }
-                OutlinedButton(Guidance::stop, Modifier.weight(1f).heightIn(56.dp)) { Text("End") }
-            }
+            live.message?.takeIf { !here }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (!here) DemoButton(response)
+            blocked?.let { Text("$it yabrp follows the trip and the battery, without turns.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }

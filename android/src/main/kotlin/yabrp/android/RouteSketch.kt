@@ -48,6 +48,10 @@ class RouteSketch(context: Context) : View(context) {
     var free: RectF? = null
         set(value) { field = value; invalidate() }
 
+    /** Where the car is, during a drive. */
+    var car: Pair<Double, Double>? = null
+        set(value) { if (value != field) { field = value; invalidate() } }
+
     fun show(plan: Plan?) {
         stops = plan?.stops.orEmpty()
         line = decodePolyline(plan?.polyline.orEmpty()).ifEmpty { stops.map { it.lat to it.lon } }
@@ -64,7 +68,7 @@ class RouteSketch(context: Context) : View(context) {
         val radius = 12 * density
         val area = RectF(free ?: RectF(0f, 0f, width.toFloat(), height.toFloat())).apply { inset(radius * 1.6f, radius * 1.6f) }
         if (area.width() <= 0 || area.height() <= 0) return
-        val all = project(line + stops.map { it.lat to it.lon }, area.width(), area.height())
+        val all = project(line + stops.map { it.lat to it.lon } + listOfNotNull(car), area.width(), area.height())
         val path = Path()
         thin(all.take(line.size), 2 * density).forEachIndexed { i, (x, y) -> if (i == 0) path.moveTo(area.left + x, area.top + y) else path.lineTo(area.left + x, area.top + y) }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND }
@@ -76,8 +80,15 @@ class RouteSketch(context: Context) : View(context) {
         canvas.drawPath(path, paint)
         val lines = stopLines(stops)
         // Start and end last, so a charger next to them does not hide them.
-        all.drop(line.size).withIndex().sortedBy { (i, _) -> i == 0 || i == stops.lastIndex }.forEach { (i, at) ->
+        all.drop(line.size).take(stops.size).withIndex().sortedBy { (i, _) -> i == 0 || i == stops.lastIndex }.forEach { (i, at) ->
             drawMarker(canvas, area.left + at.first, area.top + at.second, radius, lines[i].marker, markerColor(stops[i]))
+        }
+        if (car != null) all.last().let { (x, y) ->
+            paint.style = Paint.Style.FILL
+            paint.color = Color.WHITE
+            canvas.drawCircle(area.left + x, area.top + y, 9 * density, paint)
+            paint.color = Color.rgb(230, 81, 0)
+            canvas.drawCircle(area.left + x, area.top + y, 6.5f * density, paint)
         }
     }
 }
