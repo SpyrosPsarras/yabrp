@@ -1,0 +1,1 @@
+-- Reserved for I4. Chargers and their R*Tree index.
