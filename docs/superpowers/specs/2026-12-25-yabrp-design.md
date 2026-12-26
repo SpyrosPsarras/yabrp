@@ -1,42 +1,47 @@
 # yabrp design
 
 Status: draft for owner approval. Nothing gets built before approval.
-Date: 2026-12-25. Revised the same day: search, storage, free-tier caps, price tier, LAN admin login, ABRP parity, telemetry format, Play name, dongle findings, proposed answers to open questions. Second review: battery walk with bounded regeneration, user stops in the search, verify with real elevation, expiry of Google data, billing account limits, dongle stop rules, car notifications, trace privacy, throwaway spike app, power units, fallbacks for R4. Third revision, 2026-12-26, after two owner decisions: the dongle check starts when the app opens, and R4 is accepted, so Q8 is closed.
+Date: 2026-12-25. Revised the same day: search, storage, free-tier caps, price tier, LAN admin login, ABRP parity, telemetry format, Play name, dongle findings, proposed answers to open questions. Second review: battery walk with bounded regeneration, user stops in the search, verify with real elevation, expiry of Google data, billing account limits, dongle stop rules, car notifications, trace privacy, throwaway spike app, power units, fallbacks for R4. Third revision, 2026-12-26, after two owner decisions: the dongle check starts when the app opens, and R4 is accepted, so Q8 is closed. Fourth revision, 2026-12-26: directions run inside yabrp (D9). Turn-by-turn on the phone and in Android Auto moves from S9 into S3 and S4. Section 3.6 settles the navigation questions N1 to N7.
 
 ## How to read this
 
-- `D1`..`D8` are the owner's decisions. This document does not reopen them.
+- `D1`..`D9` are the owner's decisions. This document does not reopen them. D9 is new, see below.
+- `N1`..`N7` are the navigation questions settled in 3.6.
 - `P1`..`Pn` are proposed choices made by the design author. Each has one line of reasoning. Reject any of them by code.
-- `F1`..`Fn` are findings from re-checking sources on 2026-12-25.
+- `F1`..`Fn` are findings from re-checking sources on 2026-12-25 and 2026-12-26.
 - `R1`..`Rn` are risks. Each has the test that settles it.
-- `I1`..`In` are proposed GitHub issues. `S0`..`S9` are delivery stages.
+- `I1`..`In` are proposed GitHub issues. `S0`..`S8` are delivery stages. S9 is retired (D9).
 - `Q1`..`Qn` are questions for the owner. Most now carry a proposed answer he can reject.
-- `G1`..`G3` are fallback designs in case Google later objects to a reading of its terms (3.5). The owner accepted that risk (R4).
+- `G1`..`G4` are fallback designs in case Google later objects to a reading of its terms (3.5). The owner accepted that risk (R4).
+
+D9, 2026-12-26, in the owner's words: "i want only one app to be open in my phone and on the android auto". Directions run inside yabrp, on the phone and in Android Auto. Driving never depends on the Google Maps app being open. D9 replaces the part of D6 that sent directions to Google Maps.
 
 Nothing here is legal advice. Where Google's terms matter, the text quotes them and links them. The owner must read those clauses himself.
 
 ## Short version
 
-yabrp plans EV trips with charge stops on a Google map, on the phone and in Android Auto. Each household runs its own server with its own Google key. One Play app works with every server.
+yabrp plans EV trips with charge stops on a Google map and navigates them turn by turn, on the phone and in Android Auto, in one app (D9). Each household runs its own server with its own Google keys. One Play app works with every server.
 
 What the user gets:
 
-- S0: nothing yet. The owner tests the car map, the map key, sharing and car notifications in a throwaway Play app (I1).
+- S0: nothing yet. The owner tests Google's Navigation SDK on the car screen, the key set at runtime, route tokens and sharing in a throwaway Play app (I1).
 - S1, S2: a self-hosted server that plans from `curl`, with setup page, users, metrics and traces.
-- S3: plans on the phone. Search, share from Google Maps, edit stops, open the plan in Google Maps.
-- S4: plan and battery in Android Auto. One tap sends the next stop to Google Maps.
-- S5: live battery from the e-Golf dongle as soon as the app opens, or from HTTP tools. Warnings show over Google Maps when a stop looks unreachable.
+- S3: plans and turn-by-turn on the phone. Search, share from Google Maps, edit stops, then Navigate.
+- S4: the same in Android Auto. Plan view, then turn-by-turn on the car screen with the plan's charge stops and battery %. One app.
+- S5: live battery from the e-Golf dongle as soon as the app opens, or from HTTP tools. Warnings show inside yabrp's navigation screen when a stop looks unreachable.
 - S6: learned consumption and charge curve, trip history, optional automatic replan, web planner.
-- S7: public Play release. S8: ABRP extras. S9: built-in navigation, blocked today.
+- S7: public Play release. S8: ABRP extras.
+
+How navigation works (3.6): Google's Navigation SDK runs inside yabrp. The server plans the trip and hands the app a route token, so guidance follows yabrp's route and charge stops (N3). The app uses the self-hoster's own Android key, set at runtime, so each household pays its own navigation, inside 1,000 free destinations a month (N2). In the car, Navigation SDK support is pre-GA. Google's EEA terms ban pre-GA offerings in apps "embedded in a vehicle". An Android Auto app runs on the phone, so this is probably allowed, but Google has not confirmed it (F3). If Google objects, G4 switches the car screen to GA parts of the same SDK, still inside yabrp.
 
 What it does not do, and why:
 
-- No turn-by-turn of its own. Google's terms forbid building it from route data, and the Navigation SDK is pre-GA in cars (F3).
+- No navigation engine of our own. Building guidance from Routes data is banned next to a map (3.1), so guidance comes from the Navigation SDK (N1).
 - No Android Automotive app (terms, F4), no iOS, no 1,400 measured car models (no open data), no live charger status outside Norway (no open source).
 - After 29 days a plan loses its route line, and stops from search or share lose their coordinates. Google allows 30 days of caching (9.1).
 - The dongle never reads in the background on its own. It sends one check when yabrp opens on the phone or in the car, reads only while the car is on and not charging, and stops at the first sign of off. An Android Auto connection alone starts nothing (11.7).
 
-A self-hoster needs a machine with Docker and about 1 GB RAM, a Google Cloud billing account with one server key, and Tailscale or a domain for HTTPS. Google costs nothing only if no other project on the same billing account uses Routes, Elevation or Geocoding (F23).
+A self-hoster needs a machine with Docker and about 1 GB RAM, a Google Cloud billing account with one server key and one Android key, and Tailscale or a domain for HTTPS. Google costs nothing only if no other project on the same billing account uses Routes, Elevation, Geocoding or the Navigation SDK (F23).
 
 Choices most worth your attention:
 
@@ -44,18 +49,19 @@ Choices most worth your attention:
 - P47: speed from Google step data. G1 in 3.5 is the fallback.
 - P55, P57: battery walked point by point along each leg, and no `ok` plan without a passed verify.
 - P49, P61: dongle checks once when the app opens, reads only while the car is on, stops at the first sign of off. The new risk is that check near a locked car (R15).
-- P14, P59: hard spending guard on Google's Pacific-time day and month.
-- P60: warnings as Android Auto notifications over Google Maps.
+- P14, P59: hard spending guard on Google's Pacific-time day and month, now also for navigation destinations (P69).
+- P66 to P68: Navigation SDK inside yabrp, the self-hoster's Android key set at runtime, route tokens from the server.
+- P70, P72: the car app becomes a navigation app. Battery and warnings show inside its navigation screen.
 - P2: replan only after a tap until S6. P63: I1 uses a throwaway Play app.
 
-Open questions: Q4 (account type before I1, app ID after R14), Q7 (public name, after R14). Q1 to Q3 and Q5 carry proposed answers. Q8 is closed: nothing goes to Google support.
+Open questions: Q4 (account type before I1, app ID after R14), Q7 (public name, after R14), Q9 to Q11 (new, about navigation). Q1 to Q3 and Q5 carry proposed answers. Q6 and Q8 are closed.
 
 What you must do, and when:
 
-1. Before I1: pick the Play account type (Q4), create the throwaway Play app and its map key (I1 owner steps).
+1. Before I1: pick the Play account type (Q4), create the throwaway Play app, a Google Cloud project that plays the self-hoster, and its keys (I1 owner steps).
 2. During S1: request a NOBIL key (I4), confirm e-Golf heat pump and trim (I9).
-3. Before the public Play app: run the R14 check, then answer Q4 (app ID) and Q7.
-4. S3 to S5: phone, car and dongle checklists in I11, I12, I13, I15, I16. The I15 alarm and 12 V tests need a safe time and place. They include opening yabrp next to the locked car.
+3. Before the public Play app: run the R14 check, then answer Q4 (app ID), Q7 and Q10.
+4. S3 to S5: phone, car and dongle checklists in I11, I12, I13, I15, I16, I28, I29. Navigation drive tests need a passenger to run the phone. The I15 alarm and 12 V tests need a safe time and place. They include opening yabrp next to the locked car.
 5. S7: Play Console release, privacy policy, demo server (I20).
 
 ## 1. Intent
@@ -67,16 +73,17 @@ ABRP plans EV trips with charge stops. Its best parts sit behind a subscription:
 ### 1.2 Goals
 
 1. Plan a trip with charge stops that a driver trusts. Arrival battery % at each stop is close to reality.
-2. Show the plan on a Google map on the phone and in Android Auto (D2, D3).
+2. Show the plan on a Google map and navigate it turn by turn inside yabrp, on the phone and in Android Auto (D2, D3, D9).
 3. Take a destination or a route from the Google Maps app with the share button (D4).
 4. Use live battery % from the car to correct the plan while driving (D7).
 5. Self-hosting takes one container and a short list of steps (D1).
 6. One Play app works with any yabrp server (D5).
 7. Every plan is traceable after the fact: inputs, data versions, Google calls, decisions, result (owner's request in the brief).
+8. One app open during the whole drive, on the phone and in the car. Guidance follows yabrp's route and charge stops (D9).
 
 ### 1.3 Non-goals
 
-1. Turn-by-turn navigation in the first version. Google Maps does it (D6). It waits in S9 (section 15).
+1. A navigation engine of our own. Guidance comes from Google's Navigation SDK inside yabrp (D9, P66). Sending directions to the Google Maps app is not part of driving.
 2. A routing engine or map data on the server (D5).
 3. iOS, CarPlay, Apple Watch.
 4. Android Automotive OS apps built into cars. See F4.
@@ -88,13 +95,14 @@ ABRP plans EV trips with charge stops. Its best parts sit behind a subscription:
 These would make yabrp a failure even if the code works:
 
 1. A technical self-hoster needs more than about 30 minutes from zero to a first plan on the phone.
-2. A household pays Google money in any month. The caps in 6.2 and 6.7 keep yabrp's own use of every API under its free monthly amount (F13). This holds only if no other project on the same billing account uses the same SKUs. Google counts the free amount across the whole billing account, and the server cannot see the other projects (F23, 6.2 step 1.5).
-3. The owner pays for other people's route calls because a server key or quota leaked into the app.
+2. A household pays Google money in any month. The caps in 6.2 and 6.7 keep yabrp's own use of every API, navigation destinations included, under its free monthly amount (F13, F28). This holds only if no other project on the same billing account uses the same SKUs. Google counts the free amount across the whole billing account, and the server cannot see the other projects (F23, 6.2 step 1.5).
+3. The owner pays for other people's route calls or navigation, because a key of his is in the app or a server key leaked into it (N2).
 4. A driver arrives at a charger below the planned minimum battery % because the plan was wrong and nothing warned them.
-5. Location history leaks, or goes anywhere except the user's own server.
+5. Location history leaks, or goes anywhere except the user's own server. One exception comes with D9: during guidance the Navigation SDK routes from the phone's position, so Google receives it under the navigation terms the user accepts (N5, Q11).
 6. Android Auto needs a workaround on any install.
-7. Google suspends the map key or Play removes the app because the design broke a term or policy.
+7. Google suspends a self-hoster's key or Play removes the app because the design broke a term or policy.
 8. The dongle reader sets off the car alarm or drains the 12 V battery (R15).
+9. The driver has to open another app to get directions (D9).
 
 ## 2. Approaches
 
@@ -102,7 +110,7 @@ D5 was chosen over two alternatives. They are recorded here so nobody re-propose
 
 | Code | Approach | Gain | Why not |
 |---|---|---|---|
-| O1 (chosen, D5) | One Play app. Each self-hoster's server uses that self-hoster's Google key. We write the charge-stop planner. | Android Auto works out of the box. Google map and live traffic. No routing engine to host. | The owner owns the Play listing and probably the app's map key. Public release needs Google's car review. |
+| O1 (chosen, D5) | One Play app. Each self-hoster's server uses that self-hoster's Google keys. We write the charge-stop planner. | Android Auto works out of the box. Google map, live traffic and Google guidance. No routing engine to host. | The owner owns the Play listing. The app gets each self-hoster's Android key at login (P67). Public release needs Google's car review for navigation apps. |
 | O2 | Every self-hoster builds and signs their own app. | Nothing to publish. Every key belongs to the user. | Android Auto runs Car App Library apps only from a trusted source such as Google Play. The "unknown sources" developer setting does not apply to them ([testing docs](https://developer.android.com/training/cars/testing), re-checked). Every install needs its own Play internal test track or a workaround. |
 | O3 | Open maps with an open routing engine such as OSRM or Valhalla. | No Google account. | No Google map and no live traffic. The server has to host routing data, which needs much more disk and RAM. Breaks D2. |
 
@@ -114,17 +122,18 @@ The design follows the stricter EEA rules for every self-hoster (P1: one rule se
 
 - Places API, EEA: "Other than latitude, longitude, and place_id, Customer must not use Google Maps Content from the Places API With any Map." Places lat/lng may be cached for 30 days. ([EEA service terms §15](https://cloud.google.com/terms/maps-platform/eea/maps-service-terms), re-checked.) So charger data must come from open sources, and place names from Google must not appear on our map. yabrp does not use the Places API (F10, P44).
 - Geocoding API, EEA: "Other than latitude, longitude, and place_id, Customer may not use Google Maps Content from the Geocoding API With any Map." Lat/lng may be cached for 30 days. (§6, re-checked.) See F11.
-- Routes API, EEA: "Customer may not use description or steps from the Routes API With any Map." "Customer may temporarily cache latitude and longitude values from the Routes API for up to 30 consecutive calendar days." (§20, re-checked.) So the app never shows Google's turn text, and only the route line may be stored (F12).
+- Routes API, EEA: "Customer may not use description or steps from the Routes API With any Map." "Customer may temporarily cache latitude and longitude values from the Routes API for up to 30 consecutive calendar days." (§20, re-checked.) So the app never shows turn text from the Routes API, and only the route line may be stored (F12). Turn text comes only from the Navigation SDK (N1).
 - Global terms, "No Use With Non-Google Maps" and "No Use in Embedded Vehicle Systems ... embedded in an in-dashboard automotive infotainment system". ([Maps Platform terms §3.2.3](https://cloud.google.com/maps-platform/terms), re-checked.) Android Auto runs on the phone and Google documents Maps SDK maps in Android Auto, so the design treats it as allowed. See R4.
-- Global terms forbid combining "data from the Directions API, Geolocation API, and Maps SDK for Android to create real-time navigation functionality substantially similar to" Google Maps. (Same page, re-checked.) This rules out building our own turn-by-turn from Routes data.
+- Global terms forbid combining "data from the Directions API, Geolocation API, and Maps SDK for Android to create real-time navigation functionality substantially similar to" Google Maps, and forbid to "use Google Maps Content with text-to-speech services" (§3.2.3(d)(iv) and (a)(iv), re-checked 2026-12-26). The [EEA terms](https://cloud.google.com/terms/maps-platform/eea) §3.3.2 drop both, but keep the Routes steps ban above. Together this rules out our own turn-by-turn from Routes data (N1).
 - place_id may be cached without a time limit ([service terms, Google ID caching](https://cloud.google.com/maps-platform/terms/maps-service-terms), re-checked).
-- Whoever owns the billing account is the customer bound by the terms. For route, geocoding and elevation calls, that is each self-hoster. For the map in the app, that is probably the owner (D6).
+- Real-time driving apps must follow Google's [Safety Requirements](https://cloud.google.com/terms/maps-platform/eea-safety-requirements) (EEA service terms §4.1). yabrp is such an app with or without navigation. See F34.
+- Whoever owns the billing account is the customer bound by the terms. For route, geocoding and elevation calls, that is each self-hoster. For the map and navigation in the app, that is also each self-hoster, because the app uses their Android key (P67).
 
 Findings from the re-check:
 
 - **F1.** The Elevation API has no caching permission in the service terms, and the general terms say "Customer will not cache Google Maps Content except as expressly permitted". The general terms also forbid building "terrain models based on elevation values from the Elevation API". So yabrp must not store elevation values on disk. It may hold them in memory while it plans. See R4.
 - **F2.** The general terms say a customer "will not obtain or cache any End User's location except with the End User's express, prior, revocable consent". yabrp needs a consent step before it stores location.
-- **F3.** EEA terms say "Customer will not use Pre-GA Offerings in connection with any Customer Application or device embedded in a vehicle". The Navigation SDK for Android Auto is "in Preview (pre-GA)" ([Navigation SDK Android Auto](https://developers.google.com/maps/documentation/navigation/android-sdk/android-auto), re-checked). Built-in navigation in the car is blocked until it reaches general availability. See R10.
+- **F3.** EEA service terms §6.5(c): "Customer will not use Pre-GA Offerings in connection with any Customer Application or device embedded in a vehicle." ([EEA service terms](https://cloud.google.com/terms/maps-platform/eea/maps-service-terms), re-checked 2026-12-26.) The global service terms' pre-GA section (§5.1 to §5.4) has no such clause. Navigation SDK support for Android Auto is "in Preview (pre-GA)", and Google's own guide documents it for Android Auto apps through `NavigationViewForAuto` and `NavigationTemplate` ([Navigation SDK Android Auto](https://developers.google.com/maps/documentation/navigation/android-sdk/android-auto), re-checked 2026-12-26). An Android Auto app runs on the phone and only projects to the car screen. Reading: probably allowed for a phone app projected by Android Auto, not confirmed by Google. Remaining risk: Google reads "embedded" more widely and objects. Fallback: G4 (3.5). See R10.
 - **F4.** Android Automotive OS apps run in the car's own system, not on the phone. That matches the "embedded in a vehicle" ban, so yabrp does not target them.
 - **F5.** Routes API billing: "Essentials: Billed for requests that use only basic features with a maximum of 10 intermediate waypoints. Pro: Billed for requests that use an advanced feature, such as the TRAFFIC_AWARE or TRAFFIC_AWARE_OPTIMAL route modifiers." Maximum 25 intermediate waypoints per request. ([Routes usage and billing](https://developers.google.com/maps/documentation/routes/usage-and-billing), re-checked.) Traffic-aware plans use the Pro SKU.
 - **F10.** The [EEA Places permitted uses](https://cloud.google.com/terms/maps-platform/eea-places-api-permitted-uses) are a closed list: EEA customers "may only use the Google Maps Content from the Places API within Customer Applications to" nine purposes. The first is "(1) facilitate address lookup and autocompletion functionalities". None names route planning. Use (1) plausibly covers typing a destination address. It does not say whether searching for a business name counts. Lat/lng and place_id are outside the list (§15.2). The Places UI Kit is exempt from both §15.1 and §15.2 (§15.3), but it runs in the app on an app-side key.
@@ -140,12 +149,11 @@ Findings from the re-check:
 
 - Car App Library apps must come from a trusted source such as Google Play, and Internal App Sharing or an internal test track avoids Play review ([testing docs](https://developer.android.com/training/cars/testing), re-checked).
 - The Maps SDK for Android can render maps in `MapWithContentTemplate` and `NavigationTemplate`, using `VirtualDisplay` and `Presentation` ([draw maps](https://developer.android.com/training/cars/apps/library/draw-maps), re-checked).
-- POI apps can use `MapWithContentTemplate` with the `androidx.car.app.MAP_TEMPLATES` permission ([POI apps](https://developer.android.com/training/cars/apps/poi), re-checked).
-- **F6.** "Beginning with Car App Library version 1.3, the androidx.car.app.category.PARKING and androidx.car.app.category.CHARGING car app categories are deprecated. Use the androidx.car.app.category.POI category instead." (Same page.) yabrp declares POI.
+- Navigation apps can use `NavigationTemplate` and `MapWithContentTemplate` with the `androidx.car.app.NAVIGATION_TEMPLATES` permission ([build a navigation app](https://developer.android.com/training/cars/apps/navigation), re-checked 2026-12-26). POI apps get only `MapWithContentTemplate` ([POI apps](https://developer.android.com/training/cars/apps/poi)).
+- **F6.** "Beginning with Car App Library version 1.3, the androidx.car.app.category.PARKING and androidx.car.app.category.CHARGING car app categories are deprecated. Use the androidx.car.app.category.POI category instead." ([POI apps](https://developer.android.com/training/cars/apps/poi).) Before D9 yabrp declared POI. It now declares NAVIGATION (N4, P70).
 - **F7.** Car App Library 1.8.0 is the latest stable release on the [releases page](https://developer.android.com/jetpack/androidx/releases/car-app). 1.9.0-alpha04 also exists.
-- `NavigationTemplate` belongs to the navigation category, which brings turn-by-turn duties. yabrp v1 is not a navigation app.
-- `ACTION_NAVIGATE` from the car carries one destination, so yabrp hands off one stop at a time (earlier research, not re-checked).
-- **F24.** [CarAppExtender](https://developer.android.com/reference/androidx/car/app/notification/CarAppExtender): "notifications only show up in the car screen if it is extended with CarAppExtender", and are posted with `CarNotificationManager.notify`. "A heads-up-notification (HUN) will show if the importance is set to IMPORTANCE_HIGH". `setOnlyAlertOnce(true)` alerts once. `CarAppExtender.Builder.setContentIntent` sets what a tap in the car does, and `CarPendingIntent.getCarApp` makes an intent that starts the car app. The page does not say whether the car app must be open; I1 tests it with Google Maps in front (R17).
+- `NavigationTemplate` belongs to the navigation category, which brings turn-by-turn duties. yabrp takes them on (N4).
+- **F24.** [CarAppExtender](https://developer.android.com/reference/androidx/car/app/notification/CarAppExtender): "notifications only show up in the car screen if it is extended with CarAppExtender", and are posted with `CarNotificationManager.notify`. "A heads-up-notification (HUN) will show if the importance is set to IMPORTANCE_HIGH". `setOnlyAlertOnce(true)` alerts once. `CarAppExtender.Builder.setContentIntent` sets what a tap in the car does, and `CarPendingIntent.getCarApp` makes an intent that starts the car app. The page does not say whether the car app must be open. yabrp needs this only when another car app is in front (5.7). I1 tests it (R17).
 - **F25.** [Background start rules](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start), re-checked 2026-12-26: apps targeting Android 12 or later "can't start foreground services while the app is running in the background", with exceptions. Two of them: "Your app transitions from a user-visible state, such as an activity", and a user action on "a bubble, notification, widget, or activity". A service that needs a while-in-use permission must be started "while your app has a visible activity", unless a second list applies, for example "The service starts by interacting with a notification". The page names body sensor, camera, microphone and location as while-in-use permissions, not Bluetooth. The page does not mention Android Auto car screens.
 - **F27.** [Foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types), re-checked 2026-12-26: type `connectedDevice` needs the `FOREGROUND_SERVICE_CONNECTED_DEVICE` permission and a granted runtime permission such as `BLUETOOTH_CONNECT`. So a dongle-only service needs no location permission, and only the first rule of F25 applies to it. Opening yabrp on the phone gives a visible activity, so the phone may start that service. Whether an open car screen counts as a user-visible state is not documented. I1 tests it.
 
@@ -168,15 +176,93 @@ Reported by earlier research, not re-checked: internal testing has no car review
 
 ### 3.5 If Google objects later (R4)
 
-The owner accepted R4 on 2026-12-26. yabrp builds on the three readings below and asks Google nothing. If Google ever objects to one of them, that item switches to its fallback, and only the named issues change. I3 and I5 keep step data behind one function that returns segment speeds, so G1 stays a small change.
+The owner accepted R4 on 2026-12-26. yabrp builds on the readings below and asks Google nothing. G4 was added with D9 on the same terms: the owner does not want to worry about unclear terms, and nothing goes to Google support. If Google ever objects to one of them, that item switches to its fallback, and only the named issues change. I3 and I5 keep step data behind one function that returns segment speeds, so G1 stays a small change.
 
 | Code | Reading yabrp builds on | Fallback if Google objects | Issues |
 |---|---|---|---|
 | G1 | Step `distanceMeters` and `staticDuration` feed the energy model while a Google map shows yabrp's results (EEA §20.1 bans using "steps ... With any Map") | Drop steps from the field mask. Speed = leg distance / leg `duration`. Raise the default minimum arrival % by 5 points until R8 measures the error. Ferry segments get driving energy | I3, I5, I25 |
 | G2 | The server holds Google's leg and step values and elevation in memory for one active trip, at most 24 hours (8.5) | Drop all Google values when a plan request ends. Every replan is a full plan: 2 to 4 Routes and 2 to 6 Elevation calls, still under the guard (6.7) | I6, I16 |
 | G3 | yabrp's own numbers computed from Google durations and distances are kept as long as the user wants (P46) | Per-leg times, distances, energy and battery % move into the Google cache and expire after 29 days (P58). Old plans show stops with "Replan to see times and battery" | I6, I11, I17, I18 |
+| G4 | The pre-GA Navigation SDK support for Android Auto (`NavigationViewForAuto`) may run in a phone app projected to the car (F3) | The car screen keeps `NavigationTemplate`, but fills it from the Navigation SDK's turn-by-turn data feed, which is not marked pre-GA, and draws a plain Google map with yabrp's route line on the car surface, as Google documents for Maps SDK maps in Android Auto (3.2). Guidance still runs in yabrp on the phone. I1 check 2 tests this path too | I29 |
 
-This covers only these three points. Everything else stays as strict as before: the 29-day expiry (P58), no Google step text next to a map, the spending guard (6.7), the block on built-in navigation (F3), and shared coordinates treated as Google content (P65).
+This covers only these four points. Everything else stays as strict as before: the 29-day expiry (P58), no Routes step text next to a map, the spending guard (6.7), and shared coordinates treated as Google content (P65).
+
+### 3.6 Navigation inside yabrp (D9)
+
+All sources re-checked 2026-12-26.
+
+- **F28.** Navigation SDK billing ([usage and billing](https://developers.google.com/maps/documentation/navigation/android-sdk/pricing), [price list](https://developers.google.com/maps/billing-and-pricing/pricing), [SKU details](https://developers.google.com/maps/billing-and-pricing/sku-details/routes)). SKU "Navigation Request", Enterprise. 1,000 free a month, then 25 USD per 1,000 up to 100,000. Billable event: "Each destination included in the request". "API calls can include one or more destinations, also referred to as waypoints." "There are no additional charges to start turn-by-turn guidance for a route. There are also no additional charges for route changes after a destination has already been fetched," for example after traffic, closed roads or leaving the route. `NO_ROUTE_FOUND` and `ROUTE_CANCELED` are billed. At most 25 destinations per call. The trigger list names `setDestination(s)` and the deprecated token methods, but not `setDestinationsWithToken` or `continueToNextDestination`. yabrp assumes the first is billed per destination and the second is not. I1 check 6 reads the real counts (R19).
+- **F29.** Key at runtime. `NavigationApi.setApiKey`: "Provides a programmatic alternative for specifying your API key. This method takes precedence over keys defined in the AndroidManifest.xml. Ensure this is called prior to any SDK initialization ... This method may only be called once during the application lifecycle." ([NavigationApi](https://developers.google.com/maps/documentation/navigation/android-sdk/reference/com/google/android/libraries/navigation/NavigationApi).) The Navigation SDK "already bundles Maps SDK" ([project setup](https://developers.google.com/maps/documentation/navigation/android-sdk/android-studio-setup)). The docs do not say in words that the runtime key also covers map tiles. I1 check 4 tests it. The Maps SDK alone documents only the manifest key ([Maps SDK setup](https://developers.google.com/maps/documentation/android-sdk/get-api-key)).
+- **F30.** Route tokens ([get a route token](https://developers.google.com/maps/documentation/routes/route_token), [plan a route](https://developers.google.com/maps/documentation/navigation/android-sdk/customize-route)). Compute Routes returns `routes.routeToken` when the travel mode is DRIVE, the routing preference is TRAFFIC_AWARE or TRAFFIC_AWARE_OPTIMAL, and no waypoint is `via`. Google says to "use the token within minutes of token generation". `Navigator.setDestinationsWithToken` takes the destinations from the token, overrides earlier destinations, and "starts navigation on your planned route, even if a faster route is available". After leaving the route, a traffic change or a closure, it "calculates a new route that follows the route objectives and routing options set in your route token". `RouteTokenExecutionDetails` reports `TOKEN_SUCCESSFULLY_APPLIED`, or a mismatch, for example when the phone is more than 25 m from the token's origin. At most 25 waypoints. The docs do not say whether a token from one Cloud project works with another project's key.
+- **F31.** App requirements ([overview](https://developers.google.com/maps/documentation/navigation/android-sdk/setup-overview), [release notes](https://developers.google.com/maps/documentation/navigation/android-sdk/release-notes), [Maps Compose](https://github.com/googlemaps/android-maps-compose)). Target Android 16 (API 36), minimum Android 7 (API 24), Google Play services, 2 GB RAM, OpenGL ES 2.0, Google's attribution texts in the app. "You cannot use the Navigation SDK and Maps SDK in the same app, as the Navigation SDK replaces the Maps SDK's functionalities." "The default user interface and functionality of the Navigation SDK are deemed fully compliant with the EEA Safety Requirements." Version 8.2.0 (2026-12-16) turns on Bluetooth beacon snapping by default and merges `BLUETOOTH_SCAN` into the manifest. 8.1.0: "If the device loses its connection, the Navigation SDK can still reroute and display the map along the route." Maps Compose works with the Navigation SDK when `play-services-maps` is excluded. Hosting `NavigationView` inside its `GoogleMap` composable is experimental. App size is not documented. One release note cut it "by up to 4.8 MB". Users accept Google's navigation terms in a dialog: `NavigationApi.showTermsAndConditionsDialog`, checked with `areTermsAccepted`.
+- **F32.** Car app duties for navigation apps ([car app quality](https://developer.android.com/docs/quality-guidelines/car-app-quality), updated 2026-12-11; [build a navigation app](https://developer.android.com/training/cars/apps/navigation), updated 2026-12-23). Tier 2 is required on Play for apps used while driving: NF-1 turn-by-turn; NF-2 only map content on the surface, with turn text, lanes and ETA in the template; NF-3 navigation notifications; NF-4 next turn to the cluster; NF-5 no notifications, voice or cluster output "when another navigation app is providing turn-by-turn instructions"; NF-6 handle navigation intents; NF-7 a test drive mode; VC-1 Assistant and Gemini voice commands; DD-1 the navigation audio channel only for navigation instructions; MR-1 light and dark map. NF-9, drawing on the cluster screen, is Tier 1 and optional. "In Android Auto, the default navigation car app corresponds to the last navigation app that the user launched." `Alert` shows a prompt with up to two actions inside `NavigationTemplate`. 10 seconds is the recommended duration.
+- **F33.** What `NavigationTemplate` shows ([NavigationTemplate.Builder](https://developer.android.com/reference/androidx/car/app/navigation/model/NavigationTemplate.Builder), [TravelEstimate.Builder](https://developer.android.com/reference/androidx/car/app/navigation/model/TravelEstimate.Builder), [Alert](https://developer.android.com/reference/androidx/car/app/model/Alert)). Navigation info (turn card or message), one travel estimate, an action strip of up to 4 actions, a map action strip, and the map surface. `TravelEstimate.setTripText` needs car API level 5 and is meant for extra trip information, "such as drop off/pick up information, and battery level". `Alert` also needs car API level 5. NF-2 allows "Additional information relevant to the drive" in the safe area of the map.
+- **F34.** Terms for navigation ([EEA service terms](https://cloud.google.com/terms/maps-platform/eea/maps-service-terms), [global service terms](https://cloud.google.com/maps-platform/terms/maps-service-terms), [Safety Requirements](https://cloud.google.com/terms/maps-platform/eea-safety-requirements)). Navigation SDK lat/lng may be cached for 30 days (EEA §13.1, global §13.3). Its content may be used without a Google map, but not with a non-Google map (global §13.1, §13.2). The Safety Requirements apply to every app "intended to be used during real-time driving": glanceable screens, complex input locked or simplified while moving, a clear sign when GPS accuracy drops, and an active route that stands out. A third-party route on a Google map needs "Routing provided by ..." (EEA §4.3), a line within 10 m of the road centre on the map, and a new route request at least every 15 seconds (Safety Requirements §3.1). Pre-GA limits (EEA §6.5): (a) no product "substantially similar to" a Google product, and it "must contain substantial, independent value and features beyond the Google product or service"; (b) not "with or near a non-Google Map"; (c) the vehicle clause in F3.
+- **F35.** Ferrostar ([repository](https://github.com/stadiamaps/ferrostar), [guide](https://stadiamaps.github.io/ferrostar/)). BSD licence ("No funky strings; just BSD"), version 0.61.0 of 2026-12-08, so not yet 1.0. Its car app module draws with MapLibre (`ui-maplibre-car-app`). Ferrostar is "not ... a routing engine" and needs one, such as Valhalla.
+
+**N1. Navigation engine.**
+
+| | (a) Google Navigation SDK | (b1) Own guidance from Routes data on a Google map | (b2) Ferrostar with an OSM routing engine on a Google map |
+|---|---|---|---|
+| Global terms | Allowed. It is Google's product for in-app navigation | Banned: navigation "substantially similar" to Google Maps, and text-to-speech of Google content (3.1) | Allowed, with the Safety Requirements for third-party routes (F34) |
+| EEA terms | Allowed on the phone. Car part pre-GA: probably allowed (F3) | Banned: "steps from the Routes API With any Map" (§20) | "Routing provided by ...", 10 m alignment, a new route every 15 s (F34) |
+| Voice, lanes, rerouting, traffic | All built in, with Google traffic | Banned | Voice from Android text-to-speech, lanes only if the engine sends them, rerouting yes, no Google traffic |
+| Follows yabrp's plan | Yes, with a route token (N3) | Not applicable | Only if the engine picks the same roads. The plan uses Google roads, guidance OSM roads |
+| Work | Medium: wire the SDK, car templates, quality duties (N4) | Not applicable | Large: our own Google-map car screen, plus a routing engine to host or buy |
+| Maturity | Phone part GA, version 8.2.0. Car part pre-GA | Not applicable | 0.61, car screen on MapLibre only |
+| Licence and cost | Proprietary, Google terms. 1,000 destinations free a month, then 25 USD per 1,000 (F28) | Not applicable | BSD. The routing engine breaks D5, or needs a paid vendor |
+
+Decision P66: (a), the Navigation SDK. (b1) is banned. (b2) breaks D5 and mixes two road networks. If the car part fails in I1 check 1, I1 check 2 tests G4: guidance from the same SDK, with `NavigationTemplate` in the car filled from its turn-by-turn data feed and a plain Google map. Both paths stay inside yabrp.
+
+How yabrp meets §6.5(a). The Navigation SDK only guides. yabrp's own value is the EV trip plan: charge stops picked from open charger data, battery predicted along every leg, live battery from the car, arrival % per stop, replans when the battery drifts, and a self-hosted server. None of that comes from Google. The global terms have the same "substantial, independent value" rule for all services (§3.2.3(d)), so the answer is the same there. §6.5(b) holds because yabrp shows only Google maps. Each self-hoster is the customer bound by these clauses, because their key runs the SDK (P67).
+
+**N2. Who pays.**
+
+- `NavigationApi.setApiKey` sets the key at runtime (F29). So the app ships with no Google key. At login the server hands the app the self-hoster's Android key, and the app sets it before the first map (P67). Each household pays its own navigation and map. Anti-goal 3 holds.
+- One household, 30 trips a month with 2 charge stops each. Each navigation start sends 3 destinations: 90 a month. Each accepted replan that changes stops sends the remaining ones again, about 2. With 2 such replans per trip: 90 + 120 = 210. Reroutes after the start are free (F28). A busy month with restarts stays near 300. All under the 1,000 free: 0 USD. Routes adds at most 1 Pro call per navigation start (8.5).
+- If the owner's key were in the app instead, every user's destinations would bill him. Above 1,000 a month in total, each household adds 90 to 300 destinations: 2.25 to 7.50 USD a month. 50 households: 87.50 to 350 USD a month.
+- If I1 shows that the runtime key does not work, the honest options are: (1) the owner's key in the build, with a daily Cloud quota on the Navigation SDK that keeps it inside 1,000 free a month, so navigation works for 3 to 11 households in total and stops for everyone once spent; (2) self-hosters who need navigation build and sign their own copy and install it from their own Play internal test track (O2). The owner then chooses (R2).
+
+**N3. The route stays ours (P68).**
+
+- When the driver taps Navigate, the server runs one Compute Routes call from the phone's position through the remaining user stops and chargers, with `routes.routeToken` in the field mask. The call also verifies the plan (8.4 step 8). The app passes the token to `setDestinationsWithToken`. A token from a verify younger than 5 minutes is used as is, with no new call.
+- Waypoints are normal stops, never `via` (F30), so each charger is a destination. After charging, the app calls `continueToNextDestination`. Above 25 waypoints, navigation runs in parts.
+- Reroute: the Navigation SDK reroutes by itself, free, to the same stops with the token's options (F30). yabrp listens for reroutes. If the new road leaves yabrp's line by more than 1 km, it offers a replan, because energy on the new road is unknown (11.4).
+- Live battery and the planned arrival % are yabrp data. They go into yabrp's own panels on both screens, not into the SDK (N6). A changed charge stop is a replan: new plan, new token, `setDestinationsWithToken` again, billed for the remaining destinations. Guidance goes on.
+- The app reports whether the token was applied to the server, for the trace (12.1). If not, the SDK still goes to the right stops, maybe on other roads, and yabrp offers a replan (R18).
+
+**N4. The car app becomes a navigation app (P70).**
+
+- Manifest: category `androidx.car.app.category.NAVIGATION`, permissions `NAVIGATION_TEMPLATES` and `ACCESS_SURFACE`. The POI category goes. The navigation guide lists `MapWithContentTemplate` among the templates that `NAVIGATION_TEMPLATES` opens, so `MAP_TEMPLATES` should not be needed. I1 check 3 confirms it.
+- One app shows both views: `MapWithContentTemplate` for the plan, with a list of stops, and `NavigationTemplate` while navigating (F32). The same Google map draws on both.
+- How yabrp meets the duties of F32:
+  - NF-1, NF-2: the SDK in `NavigationTemplate`.
+  - NF-3: a navigation notification built from the SDK's turn-by-turn feed, with `CATEGORY_NAVIGATION`, `setOngoing` and `CarAppExtender`.
+  - NF-4: `NavigationManager.updateTrip` with the next step.
+  - NF-5: on `onStopNavigation`, yabrp stops guidance, voice, cluster data and the navigation notification. It keeps the plan.
+  - NF-6, VC-1: `geo:` intents from the Assistant. yabrp plans to that place with charge stops and starts guidance when the plan is `ok`. Otherwise it shows the plan view.
+  - NF-7: `onAutoDriveEnabled` runs the SDK's simulator along the current route.
+  - DD-1: only the SDK's turn instructions use the navigation audio channel. yabrp's warnings are silent.
+  - MR-1: the SDK's day and night map follows the car.
+- What replaces what: POI becomes NAVIGATION. `MapWithContentTemplate` stays, now as the plan view of a navigation app. The Navigate button starts guidance in yabrp, not in another app.
+
+**N5. One SDK, Compose, first run.**
+
+- The Navigation SDK replaces the Maps SDK. Both cannot be in one app (F31). Every map in yabrp comes from the Navigation SDK's bundled Maps SDK. Maps Compose draws the plan map, with `play-services-maps` excluded. The navigation screen hosts `NavigationView` through `AndroidView`, not through the experimental delegate.
+- Minimum Android 7 (API 24), target API 36, 2 GB RAM, Play services. App size is not documented. I1 check 11 records the spike's download size.
+- yabrp turns off Bluetooth beacon snapping and removes the merged `BLUETOOTH_SCAN` permission, to keep Play's permission review small (R5). If tunnels need it, it can come back.
+- First run adds Google's navigation terms dialog (`showTermsAndConditionsDialog`), after login and before the first navigation (5.2, P71). A user who declines can plan but not navigate.
+
+**N6. Battery and chargers on both screens (P72).**
+
+- Car, `NavigationTemplate`: the SDK's turn card. The travel estimate points to the next stop, with trip text such as "Charger A, arrive 21%, now 64%". The action strip holds Stops, Replan and End. Charger markers and the planned line are map content, drawn on the SDK's map. Warnings show as an `Alert` with Replan and Ignore. Sketches in 5.6.
+- Phone: the SDK's `NavigationView` with a yabrp panel in a custom control slot: battery now, arrival % at the next stop, its charger. Sketch in 5.7.
+
+**N7. Storage still holds.**
+
+- Sections 3.1, 8.5 and 9.1 stay valid. The Navigation SDK allows lat/lng caching for 30 days (F34). yabrp stores nothing from the SDK. It holds the SDK's times and distances in memory only while it shows them.
+- Route tokens are Google content with no caching permission. The server and the app hold them in memory and drop them after use (9.1).
+- Trip positions sent to the server come from Android's location API, never from the SDK's road-snapped positions (P73). So telemetry stays outside the SDK's caching rule.
 
 ## 4. Features against ABRP
 
@@ -195,7 +281,7 @@ D1 asks for ABRP's current functionality. A row is cut only for one of three rea
 | Share plans with family | S8, I24 | Users on the same server. A read-only link with an expiry, because it shows locations. |
 | Vehicle live data | S5 | e-Golf via OBD dongle, other cars via HTTP endpoints. |
 | Automatic route adaptation | S5 prompt, S6 automatic | S5 asks before it replans (P2). An automatic setting follows in S6 (I18) once traces show the call counts. |
-| Turn-by-turn on the phone | S9, blocked by terms and cost | Terms forbid building it from Routes data (3.1). The Navigation SDK is pre-GA in vehicles (F3) and would bill the owner's key (R10). Hand-off to Google Maps covers it now. |
+| Turn-by-turn on the phone | S3 | Google Navigation SDK inside yabrp, following yabrp's route and charge stops (D9, N1, N3). The self-hoster's key pays, 1,000 destinations free a month (N2). |
 | Android Automotive app | Not planned: terms | Embedded-vehicle ban, F4. |
 | Charger search and filters: network, plug, power | v1 | From open charger data. |
 | Live charger availability | S8, I21 | NOBIL real-time data for Norway, OCPI feeds where licensed. No open live source found for other countries. |
@@ -206,7 +292,7 @@ D1 asks for ABRP's current functionality. A row is cut only for one of three rea
 | Live traffic | v1 | Routes API traffic-aware routing, Pro SKU. Traffic layer on the map, part of the free Maps SDK (F13). |
 | Weather | v1 | Open-Meteo, no key, one call per plan. |
 | Live availability inside plans | S8, I21 | Uses the availability sources above. |
-| Android Auto | v1, partial | Plan, battery and hand-off to Google Maps. Built-in navigation waits in S9. |
+| Android Auto | v1, S4 | Plan view, turn-by-turn, battery and warnings in one car app (N4, N6). The car part of the SDK is pre-GA, with G4 as fallback (F3). |
 | CarPlay, Apple Watch | Not planned: no iOS app | Non-goal 3. |
 | Speed cameras | S8, I23 | OSM `highway=speed_camera` (F19). Off by default. The setting warns that using it while driving is illegal in some countries, for example Germany (P52). |
 | Multiple vehicles | v1 | Cheap to add. |
@@ -216,7 +302,7 @@ D1 asks for ABRP's current functionality. A row is cut only for one of three rea
 | Ferries and car trains | v1 basic, S8 full (I25) | Routes marks ferry steps (F15). v1 gives those segments no driving energy (8.2). I25 adds crossing times and waits. |
 | Car-maker cloud live data | Not planned: no data | Needs car-maker APIs with paid or closed access. The HTTP endpoints accept data from community bridges. |
 
-Honest gaps at v1: no live charger status, no measured charge curves, no turn-by-turn, no ratings, one car with live data, typed search weaker for business names (R16).
+Honest gaps at v1: no live charger status, no measured charge curves, no ratings, one car with live data, typed search weaker for business names (R16). Navigation in the car rests on a pre-GA part of Google's SDK (F3, G4).
 
 ## 5. What the user sees
 
@@ -224,10 +310,10 @@ Honest gaps at v1: no live charger status, no measured charge curves, no turn-by
 
 Detailed steps are in section 6.2. In short:
 
-1. Create a Google Cloud project, enable 3 APIs, make one server key, set daily quotas.
-2. Put the key in `.env` and run `docker compose up -d`.
+1. Create a Google Cloud project, enable 5 APIs, make one server key and one Android key, set daily quotas.
+2. Put both keys in `.env` and run `docker compose up -d`.
 3. Open the setup link that the log prints, from a browser on the home network. Create the admin account.
-4. The setup page checks the key and starts the charger import.
+4. The setup page checks the server key and starts the charger import. The app checks the Android key at its first start and reports back (6.6).
 
 ```
 yabrp setup                                     server v0.3.0
@@ -239,8 +325,9 @@ Google server key
   Elevation API          FAILED  "API not enabled in this project"
                          -> Enable it: Cloud console > APIs > Elevation API
   Geocoding API          OK
+Google Android key       set. Last app report: OK (map and navigation)
 Monthly guard            Routes Pro 0 / 4500   Elevation 0 / 4500
-                         Geocoding 0 / 9000
+                         Geocoding 0 / 9000    Navigation 0 / 900
 
 Charger data
   Open Charge Map        importing NO, SE ... 41%
@@ -269,10 +356,11 @@ Public address           https://yabrp.example.net   reachable: not tested
 
 Then:
 
-1. Pick a username and password, or log in.
-2. Location consent screen (F2): what is stored, where, for how long, with a link to delete it.
-3. Pick a car from the catalogue. Set battery health % and reference consumption, or keep defaults.
-4. Optional: pair the OBD dongle. From then on, opening yabrp checks the car once (11.7).
+1. Pick a username and password, or log in. The reply carries the server's Android key. The app stores it encrypted and sets it with `NavigationApi.setApiKey` before the first map (P67). The welcome screens show no map, so no SDK starts before this. Switching to another server restarts the app, because the key can be set once per app run (F29).
+2. Location consent screen (F2): what is stored, where, for how long, with a link to delete it. It also says that Google receives the phone's position while yabrp navigates (Q11).
+3. Google's navigation terms dialog (`showTermsAndConditionsDialog`, P71). Declining keeps planning and turns off Navigate, which then offers the dialog again.
+4. Pick a car from the catalogue. Set battery health % and reference consumption, or keep defaults.
+5. Optional: pair the OBD dongle. From then on, opening yabrp checks the car once (11.7).
 
 Error example, shown in plain words with the fix:
 
@@ -288,7 +376,7 @@ The user opens the app, picks a destination by search, long-press on the map or 
 
 ```
 +--------------------------------------+
-| Home -> Lake cabin          [Replan] |
+| Home -> Lake cabin   [Replan] [Menu] |
 |--------------------------------------|
 |                                      |
 |          Google map                  |
@@ -305,8 +393,8 @@ The user opens the app, picks a destination by search, long-press on the map or 
 |    arrive 12%  charge 22 min -> 58%  |
 | D  Lake cabin  arrive 18%            |
 |--------------------------------------|
-| [Alternatives 2] [Open in Maps]      |
-| [Start drive]                        |
+| [Alternatives 2]                     |
+| [Navigate]                           |
 | Plan 01JF7Q...  traffic + weather on |
 +--------------------------------------+
 ```
@@ -316,7 +404,8 @@ The user opens the app, picks a destination by search, long-press on the map or 
 - The distance on screen is computed by yabrp from the route line. Times and battery numbers are yabrp's own results (P46).
 - "Start 92%" is the live battery % when the dongle reads (11.7). Otherwise it is typed in, or the last known value with its age.
 - The plan ID is visible so any plan can be traced (section 12).
-- "Open in Maps" opens Google Maps with up to 3 waypoints on mobile browsers and 9 elsewhere ([Maps URLs](https://developers.google.com/maps/documentation/urls/get-started), re-checked). Longer plans open in parts.
+- "Navigate" starts turn-by-turn inside yabrp (5.7).
+- The menu has "Export to Google Maps", an optional export that costs nothing: a Maps URL with up to 3 waypoints on mobile browsers and 9 elsewhere, no key and no billing ([Maps URLs](https://developers.google.com/maps/documentation/urls/get-started), re-checked). Longer plans export in parts. It plays no part in driving (P74).
 - A failed plan still shows, with the broken leg in red and a reason, as ABRP does.
 
 ### 5.4 Edit a stop
@@ -354,39 +443,88 @@ What Google Maps sends is undocumented. The spike (I1) records real examples. Se
 
 ### 5.6 Car screen
 
+yabrp is a navigation app in Android Auto (P70). It has two views on the same Google map, and both stay inside yabrp.
+
+Plan view, `MapWithContentTemplate` with a list:
+
 ```
 +-----------------------------+------------------+
+|                             | Home -> Cabin    |
 |                             | Battery 64%      |
-|                             | live, 1 min ago  |
-|        Google map           |------------------|
-|   route line, next charger  | Next: Charger A  |
-|                             | 48 km  35 min    |
-|                             | arrive ~21%      |
+|        Google map           | live, 1 min ago  |
+|   route line, charger pins, |------------------|
+|   numbered stops            | 1 Charger A      |
+|                             |   arrive 21%     |
+|                             | 2 Charger B      |
+|                             |   arrive 12%     |
 |                             |------------------|
 |                             | [Navigate]       |
-|                             | [Stops] [Replan] |
 +-----------------------------+------------------+
 ```
 
-- `MapWithContentTemplate` with our own Maps SDK map (POI category, F6).
-- "Navigate" sends the next stop, charger or user stop, to Google Maps with `ACTION_NAVIGATE`. After the stop, the driver comes back to yabrp and taps Navigate again for the next one.
-- While Google Maps is in front, yabrp's warnings reach the driver as car notifications (5.7).
-- "Battery 64%" says where the number comes from: live, estimate, or typed in. If live data is old it says "estimate, live data lost 6 min ago".
-- Opening this screen starts the dongle check, the same as opening the phone app (11.7). If the car is off or charging, the panel says "Car off or charging. No live battery." with [Retry].
+Navigation view, `NavigationTemplate`:
+
+```
++-------------------------+----------------------+
+| [->] 300 m              |   [Stops] [Replan]   |
+| Turn right onto E6      |   [End]              |
+| then keep left          |                      |
++-------------------------+                      |
+|                                                |
+|     Google map with the route line             |
+|     and charger pins A and B                   |
+|                                                |
++-------------------------+                      |
+| 48 km  35 min  14:52    |              [+] [-] |
+| Charger A, arrive 21%,  |                      |
+| now 64%                 |                      |
++-------------------------+----------------------+
+```
+
+- Navigate asks the server for a route token (N3) and starts guidance in yabrp.
+- The turn card, lanes and voice come from the Navigation SDK. The travel estimate points to the next stop, not the end of the trip, so the driver always sees the next charger. Its trip text holds yabrp's numbers (F33).
+- "now 64%" says where the number comes from: live, estimate, or typed in. If live data is old it says "est. 61%, live lost 6 min".
+- Warnings show as an `Alert` on this screen (5.7).
+- Opening yabrp's car screen starts the dongle check, the same as opening the phone app (11.7). If the car is off or charging, the plan view says "Car off or charging. No live battery." with [Retry].
 - Replan uses current position and battery.
+- If another navigation app starts guidance, Android Auto tells yabrp to stop (NF-5). yabrp stops guidance and voice and keeps the plan. Navigate starts guidance again.
+- Trip text and `Alert` need car API level 5 (F33), so the app declares that as its minimum car API level (17).
 
 ### 5.7 Drive and replan
 
-1. The driver taps "Start drive" on the phone or on yabrp's car screen. This starts an active trip on the server and adds trip tracking to the live service on the phone (11.3): GPS, warnings and replan prompts. Opening yabrp starts the dongle check (11.7), not a trip. Without a trip, yabrp does not record or upload location.
-2. The phone keeps the active plan locally until the trip ends, so the car screen works without signal. It keeps only what 9.1 allows: the route line, the stops, the chargers, and yabrp's own numbers. No Google durations or step data reach the phone. The phone deletes the route line and Google-origin stop coordinates 29 days after the Google call (P58). Without signal, distance and time to the next stop come from GPS along the stored line and yabrp's planned speeds. The map may show grey where tiles are not cached, but the line, pins and numbers stay.
-3. yabrp shows predicted and live battery %.
-4. If the next stop now looks unreachable with margin, yabrp shows "Arrive Charger A at 6%, below your 10%. Replan?" and replans after one tap. Automatic replans stay off until S6 (P2: avoids surprise Google calls and surprise screen changes while driving).
-5. Where the driver sees a warning (P60). The live service on the phone (11.3), during a trip, checks each live sample and GPS fix, so warnings also work without signal.
-   - Android Auto running, Google Maps or another app in front: a heads-up notification on the car screen, posted with `CarAppExtender` on a high-importance channel (F24). It alerts once per problem. Tapping it opens yabrp's car screen with the prompt and [Replan] [Ignore]. After a replan, [Navigate] sends the next stop to Google Maps again.
-   - Android Auto running, yabrp's car screen in front: the prompt shows on that screen.
-   - No Android Auto: the same text as a heads-up notification on the phone. Tapping it opens the phone plan screen with the prompt. With the phone in a holder running Google Maps, this is what the driver sees.
-   - Messages that need no action now, such as "live data lost" (11.5), use a default-importance channel: a badge in the notification list, no heads-up.
-6. The trip ends when the driver taps End trip, or 30 minutes after the car arrives within 200 m of the destination.
+1. The driver taps Navigate on the phone or on yabrp's car screen. The server returns a route token from the current position (N3). The app starts guidance and the trip in one step. The trip adds GPS, warnings and replan prompts to the live service on the phone (11.3). Opening yabrp starts the dongle check (11.7), not a trip. Without a trip, yabrp does not record or upload location.
+2. The phone shows the SDK's navigation view with a yabrp panel:
+
+   ```
+   +--------------------------------------+
+   | [->] 300 m  Turn right onto E6       |
+   |      then keep left                  |
+   |--------------------------------------|
+   |                                      |
+   |      Google map, route line,         |
+   |      charger pins A and B            |
+   |                                      |
+   |--------------------------------------|
+   | Battery 64% live   Next: Charger A   |
+   | arrive 21%, charge to 71%            |
+   | [Stops]     [Replan]     [End]       |
+   |--------------------------------------|
+   | 48 km   35 min   14:52               |
+   +--------------------------------------+
+   ```
+
+   With Android Auto connected, both screens show the same guidance (one navigator in the SDK). The phone can also stay on the plan screen.
+3. The phone keeps the active plan locally until the trip ends, so yabrp's numbers work without signal. It keeps only what 9.1 allows: the route line, the stops, the chargers, and yabrp's own numbers. No Google durations or step data are stored. The phone deletes the route line and Google-origin stop coordinates 29 days after the Google call (P58). Without signal, the Navigation SDK can still reroute and show the map along the route (F31). yabrp's distance to the next stop then comes from GPS along the stored line.
+4. yabrp shows predicted and live battery %.
+5. If the next stop now looks unreachable with margin, yabrp shows "Arrive Charger A at 6%, below your 10%. Replan?" and replans after one tap. The new plan replaces the destinations in the running guidance (N3). Automatic replans stay off until S6 (P2: avoids surprise Google calls and surprise screen changes while driving).
+6. Where the driver sees a warning (P72). The live service on the phone (11.3), during a trip, checks each live sample and GPS fix, so warnings also work without signal.
+   - yabrp's navigation view in front: an `Alert` in the car for 10 seconds with [Replan] [Ignore], and a banner in the phone's yabrp panel. Warnings are silent (DD-1).
+   - Android Auto running with another car app in front, for example music: a heads-up car notification posted with `CarAppExtender` on a high-importance channel (F24). It alerts once per problem. Tapping it opens yabrp's navigation view with the prompt. Guidance keeps running meanwhile, with its own navigation notification (NF-3).
+   - No Android Auto, and the phone shows another app: the same text as a heads-up phone notification. Tapping it opens yabrp with the prompt.
+   - Messages that need no action now, such as "live data lost" (11.5), show in yabrp's battery panel. Outside yabrp they use a default-importance channel: a badge in the notification list, no heads-up.
+7. While navigating and moving, the phone offers only the navigation view, the battery panel and big buttons. Search and stop editing wait until the car stands still (Safety Requirements, F34, P75). The car screen follows the limits of the car templates.
+8. At a charger the stop ends and the panel shows the charge target and time. After charging, one tap on Continue calls `continueToNextDestination` (N3).
+9. The trip ends when the driver taps End, or 30 minutes after the car arrives within 200 m of the destination. Guidance ends on arrival at the destination.
 
 ## 6. Self-hosting
 
@@ -406,10 +544,10 @@ You need a machine with Docker and about 1 GB of free RAM (P5: estimate for a JV
 
 1. Google Cloud console:
    1. Create a project `yabrp`.
-   2. Enable **Routes API**, **Elevation API** and **Geocoding API**.
-   3. Create an API key. Restrict it to those three APIs. If your server has a fixed public IP, restrict it to that IP too.
-   4. Under Google Maps Platform > Quotas, set daily caps: Routes 150, Elevation 150, Geocoding 300 (P6). Even in a 31-day month with every call billed, that is 150 × 31 = 4,650 under the 5,000 free Pro calls, and 300 × 31 = 9,300 under the 10,000 free Essentials calls (F13). The server's key checks, 4 a day per API, count inside these caps. If the console offers no daily cap for an API, the server's own daily guard (6.7) still holds the same numbers. Google refreshes daily quotas at midnight Pacific time (F23).
-   5. Google counts the free amounts per billing account, across all its projects (F23). If another project on the same billing account already uses Routes, Elevation or Geocoding, lower these caps and the server's monthly guards (6.7) by that use. The server cannot see other projects. Without that, the zero-cost promise does not hold.
+   2. Enable **Routes API**, **Elevation API**, **Geocoding API**, **Navigation SDK** and **Maps SDK for Android**. I1 check 4 shows whether the map needs the last one, or whether the Navigation SDK covers it.
+   3. Create two API keys. The server key: restrict it to Routes, Elevation and Geocoding. If your server has a fixed public IP, restrict it to that IP too. The Android key: restrict it to Android apps, with the yabrp package name and the Play signing SHA-1 fingerprint that the guide publishes, and to the Navigation SDK and Maps SDK for Android. Both values are public. The app gets this key at login (P67).
+   4. Under Google Maps Platform > Quotas, set daily caps: Routes 150, Elevation 150, Geocoding 300, Navigation SDK 30 (P6). Even in a 31-day month with every call billed, that is 150 × 31 = 4,650 under the 5,000 free Pro calls, and 300 × 31 = 9,300 under the 10,000 free Essentials calls (F13), and 30 × 31 = 930 under the 1,000 free navigation destinations (F28). The server's key checks, 4 a day per API, count inside these caps. If the console offers no daily cap for an API, the server's own daily guard (6.7) still holds the same numbers. Google refreshes daily quotas at midnight Pacific time (F23). For the Navigation SDK the docs do not say whether the quota counts requests or destinations. If it counts requests, 30 a day is a loose backstop, and the server guard (6.7) is the tight one.
+   5. Google counts the free amounts per billing account, across all its projects (F23). If another project on the same billing account already uses Routes, Elevation, Geocoding or the Navigation SDK, lower these caps and the server's monthly guards (6.7) by that use. The server cannot see other projects. Without that, the zero-cost promise does not hold.
    6. Set a budget alert at 1 USD. It covers the whole billing account.
 2. Optional: register at Open Charge Map and copy your API key (whether it is required is unconfirmed, R11). For Norway, request a NOBIL API key ([NOBIL API](https://info.nobil.no/api)).
 3. On the server:
@@ -418,7 +556,7 @@ You need a machine with Docker and about 1 GB of free RAM (P5: estimate for a JV
    curl -LO https://github.com/<owner>/yabrp/releases/latest/download/compose.yaml
    curl -LO https://github.com/<owner>/yabrp/releases/latest/download/env.example
    cp env.example .env
-   # edit .env: YABRP_GOOGLE_SERVER_KEY, YABRP_PUBLIC_URL, YABRP_CHARGER_COUNTRIES
+   # edit .env: YABRP_GOOGLE_SERVER_KEY, YABRP_GOOGLE_ANDROID_KEY, YABRP_PUBLIC_URL, YABRP_CHARGER_COUNTRIES
    docker compose up -d
    docker compose logs yabrp | grep "Setup link"
    ```
@@ -480,12 +618,14 @@ Two recipes in the guide, Tailscale first (P12, proposed answer to Q2: it opens 
 | Key | Where | Who pays | Reaches the app? |
 |---|---|---|---|
 | Google server key: Routes, Elevation, Geocoding | `.env` on the server | Self-hoster | Never |
-| Google Android map key | Built into the Play app, restricted to the app's package and signing certificate | Owner (D6). Maps SDK without a map ID is free on the price list (F13, F23) | Yes, by design |
+| Google Android key: Navigation SDK, Maps SDK for Android | `.env` on the server, restricted to the yabrp package, the Play signing certificate and those two APIs. Sent to the app at login (P67) | Self-hoster. 1,000 navigation destinations free a month (F28). Maps without a map ID are free (F13, F23) | Yes, by design. Android restrictions limit it to the yabrp app |
 | Open Charge Map key | `.env`, optional | Free | Never |
 | NOBIL key | `.env`, for Norway and Sweden | Free | Never |
 | Google browser key, web planner only (S6) | `.env`, restricted to the server's address | Self-hoster, 10,000 free map loads a month | Only to the web planner page |
 
 - At startup and every 6 hours, the server makes one small call per Google API and records the result: OK, key invalid, API not enabled, billing disabled, quota exceeded, IP not allowed. It stores the time of the last check, so restarts do not add checks: at most 4 a day per API, 124 in a 31-day month (P53). The Routes check is a two-point route without traffic, so it bills Essentials, not Pro. Each check counts in the guard and the daily quota.
+- The Play app ships with no Google key. Without an Android key from its server, it shows no map and cannot navigate (Q9).
+- The server cannot test the Android key, because Google accepts it only from the yabrp app. The app reports its first SDK start and any key error (for example "not authorized") to `/status`, and the admin page shows the last report.
 - The admin page shows each result with a fix line.
 - The app's server status screen shows a plain summary. A failed plan names the exact cause.
 - Startup logs never print key values. A test checks this (section 13).
@@ -500,10 +640,13 @@ The server counts calls per Google SKU per day and per month in SQLite. Days and
 | Routes Essentials (key checks) | 4 | 9,000 | 10,000 | 124 |
 | Elevation | 146 for plans, 4 for key checks | 4,500 | 5,000 | 124 |
 | Geocoding | 296 for searches, 4 for key checks | 9,000 | 10,000 | 124 |
+| Navigation Request (app, Android key) | 30 destinations | 900 destinations | 1,000 (F28) | 0 |
 
-The daily numbers add up to the Cloud quotas of step 1.4: 150 Routes calls of any SKU, 150 Elevation, 300 Geocoding.
+The daily numbers add up to the Cloud quotas of step 1.4: 150 Routes calls of any SKU, 150 Elevation, 300 Geocoding, 30 for the Navigation SDK.
 
-When a count reaches its limit, planning or search stops with "Daily Google limit reached on this server" or "Monthly Google limit reached on this server". Key checks still run, because the daily guard keeps 4 calls a day for them.
+Navigation calls run in the app, on the Android key, so the server cannot see them directly. It counts them when it hands out route tokens (P69). Each token counts its destinations. The app starts guidance only with a token from the server, so every billed call passes the guard. Reroutes and `continueToNextDestination` are not counted, because Google does not bill them (F28). I1 check 6 confirms this.
+
+When a count reaches its limit, planning, search or a new navigation start stops with "Daily Google limit reached on this server" or "Monthly Google limit reached on this server". Guidance that is already running goes on. Key checks still run, because the daily guard keeps 4 calls a day for them.
 
 Each user also has a rate limit of 30 plans an hour (P15: stops a stolen account from burning the free tier).
 
@@ -516,8 +659,8 @@ The Google Cloud quotas from step 1.4 are the real backstop. The guard is the re
 ```
  Phone (Play app)                         Self-hoster's server (1 container)
  +------------------------+   HTTPS JSON  +------------------------------+
- | Compose UI + Maps SDK  | <-----------> | Ktor API  /api/v1  :8080     |
- | Car App Library screen |               | LAN admin  :8081             |
+ | Compose UI + Nav SDK   | <-----------> | Ktor API  /api/v1  :8080     |
+ | Car App Library, NAV   |               | LAN admin  :8081             |
  | Share-in parser        |               | Planner                      |
  | Live data: dongle, GPS |               | Google client + guard        |---> Routes, Elevation,
  +-----------+------------+               | Weather client               |     Geocoding (server key)
@@ -529,14 +672,14 @@ The Google Cloud quotas from step 1.4 are the real backstop. The guard is the re
                                                  other tools, e.g. bridges
 ```
 
-The phone talks only to its own yabrp server and to Google's map tiles through the Maps SDK. It never calls Routes, Elevation or Geocoding itself.
+The phone talks to its own yabrp server, and to Google only through the Navigation SDK, for map tiles and guidance, with the self-hoster's Android key. It never calls Routes, Elevation or Geocoding itself.
 
 ### 7.2 Languages and frameworks
 
 | Part | Choice | Reason |
 |---|---|---|
-| Android app | Kotlin, Jetpack Compose, [Maps Compose](https://github.com/googlemaps/android-maps-compose) | Android Auto requires an Android app. Kotlin and Compose are Google's default. Maps Compose is Google's own library. |
-| Car screen | Car App Library 1.8.0, `MapWithContentTemplate`, Maps SDK `MapView` in a `Presentation` | The only documented way to draw a Google map in Android Auto as a non-navigation app (3.2). |
+| Android app | Kotlin, Jetpack Compose, Google Navigation SDK for Android 8.x (bundles the Maps SDK), [Maps Compose](https://github.com/googlemaps/android-maps-compose) with `play-services-maps` excluded, `NavigationView` through `AndroidView` | Android Auto requires an Android app. Kotlin and Compose are Google's default. The Navigation SDK is the only allowed way to guide on a Google map (N1). It replaces the Maps SDK (F31). |
+| Car screen | Car App Library 1.8.0, category NAVIGATION, `MapWithContentTemplate` for the plan view, `NavigationTemplate` with `NavigationViewForAuto` while navigating (G4 as fallback) | Google's documented way to show Navigation SDK guidance in Android Auto (F3, N4). |
 | Server | Kotlin on the JVM with Ktor (P16) | Same language as the app. The API types and the share-link parser live in one shared module. Ktor is mature and small. Go would give a smaller image, but the API types and parser would be written twice. |
 | Shared module | Kotlin with kotlinx.serialization (P17) | API types compile into both server and app, so they cannot drift. No OpenAPI generator. |
 | Database | SQLite via sqlite-jdbc, plain SQL, R*Tree index for chargers (P18) | One file, easy backup. R*Tree is built into SQLite and answers "chargers near this line" fast. No ORM. |
@@ -549,11 +692,13 @@ The phone talks only to its own yabrp server and to Google's map tiles through t
 
 Versioned under `/api/v1`. Main calls:
 
-- `POST /auth/login`, `POST /auth/invite/accept`, `DELETE /auth/device` (log out a device)
-- `GET /status`: server version, key checks, charger data age, guard usage
+- `POST /auth/login`, `POST /auth/invite/accept`: device token and the server's Android key out (P67). `DELETE /auth/device` (log out a device)
+- `GET /status`: server version, key checks, the app's last Android key report, charger data age, guard usage. For logged-in devices also the current Android key
 - `GET /vehicles/catalogue`, `GET|POST|PUT /vehicles/mine`
 - `POST /plans`: inputs in, plan out. `GET /plans/{id}`, `GET /plans/{id}/trace` (full for the plan's owner, without locations for an admin, 12.1)
 - `POST /plans/{id}/replan`: current position and battery in
+- `POST /plans/{id}/navigate`: current position in, route token and remaining stops out. Counts destinations in the guard (N3, P69)
+- `POST /plans/{id}/navigation-report`: token status, SDK errors and Android key errors from the app, for the trace and `/status`
 - `GET /chargers?bbox=` and `GET /chargers/{id}`
 - `POST /destinations/search`: typed text in, up to 5 Geocoding results out, each with formatted address, lat/lng and place_id, for the map-free list only
 - `POST /destinations/resolve`: shared text or URL from Google Maps in, stops with lat/lng and a label out
@@ -565,13 +710,14 @@ Outside `/api/v1`, for tools built for ABRP (P54, F17):
 
 The plan response looks like ABRP's `plan` output: steps with arrival %, departure %, charge time, drive time, distance, `is_valid_step`, and a path with SoC along it (P23: a proven shape, and the old prototype used it). All values in it are yabrp's own results (P46).
 
-### 7.4 Map key on the phone
+### 7.4 Android key on the phone
 
-D6 says the owner probably owns the app's map key. The docs show the key in the manifest at build time only. Setting it at runtime is unproven. I1 tests it.
+D6 said the owner probably owns the app's map key. Navigation changes that: a key of the owner's in the app would bill him for every user's destinations (N2). The Navigation SDK documents `NavigationApi.setApiKey`, which overrides the manifest key (F29). So (P67):
 
-- If runtime keys work: still ship the owner's key as default. Optionally let a self-hoster's server hand out its own Android key later.
-- If not: the owner's key stays in the build, restricted to package name and Play signing certificate. The Maps SDK is free on the price list (F13), so the cost to the owner is 0.
-- Either way the app uses no map ID. Google lists the Maps SDK as unlimited at no cost only without one (F23).
+- The Play app ships with no Google key.
+- The server hands the self-hoster's Android key to the app at login. The app keeps it in encrypted storage backed by Android Keystore and calls `setApiKey` in `Application.onCreate`, before any map or navigator starts. On the very first login it calls it right away, because no SDK has started yet. Changing server restarts the app. If the admin changes the Android key, `/status` returns the new one, and the app asks for a restart when no guidance is running.
+- Expected: this key covers both the map and navigation, because the Navigation SDK bundles the Maps SDK. I1 check 4 confirms it. If the map does not follow the runtime key, see R2.
+- The app uses no map ID. Google lists maps as unlimited at no cost only without one (F23).
 
 ## 8. The planner
 
@@ -653,7 +799,7 @@ e-Golf 2019 profile: hand-made file `vehicles/vw-e-golf-2019.json` in the repo (
    - A move is allowed only if its leg passes the battery walk (8.2).
    - Cost = drive time + detour time + charge time + overhead + setting penalty. Network preferences multiply charge time, as ABRP does. Setting penalty per stop: Optimal 0, Fewer 15 min, Fewest 45 min (P30: ABRP's three settings as a per-stop cost; tunable). Locked stops are forced.
 8. **Verify (P57).**
-   1. Waypoints are the user stops and the chosen chargers, ordered along the route, so the user stops keep their order. They count together against Google's 25 intermediate waypoints (F5). Each ends a leg (F26). Above 25, verify uses consecutive Routes calls of at most 25 intermediates each, and each call starts at the last waypoint of the one before. Same field mask as step 1.
+   1. Waypoints are the user stops and the chosen chargers, ordered along the route, so the user stops keep their order. They count together against Google's 25 intermediate waypoints (F5). Each ends a leg (F26). Above 25, verify uses consecutive Routes calls of at most 25 intermediates each, and each call starts at the last waypoint of the one before. Same field mask as step 1, plus `routes.routeToken` during a trip, so a replan can go straight into guidance (N3). Asking for the token adds no SKU trigger (F14, F30).
    2. Parts of the new polyline more than 50 m from the base route are new road. The server samples them every 200 m and fetches elevation for those points only, up to 512 per Elevation call (F26). Memory only (F1).
    3. The legs that changed are walked again (8.2) with real distances, speeds and elevation.
    4. If every leg passes and no arrival dropped more than 3 points below its estimate, the plan is `ok`.
@@ -671,10 +817,12 @@ e-Golf 2019 profile: hand-made file `vehicles/vw-e-golf-2019.json` in the repo (
 | Routes, verify | Pro | 1 to 3: 1, plus up to 2 retries. Each verify needs one more call for every further 25 waypoints |
 | Elevation, new road in verify | Pro | 0 to 3: usually 1 per verify |
 | Geocoding, only when searching or resolving a shared address | Essentials | 1 per search |
+| Routes, navigation start (N3) | Pro | 0 or 1: none when a token from a verify younger than 5 minutes exists |
+| Navigation Request, in the app (F28) | Enterprise | 1 per destination in the token: user stops, chargers and the destination |
 
-Typical plan: 2 Routes calls and 2 Elevation calls. Worst case with at most 25 waypoints: 4 Routes and 6 Elevation calls. 30 trips a month with a plan and 2 replans each is 90 plans. Even at the worst case that is 360 Routes and 540 Elevation calls, far under the monthly guard of 4,500 (6.7). The daily guard of 146 allows about 36 worst-case plans a day on one server. One user at the rate limit of 30 plans an hour can reach it. Then the guard stops planning for the day; nothing is billed.
+Typical plan: 2 Routes calls and 2 Elevation calls. Worst case with at most 25 waypoints: 4 Routes and 6 Elevation calls. 30 trips a month with a plan and 2 replans each is 90 plans. Even at the worst case that is 360 Routes and 540 Elevation calls, plus 30 navigation starts: 390 Routes calls, far under the monthly guard of 4,500 (6.7). The same month bills 90 to 300 navigation destinations, under the guard of 900 (N2). The daily guard of 146 allows about 36 worst-case plans a day on one server. One user at the rate limit of 30 plans an hour can reach it. Then the guard stops planning for the day; nothing is billed.
 
-The server holds an active trip in memory: route geometry, Google's leg and step values, elevation, weather and the search state. It drops them when the trip ends, or 24 hours after the plan, whichever comes first. A server restart drops them too, and the next replan starts from step 1. If the driver is still on the route, a replan runs steps 4 to 9 from the current position with zero base calls: 1 to 3 verify calls and 0 to 3 Elevation calls. Nothing from Google except the route line and Google-origin stop coordinates is written to disk, and those expire (F12, P58). Whether in-memory reuse counts as caching is part of R4. G2 in 3.5 is the fallback.
+The server holds an active trip in memory: route geometry, Google's leg and step values, elevation, weather and the search state. It drops them when the trip ends, or 24 hours after the plan, whichever comes first. A server restart drops them too, and the next replan starts from step 1. If the driver is still on the route, a replan runs steps 4 to 9 from the current position with zero base calls: 1 to 3 verify calls and 0 to 3 Elevation calls. Nothing from Google except the route line and Google-origin stop coordinates is written to disk, and those expire (F12, P58). Route tokens stay in memory and are dropped once the app has used them (N7). Whether in-memory reuse counts as caching is part of R4. G2 in 3.5 is the fallback.
 
 ### 8.6 Errors and no-route cases
 
@@ -712,9 +860,11 @@ All in SQLite in `/data` on the self-hoster's server. Nothing goes to the projec
 | Google values | Durations, step data, maneuvers, raw responses | Never on disk | Memory only, during a plan or active trip (F12) |
 | Plan traces | See section 12. No Google content. Google-origin stops appear only as references to cache rows, so their coordinates expire with the cache | 1 year | P32 |
 | Elevation | Never on disk | Memory during a plan or active trip | F1 |
+| Route tokens | Never on disk, on the server or the phone | Memory until the app has started guidance with them | No caching permission (N7) |
+| Navigation SDK data | Times, distances, steps, road-snapped positions | Never stored. Memory while shown | The SDK allows 30 days for lat/lng (F34). yabrp needs none of it (P73) |
 | Chargers | Source, source ID, licence, attribution, position, plugs, power, network, updated time | Replaced on import | |
 | OSM extras, S8 | Amenities near chargers, speed cameras | Replaced on import | ODbL, P51 |
-| Telemetry samples | The fields of 11.2. Samples read outside a trip have no position (11.3) | 30 days, configurable | P33: long enough to learn, short enough to limit exposure |
+| Telemetry samples | The fields of 11.2. Positions come from Android's location API, not the Navigation SDK (P73). Samples read outside a trip have no position (11.3) | 30 days, configurable | P33: long enough to learn, short enough to limit exposure |
 | Trip and charge summaries | Distance, energy, start and end %, curve points, no route trace | Until deleted | Feeds S6 learning without keeping where you drove |
 | Google usage counts | Per SKU per day and month | 2 years | Spending guard |
 
@@ -732,7 +882,7 @@ Users can delete their own plans, trips and telemetry in the app. Deleting a use
 
 | Source | Licence | What yabrp does |
 |---|---|---|
-| Google Maps SDK, Routes, Elevation, Geocoding | Google terms | SDK shows Google's attribution. No Google step text or Geocoding text on our map |
+| Google Navigation SDK with its bundled Maps SDK, Routes, Elevation, Geocoding | Google terms | The SDK shows Google's attribution. Google's NOTICE and LICENSES texts sit in the app's legal screen (F31). No Routes step text or Geocoding text on our map |
 | Open Charge Map | Own contributions CC BY 4.0. Imported data keeps its provider's licence | Show "Open Charge Map" and the data provider for each charger in the details sheet |
 | NOBIL | CC BY 4.0 (earlier research, not re-checked) | Same, attribution in charger details |
 | OpenStreetMap, S8 | ODbL | Attribution. Data stays on the self-hoster's server. No dumps in the repo |
@@ -765,14 +915,14 @@ An "About and data sources" screen in the app and on the admin page lists all of
 - The container runs as non-root with a read-only root filesystem. Only `/data` is writable.
 - Security headers on all HTML pages.
 - Dependabot for Gradle and the base image.
-- No endpoint returns, logs or traces a Google key. A test greps all responses, logs and traces from the integration suite for the key value.
+- No endpoint returns the Google server key or the browser key outside the web planner page. Only login and `/status` return the Android key, and only to logged-in devices (P67). No log or trace holds any key. A test greps all responses, logs and traces from the integration suite for the key values.
 - `/metrics` and the health checks need no login, but `/metrics` binds to a separate port that compose does not publish (P36: Prometheus scrapes inside the network; nothing sensitive leaks to the internet).
 
 ### 10.3 Location history
 
 - Consent screen before the first upload (F2). It can be withdrawn. Withdrawal stops uploads and offers deletion.
 - Retention from 9.1.
-- The app sends location only to the user's own server.
+- yabrp sends location only to the user's own server. During guidance the Navigation SDK routes from the phone's position, so Google receives it, under the terms the user accepted in the navigation terms dialog (N5, Q11). The consent screen says so.
 - No third-party crash or analytics SDK (P37: no Firebase Crashlytics or similar; Play Console vitals report crashes without location).
 
 ## 11. Live data
@@ -824,15 +974,17 @@ The ABRP-format endpoint (P54):
 ### 11.3 On the phone
 
 - Live service (P60). One foreground service with a visible notification. It has two jobs, each with its own service type:
-  - Dongle reading, type `connectedDevice` (F27). It starts when yabrp opens with a paired dongle and the check of 11.7 passes. It keeps running while the car reports on, also with Google Maps in front, and stops by the rules of 11.7. The notification shows the live battery % and a [Stop] button.
-  - Trip, type `location`. Only a tap on "Start drive", in the phone app or on yabrp's car screen, adds it. It reads GPS, holds the active plan and checks for warnings (11.4). It ends with the trip (5.7). Ending a trip does not stop the dongle reading.
+  - Dongle reading, type `connectedDevice` (F27). It starts when yabrp opens with a paired dongle and the check of 11.7 passes. It keeps running while the car reports on, also when the phone screen is off or another app is in front, and stops by the rules of 11.7. The notification shows the live battery % and a [Stop] button.
+  - Trip, type `location`. Only a tap on Navigate, in the phone app or on yabrp's car screen, adds it. Trip and guidance start and end together (5.7). The trip reads GPS, holds the active plan and checks for warnings (11.4). Ending a trip does not stop the dongle reading.
+- The Navigation SDK needs its own foreground service during guidance. yabrp shares one notification with it through the SDK's `ForegroundServiceManager`, which exists for this: "clients ... share a persistent notification by using a common notification id" ([ForegroundServiceManager](https://developers.google.com/maps/documentation/navigation/android-sdk/reference/com/google/android/libraries/navigation/ForegroundServiceManager)). So the driver sees one yabrp notification.
+- What D9 simplifies: yabrp stays open through the drive, so "Start drive" and Navigate become one tap, and the special cases for Google Maps in front are gone. What it does not simplify: Android's background start rules are the same. The phone is often locked in the car, so the services still need a visible yabrp screen to start.
 - Start rules (F25, F27). The service starts only from a visible yabrp screen: yabrp opened or brought to the front on the phone, yabrp's car screen opened, or a tap on either. Never at boot, from an Android Auto connection alone, from a server message or from a timer. On the phone this is allowed, because an open activity is a visible state. Location permission stays "while in use", and the location type is added only by a tap while a yabrp screen is visible.
-- The car screen is not covered by the docs. I1 tests both service types from the car screen with the phone locked (R17). If the car screen cannot start the service, it says "Open yabrp on the phone once to start live battery and trips". If I1 shows that Android Auto opens yabrp's car screen by itself when the phone connects, the car-screen check waits for the first touch on that screen, so a connection alone still sends nothing.
+- The car screen is not covered by the docs. I1 tests both service types from the car screen with the phone locked (R17). If the car screen cannot start the service, it says "Open yabrp on the phone once to start live battery and navigation". If I1 shows that Android Auto opens yabrp's car screen by itself when the phone connects, the car-screen check waits for the first touch on that screen, so a connection alone still sends nothing.
 - Samples read outside a trip carry no position and no GPS speed. The phone shows them, uses the latest as the start battery % for a new plan, and uploads them like any other sample. The server keeps them 30 days (9.1). They give S6 the battery % before and after a charge. Warnings need an active plan, so these samples trigger none.
 - The dongle reader runs inside the live service, only inside the gates of 11.7. One round reads battery %, voltage, current and charging state every 5 seconds. Temperatures and odometer are read every 60 seconds, capacity once per drive (P38: matches ABRP's ideal rate and its 10-second need for calibration; OVMS polls voltage, current and speed about once a second on the e-Up, and EVNotify sends 8 requests then pauses 3 seconds, so 5 seconds is gentler than both).
 - Power in kW = voltage in V × current in A / 1000. With current positive out of the battery (11.2), driving gives positive power, regeneration gives negative power with `is_charging` 0, and charging gives negative power with `is_charging` 1. Tests cover all three signs from e-Golf raw replies (13.1).
 - The phone uses samples at once for the car screen, and uploads them in batches every 30 seconds. If offline, it queues them and sends later.
-- Android permissions: Bluetooth connect, location while in use, notifications, foreground service types for connected device and location. Location is used only during a trip. Play policy review of these is R5.
+- Android permissions: Bluetooth connect, location while in use, notifications, foreground service types for connected device and location. Location is used only during a trip. The Navigation SDK's merged `BLUETOOTH_SCAN` permission is removed (N5). Play policy review of these is R5.
 
 ### 11.4 How it corrects the plan
 
@@ -842,14 +994,14 @@ The correction code lives in the `shared` module (P64). During a trip, the phone
 2. It keeps a trip correction factor on consumption, smoothed over the last 20 km (P39: reacts to real drift without jumping on short hills).
 3. It projects arrival % at the next stop and the destination with the factor.
 4. If projected arrival at the next stop falls below minimum plus 3 points, the driver gets the replan prompt, on the car screen or the phone as 5.7 describes.
-5. Leaving the route by more than 1 km, from GPS, also triggers the prompt.
+5. Leaving the route by more than 1 km, from GPS, also triggers the prompt. The Navigation SDK reroutes by itself in the meantime, to the same stops (N3). yabrp's prompt is about energy on the new road, not about directions.
 
 ### 11.5 When live data stops
 
 - The battery % switches to "estimate" and shows the age of the last live value.
 - The estimate continues from the last live % using the plan's consumption with the trip factor.
 - When the reader has stopped (11.7), it does not try again in the background. The car screen and the phone show "Live battery stopped: car off or charging" with [Retry]. Opening yabrp or bringing it to the front also tries again, within the limits of 11.7. During a trip, a tap on the "live data lost" notification below opens yabrp, which counts as opening. Nothing blocks the plan or the car screen.
-- After 10 minutes without data, the phone shows one notification on the default-importance channel (5.7), not repeated.
+- After 10 minutes without data, yabrp's battery panel says so. If another app is in front, the phone also shows one notification on the default-importance channel (5.7), not repeated.
 
 ### 11.6 e-Golf 2019 over the dongle
 
@@ -894,7 +1046,7 @@ One owner's alarm went off while a dongle polled with the car locked and AC char
 8. It rejects impossible values: battery % outside 0 to 100, voltage outside the profile range, current beyond the profile limit, or a battery % jump of more than 5 points between rounds.
 9. It lets go of the Bluetooth link when it stops, so the dongle can sleep.
 
-Added risk. Before, a request reached the car only after a tap on "Start drive". Now anyone who opens yabrp near the locked car, for example at home while it charges, sends one request to it. The hold-off keeps that to one request every 2 minutes, plus one per Retry tap. I15 step 5 tests exactly this case. If it sets off the alarm, the check goes back to a Retry tap only (R15).
+Added risk. Before the third revision, a request reached the car only after a tap to start a trip. Now anyone who opens yabrp near the locked car, for example at home while it charges, sends one request to it. The hold-off keeps that to one request every 2 minutes, plus one per Retry tap. I15 step 5 tests exactly this case. If it sets off the alarm, the check goes back to a Retry tap only (R15).
 
 Not guaranteed until I15 tests it in the car: that `22 7448` reports the HV state correctly on the 2019 e-Golf; that the single check sent to a locked or charging car does not set off the alarm; that the AT setup with a fixed protocol sends nothing to the car; that 1 to 9 requests to a car that has just been switched off or locked do not set off the alarm or keep the car awake; that the dongle sleeps once the reader lets go. The slow rounds of rule 5 rely on `22 7448` being right, because no time limit stops them while the car reports on. The dongle stays powered from the OBD port even when yabrp sends nothing. Until I15 steps 5 and 6 pass, the pairing screen and the guide say: unplug the dongle before you leave the car locked and charging.
 
@@ -911,6 +1063,7 @@ Each plan and replan gets a time-ordered ID (ULID). The app shows it in plan det
 - Charger data import time per source.
 - Each external call: API, SKU class, field mask, HTTP status, latency, response size, number of legs and steps, whether it counted against the guard. Never the key, never the values.
 - Candidate count, search time, chosen stops, best 3 alternatives with their costs, verify results and retries.
+- Navigation: each route token handed out, with its number of destinations and whether it counted against the guard, and the app's report: token applied or not, SDK and key errors, reroutes. Never the token itself.
 - yabrp's own results per leg: energy, arrival and departure %, charge minutes.
 - Final status and reason.
 
@@ -937,6 +1090,7 @@ On the private metrics port:
 - `yabrp_charger_data_age_seconds{source}`, `yabrp_chargers{source}`
 - `yabrp_telemetry_samples_total{source}`, `yabrp_telemetry_rejected_total{source,reason}`, `yabrp_live_sessions`
 - `yabrp_arrival_error_points` histogram, from real trips
+- `yabrp_navigation_destinations_total`, `yabrp_route_token_status_total{status}`, `yabrp_android_key_errors_total{error}`
 
 ### 12.4 Health
 
@@ -959,17 +1113,20 @@ On the private metrics port:
 - Server end to end: `YABRP_GOOGLE_FAKE=1` makes the server answer Routes, Elevation and Geocoding from synthetic fixtures. Fixtures are made-up lines with made-up elevation, generated by a script in the repo. Real Google responses never go into the repo (caching terms). Open-Meteo, Open Charge Map and NOBIL get the same fake mode.
 - Storage test: the fixtures carry marker values in durations, steps and elevation, and marker coordinates in Routes and Geocoding results. After the golden runs, a test scans the main database, a nightly backup, a pre-migration snapshot and the traces. It fails if any marker is found (F12, P58). A second test moves the clock past 29 days and checks that the Google cache is empty after startup and after the hourly job.
 - Guard test: counters reset at midnight US Pacific time, also across daylight-saving changes (P59).
-- Field mask test: no Routes request asks for tolls or traffic on polylines (F14).
+- Field mask test: no Routes request asks for tolls or traffic on polylines (F14). Requests during a trip ask for `routes.routeToken` and use no `via` waypoint (F30).
+- Navigation guard test: each token handed out adds its destinations to the Navigation Request count. At the limit, `/navigate` refuses and running guidance is not touched (6.7). The app has no code path that calls `setDestinations` without a server token.
+- Key test: the Android key goes only to logged-in devices, never into logs or traces.
 - Golden plans in CI (8.7).
-- Security tests: key never in output, auth required where it should be, rate limits, admin cookies on both ports (10.2). The admin's view of another user's trace holds no hidden field (12.1).
+- Security tests: the server key never in output, the Android key only in the two allowed replies, auth required where it should be, rate limits, admin cookies on both ports (10.2). The admin's view of another user's trace holds no hidden field (12.1).
 - ABRP endpoint tests: the example requests from ABRP's spec (GET query, form POST, JSON body, bulk) give the same stored samples (F17).
-- Android: JVM unit tests for view models and the share parser. Car screens with `androidx.car.app:app-testing`, which runs screens without a car host. Compose UI tests on an emulator if a runner can host one. Heavy builds go to the offload runners.
+- Android: JVM unit tests for view models and the share parser. Car screens with `androidx.car.app:app-testing`, which runs screens without a car host: plan view, navigation view, `Alert`, the stop on `onStopNavigation` (NF-5), and test drive mode (NF-7). The Navigation SDK sits behind one small interface in the app, so these tests use a fake navigator. Compose UI tests on an emulator if a runner can host one. Heavy builds go to the offload runners.
 - Dongle reader: parser and gate tests against recorded responses from the owner's car, including the -6% ignition-off case. Recordings must not contain positions. Power sign tests for driving, regeneration and charging (11.3), from recorded replies. The charging case uses a constructed reply until I15 step 7 records a real one, because v1 does not poll while charging. A fake dongle checks that no request goes out from an Android Auto connection alone, at boot or from a timer. It checks that opening the app sends exactly one `22 7448`, and that after a reply other than HV on nothing more goes out until a Retry tap, or an open after the 2-minute hold-off. It also checks that each stop rule of 11.7 stops the reader, that 10 minutes standing still slows rounds to 60 seconds without stopping them, and the request bounds after the car switches off. A test checks that samples read outside a trip carry no position (11.3).
 - Share-in parser: tests built from the examples I1 records, with public places, not anyone's home.
 
 ### 13.2 What only the owner can test
 
-- Android Auto in the real car, installed from Play internal testing, including car notifications with Google Maps in front.
+- Android Auto in the real car, installed from Play internal testing: plan view, guidance with voice, battery in the travel estimate, warnings, and a car notification with another app in front.
+- Navigation billing in his Cloud console (I1 check 6).
 - The dongle with the car (I15 checklist).
 - Sharing from the Google Maps app on his phone.
 - Play Console setup, signing, internal and closed testing.
@@ -982,93 +1139,120 @@ Each issue that needs him lists his steps as a checklist, so he can run them in 
 
 | Code | Risk | What changes if it hits | Test that settles it |
 |---|---|---|---|
-| R1 | A POI app cannot draw a Maps SDK map in `MapWithContentTemplate` in a real car, or internal testing install does not show it | Car screen falls back to `PlaceListMapTemplate` with the host's map and our pins | I1: hello-world car app on internal testing, in the car and in the Desktop Head Unit |
-| R2 | The Android map key cannot be set at runtime | Owner's key stays in the build (7.4). No change for users | I1: try every documented way, record the result |
-| R3 | Google Maps share text does not carry all stops, or the short link cannot be expanded | Share-in takes only the destination, user adds stops | I1: share 5 cases, record text and expanded URL |
-| R4 | Reading of Google terms is wrong on any of: storing yabrp's own numbers derived from Google durations (9.1); holding Google values and elevation in memory during an active trip (8.5); using step data in calculations while a map is on screen (EEA §20.1 bans using "steps ... With any Map"). Separately: Android Auto as "embedded" | For the first three, the fallback for that item in 3.5 (G1 to G3). 3.5 has no fallback for Android Auto | Accepted by the owner on 2026-12-26 for the first three. Nothing is sent to Google. If Google objects later, that item switches to its fallback. For Android Auto, Google documents Maps SDK maps in Android Auto (3.2), and the owner reads the quoted clause |
-| R5 | Play rejects the foreground service or location declarations for the dongle reader | Live data only while the app is open | Submit to closed testing with declarations before S5 ends |
-| R6 | Car review rejects the app, or needs more than a demo login | Public release slips. Internal testing still works | Submit a closed testing build early in S7 |
+| R1 | The Navigation SDK car view (`NavigationViewForAuto` in `NavigationTemplate`) or the plan view in `MapWithContentTemplate` does not work in a real car under the NAVIGATION category, or the internal testing install does not show it | Navigation view: G4, `NavigationTemplate` filled from the turn-by-turn feed with a plain Google map. Plan view: a list template next to the navigation view | I1 checks 1 to 3, in the car and in the Desktop Head Unit |
+| R2 | The Android key cannot be set at runtime, or the runtime key covers navigation but not the map (F29) | Navigation: the options in N2, either the owner's key with a cap that keeps it free, or self-hosters build their own app. The owner chooses. Map only: an owner's map key in the manifest for map tiles, which are free (F13), with the runtime key for navigation | I1 check 4 |
+| R3 | Google Maps share text does not carry all stops, or the short link cannot be expanded | Share-in takes only the destination, user adds stops | I1 check 8: share 5 cases, record text and expanded URL |
+| R4 | Reading of Google terms is wrong on any of: storing yabrp's own numbers derived from Google durations (9.1); holding Google values and elevation in memory during an active trip (8.5); using step data in calculations while a map is on screen (EEA §20.1 bans using "steps ... With any Map"). Separately: Android Auto as "embedded", and the pre-GA car part of the Navigation SDK (R10) | For the first three, the fallback for that item in 3.5 (G1 to G3). For the car SDK, G4. 3.5 has no fallback for Android Auto itself | Accepted by the owner on 2026-12-26. Nothing is sent to Google. If Google objects later, that item switches to its fallback. For Android Auto, Google documents Maps SDK maps and Navigation SDK guidance in Android Auto (3.2, F3), and the owner reads the quoted clauses |
+| R5 | Play rejects the foreground service or location declarations for the dongle reader or for navigation | Live data only while the app is open. Navigation keeps the SDK's own service | Submit to closed testing with declarations before S5 ends |
+| R6 | Car review rejects the app, or needs more than a demo login. Navigation apps must meet NF-1 to NF-7, VC-1, DD-1 and MR-1 (F32) | Public release slips. Internal testing still works | Run the F32 list as I29 acceptance checks. Submit a closed testing build early in S7 |
 | R7 | e-Golf battery % cannot be read reliably over the vLinker MC+, or the dashboard conversion stays off by more than 2 points | Live data for e-Golf drops to typed values. HTTP endpoints still work | I15 owner tests: read in the car at about 10%, 50% and 90% and compare with the dashboard; 10 minutes while driving |
 | R8 | Planner with estimated curve, hand-made profile and step-derived speeds (P47) is too far off | More weight on S6 learning before trusting plans | 5 real trips, arrival error per stop (8.7). Compare arrival error on legs with and without traffic delay |
-| R9 | Calls per plan or Pro SKU price make households pay | Cut traffic-aware calls, or make traffic optional | Read call counts from traces after 2 weeks of use. Re-check the price list |
-| R10 | Built-in navigation never becomes possible or affordable: Nav SDK Pre-GA in vehicles (F3), and its cost would fall on the app's key | Hand-off to Google Maps stays permanent | Re-check when Nav SDK for Android Auto reaches GA. Check Nav SDK pricing then (S9) |
+| R9 | Calls per plan, navigation destinations or prices make households pay | Cut traffic-aware calls, or make traffic optional | Read call counts from traces after 2 weeks of use. Re-check the price list |
+| R10 | Google objects to the pre-GA Navigation SDK in a car app projected from the phone (F3), or ends that preview | G4 (3.5): the car screen uses GA parts of the same SDK, still inside yabrp. If even G4 is refused, the car shows the plan view and guidance runs on the phone, still in yabrp | No test settles a reading of terms. Accepted on the same terms as R4: nothing goes to Google support. At each SDK upgrade, check whether the Android Auto page still says pre-GA |
 | R11 | Open Charge Map needs a key, rate-limits imports, or has poor coverage in target countries | Lean more on NOBIL in Norway, add OSM charge points elsewhere | I4: full import for Norway, Sweden and Greece, count chargers, compare with NOBIL and with what the owner knows |
 | R12 | Self-hosters cannot get HTTPS working | Self-hosting fails anti-goal 1 | Someone who has not seen the project follows the guide on a clean machine |
 | R13 | New personal Play account needs 12 testers for 14 days | Production release waits | Only matters for S7. Internal testing does not need it |
 | R14 | The name "yabrp", or any wording close to "A Better Routeplanner", breaks Play's impersonation or trademark rules (F16) | Listing rejected or app suspended. Renaming after release loses the listing name but not the app ID | Before creating the public Play app (I1's throwaway app is exempt, P63): search the EUIPO and USPTO registers for marks containing "ABRP" or "Better Routeplanner". Choose the listing name (Q7) and app ID (Q4) after that. Submit the listing to closed testing and read the review result. The description may mention ABRP only to state the telemetry compatibility, with "not affiliated with ABRP or Iternio" |
 | R15 | Polling, or the one check sent when yabrp opens near a locked or charging car, sets off the car alarm or drains the 12 V battery | The check on open goes back to a Retry tap only. Dongle reading stays manual until the gates are fixed | I15 owner tests: open yabrp next to the car while it is locked and AC charging, and while it is off; switch off during a trip; a night with the dongle plugged in |
-| R16 | Geocoding finds too few destinations from typed business names (F11) | Add the Places UI Kit, which is exempt from the Places limits (§15.3). It returns only a place ID and runs on an app-side key, so each self-hoster would add an Android key that the server hands to the app. Cost 10 USD per 1,000 sessions after 10,000 free (F13) | I11: type 20 public queries, 10 addresses and 10 business names, and count how often the right place is in the top 3. Below 8 of 10 business names, open an issue for the UI Kit |
-| R17 | A car heads-up notification does not show over Google Maps, or opening yabrp's car screen cannot start the `connectedDevice` service, or a tap there cannot add the location type (F24, F25, F27) | Warnings show on the phone and on yabrp's own car screen only. The car screen asks the driver to open yabrp on the phone once, which starts the dongle reading and, after "Start drive", the trip | I1 checks 5 and 6 |
+| R16 | Geocoding finds too few destinations from typed business names (F11) | Add the Places UI Kit, which is exempt from the Places limits (§15.3). It returns only a place ID and runs on an app-side key. The self-hoster's Android key that the server already hands to the app (P67) would add the Places API to its list. Cost 10 USD per 1,000 sessions after 10,000 free (F13) | I11: type 20 public queries, 10 addresses and 10 business names, and count how often the right place is in the top 3. Below 8 of 10 business names, open an issue for the UI Kit |
+| R17 | A car heads-up notification does not show while another car app is in front, or opening yabrp's car screen cannot start the `connectedDevice` service, or a tap on Navigate there cannot start guidance with the location type (F24, F25, F27) | Warnings wait for yabrp's navigation view and show on the phone. The car screen asks the driver to open yabrp on the phone once, which starts the dongle reading and lets Navigate start the trip | I1 checks 9 and 10 |
+| R18 | Route tokens from the server's project do not work with the Android key, or the SDK often reports the token as not applied (F30) | Guidance still goes to yabrp's stops, maybe on other roads, and yabrp offers a replan. If tokens fail completely, the app passes the ordered stops to `setDestinations` instead. Same billing, still counted by the server, but the roads may differ from the plan | I1 check 5. Token status in traces (12.1) |
+| R19 | Navigation billing differs from the docs: `setDestinationsWithToken`, `continueToNextDestination` or reroutes bill differently, or the Cloud quota counts requests instead of destinations (F28) | The guard counts those calls too, and the limits in 6.2 and 6.7 change | I1 check 6: compare the next day's Cloud billing with the calls sent |
 
 ## 15. Delivery
 
 ### 15.1 Stages
 
-Each stage is useful on its own.
+Each stage is useful on its own. The last column says what the owner's car and phone can do when the stage ends.
 
-| Stage | Result | Issues |
-|---|---|---|
-| S0 | Risks R1 to R3 and R17 settled | I1 |
-| S1 | A plan from `curl` with a user token, against a server with fake or real Google | I2, I3, I4, I5, I6, I8, I9 |
-| S2 | A self-hosted server with setup, admin, metrics, trace viewer | I7, I17 |
-| S3 | Plans on the phone, search, share-in, open in Google Maps | I10, I11, I12 |
-| S4 | Plan and battery in Android Auto, hand-off to Google Maps | I13 |
-| S5 | Live battery from the dongle and from HTTP, correction, replan prompts and car notifications | I14, I15, I16, I19 |
-| S6 | Learned consumption and charge curve, trip history, optional automatic replan, web planner | I18, I22 |
-| S7 | Public Play release | I20 |
-| S8 | ABRP parity extras: live availability, amenities, speed cameras, sharing, ferries, charger community data. Runs in parallel with S4 to S7 once S3 is done | I21, I23, I24, I25, I26 |
-| S9 | Built-in navigation, blocked by terms (F3) and cost (R10). Starts only when the Navigation SDK for Android Auto is GA and its price is known | I27 |
+| Stage | Result | Issues | Owner's car after it |
+|---|---|---|---|
+| S0 | Risks R1 to R3, R17, R18 and R19 settled, and the technical side of R10 | I1 | Nothing new. He knows whether Navigation SDK guidance works on his car screen |
+| S1 | A plan from `curl` with a user token, against a server with fake or real Google | I2, I3, I4, I5, I6, I8, I9 | Nothing new. Plans exist as JSON |
+| S2 | A self-hosted server with setup, admin, metrics, trace viewer | I7, I17 | Nothing new. The server runs at home |
+| S3 | Plans and turn-by-turn on the phone: search, share-in, edit stops, navigate with the plan's charge stops. Battery typed in | I10, I11, I12, I28 | The phone in a holder plans and navigates the trip in one app. Android Auto does not show yabrp yet |
+| S4 | Android Auto: plan view and turn-by-turn on the car screen, with charger pins and arrival %. Battery typed in or estimated | I13, I29 | The car screen plans and navigates in yabrp. One app on phone and car. First usable car product |
+| S5 | Live battery from the dongle and from HTTP, correction, replan prompts and warnings in the navigation views | I14, I15, I16, I19 | Live battery % on the car screen, and a warning with Replan when a charger looks out of reach |
+| S6 | Learned consumption and charge curve, trip history, optional automatic replan, web planner | I18, I22 | Plans learn from his drives. Replans can run without a tap |
+| S7 | Public Play release | I20 | The same, installed from the public listing |
+| S8 | ABRP parity extras: live availability, amenities, speed cameras, sharing, ferries, charger community data. Runs in parallel with S4 to S7 once S3 is done | I21, I23, I24, I25, I26 | Extras such as live availability in Norway and amenities near chargers |
+| S9 | Retired with D9. Navigation moved into S3 and S4 | none | Not applicable |
 
 ### 15.2 Proposed issues
 
 | Issue | Title | Depends on | Owner action |
 |---|---|---|---|
-| I1 | Spike, throwaway: car map, runtime map key, Google Maps share, car notification, service start on open | none | Yes: I1 owner steps below |
+| I1 | Spike, throwaway: Navigation SDK guidance on the car screen, runtime key, route token, navigation billing, terms dialog, Google Maps share, car notification, service start on open | none | Yes: I1 owner steps below |
 | I2 | Gradle project with `shared`, `server`, `android`, CI, licence notices | design approval | |
 | I3 | Planner core: model, battery walk, charge time, search with user stops, verify loop, golden tests, no I/O | I2 | |
 | I4 | Charger import from Open Charge Map and NOBIL into SQLite with corridor query | I2 | Yes: request NOBIL key |
-| I5 | Google and weather clients with fake mode, field mask, call counting per SKU, daily and monthly guard on Pacific time, key checks | I2 | |
+| I5 | Google and weather clients with fake mode, field mask, call counting per SKU including navigation destinations, daily and monthly guard on Pacific time, key checks | I2 | |
 | I6 | Plan API with traces, the storage rules and Google cache of 9.1, wiring I3, I4, I5 | I3, I4, I5, I8, I9 | |
-| I7 | Container image, compose, setup link, admin pages on both ports, migrations, backups without the Google cache, self-hosting guide | I4, I5, I8 | |
+| I7 | Container image, compose, setup link, admin pages on both ports, migrations, backups without the Google cache, self-hosting guide with both keys | I4, I5, I8 | |
 | I8 | Accounts, invites with QR, device tokens, rate limits, security tests | I2 | |
 | I9 | Vehicle catalogue from open-ev-data, e-Golf 2019 profile (8.3), user vehicles | I2 | Yes: confirm heat pump and trim |
-| I10 | Android app shell: connect by QR, login, consent, pick car, server status | I1, I8, I9 | |
-| I11 | Phone plan screen: map, search list, stops, edit, alternatives, own traces, open in Google Maps, Google data expiry on the phone | I6, I10 | Yes: the R16 search test |
+| I10 | Android app shell: connect by QR, login with the Android key set at runtime, consent, navigation terms dialog, pick car, server status | I1, I8, I9 | |
+| I11 | Phone plan screen: map, search list, stops, edit, alternatives, own traces, optional export to Google Maps, Google data expiry on the phone | I6, I10 | Yes: the R16 search test |
 | I12 | Share-in from Google Maps | I1, I6, I10 | Yes: phone test |
-| I13 | Android Auto car screen and next-stop hand-off | I11, I1 | Yes: car test |
+| I13 | Android Auto app in the NAVIGATION category: plan view in `MapWithContentTemplate`, stops list, Navigate button | I11, I1 | Yes: car test of the plan view |
 | I14 | Telemetry endpoint with the 11.2 sample, device tokens for tools, retention | I8, I9 | |
 | I15 | Live service (11.3) and dongle reader for e-Golf 2019 with the gates of 11.7 | I10, I14 | Yes: car tests below |
-| I16 | Live correction in `shared`, replan prompts, car and phone notifications (5.7) | I6, I13, I15 | Yes: drive test with Google Maps in front |
+| I16 | Live correction in `shared`, replan prompts, warnings in the navigation views and as notifications (5.7) | I6, I15, I28, I29 | Yes: drive test, once with another car app in front |
 | I17 | Metrics, health checks, admin trace viewer with the reduced view (12.1) | I6, I7 | |
 | I18 | Learning: consumption, charge curve, trip history, optional automatic replan | I14, I16 | Yes: drives |
 | I19 | ABRP-format telemetry endpoint `/abrp/1/tlm/send` and `/bulk` | I14 | Needs someone with a tool whose base URL can be changed |
-| I20 | Public release: listing name, privacy policy, demo server, reviewer login, closed then production testing | I13, I16, I22, R14 settled | Yes: Play Console, Q4, Q7 |
+| I20 | Public release: listing name, privacy policy, demo server, reviewer login, closed then production testing | I16, I22, I29, R14 settled | Yes: Play Console, Q4, Q7, Q10 |
 | I21 | Live charger availability: NOBIL real-time, OCPI feeds where licensed | I4, I6 | |
 | I22 | Web planner, with a self-hoster browser key | I6, I8, I13 | Yes: browser key |
 | I23 | OSM extras from country extracts: amenities near chargers, speed cameras off by default | I4, I11 | |
 | I24 | Share plans and vehicles between users of one server, read-only plan link with expiry | I8, I11 | |
 | I25 | Ferries and car trains: crossing time, wait, no driving energy | I6 | |
 | I26 | Charger community data: Open Charge Map photos and comments, ratings and tags by users of the server | I4, I11 | |
-| I27 | Built-in navigation spike, when S9 unblocks | I13, R10 settled | Yes: car test |
+| I27 | Retired with S9 (D9). Its work is in I1, I28 and I29 | none | none |
+| I28 | Phone navigation: Navigation SDK on the runtime Android key (P67), `/navigate` with route tokens (N3), yabrp panel on `NavigationView`, arrival and Continue at chargers, input lock while moving (P75), token and key reports | I1, I6, I10, I11 | Yes: I28 drive check below |
+| I29 | Car navigation: `NavigationTemplate` with `NavigationViewForAuto`, or G4 if I1 says so; travel estimate with battery, `Alert`, the car duties of N4, `geo:` intents | I13, I28 | Yes: I29 car checklist below |
 
 Each issue gets one agent thread (D8). Each issue states its acceptance checks, the test command an agent runs, and the owner's checklist if it needs one.
 
-I1 acceptance checks:
+I1 acceptance checks. The riskiest part comes first.
 
-1. A hello-world POI car app with `MAP_TEMPLATES` draws a Maps SDK map in `MapWithContentTemplate` with one polyline and 3 markers. It installs from the Play internal test track and runs in the owner's car and in the Desktop Head Unit. Settles R1.
-2. Every documented way to set the Maps API key at runtime is tried. The result is "works" with the method, or "not supported". Settles R2.
-3. Five Google Maps shares go into the app: one place, a dropped pin, directions with no stops, directions with 3 stops, a saved list. The app logs the received text and the expanded URL. Use public landmarks only. Settles R3.
-4. A car-screen button sends one destination to Google Maps with `ACTION_NAVIGATE` and Google Maps starts guidance.
-5. With Google Maps guidance in front, the spike posts a notification with `CarAppExtender` on a high-importance channel through `CarNotificationManager`. It shows as a heads-up on the car screen. Tapping it opens the spike's car screen. Repeat once with the spike's car screen never opened in this session. Settles part of R17.
-6. Service start on open (11.3). With the phone locked and the spike's phone app closed, opening the spike's car screen starts a foreground service of type `connectedDevice`, with no tap. Then a tap on a car-screen button adds type `location`, and GPS fixes arrive. Repeat on the phone: opening the phone app starts the `connectedDevice` service, and it keeps running with Google Maps in front. Then connect Android Auto with the spike as the last used app, and note whether Android Auto opens the spike's car screen by itself. Record any `ForegroundServiceStartNotAllowedException`, `SecurityException` or the Logcat line about restricted location access (F25). Settles the rest of R17.
+1. Car navigation (R1, technical side of R10). A throwaway app in the NAVIGATION category, installed from the Play internal test track, guides with `NavigationViewForAuto` in `NavigationTemplate`, in the owner's car and in the Desktop Head Unit. The route goes through 2 public chargers to a public destination. On the car map the spike draws one custom polyline, the planned line in a second colour, and 3 charger markers. The travel estimate shows the trip text "Charger A, arrive 21%, now 64%". An `Alert` with two actions shows, and both actions work. Voice plays on the car speakers.
+2. G4 path. The same route with `NavigationTemplate` filled from the turn-by-turn feed, and a plain map from the SDK's bundled Maps SDK on the car surface, with the same line, markers and trip text.
+3. Plan view. The car app shows `MapWithContentTemplate` with a list of 3 stops on the same map, switches to `NavigationTemplate` on a tap, and back after End.
+4. Runtime key (R2). The manifest holds no key. A debug screen takes a key pasted by the owner and keeps it in app storage, never in the build. `NavigationApi.setApiKey` runs before the first map. Record whether map tiles and navigation both work. Repeat once with the Maps SDK for Android removed from the key's API list, to see whether the map needs it. Record every error text.
+5. Route token (R18). A `curl` call with the server key of the same project returns `routes.routeToken` for 2 chargers and a destination. The spike redeems it with `setDestinationsWithToken` within 5 minutes and records the `RouteTokenExecutionDetails` status. Optional: a token from a second project with the same Android key.
+6. Billing (R19). The spike logs every navigation call with its number of destinations. Include one reroute, by leaving the route on purpose where it is safe, and one `continueToNextDestination`. Next day, compare the Navigation Request count in the Cloud console with the log, and note what the Navigation SDK quota counts.
+7. Terms dialog. It shows before the first navigator. Declining blocks navigation, and the rest of the spike still works.
+8. Five Google Maps shares go into the app: one place, a dropped pin, directions with no stops, directions with 3 stops, a saved list. The app logs the received text and the expanded URL. Use public landmarks only. Settles R3.
+9. Service start on open (11.3). With the phone locked and the spike's phone app closed, opening the spike's car screen starts a foreground service of type `connectedDevice`, with no tap. Then a tap on Navigate on the car screen starts guidance, the SDK's foreground service and type `location` in one shared notification, and GPS fixes arrive. Repeat on the phone: opening the phone app starts the `connectedDevice` service, and it keeps running with another app in front. Then connect Android Auto with the spike as the last used app, and note whether Android Auto opens the spike's car screen by itself. Record any `ForegroundServiceStartNotAllowedException`, `SecurityException` or the Logcat line about restricted location access (F25). Settles part of R17.
+10. Another app in front. During guidance, switch the car screen to a media app. The navigation notification shows in the car (NF-3). The spike posts a warning with `CarAppExtender` on a high-importance channel through `CarNotificationManager`. It shows as a heads-up, and a tap opens the spike's navigation view. Then start guidance in Google Maps: the spike gets `onStopNavigation` and goes silent (NF-5). Settles the rest of R17.
+11. Size. Record the spike's download size from Play Console.
 
 I1 owner steps (P63):
 
 1. Choose the Play developer account type (Q4). I1 needs a developer account.
 2. In Play Console, create a throwaway app with a neutral name without "abrp" and the package ID `io.github.<owner>.spike.carmap`. Keep it on internal testing. Never publish or promote it, and never reuse its package ID. The public app gets its own package ID after R14.
-3. In the Google Cloud project for the app's map key, create an Android Maps key restricted to that package and to the Play app signing certificate from Play Console. Store it in the vault. The build reads it from a local file that Git ignores, never from the repo.
+3. In Google Cloud, create a project that plays the self-hoster, with billing, Routes API, Navigation SDK and Maps SDK for Android enabled, a Navigation SDK quota of 30 a day and a budget alert at 1 USD. Create a server key restricted to Routes, and an Android key restricted to the spike's package, the Play app signing certificate from Play Console, and the two SDKs. Store both keys in the vault. The owner pastes the Android key into the spike's debug screen and uses the server key only in his own `curl` call. Neither key goes into the repo or the build.
 4. Add yourself as internal tester, install from the opt-in link, and enable Android Auto developer settings for the Desktop Head Unit.
-5. Run checks 1 to 6 in the car and in the Desktop Head Unit. Share logs with personal places removed.
+5. Run checks 1 to 11 in the car and in the Desktop Head Unit. A passenger runs the phone during every drive, or the check runs in the Desktop Head Unit. Use public places only. Share logs with personal places removed.
+
+I28 owner drive check (phone, a passenger runs it):
+
+1. Accept the terms dialog. Plan a trip with 2 charge stops to a public place and tap Navigate.
+2. Guidance follows the plan's chargers. The yabrp panel shows battery and arrival %. At a charger, Continue starts the next leg.
+3. Leave the route once where it is safe. The SDK reroutes. yabrp offers a replan only when the new road is more than 1 km from its line.
+4. Accept a replan that changes a charger. Guidance goes on to the new charger.
+5. Next day, compare the Navigation Request count in the Cloud console with the server's guard count.
+
+I29 owner car checklist:
+
+1. In the car: plan view, Navigate, guidance with voice on the car speakers, battery in the travel estimate, charger pins on the map.
+2. Switch the car screen to a media app. The navigation notification shows, and a test warning shows as a heads-up.
+3. Start guidance in Google Maps. yabrp stops voice and its navigation notification (NF-5).
+4. With yabrp as the last navigation app, ask the Assistant to navigate to a public place. yabrp plans with charge stops and starts guidance (NF-6, VC-1).
+5. Run test drive mode with `adb shell dumpsys activity service <CarAppService> AUTO_DRIVE` (NF-7).
+6. In the Desktop Head Unit with cluster emulation, check the next turn on the cluster (NF-4).
+7. After dark, the car map turns dark (MR-1).
 
 I15 owner checklist (settles R7 and R15):
 
@@ -1081,21 +1265,22 @@ I15 owner checklist (settles R7 and R15):
    2. Repeat part 1 with the car off and locked, not charging.
    3. With the car on and the reader running, plug in the AC charger, then lock the car. Check that the reader stopped and sent at most 9 requests after the plug-in.
    4. Switch the car off during a trip and check the same.
-   5. Connect Android Auto without opening yabrp on the phone or on the car screen. The log must show no requests.
+   5. Connect Android Auto without opening yabrp on the phone or on the car screen. If Android Auto opens yabrp's car screen by itself, do not touch it. The log must show no requests.
 6. **Warning: this test may flatten the 12 V battery. Do it only when a flat battery is not a problem, for example with a jump starter at hand.** Leave the dongle plugged in for one night with the phone nearby. Next morning check that the car starts normally, and that the dongle went to sleep. Until steps 5 and 6 pass, unplug the dongle whenever the car is left locked and charging (11.7).
 7. Optional, only after 5 and 6 pass: with the car switched on during a DC charge, check whether polling causes any warning. The result decides whether the reader may log live charge curves (11.7).
 
 ### 15.3 What runs in parallel
 
-- I1 runs alongside all of S1 and S2. It needs the owner, a Play developer account and its throwaway Play app (P63), not the server and not the public name.
+- I1 runs alongside all of S1 and S2. It needs the owner, a Play developer account, its throwaway Play app (P63) and a Google Cloud project that plays the self-hoster. It needs neither the server nor the public name.
 - After I2: I3, I4, I5, I8 and I9 touch different modules and run in parallel, one agent each.
 - Then I6 (needs I3, I4, I5, I8, I9) and I7 (needs I4, I5, I8) run in parallel. I17 follows both.
 - I10 needs I1, I8 and I9. It runs in parallel with I6 and I7. I11 and I12 follow once I6 and I10 are done.
-- I13 needs I11. I14 needs I8 and I9 and runs in parallel with all of S3 and S4.
-- I15 needs I10 and I14. I16 needs I6, I13 and I15. I19 needs only I14.
+- I28 needs I1, I6, I10 and I11. I13 needs I1 and I11, and runs in parallel with I28. I29 follows I13 and I28.
+- I14 needs I8 and I9 and runs in parallel with all of S3 and S4.
+- I15 needs I10 and I14. I16 needs I6, I15, I28 and I29. I19 needs only I14.
 - S8 issues start after S3 and run in parallel with S4 to S7. They do not block the public release.
 
-I1 is throwaway. Its code lives on a branch that is never merged. Its findings go into `docs/spikes/2026-xx-car-map-key-share.md` without personal places.
+I1 is throwaway. Its code lives on a branch that is never merged. Its findings go into `docs/spikes/2026-xx-car-navigation-key-share.md` without personal places.
 
 ## 16. Project licence
 
@@ -1107,12 +1292,14 @@ I1 is throwaway. Its code lives on a branch that is never merged. Its findings g
 - Pumperly is AGPL-3.0 and WiCAN is GPL-3.0. Do not copy their code into this MIT project.
 - EVNotify is CC BY-NC 4.0 (F22). Copy nothing.
 - Charger and map data stay outside the repo. Self-hosters' servers download them, and the licences in 9.2 apply there.
-- An MIT licence allows anyone to publish a copy of the app. The owner's Play listing and map key are his alone. Forks must use their own.
+- Google's Navigation SDK is proprietary and used under Google's terms. The app shows Google's NOTICE and LICENSES texts (F31). It is a dependency, not code in the repo.
+- Ferrostar (BSD) is not used (N1).
+- An MIT licence allows anyone to publish a copy of the app. The owner's Play listing is his alone. Self-hosters' Android keys are restricted to the yabrp package and its Play signing certificate, so a fork needs its own package name and its own keys.
 
 ## 17. Left to the builder
 
 - Exact module and package layout inside each Gradle module.
-- Exact Android min SDK, chosen against Car App Library 1.8.0 and Bluetooth permission needs.
+- Exact Android min SDK, at least API 24 for the Navigation SDK (F31), chosen against Car App Library 1.8.0 and Bluetooth permission needs. Target API 36. Minimum car API level 5, for trip text and `Alert` (F33).
 - Exact SQL schema, following 9.1.
 - UI details beyond the sketches, following Material 3.
 - Tuning constants marked P in section 8, within the issue that owns them, recorded in the trace.
@@ -1181,12 +1368,22 @@ I1 is throwaway. Its code lives on a branch that is never merged. Its findings g
 | P57 | Verify routes user stops and chargers together (splits above 25), fetches elevation only for new road, raises charge before dropping a charger, `invalid` if the last verify fails |
 | P58 | Google-origin coordinates and route lines in `/data/google-cache.db`, deleted 29 days after the call, never in backups, snapshots or traces |
 | P59 | Spending guard days and months on US Pacific time |
-| P60 | One live service: dongle reading starts when yabrp opens, trip tracking and location only after a "Start drive" tap; warnings as car heads-up notifications over Google Maps, phone notifications otherwise |
+| P60 | One live service: dongle reading starts when yabrp opens, trip tracking and location only after a Navigate tap; one notification shared with the Navigation SDK; warnings in yabrp's navigation views, notifications only when another app is in front |
 | P61 | Dongle sends one check when yabrp opens (at most one per 2 minutes, plus Retry), reads only while the car is on and not charging, slows instead of stopping when standing still, stops on the first sign of off, at most 9 requests after the car switches off |
 | P62 | Admin sees other users' traces without location fields; users see and download their own full traces |
 | P63 | I1 uses a throwaway Play app and package ID, never published or reused |
 | P64 | Live correction code in `shared`, run on the phone and the server |
 | P65 | Coordinates from a Google Maps share treated as Google content |
+| P66 | Navigation engine: Google Navigation SDK inside yabrp; no own guidance, no Ferrostar |
+| P67 | The app ships with no Google key; the server hands the self-hoster's Android key to the app at login, set with `NavigationApi.setApiKey` |
+| P68 | Guidance follows yabrp's plan through route tokens from the server; a changed charge stop is a replan with a new token |
+| P69 | The spending guard counts navigation destinations when the server hands out a token; the app never navigates without one |
+| P70 | The car app declares the NAVIGATION category: plan view in `MapWithContentTemplate`, guidance in `NavigationTemplate` |
+| P71 | Google's navigation terms dialog in the first-run flow, after login |
+| P72 | Battery and arrival % in the car's travel estimate and the phone's yabrp panel; warnings as `Alert` in the car |
+| P73 | Telemetry positions from Android's location API, never from the Navigation SDK; nothing from the SDK is stored |
+| P74 | "Export to Google Maps" stays as an optional export in the plan menu, never part of driving |
+| P75 | While navigating and moving, the phone offers only the navigation view and big buttons; search and editing wait for a stop |
 
 P51 detail: the server downloads the country extract weekly, keeps only amenities within 300 m of a charger and `highway=speed_camera` nodes, and deletes the download. Norway is 1.3 GB, Germany 4.6 GB (F18), so it is opt-in. The public Overpass server is not an option (F18). I23 checks Geofabrik's download terms.
 
@@ -1199,6 +1396,9 @@ Ordered by how much the answer changes what gets built. "Proposed" answers are d
 - **Q3.** When does the web planner come? Proposed: after Android Auto and before the public Play release, in S6 (I22). Its map loads bill the self-hoster's browser key, 10,000 free a month.
 - **Q4.** Open. Play developer account: personal or organisation, and what app ID? The account type is needed before I1, because the throwaway spike app (P63) lives in that account. The app ID can wait until R14. It can never change after release. A personal account brings the 12-tester rule (R13). Proposed ID: `io.github.<owner>.evplan`. Reasons: `<owner>.github.io` is a domain the owner already controls, so no domain purchase; it matches `ghcr.io/<owner>`; and it is neutral, so a forced rename under R14 does not leave "abrp" in a permanent ID. Decide it after R14 and Q7.
 - **Q5.** Which countries first? Proposed: Norway, so NOBIL joins Open Charge Map in the first charger work (I4, P13). Greece is next, once the licence of its official charger registry is known.
-- **Q6.** Closed. D6 already keeps built-in navigation for later. It waits in S9 because of terms (F3: Navigation SDK pre-GA in vehicles) and cost (R10: it would bill the owner's app key for every user).
+- **Q6.** Closed by D9. Navigation runs inside yabrp from S3 on the phone and S4 in the car. Each self-hoster's key pays for it (N2). The pre-GA car part has the fallback G4 (R10).
 - **Q7.** New. What name does the Play listing use? Proposed: a new public name without "ABRP" or "Better Route Planner". The repository can stay `yabrp`. R14 gives the check to run first.
-- **Q8.** Closed. Nothing goes to Google support. The owner accepted R4 on 2026-12-26, and the design builds on the current readings. G1 to G3 in 3.5 stay as a note in case Google objects later.
+- **Q8.** Closed. Nothing goes to Google support. The owner accepted R4 on 2026-12-26, and the design builds on the current readings. G1 to G4 in 3.5 stay as a note in case Google objects later.
+- **Q9.** New. A server without an Android key gives the app no map and no navigation, because the app ships with no key (P67). Is that acceptable? Proposed: yes. The guide makes the Android key a required setup step. The other way, an owner's map key in the build, brings his key back into the app (anti-goal 3).
+- **Q10.** New. Should the public Play release (S7) wait until Google marks Navigation SDK support for Android Auto as GA? Proposed: no. Release with the preview, keep G4 ready, and switch if Google objects (F3, R10).
+- **Q11.** New. During guidance, Google receives the phone's position through the Navigation SDK (anti-goal 5). Do you accept that as part of D9? Proposed: yes. The consent screen and the privacy policy say so, and yabrp itself still sends location only to the user's server.
