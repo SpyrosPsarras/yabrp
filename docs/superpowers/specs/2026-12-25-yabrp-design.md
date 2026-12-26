@@ -183,7 +183,7 @@ The owner accepted R4 on 2026-12-26. yabrp builds on the readings below and asks
 | G1 | Step `distanceMeters` and `staticDuration` feed the energy model while a Google map shows yabrp's results (EEA §20.1 bans using "steps ... With any Map") | Drop steps from the field mask. Speed = leg distance / leg `duration`. Raise the default minimum arrival % by 5 points until R8 measures the error. Ferry segments get driving energy | I3, I5, I25 |
 | G2 | The server holds Google's leg and step values and elevation in memory for one active trip, at most 24 hours (8.5) | Drop all Google values when a plan request ends. Every replan is a full plan: 2 to 4 Routes and 2 to 6 Elevation calls, still under the guard (6.7) | I6, I16 |
 | G3 | yabrp's own numbers computed from Google durations and distances are kept as long as the user wants (P46) | Per-leg times, distances, energy and battery % move into the Google cache and expire after 29 days (P58). Old plans show stops with "Replan to see times and battery" | I6, I11, I17, I18 |
-| G4 | The pre-GA Navigation SDK support for Android Auto (`NavigationViewForAuto`) may run in a phone app projected to the car (F3) | The car screen keeps `NavigationTemplate`, but fills it from the Navigation SDK's turn-by-turn data feed, which is not marked pre-GA, and draws a plain Google map with yabrp's route line on the car surface, as Google documents for Maps SDK maps in Android Auto (3.2). Guidance still runs in yabrp on the phone. I1 check 2 tests this path too | I29 |
+| G4 | The pre-GA Navigation SDK support for Android Auto (`NavigationViewForAuto`) may run in a phone app projected to the car (F3) | The car screen keeps `NavigationTemplate`, but fills it from the Navigation SDK's turn-by-turn data feed, and draws a plain Google map with yabrp's route line on the car surface, as Google documents for Maps SDK maps in Android Auto (3.2). Guidance still runs in yabrp on the phone. I1 check 2 tests this path too. The feed is not free of preview status: the [Navigator reference](https://developers.google.com/maps/documentation/navigation/android-sdk/reference/com/google/android/libraries/navigation/Navigator) marks `registerServiceForNavUpdates` "Preview feature", while the feed's guide page has no such mark. So G4 avoids the preview car view, not every preview part | I29 |
 
 This covers only these four points. Everything else stays as strict as before: the 29-day expiry (P58), no Routes step text next to a map, the spending guard (6.7), and shared coordinates treated as Google content (P65).
 
@@ -250,7 +250,7 @@ How yabrp meets §6.5(a). The Navigation SDK only guides. yabrp's own value is t
 
 - The Navigation SDK replaces the Maps SDK. Both cannot be in one app (F31). Every map in yabrp comes from the Navigation SDK's bundled Maps SDK. Maps Compose draws the plan map, with `play-services-maps` excluded. The navigation screen hosts `NavigationView` through `AndroidView`, not through the experimental delegate.
 - Minimum Android 7 (API 24), target API 36, 2 GB RAM, Play services. App size is not documented. I1 check 11 records the spike's download size.
-- yabrp turns off Bluetooth beacon snapping and removes the merged `BLUETOOTH_SCAN` permission, to keep Play's permission review small (R5). If tunnels need it, it can come back.
+- The SDK's manifest adds `BLUETOOTH_SCAN`, `ACCESS_BACKGROUND_LOCATION` and `RECEIVE_BOOT_COMPLETED`. yabrp removes all three, to keep Play's permission review small (R5). Background location would need a Play declaration, and yabrp uses location only while in use. yabrp also turns off Bluetooth beacon snapping. If tunnels need it, `BLUETOOTH_SCAN` can come back.
 - First run adds Google's navigation terms dialog (`showTermsAndConditionsDialog`), after login and before the first navigation (5.2, P71). A user who declines can plan but not navigate.
 
 **N6. Battery and chargers on both screens (P72).**
@@ -488,7 +488,7 @@ Navigation view, `NavigationTemplate`:
 - Opening yabrp's car screen starts the dongle check, the same as opening the phone app (11.7). If the car is off or charging, the plan view says "Car off or charging. No live battery." with [Retry].
 - Replan uses current position and battery.
 - If another navigation app starts guidance, Android Auto tells yabrp to stop (NF-5). yabrp stops guidance and voice and keeps the plan. Navigate starts guidance again.
-- Trip text and `Alert` need car API level 5 (F33), so the app declares that as its minimum car API level (17).
+- Trip text and `Alert` need car API level 5 (F33), so the app declares that as its minimum car API level (17). `MapWithContentTemplate` needs level 7 (`@RequiresCarApi(7)` in Car App Library 1.8.0). On a host with level 5 or 6 the plan view is the same list without a map.
 
 ### 5.7 Drive and replan
 
@@ -984,7 +984,7 @@ The ABRP-format endpoint (P54):
 - The dongle reader runs inside the live service, only inside the gates of 11.7. One round reads battery %, voltage, current and charging state every 5 seconds. Temperatures and odometer are read every 60 seconds, capacity once per drive (P38: matches ABRP's ideal rate and its 10-second need for calibration; OVMS polls voltage, current and speed about once a second on the e-Up, and EVNotify sends 8 requests then pauses 3 seconds, so 5 seconds is gentler than both).
 - Power in kW = voltage in V × current in A / 1000. With current positive out of the battery (11.2), driving gives positive power, regeneration gives negative power with `is_charging` 0, and charging gives negative power with `is_charging` 1. Tests cover all three signs from e-Golf raw replies (13.1).
 - The phone uses samples at once for the car screen, and uploads them in batches every 30 seconds. If offline, it queues them and sends later.
-- Android permissions: Bluetooth connect, location while in use, notifications, foreground service types for connected device and location. Location is used only during a trip. The Navigation SDK's merged `BLUETOOTH_SCAN` permission is removed (N5). Play policy review of these is R5.
+- Android permissions: Bluetooth connect, location while in use, notifications, foreground service types for connected device and location. Location is used only during a trip. yabrp removes `BLUETOOTH_SCAN`, `ACCESS_BACKGROUND_LOCATION` and `RECEIVE_BOOT_COMPLETED`, which the Navigation SDK adds (N5). Play policy review of these is R5.
 
 ### 11.4 How it corrects the plan
 
@@ -1148,7 +1148,7 @@ Each issue that needs him lists his steps as a checklist, so he can run them in 
 | R7 | e-Golf battery % cannot be read reliably over the vLinker MC+, or the dashboard conversion stays off by more than 2 points | Live data for e-Golf drops to typed values. HTTP endpoints still work | I15 owner tests: read in the car at about 10%, 50% and 90% and compare with the dashboard; 10 minutes while driving |
 | R8 | Planner with estimated curve, hand-made profile and step-derived speeds (P47) is too far off | More weight on S6 learning before trusting plans | 5 real trips, arrival error per stop (8.7). Compare arrival error on legs with and without traffic delay |
 | R9 | Calls per plan, navigation destinations or prices make households pay | Cut traffic-aware calls, or make traffic optional | Read call counts from traces after 2 weeks of use. Re-check the price list |
-| R10 | Google objects to the pre-GA Navigation SDK in a car app projected from the phone (F3), or ends that preview | G4 (3.5): the car screen uses GA parts of the same SDK, still inside yabrp. If even G4 is refused, the car shows the plan view and guidance runs on the phone, still in yabrp | No test settles a reading of terms. Accepted on the same terms as R4: nothing goes to Google support. At each SDK upgrade, check whether the Android Auto page still says pre-GA |
+| R10 | Google objects to the pre-GA Navigation SDK in a car app projected from the phone (F3), or ends that preview | G4 (3.5): the car screen uses a plain map and the turn feed of the same SDK, still inside yabrp. The feed is marked preview too (3.5), so G4 may fall with it. If even G4 is refused, the car shows the plan view and guidance runs on the phone, still in yabrp | No test settles a reading of terms. Accepted on the same terms as R4: nothing goes to Google support. At each SDK upgrade, check whether the Android Auto page still says pre-GA |
 | R11 | Open Charge Map needs a key, rate-limits imports, or has poor coverage in target countries | Lean more on NOBIL in Norway, add OSM charge points elsewhere | I4: full import for Norway, Sweden and Greece, count chargers, compare with NOBIL and with what the owner knows |
 | R12 | Self-hosters cannot get HTTPS working | Self-hosting fails anti-goal 1 | Someone who has not seen the project follows the guide on a clean machine |
 | R13 | New personal Play account needs 12 testers for 14 days | Production release waits | Only matters for S7. Internal testing does not need it |
@@ -1299,7 +1299,7 @@ I1 is throwaway. Its code lives on a branch that is never merged. Its findings g
 ## 17. Left to the builder
 
 - Exact module and package layout inside each Gradle module.
-- Exact Android min SDK, at least API 24 for the Navigation SDK (F31), chosen against Car App Library 1.8.0 and Bluetooth permission needs. Target API 36. Minimum car API level 5, for trip text and `Alert` (F33).
+- Exact Android min SDK, at least API 24 for the Navigation SDK (F31), chosen against Car App Library 1.8.0 and Bluetooth permission needs. Target API 36. Minimum car API level 5, for trip text and `Alert` (F33). The map in the plan view needs level 7 (5.6).
 - Exact SQL schema, following 9.1.
 - UI details beyond the sketches, following Material 3.
 - Tuning constants marked P in section 8, within the issue that owns them, recorded in the trace.
