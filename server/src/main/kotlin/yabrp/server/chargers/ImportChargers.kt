@@ -25,6 +25,7 @@ import yabrp.server.planner.Charger
 import java.nio.file.Path
 import java.time.Instant
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 import kotlin.system.exitProcess
 import kotlin.time.Duration
@@ -127,14 +128,16 @@ suspend fun importCountry(
     store: ChargerStore,
 ): String {
     require(country in Locale.getISOCountries()) { "$country is not a country code such as NO" }
-    return oneAtATime.withLock { import(country, env, client, dataDir, store) }
+    val importer = chargerImporter(country, env, client, dataDir)
+    // Only the countries of one source take turns, so a slow source does not hold up the others.
+    return turns.computeIfAbsent(importer.javaClass) { Mutex() }.withLock { import(country, importer, store) }
 }
 
-/** A large country takes a good part of a small server's memory. */
-private val oneAtATime = Mutex()
+/** A large country takes a good part of a small server's memory, and the free servers want one request at a time. */
+private val turns = ConcurrentHashMap<Class<*>, Mutex>()
 
-private suspend fun import(country: String, env: Map<String, String>, client: HttpClient, dataDir: Path, store: ChargerStore): String {
-    val chargers = chargerImporter(country, env, client, dataDir).chargers(country)
+private suspend fun import(country: String, importer: ChargerImporter, store: ChargerStore): String {
+    val chargers = importer.chargers(country)
     check(chargers.isNotEmpty()) { "The source has no chargers for $country" }
     withContext(Dispatchers.IO) { store.replace(country, chargers) }
     return "$country: ${chargers.size} stations, ${chargers.count { it.connectors.isNotEmpty() }} with a known plug and power"
@@ -149,7 +152,8 @@ interface ChargerImporter {
 }
 
 /**
- * YABRP_CHARGER_SOURCE is `shared`, `own` for only sources with a key of your own, or `osm`. Without it, a country comes
+ * YABRP_CHARGER_SOURCE is `shared`, `own` for only sources with a key of your own, `open` for the best source without the shared
+ * data server, or `osm`. Without it, a country comes
  * from the source that has your key, and else from the shared data server.
  */
 // shortcut: one source per country, so there are no duplicates. Match stations by position and network
@@ -160,8 +164,9 @@ fun chargerImporter(country: String, env: Map<String, String>, client: HttpClien
         null -> own
         "shared" -> null
         "own" -> checkNotNull(own) { "No own key for $country. Set YABRP_NOBIL_KEY (Norway and Sweden) or YABRP_OCM_KEY" }
+        "open" -> bestSource(country, env)
         "osm" -> sources.single { it.name == "osm" }
-        else -> error("YABRP_CHARGER_SOURCE can be shared, own or osm")
+        else -> error("YABRP_CHARGER_SOURCE can be shared, own, open or osm")
     }
     return source?.open(Access(client, env, dataDir, forSharing = false))
         ?: SharedImporter(client, env.setting("YABRP_DATA_URL") ?: SHARED_DATA_SERVER, dataDir.resolve("charger-cache"))

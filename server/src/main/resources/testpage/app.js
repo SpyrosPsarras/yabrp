@@ -4,7 +4,7 @@ const phone = matchMedia('(max-width: 800px)'), deviceDark = matchMedia('(prefer
 // What the browser remembers. The numbers are the defaults of PlanRequest.
 const usual = {
   minArrivalChargerPercent: 10, minArrivalDestinationPercent: 10, maxChargePercent: 100, chargeStops: 'optimal', minChargerKw: 0,
-  preferredNetworks: [], avoidedNetworks: [], stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null,
+  preferredNetworks: [], avoidedNetworks: [], stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
 }
 const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [] }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
@@ -59,7 +59,11 @@ const clock = time => new Date(time).toLocaleTimeString([], { hour: '2-digit', m
 const day = time => new Date(time).toDateString() === new Date(result.start).toDateString() ? clock(time) : `${new Date(time).toLocaleDateString([], { weekday: 'short' })} ${clock(time)}`
 const shortName = label => label.split(',')[0]
 /** Only the first plan is worked out in full, the others are estimates. */
-const total = (one, i) => (i ? '~' : '') + minutes(one.totals.totalMinutes)
+const guessed = (one, i) => i > 0 && one.estimated
+const total = (one, i) => (guessed(one, i) ? '~' : '') + minutes(one.totals.totalMinutes)
+const ferriesOf = one => one.stops.flatMap(stop => stop.ferries)
+const sum = (list, value) => list.reduce((all, one) => all + value(one), 0)
+const ferryMinutes = one => sum(ferriesOf(one), ferry => ferry.crossingMinutes + ferry.boardingMinutes)
 const credits = text => h('p', { class: 'note credits' }, 'Data: ', text.split(/(https:\/\/[^\s,]*[^\s,.])/).map((bit, i) => i % 2 ? h('a', { href: bit, target: '_blank', rel: 'noopener' }, bit.slice(8)) : bit))
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
@@ -261,6 +265,7 @@ const networkSwitch = (name, then) => segments(`Network ${name}`, [['prefer', 'P
 const optionsPage = () => ({
   title: 'Plan options', content: [
     h('h2', {}, 'Charge stops'), chargeStops(), h('p', { style: 'height: 16px' }), arriveWith(),
+    h('h2', {}, 'Ferries'), segments('Ferries', [[false, 'When faster'], [true, 'Avoid']], kept.settings.avoidFerries, set('avoidFerries')),
     h('h2', {}, 'Chargers'),
     h('div', { class: 'list' },
       item('', 'Charging networks', networkCount(), () => openDialog(networksPage)),
@@ -376,27 +381,27 @@ const views = {
   },
 
   plan: () => {
-    const { plans, plan } = result, { stops, estimated } = plans[picked], times = schedule(plans[picked])
+    const { plans, plan } = result, { stops, estimated } = plans[picked], times = schedule(plans[picked]), note = (guessed(plans[picked], picked) ? plan : plans[picked]).note
     const select = i => { if (i !== picked) { picked = i; render(true); drawMap() } }
     const cards = h('div', { class: 'plans', role: 'group', 'aria-label': 'Plans' }, plans.map((one, i) => {
       const box = card(h('div', { class: 'row' }, h('span', { class: 'grow title' }, total(one, i)),
-        h('span', { class: i || plan.status === 'ok' ? 'badge' : 'badge fails' }, i ? 'Estimate' : plan.status === 'ok' ? 'Best plan' : 'Does not work')),
-      h('div', { class: 'facts' }, fact('car', minutes(one.totals.driveMinutes), 'Driving'), fact('battery-charging', minutes(one.totals.chargeMinutes), 'Charging'),
-        fact('route', km(one.totals.distanceM), 'Distance'), fact('plug-zap', count(one.stops.filter(stop => stop.charger).length, 'charge stop'), '')))
+        h('span', { class: i || plan.status === 'ok' ? 'badge' : 'badge fails' }, i ? one.name ?? 'Estimate' : plan.status === 'ok' ? 'Best plan' : 'Does not work')),
+      h('div', { class: 'facts' }, fact('car', minutes(one.totals.driveMinutes - ferryMinutes(one)), 'Driving'), ferryMinutes(one) > 0 && fact('ship', minutes(ferryMinutes(one)), 'Ferry'), fact('battery-charging', minutes(one.totals.chargeMinutes), 'Charging'),
+        fact('route', km(one.totals.distanceM - sum(ferriesOf(one), ferry => ferry.distanceM)), 'Distance'), fact('plug-zap', count(one.stops.filter(stop => stop.charger).length, 'charge stop'), '')))
       if (i !== picked) box.classList.add('phone')
       return box
     }))
     let settle
     cards.addEventListener('scroll', () => { clearTimeout(settle); settle = setTimeout(() => { if (phone.matches && cards.clientWidth) select(Math.min(plans.length - 1, Math.round(cards.scrollLeft / (cards.clientWidth + 12)))) }, 120) })
     const list = h('div', { class: 'stops' }, stops.flatMap((stop, i) => [
-      i > 0 && h('div', { class: stop.validStep ? 'leg' : 'leg fails' }, `${minutes(stop.driveMinutes)} · ${km(stop.distanceM)}${stop.validStep ? '' : ' · the battery does not reach'}`),
+      i > 0 && drive(stop, times[i - 1].leave),
       stopCard(stop, i, times[i], stops.length)]))
     return {
       low: plans.length > 1 ? 276 : 206,
       title: 'Plan', head: [round('arrow-left', 'Back to the trip', back), heading(shortName(stops.at(-1).name)), optionsButton()],
       body: [
         plans.length > 1 && h('div', { class: 'chips desk', role: 'group', 'aria-label': 'Plans' }, plans.map((one, i) => {
-          const chip = button('chip', `plan ${i}`, () => select(i), total(one, i))
+          const chip = button('chip', `plan ${i}`, () => select(i), one.name ? `${total(one, i)}, ${one.name[0].toLowerCase()}${one.name.slice(1)}` : total(one, i))
           chip.setAttribute('aria-pressed', i === picked)
           return chip
         })),
@@ -407,9 +412,8 @@ const views = {
           round('chevron-right', 'Next plan', () => select((picked + 1) % plans.length), 'round')),
         h('div', { style: 'height: 12px' }),
         plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
-        plan.note && message({ info: true, text: plan.note + '.' }),
-        !plan.weatherIncluded && message({ info: true, text: 'Weather not included. Planned with 15 °C and no wind.' }),
-        picked > 0 ? message({ info: true, text: 'An estimate. The map shows the road of the best plan.' })
+        note && message({ info: true, text: note + '.' }),
+        picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: 'An estimate. The map shows the road of the best plan.' })
           : estimated && message({ info: true, text: 'An estimate. The road to the chargers was not checked.' }),
         list, phone.matches && h('div', {}, h('h2', {}, 'Battery along the way'), chart(), h('h2', {}, 'All numbers'), table()),
         credits(`${plan.sources.join('. ')}.`),
@@ -441,6 +445,23 @@ const views = {
 }
 const markIcon = () => drawing('svg', { viewBox: '0 0 28 28', fill: 'none', stroke: 'currentColor', 'stroke-width': 3.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, drawing('path', { d: 'M8 7l6 8 6-8M14 15v7' }))
 const fact = (name, text, label) => h('span', {}, icon(name), label && h('span', { class: 'hidden' }, label), text)
+
+/** The way to a stop, with each ferry as a step of its own. */
+function drive(stop, left) {
+  const leg = (time, metres) => h('div', { class: stop.validStep ? 'leg' : 'leg fails' }, `${minutes(time)} · ${km(metres)}${stop.validStep ? '' : ' · the battery does not reach'}`)
+  const steps = []
+  let time = 0, metres = 0
+  for (const ferry of stop.ferries) {
+    steps.push(leg(ferry.afterMinutes - time, ferry.afterM - metres), card(
+      h('div', { class: 'row' }, icon('ship'), h('span', { class: 'grow name', style: 'margin: 0' }, ferry.name ?? 'Ferry'), h('span', { class: 'muted' }, day(left + ferry.afterMinutes * 60000))),
+      h('div', { class: 'muted small' }, `${ferry.boardingMinutes ? `${minutes(ferry.boardingMinutes)} for boarding, ` : ''}${minutes(ferry.crossingMinutes)} at sea`),
+      h('div', { class: 'row battery' }, icon('battery-medium'), h('b', {}, percent(ferry.batteryPercent)), h('span', { class: 'muted' }, 'stays the same on board')),
+      h('div', { class: 'small' }, 'The timetable is not known. Check the departure.')))
+    time = ferry.afterMinutes + ferry.boardingMinutes + ferry.crossingMinutes
+    metres = ferry.afterM + ferry.distanceM
+  }
+  return h('div', {}, ...steps, leg(stop.driveMinutes - time, stop.distanceM - metres))
+}
 
 function stopCard(stop, i, time, length) {
   const { charger } = stop, open = () => { chosenStop = i; go('stop') }
@@ -640,12 +661,18 @@ function drawMap() {
     marker.addTo(layer)
   }
   if ((view === 'plan' || view === 'stop') && result) {
-    const { stops } = result.plans[picked], points = decode(result.plan.polyline)
+    const { stops } = result.plans[picked], own = picked && result.plans[picked].polyline, points = decode(own || result.plan.polyline)
     const line = (track, color, options) => L.polyline(track, { color, weight: 6, interactive: false, ...options }).addTo(layer)
     line(points, colour('--panel'), { weight: 10, opacity: .8 })
-    line(points, colour('--accent'), picked ? { opacity: .55, dashArray: '2 10' } : {})
+    line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : {})
     let passed = 0
     stops.forEach((stop, i) => {
+      for (const { name, fromLat, fromLon, toLat, toLon } of stop.ferries) {
+        const sea = [[fromLat, fromLon], [toLat, toLon]]
+        line(sea, colour('--panel'), { weight: 10 })
+        line(sea, colour('--accent'), { weight: 4, dashArray: '1 9' })
+        pin({ lat: (fromLat + toLat) / 2, lon: (fromLon + toLon) / 2, name: name ?? 'Ferry' }, 'ship', '', '', i)
+      }
       if (!stop.validStep && !picked) line(part(points, passed, passed + stop.distanceM), colour('--bad'))
       passed += stop.distanceM
       const kind = `${stop.charger ? 'charge' : ''} ${stop.validStep ? '' : 'fails'} ${view === 'stop' && chosenStop === i ? 'chosen' : ''}`

@@ -33,6 +33,13 @@ val sources = listOf(
     Source("nobil", "YABRP_NOBIL_KEY", nobilCountries.keys, "CC BY 4.0", CC_BY, NOBIL_CREDIT) { access, key ->
         NobilImporter(access.client, key)
     },
+    Source("bnetza", null, setOf("DE"), "CC BY 4.0", CC_BY, BNETZA_CREDIT) { access, _ -> BundesnetzagenturImporter(access.client) },
+    Source("ndw", null, setOf("NL"), "CC0 1.0", "https://creativecommons.org/publicdomain/zero/1.0/", NDW_CREDIT) { access, _ ->
+        NdwImporter(access.client)
+    },
+    Source("irve", null, setOf("FR"), "Licence Ouverte", "https://www.etalab.gouv.fr/licence-ouverte-open-licence", IRVE_CREDIT) { access, _ ->
+        IrveImporter(access.client)
+    },
     Source("ocm", "YABRP_OCM_KEY", null, "CC BY 4.0, or the licence named at the station", CC_BY, "Open Charge Map") { access, key ->
         OcmImporter(access.client, key, access.forSharing)
     },
@@ -46,6 +53,11 @@ val sources = listOf(
 /** The best source with a key for [country]. Null when there is none. */
 fun keyedSource(country: String, env: Map<String, String>): Source? = sources.find {
     it.keySetting != null && env.setting(it.keySetting) != null && (it.countries == null || country in it.countries)
+}
+
+/** The best source for [country] that works with the keys that are there. OpenStreetMap has every country. */
+fun bestSource(country: String, env: Map<String, String>): Source = sources.first {
+    (it.keySetting == null || env.setting(it.keySetting) != null) && (it.countries == null || country in it.countries)
 }
 
 fun Source.open(access: Access) = importer(access, keySetting?.let(access.env::setting).orEmpty())
