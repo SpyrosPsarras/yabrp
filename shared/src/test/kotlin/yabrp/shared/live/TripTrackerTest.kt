@@ -99,6 +99,26 @@ class TripTrackerTest {
     }
 
     @Test
+    fun `a charge that the car says nothing about is taken from the plan`() {
+        val car = car()
+        car.drive(100.0)
+        car.shows = { null }
+        car.stand(minutes = 30.0, kw = -30.0)
+        assertFalse(car.status.batteryLive)
+        near(80.0, car.status.batteryPercent, 1.0)
+        car.percent = 74.0
+        car.drive(110.0)
+        assertEquals(emptyList(), car.status.notices)
+        near(80 - 10 * 150 / 320.0, car.status.batteryPercent, 1.0)
+        // The car speaks again, and its value counts at once.
+        val driving = car.driving
+        car.shows = { it }
+        car.drive(110.1)
+        near(car.percent, car.status.batteryPercent, 0.5)
+        assertEquals(driving, car.driving)
+    }
+
+    @Test
     fun `one wrong battery value does not count, three in a row do`() {
         val car = car()
         car.drive(30.0)

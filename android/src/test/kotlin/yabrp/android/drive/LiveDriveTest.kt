@@ -1,0 +1,257 @@
+package yabrp.android.drive
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import yabrp.android.TinyServer
+import yabrp.android.YabrpClient
+import yabrp.shared.api.LiveReply
+import yabrp.shared.api.LiveRequest
+import yabrp.shared.api.LiveSample
+import yabrp.shared.api.NoticeKind
+import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.ReplanRequest
+import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.PlanStatus
+
+class LiveDriveTest {
+    private val json = Json { ignoreUnknownKeys = true }
+    private var live: (LiveRequest) -> Pair<Int, String> = { 404 to """{"code":"NOT_FOUND","message":"x"}""" }
+    private var replan: () -> Pair<Int, String> = { 200 to json.encodeToString(newPlan) }
+    private val newPlan = roadPlan(chargerKm = 60, endKm = 120, start = 40.0).copy(id = "p2")
+    private val server = TinyServer { asked ->
+        when {
+            "/live" in asked.line -> live(json.decodeFromString(asked.body))
+            "/replan" in asked.line -> replan()
+            "/telemetry" in asked.line -> 200 to """{"accepted":1,"dropped":0}"""
+            else -> 200 to json.encodeToString(newPlan.copy(id = "p3"))
+        }
+    }
+    private var url = server.url
+    private val shown = mutableListOf<PlanResponse>()
+    private val drive = LiveDrive(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 5_000.0 }
+    private val state get() = drive.state.value
+
+    @After
+    fun close() = server.close()
+
+    private fun demo(plan: PlanResponse, kind: DemoKind, toKm: Double, each: () -> Unit = {}): DemoDrive {
+        drive.start(plan, demo = true)
+        return DemoDrive(plan.plan, kind, 1_000.0).also { it.driveTo(toKm, each) }
+    }
+
+    private fun DemoDrive.driveTo(km: Double, each: () -> Unit = {}) {
+        while ((state.status?.distanceM ?: 0.0) < km * 1000) {
+            drive.add(next() ?: return)
+            each()
+        }
+    }
+
+    private fun waitFor(what: (DriveState) -> Boolean) = runBlocking { withTimeout(10_000) { drive.state.first(what) } }
+
+    // The plan and the car agree
+
+    @Test
+    fun `a normal drive follows the plan without a warning`() {
+        demo(roadPlan(), DemoKind.NORMAL, 90.0) { assertNull(state.notice) }
+        val next = state.status!!.stops.first()
+        assertEquals("Charger A", next.name)
+        assertEquals(next.plannedPercent, next.arrivalPercent, 1.5)
+        assertTrue(state.status!!.batteryLive)
+        assertNull(state.reason)
+    }
+
+    @Test
+    fun `it goes on past an unseen charge without a false warning`() {
+        demo(roadPlan(), DemoKind.NORMAL, 170.0) { assertNull("${state.notice}", state.notice) }
+        assertEquals("End", state.status!!.stops.first().name)
+        assertEquals(state.status!!.expectedPercent, state.status!!.batteryPercent, 2.0)
+    }
+
+    @Test
+    fun `a plan without a road cannot be followed, and says so`() {
+        val plan = roadPlan().let { it.copy(plan = it.plan.copy(profile = null)) }
+        drive.start(plan)
+        assertFalse(state.running)
+        assertTrue("Plan the trip again" in state.message!!)
+    }
+
+    // More use than planned
+
+    @Test
+    fun `more use warns once, with a reason, and Ignore keeps quiet`() {
+        demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        val notice = state.notice!!
+        assertEquals(NoticeKind.LOW_ARRIVAL, notice.kind)
+        assertNotNull(state.reason)
+        drive.ignore()
+        assertNull(state.notice)
+        val demo = DemoDrive(roadPlan(chargerKm = 150, endKm = 200).plan, DemoKind.MORE_USE, 1_000.0)
+        repeat(700) { demo.next() }
+        demo.driveTo(75.0) { assertNull(state.notice) }
+    }
+
+    @Test
+    fun `replan sends what the phone learned and follows the new plan`() {
+        demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        drive.replan()
+        waitFor { it.plan?.id == "p2" && !it.replanning }
+        val sent = json.decodeFromString<ReplanRequest>(server.asked.last().body)
+        assertTrue("${sent.correction}", sent.correction!!.driving > 1.1)
+        assertEquals(60_000.0, sent.distanceM!!, 200.0)
+        assertEquals(at(60.0).lat, sent.lat, 0.01)
+        assertEquals(listOf("p2"), shown.map { it.id })
+        assertNull(state.notice)
+        assertNotNull("the panel is not empty after a replan", state.status)
+        assertTrue(state.message!!, "Charger A" in state.message!!)
+    }
+
+    @Test
+    fun `a new plan that fails keeps the old one`() {
+        replan = { 200 to json.encodeToString(newPlan.copy(plan = newPlan.plan.copy(status = PlanStatus.NOTFOUND, reason = "No charger in reach"))) }
+        demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        drive.replan()
+        waitFor { !it.replanning }
+        assertEquals("p1", state.plan!!.id)
+        assertTrue("No charger in reach" in state.message!!)
+        assertTrue(shown.isEmpty())
+    }
+
+    @Test
+    fun `without a server it says what to do`() {
+        demo(roadPlan(chargerKm = 150, endKm = 200, others = listOf(90)), DemoKind.MORE_USE, 60.0)
+        url = "http://127.0.0.1:1"
+        drive.replan()
+        waitFor { !it.replanning }
+        assertEquals("p1", state.plan!!.id)
+        assertTrue(state.message!!, "No connection to your server" in state.message!!)
+        assertTrue(state.message!!, "Charger at 90" in state.message!!)
+    }
+
+    @Test
+    fun `a server that forgot the plan makes a new one from here`() {
+        replan = { 409 to """{"code":"NO_LIVE","message":"older than 24 hours"}""" }
+        demo(roadPlan(), DemoKind.NORMAL, 50.0)
+        drive.replan()
+        waitFor { it.plan?.id == "p3" }
+        val request = json.decodeFromString<PlanRequest>(server.asked.last().body)
+        assertEquals("End", request.stops.last().label)
+        assertEquals(2, request.stops.size)
+        assertEquals(at(50.0).lat, request.stops.first().lat, 0.01)
+    }
+
+    @Test
+    fun `without a position there is no replan`() {
+        drive.start(roadPlan())
+        drive.replan()
+        assertFalse(state.replanning)
+        assertTrue("position" in state.message!!)
+    }
+
+    // Lost data
+
+    @Test
+    fun `a lost dongle becomes an estimate, and after 10 minutes it is news`() {
+        demo(roadPlan(), DemoKind.LOST_DONGLE, 40.0)
+        assertFalse(state.liveLost)
+        assertFalse(state.status!!.batteryLive)
+        demo(roadPlan(), DemoKind.LOST_DONGLE, 80.0)
+        assertTrue(state.liveLost)
+        assertEquals(state.status!!.expectedPercent, state.status!!.batteryPercent, 2.0)
+    }
+
+    @Test
+    fun `no position for a minute is said`() {
+        drive.start(roadPlan())
+        drive.tick(5_030.0)
+        assertFalse(state.noGps)
+        drive.tick(5_070.0)
+        assertTrue(state.noGps)
+        drive.add(at(0.0).let { LiveSample(5_071.0, lat = it.lat, lon = it.lon) })
+        assertFalse(state.noGps)
+    }
+
+    @Test
+    fun `it ends by itself half an hour after the arrival`() {
+        val demo = demo(roadPlan(), DemoKind.NORMAL, 179.9)
+        repeat(100) { demo.next()?.let(drive::add) }
+        assertTrue(state.arrived)
+        drive.tick(demo.utc + 1_700)
+        assertTrue(state.running)
+        drive.tick(demo.utc + 1_900)
+        assertFalse(state.running)
+    }
+
+    // The server
+
+    private fun reply(request: LiveRequest, tracker: PlanResponse) = yabrp.shared.live.TripTracker(tracker.plan).run {
+        request.samples.forEach(::add)
+        LiveReply("p1", status(), emptyList(), 0, 1, if (request.profileVersion == 1) null else roadProfile(180, airWh = 60))
+    }
+
+    @Test
+    fun `samples go to the server, and its new forecast comes back as a reason`() {
+        val plan = roadPlan()
+        live = { 200 to json.encodeToString(reply(it, plan)) }
+        drive.start(plan)
+        val demo = DemoDrive(plan.plan, DemoKind.NORMAL, 1_000.0)
+        demo.driveTo(10.0)
+        runBlocking { drive.flush() }
+        assertEquals("more wind than forecast", state.reason)
+        demo.driveTo(12.0)
+        runBlocking { drive.flush() }
+        assertEquals(1, json.decodeFromString<LiveRequest>(server.asked.last().body).profileVersion)
+    }
+
+    @Test
+    fun `without a signal the samples wait, in calls of 200`() {
+        val plan = roadPlan()
+        val sizes = mutableListOf<Int>()
+        live = { sizes += it.samples.size; 200 to json.encodeToString(reply(it, plan)) }
+        url = "http://127.0.0.1:1"
+        drive.start(plan)
+        val demo = DemoDrive(plan.plan, DemoKind.NORMAL, 1_000.0)
+        repeat(450) { drive.add(demo.next()!!) }
+        runBlocking { drive.flush() }
+        assertTrue(sizes.isEmpty())
+        url = server.url
+        runBlocking { drive.flush() }
+        assertEquals(listOf(200, 200, 50), sizes)
+    }
+
+    @Test
+    fun `a server that forgot the plan still gets the battery`() {
+        drive.start(roadPlan())
+        drive.add(LiveSample(1_000.0, 80.0))
+        runBlocking { drive.flush() }
+        assertEquals(listOf("/live", "/telemetry"), server.asked.map { "/" + it.line.substringBefore(" HTTP").substringAfterLast("/") })
+    }
+
+    @Test
+    fun `outside a trip a sample goes to the server without a plan`() {
+        drive.add(LiveSample(1_000.0, 80.0))
+        runBlocking { drive.flush() }
+        assertTrue("/telemetry" in server.asked.single().line)
+        assertNull(state.status)
+    }
+
+    @Test
+    fun `a demo sends nothing`() {
+        demo(roadPlan(), DemoKind.NORMAL, 20.0)
+        runBlocking { drive.flush() }
+        drive.stop()
+        runBlocking { drive.flush() }
+        assertEquals(0, server.asked.size)
+    }
+}

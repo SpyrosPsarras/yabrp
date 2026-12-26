@@ -1,5 +1,6 @@
 package yabrp.android.obd
 
+import yabrp.shared.api.LiveSample
 import kotlin.math.roundToInt
 
 /**
@@ -44,16 +45,17 @@ fun liveSample(utcMs: Long, mode: Int, values: Map<Value, Double>): LiveSample {
     val current = values[Value.CURRENT]
     val temperatures = listOfNotNull(values[Value.TEMPERATURE_MAX], values[Value.TEMPERATURE_MIN])
     return LiveSample(
-        utc = utcMs / 1000,
+        utc = utcMs / 1000.0,
         soc = values[Value.BATTERY]?.let(::dashboardPercent),
-        soc_raw = values[Value.BATTERY],
+        socRaw = values[Value.BATTERY],
         power = if (voltage != null && current != null) voltage * current / 1000 else null,
         voltage = voltage,
         current = current,
-        is_charging = if (mode in listOf(3, 4, 6)) 1 else 0,
-        is_dcfc = if (mode == 6) 1 else 0,
+        isCharging = if (mode in listOf(3, 4, 6)) 1 else 0,
+        isDcfc = if (mode == 6) 1 else 0,
         odometer = values[Value.ODOMETER],
         soh = values[Value.CAPACITY]?.let { it / NEW_CAPACITY_AH * 100 },
-        batt_temp = if (temperatures.isEmpty()) null else temperatures.average(),
+        battTemp = if (temperatures.isEmpty()) null else temperatures.average(),
+        source = "obd",
     )
 }

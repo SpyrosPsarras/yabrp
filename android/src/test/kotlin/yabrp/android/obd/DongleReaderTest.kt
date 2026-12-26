@@ -1,5 +1,6 @@
 package yabrp.android.obd
 
+import yabrp.shared.api.LiveSample
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -57,7 +58,7 @@ class DongleReaderTest {
 
     @Test
     fun `low 12 V means the car is off, and nothing is sent to it`() {
-        for (volts in listOf("12.3V", "12.7V")) {
+        for (volts in listOf("12.2V", "12.7V", "12.8V")) {
             dongle.volts = volts
             reader.retry()
             assertEquals(CAR_OFF_OR_CHARGING, stopped)
@@ -166,7 +167,7 @@ class DongleReaderTest {
             assertEquals("7448", asked.last())
             assertFalse(dongle.isOpen)
         }
-        assertTrue(samples.all { it.is_charging == 0 })
+        assertTrue(samples.all { it.isCharging == 0 })
     }
 
     @Test
@@ -335,8 +336,23 @@ class DongleReaderTest {
         val sample = samples.single()
         assertNull(sample.soc)
         assertNull(sample.soh)
-        assertEquals(19.0, sample.batt_temp!!, 0.0)
+        assertEquals(19.0, sample.battTemp!!, 0.0)
         assertEquals(8, asked.size)
+    }
+
+    // A demo drive
+
+    @Test
+    fun `while it is blocked nothing connects, and a running read ends`() {
+        clock.at(12_000) { reader.blocked = true }
+        reader.open()
+        assertEquals(StopReason.USER, stopped)
+        reader.open()
+        reader.retry()
+        assertEquals(1, dongle.opened)
+        reader.blocked = false
+        reader.retry(Extent.VOLTAGE)
+        assertEquals(2, dongle.opened)
     }
 
     // The test screen

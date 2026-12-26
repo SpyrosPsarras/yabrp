@@ -1,5 +1,6 @@
 package yabrp.android.obd
 
+import yabrp.shared.api.LiveSample
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,7 +40,7 @@ class RecordingTest {
         val (live, text) = record(Extent.ROUND)
         val replay = ReplayDongle(text, FakeClock())
         val again = run(replay, FakeClock(), Extent.ROUND)
-        assertEquals(live.samples.map { it.copy(utc = 0) }, again.samples.map { it.copy(utc = 0) })
+        assertEquals(live.samples.map { it.copy(utc = null) }, again.samples.map { it.copy(utc = null) })
         assertEquals(live.end, again.end)
         assertTrue(replay.finished)
     }
@@ -49,7 +50,7 @@ class RecordingTest {
         val (live, text) = record(Extent.READ) { clock, dongle -> clock.at(30_000) { dongle.car = FakeDongle.mode(0) } }
         val clock = FakeClock()
         val again = run(ReplayDongle(text, clock), clock, Extent.READ)
-        assertEquals(live.samples.map { it.copy(utc = 0) }, again.samples.map { it.copy(utc = 0) })
+        assertEquals(live.samples.map { it.copy(utc = null) }, again.samples.map { it.copy(utc = null) })
         assertEquals(live.end, again.end)
     }
 

@@ -4,10 +4,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import yabrp.shared.api.ApiError
+import yabrp.shared.api.LiveReply
+import yabrp.shared.api.LiveRequest
+import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
+import yabrp.shared.api.TelemetryReply
 import yabrp.shared.api.VehicleSummary
 import yabrp.shared.plan.PlanRequest
 import java.io.IOException
@@ -27,6 +32,12 @@ class YabrpClient(private val server: String, private val token: String) {
 
     /** A plan can need several slow sources. */
     suspend fun plan(request: PlanRequest): PlanResponse = call("plans", json.encodeToString(request), timeoutMs = 180_000)
+
+    suspend fun live(planId: String, request: LiveRequest): LiveReply = call("plans/$planId/live", json.encodeToString(request))
+    suspend fun replan(planId: String, request: ReplanRequest): PlanResponse = call("plans/$planId/replan", json.encodeToString(request), timeoutMs = 180_000)
+
+    /** Samples outside a trip. */
+    suspend fun telemetry(samples: List<LiveSample>): TelemetryReply = call("telemetry", json.encodeToString(samples))
 
     private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000): T {
         val (status, text) = withContext(Dispatchers.IO) { send(path, body, timeoutMs) }

@@ -150,6 +150,12 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private var relevel = true
     private var levelShown = false
 
+    /** The battery at the start of a charge that the car says nothing about. */
+    private var chargeFrom: Double? = null
+
+    /** The battery after such a charge is a guess, so the next value of the car counts as it is. */
+    private var guessed = false
+
     private val active = mutableListOf<Notice>()
     private val ended = mutableListOf<Notice>()
 
@@ -179,8 +185,10 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         if (position != null) move(position)
         standing = utc - stillSince >= STILL_S || sample.isParked == 1 || sample.isCharging == 1
         val good = battery != null && believe(battery)
+        if (!standing) chargeFrom = null
         when {
-            (standing || off || relevel) && good -> level()
+            (standing || off || relevel || guessed) && good -> level()
+            standing && !off && utc - socTime > FRESH_S -> chargeUnseen()
             !standing && !off && !relevel && good && along - markM >= LEARN_EVERY_M -> learn()
         }
         watch()
@@ -221,6 +229,12 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private fun indexAt(line: Double) = lineM.binarySearch(line).let { if (it >= 0) it else max(-it - 2, 0) }
 
     private fun believe(value: Double): Boolean {
+        if (guessed) {
+            odd.clear()
+            soc = value
+            socTime = time
+            return true
+        }
         // While it stands or left the road, the model says nothing about the battery.
         val expected = if (standing || off) soc ?: percent(battery) else percent(estimateWh())
         val drive = if (standing || off) 0.0 else road.between(markM, along).drivingWh(speed)
@@ -249,8 +263,26 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         markTime = time
         gapSinceMark = false
         relevel = false
+        guessed = false
+        chargeFrom = null
         if (!levelShown) step(StepKind.LEVEL, if (off) "off the route" else if (standing) "standing or charging" else "start, gap or jump")
         levelShown = true
+    }
+
+    /** The car stands at a charger and is silent: yabrp does not ask a car that charges. It charges as fast as the plan says. */
+    private fun chargeUnseen() {
+        val i = stopM.indices.firstOrNull { plan.stops[it].chargeMinutes > 0 && abs(stopM[it] - along) <= AT_STOP_M } ?: return
+        val stop = plan.stops[i]
+        val from = chargeFrom ?: rolling().also { chargeFrom = it }
+        val full = max(from, wh(stop.departurePercent ?: 0.0))
+        val perSecond = max(0.0, wh((stop.departurePercent ?: 0.0) - (stop.arrivalPercent ?: 0.0))) / (stop.chargeMinutes * 60)
+        battery = min(full, from + perSecond * (time - stillSince))
+        batteryVar = wh(JUMP_POINTS).pow(2)
+        bothVar = 0.0
+        markM = along
+        markTime = time
+        relevel = false
+        guessed = true
     }
 
     private fun learn() {
@@ -303,6 +335,10 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     /** The battery now, also between two values of the car. */
     private fun estimateWh(): Double {
         if (standing || off || relevel) return battery
+        return rolling()
+    }
+
+    private fun rolling(): Double {
         val part = road.between(markM, along)
         val heating = if (part.seconds > 0) part.heatWh * (time - markTime) / part.seconds else 0.0
         return min(fullWh, battery - driving * part.drivingWh(speed) - part.hillWh - heating)
