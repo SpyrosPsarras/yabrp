@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -367,26 +368,18 @@ private fun PlanResultScreen(state: AppState, drive: Drive, model: Model) {
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE && plan.stops.isNotEmpty()
     val navigate = @Composable { NavigateBar(state, response, drive, model) }
     Page(title(plan) ?: "${state.stops.first()?.label} to ${state.stops.last()?.label}", { model.back() }, bottom = { if (!wide) navigate() }) { padding ->
-        val map: @Composable (Modifier) -> Unit = { modifier ->
-            Column(modifier) {
-                RouteMap(plan, state.mapKey, Modifier.weight(1f).fillMaxWidth())
-                mapNote(state.mapKey)?.let {
-                    Text(it, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(16.dp, 6.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
         when {
             plan.stops.isEmpty() -> PlanDetails(state, response, drive, model, Modifier.padding(padding))
             // The stops get the whole height, because it is scarce here.
             wide -> Row(Modifier.padding(padding)) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
-                    map(Modifier.weight(1f))
+                    RouteMap(plan, state.mapKey, Modifier.weight(1f))
                     navigate()
                 }
                 PlanDetails(state, response, drive, model, Modifier.weight(1f))
             }
             else -> Column(Modifier.padding(padding)) {
-                map(Modifier.weight(0.34f))
+                RouteMap(plan, state.mapKey, Modifier.weight(0.34f))
                 PlanDetails(state, response, drive, model, Modifier.weight(0.66f))
             }
         }
@@ -396,8 +389,11 @@ private fun PlanResultScreen(state: AppState, drive: Drive, model: Model) {
 @Composable
 private fun PlanDetails(state: AppState, response: PlanResponse, drive: Drive, model: Model, modifier: Modifier) {
     val plan = response.plan
-    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Messages(state) } }
+    val list = rememberLazyListState()
+    // The tap on an alternative is far down, and the answer is at the top.
+    LaunchedEffect(response.id, state.error, drive.message) { list.scrollToItem(0) }
+    LazyColumn(modifier.fillMaxSize(), list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (state.error != null || state.notice != null) item { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Messages(state) } }
         drive.message?.takeIf { !drive.running }?.let { item { Note(it, error = true) { TextButton(Guidance::clearMessage) { Text("OK") } } } }
         problem(plan)?.let { (title, reason) ->
             item { Note(reason, error = true, title = title) { TextButton({ model.back() }) { Text("Change the trip") } } }

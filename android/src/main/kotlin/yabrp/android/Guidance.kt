@@ -59,7 +59,14 @@ object Guidance {
         }
         if (reason != null) return fail(reason)
         if (!NavigationApi.areTermsAccepted(app)) {
+            Log.i(TAG, "Asking for Google's navigation terms")
+            val asked = ++generation
+            // With a key that Google refuses, the dialog never comes and nobody says so. A dialog takes the focus.
+            main.postDelayed({
+                if (asked == generation && activity!!.hasWindowFocus()) fail("Google did not answer. Check the internet connection and the Android key of your server.")
+            }, 10_000)
             NavigationApi.showTermsAndConditionsDialog(activity!!, "yabrp") { accepted ->
+                Log.i(TAG, "Navigation terms accepted: $accepted")
                 if (accepted) start(app, response, activity) else fail("Navigation needs Google's terms. Planning works without them.")
             }
             return
@@ -147,6 +154,7 @@ object Guidance {
     }
 
     private fun fail(reason: String) {
+        Log.w(TAG, "No guidance: $reason")
         stop()
         mutable.value = Drive(message = reason)
     }

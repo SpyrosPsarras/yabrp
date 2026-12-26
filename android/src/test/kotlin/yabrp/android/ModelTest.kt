@@ -188,6 +188,17 @@ class ModelTest {
     }
 
     @Test
+    fun `an alternative that fails leaves the good plan on the screen`() {
+        val model = ready()
+        model.plan()
+        model.waitFor()
+        plan = Plan(PlanStatus.ERROR, code = "SOURCE_UNAVAILABLE")
+        model.useAlternative(0)
+        assertTrue("did not answer" in model.waitFor().error!!)
+        assertEquals(PlanStatus.OK, model.state.value.plan!!.plan.status)
+    }
+
+    @Test
     fun `cancel stops waiting`() {
         val model = ready()
         model.plan()

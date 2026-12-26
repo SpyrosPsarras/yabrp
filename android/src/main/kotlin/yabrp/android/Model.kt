@@ -233,7 +233,9 @@ class Model(
                 stops.first().departurePercent ?: now.battery.toDouble(),
                 vehicle.id,
             )
-            show(client().plan(request))
+            val response = client().plan(request)
+            val problem = problem(response.plan)
+            if (problem == null) show(response) else set { copy(error = "This way to charge does not work now. ${problem.second}") }
         }
     }
 
