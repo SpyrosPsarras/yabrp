@@ -11,9 +11,9 @@ import yabrp.server.devsources.FakeElevation
 import yabrp.server.devsources.FakePlaces
 import yabrp.server.devsources.FakeRoutes
 import yabrp.server.devsources.FakeWeather
-import yabrp.server.devsources.OpenMeteoElevation
 import yabrp.server.devsources.OsrmRoutes
 import yabrp.server.devsources.PhotonSearch
+import yabrp.server.devsources.TerrainTiles
 import yabrp.server.planner.ElevationSource
 import yabrp.server.planner.RouteSource
 import yabrp.server.planner.WeatherSource
@@ -55,8 +55,8 @@ fun externalSources(
         }
         "dev" -> {
             log.warn("YABRP_SOURCES=dev is for testing only. Roads, heights and place search come from free public servers, not from Google")
-            val cache = env["YABRP_DATA_DIR"]?.let { Path.of(it, "dev-cache") }
-            ExternalSources(OsrmRoutes(http, cache), OpenMeteoElevation(http, cache), OpenMeteoWeather(http), PhotonSearch(http))
+            val data = env["YABRP_DATA_DIR"]?.let(Path::of)
+            ExternalSources(OsrmRoutes(http, data?.resolve("dev-cache")), TerrainTiles(http, data?.resolve("terrain")), OpenMeteoWeather(http), PhotonSearch(http))
         }
         "fake" -> {
             log.warn("YABRP_SOURCES=fake is for testing only. Roads, hills, weather and places are made up")

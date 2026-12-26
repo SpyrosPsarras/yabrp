@@ -18,7 +18,6 @@ import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
 import yabrp.shared.geo.encodePolyline
 import java.nio.file.Path
-import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -107,37 +106,12 @@ class DevSourcesTest {
     }
 
     @Test
-    fun `heights come in calls of 100 points and in order`() {
-        val points = List(250) { LatLon(60.0 + it / 1000.0, 10.0) }
-
-        val heights = runBlocking { OpenMeteoElevation(heights()).elevations(points) }
-
-        assertEquals(3, requests.size)
-        assertEquals(250, heights.size)
-        for ((point, height) in points zip heights) assertEquals(point.lat, height, absoluteTolerance = 1e-9)
-    }
-
-    @Test
     fun `a reply on disk needs no request after a restart`() {
-        val points = List(3) { LatLon(60.0 + it, 10.0) }
-
-        val first = runBlocking { OpenMeteoElevation(heights(), dir).elevations(points) }
-        val second = runBlocking { OpenMeteoElevation(heights(), dir).elevations(points) }
+        val first = runBlocking { OsrmRoutes(http(osrmReply()), dir).route(listOf(oslo, trondheim)) }
+        val second = runBlocking { OsrmRoutes(http(osrmReply()), dir).route(listOf(oslo, trondheim)) }
 
         assertEquals(first, second)
         assertEquals(1, requests.size)
-    }
-
-    @Test
-    fun `a long line asks for 400 points and fills in the rest by distance`() {
-        // Uneven spacing, on a slope that is even in distance.
-        val points = List(3000) { LatLon(60.0 + it / 1000.0 + (it % 2) * 0.0004, 10.0) }
-
-        val heights = runBlocking { OpenMeteoElevation(heights()).elevations(points) }
-
-        assertEquals(4, requests.size)
-        assertEquals(3000, heights.size)
-        for ((point, height) in points zip heights) assertTrue(abs(point.lat - height) < 1e-6, "$point $height")
     }
 
     @Test
@@ -164,11 +138,6 @@ class DevSourcesTest {
 
     private fun http(reply: String, status: Int = 200) = HttpClient(
         MockEngine { requests += it; respond(reply, HttpStatusCode.fromValue(status)) },
-    )
-
-    /** The made-up height is the latitude. */
-    private fun heights() = HttpClient(
-        MockEngine { requests += it; respond("""{"elevation":[${it.url.parameters["latitude"]}]}""") },
     )
 
     private fun osrmReply(snappedM: Int = 10): String {

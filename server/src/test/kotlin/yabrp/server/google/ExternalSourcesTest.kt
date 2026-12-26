@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.nio.file.Path
 import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -24,7 +25,7 @@ class ExternalSourcesTest {
     @TempDir
     lateinit var dir: Path
 
-    private val requests = mutableListOf<HttpRequestData>()
+    private val requests = CopyOnWriteArrayList<HttpRequestData>()
     private val trip = listOf(LatLon(59.9111, 10.7528), LatLon(63.4305, 10.3951))
 
     @Test
@@ -54,9 +55,10 @@ class ExternalSourcesTest {
 
         callAll(sources)
 
+        // Each height tile is asked for twice when it fails.
         assertEquals(
-            listOf("routing.openstreetmap.de", "api.open-meteo.com", "api.open-meteo.com", "photon.komoot.io"),
-            requests.map { it.url.host },
+            listOf("routing.openstreetmap.de", "s3.amazonaws.com", "api.open-meteo.com", "photon.komoot.io"),
+            requests.map { it.url.host }.distinct(),
         )
         for (request in requests) assertContains(request.headers[HttpHeaders.UserAgent]!!, "yabrp")
     }
@@ -67,7 +69,7 @@ class ExternalSourcesTest {
             val sources = sources(env)
             assertContains(sources.weather.credit!!, "Open-Meteo")
             assertContains(sources.routes.credit!!, if ("YABRP_SOURCES" in env) "OpenStreetMap" else "Google")
-            assertContains(sources.elevation.credit!!, if ("YABRP_SOURCES" in env) "Open-Meteo" else "Google")
+            assertContains(sources.elevation.credit!!, if ("YABRP_SOURCES" in env) "Terrain Tiles" else "Google")
         }
     }
 

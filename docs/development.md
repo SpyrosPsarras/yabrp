@@ -51,7 +51,7 @@ The database, the log and the answers of the test servers are in `~/.local/share
 | `YABRP_PORT` | The port of the server, 8080 without it. A second server also needs its own `YABRP_DATA_DIR` |
 | `YABRP_GOOGLE_ANDROID_KEY` | `/api/v1/status` gives it to the app |
 
-The free servers have limits. Open-Meteo counts every height as a call: 600 a minute and 10,000 a day. A new long trip takes up to 400, so the second new trip within a minute waits, and about 20 new long trips fit in a day. A trip that was planned before costs only its weather. Delete `dev-cache` in the data folder to ask again for roads and heights.
+The free servers have limits. The road server takes one request a second. The weather counts 20 of 10,000 calls a day for each plan. Heights have no limit: they come from the Terrain Tiles on AWS Open Data, about 12 tiles and 1.5 MB for each 100 km of new road. The folder `terrain` keeps up to 500 MB of them, `dev-cache` keeps the roads. Delete a folder to ask again.
 
 `GET /api/v1/plans/{id}/trace` tells why a plan came out as it did. Plans and traces are in memory, the last 200.
 
