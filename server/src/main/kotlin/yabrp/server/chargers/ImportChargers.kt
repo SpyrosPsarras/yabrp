@@ -11,6 +11,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
@@ -21,12 +23,15 @@ import yabrp.server.db.Database
 import yabrp.server.db.migrate
 import yabrp.server.planner.Charger
 import java.nio.file.Path
+import java.time.Instant
 import java.util.Locale
 import kotlin.random.Random
 import kotlin.system.exitProcess
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.toJavaDuration
 
 private val log = LoggerFactory.getLogger("yabrp.chargers")
 
@@ -60,8 +65,9 @@ fun importClient() = HttpClient(Java) {
 }
 
 /**
- * Imports the countries of YABRP_CHARGER_COUNTRIES now and then once a day, until it is cancelled. After a failure it
- * tries again in an hour or two. The random part keeps the servers of all households from asking at the same moment.
+ * Imports every country that is not here or a day old, and then all once a day, until it is cancelled. The countries are those of
+ * YABRP_CHARGER_COUNTRIES and those that a trip has loaded. After a failure it tries that country again in an hour or two. The
+ * random part keeps the servers of all households from asking at the same moment.
  */
 suspend fun refreshChargers(
     env: Map<String, String>,
@@ -70,20 +76,34 @@ suspend fun refreshChargers(
     client: HttpClient = importClient(),
     wait: suspend (Duration) -> Unit = { delay(it) },
 ) {
-    val countries = countries(env.setting("YABRP_CHARGER_COUNTRIES"))
-    while (countries.isNotEmpty()) {
-        val failed = countries.count { country ->
+    val yesterday = Instant.now() - 1.days.toJavaDuration()
+    var fresh = store.countries().filterValues { it > yesterday }.keys
+    while (true) {
+        val due = countries(env.setting("YABRP_CHARGER_COUNTRIES")).toSet() + store.countries().keys - fresh
+        val failed = due.filter { country ->
             try {
-                log.info(importCountry(country, env, client, dataDir, store))
+                loadCountry(country, env, client, dataDir, store)
                 false
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Throwable) { // Also when a country does not fit in memory. The next day may be better.
-                log.warn("$country: import failed, the old chargers stay. ${reason(e, env)}")
+            } catch (_: Throwable) {
                 true
             }
         }
-        wait((if (failed > 0) 1.hours else 24.hours) + Random.nextInt(60).minutes)
+        fresh = if (failed.isEmpty()) emptySet() else fresh + due - failed.toSet()
+        wait((if (failed.isEmpty()) 24.hours else 1.hours) + Random.nextInt(60).minutes)
+    }
+}
+
+/** [importCountry] with its result in the log. */
+suspend fun loadCountry(country: String, env: Map<String, String>, client: HttpClient, dataDir: Path, store: ChargerStore) {
+    try {
+        log.info(importCountry(country, env, client, dataDir, store))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) { // Also when a country does not fit in memory. The next day may be better.
+        log.warn("$country: import failed, the old chargers stay. ${reason(e, env)}")
+        throw e
     }
 }
 
@@ -107,6 +127,13 @@ suspend fun importCountry(
     store: ChargerStore,
 ): String {
     require(country in Locale.getISOCountries()) { "$country is not a country code such as NO" }
+    return oneAtATime.withLock { import(country, env, client, dataDir, store) }
+}
+
+/** A large country takes a good part of a small server's memory. */
+private val oneAtATime = Mutex()
+
+private suspend fun import(country: String, env: Map<String, String>, client: HttpClient, dataDir: Path, store: ChargerStore): String {
     val chargers = chargerImporter(country, env, client, dataDir).chargers(country)
     check(chargers.isNotEmpty()) { "The source has no chargers for $country" }
     withContext(Dispatchers.IO) { store.replace(country, chargers) }

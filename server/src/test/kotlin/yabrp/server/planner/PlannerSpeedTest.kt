@@ -1,14 +1,25 @@
 package yabrp.server.planner
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.Preferences
+import yabrp.shared.plan.VehiclePlug
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.measureTime
 import kotlin.time.measureTimedValue
 
 class PlannerSpeedTest {
@@ -49,5 +60,50 @@ class PlannerSpeedTest {
         }
         println("500 km, 300 chargers: first run ${times.first()}, then ${times.drop(1)}")
         assertTrue(times.first() < 2.seconds, "$times")
+    }
+
+    /** As dense as the roads of Germany and the Netherlands: a station every 500 m, two of three only with slow sockets. */
+    private val dense = Random(2).let { random ->
+        FakeChargers(*Array(3_200) {
+            val km = random.nextDouble(1_600.0)
+            val side = random.nextDouble(-4.0, 4.0)
+            if (it % 3 > 0) charger("AC$it", km, listOf(3.7, 11.0, 22.0).random(random), side, Plug.TYPE2)
+            else charger("DC$it", km, listOf(50.0, 150.0, 300.0).random(random), side)
+        })
+    }
+
+    private suspend fun long(onValid: (Plan) -> Unit = {}): Plan {
+        val request = PlanRequest(listOf(stop(0.0), stop(1_600.0)), 90.0, "vw-e-golf-2019")
+        return Planner(routes, FakeElevations { 200 + 150 * sin(it.km / 8) }, FakeWeather(), dense).plan(request, eGolf(), onValid)
+    }
+
+    @Test
+    fun `1600 km with 3200 chargers plans in under 10 seconds, without slow sockets`() {
+        val (plan, time) = measureTimedValue { runBlocking { long() } }
+
+        println("1600 km, 3200 chargers: $time, ${plan.totals}")
+        assertEquals(PlanStatus.OK, plan.status, plan.reason)
+        assertEquals(emptyList(), plan.stops.filter { it.charger?.plug == VehiclePlug.TYPE2 })
+        assertTrue(time < 10.seconds, "$time")
+    }
+
+    @Test
+    fun `a plan that is stopped stops at once and leaves the best plan so far`() {
+        var best: Plan? = null
+        val time = measureTime {
+            runBlocking(Dispatchers.Default) {
+                val planning = launch { long { if (best == null) best = it.also { this@launch.cancel() } } }
+                planning.join()
+                assertTrue(planning.isCancelled)
+            }
+        }
+        assertEquals(PlanStatus.OK, best!!.status)
+        assertTrue(time < 5.seconds, "$time")
+
+        // In the middle of the search, before there is any plan.
+        val stopped = measureTime {
+            runBlocking(Dispatchers.Default) { assertNull(withTimeoutOrNull(100.milliseconds) { long() }) }
+        }
+        assertTrue(stopped < 1.seconds, "$stopped")
     }
 }

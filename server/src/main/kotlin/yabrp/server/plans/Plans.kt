@@ -25,6 +25,7 @@ import yabrp.shared.plan.VehicleProfile
 import java.time.Instant
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
 import kotlin.time.TimeSource
 import kotlin.uuid.ExperimentalUuidApi
@@ -76,8 +77,10 @@ class Plans(
         val created = Instant.now()
         val calls = Calls(id)
         val planner = Planner(calls.Routes(), calls.Elevation(), calls.Weather(), calls.Chargers())
+        val bestSoFar = AtomicReference<Plan>()
         val plan = try {
-            withTimeoutOrNull(timeLimit) { withContext(Dispatchers.Default) { planner.plan(request, vehicle) } }
+            withTimeoutOrNull(timeLimit) { withContext(Dispatchers.Default) { planner.plan(request, vehicle, bestSoFar::set) } }
+                ?: bestSoFar.get()
                 ?: Plan(PlanStatus.ERROR, code = SOURCE_UNAVAILABLE, reason = "Planning took too long, more than $timeLimit. Try again later")
         } catch (e: CancellationException) {
             throw e
@@ -133,7 +136,7 @@ class Plans(
                 call("weather", { sources.weather.weather(points, times) }) { "${it.size} forecasts" }
         }
 
-        inner class Chargers : ChargerSource {
+        inner class Chargers : ChargerSource by chargers {
             override suspend fun near(line: List<LatLon>, distanceM: Double) =
                 call("chargers", { chargers.near(line, distanceM) }) { "${it.size} stations" }
         }

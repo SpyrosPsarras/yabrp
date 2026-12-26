@@ -22,6 +22,8 @@ data class Plan(
     val weatherIncluded: Boolean = false,
     /** The roads, heights, weather and charger data to credit. */
     val sources: List<String> = emptyList(),
+    /** What the user should know about a plan that is ok. */
+    val note: String? = null,
 )
 
 @Serializable

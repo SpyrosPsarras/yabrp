@@ -6,12 +6,14 @@ import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.StopKind
+import yabrp.shared.plan.VehiclePlug
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The numbers to expect come from [testCar]: 1 km is 0.5%, 100 m of climb is 1%, 1% at 40 kW is 36 seconds. */
@@ -208,6 +210,65 @@ class PlannerTest {
         assertEquals(1, routes.calls.size)
 
         assertEquals("No charger within range between km 0 and 400", plan(start, far).reason)
+    }
+
+    @Test
+    fun `a plan that breaks does not end with a stop that saves nothing`() {
+        // The socket is a bit nearer to the destination, but the road is as long as before.
+        val fast = charger("Fast", 150.0, 200.0)
+        val slow = charger("Slow", 157.0, 4.0, plug = Plug.TYPE2)
+
+        val plan = plan(start, stop(400.0, "End"), chargers = FakeChargers(fast, slow))
+
+        assertEquals(PlanStatus.INVALID, plan.status)
+        assertEquals(listOf("Start", "Fast", "End"), plan.names)
+    }
+
+    @Test
+    fun `a slow socket counts only when there is no other way`() {
+        val slow = charger("Slow", 150.0, 11.0, plug = Plug.TYPE2)
+        // A socket on the road would save this detour of 14 km for a charge of 2%.
+        val end = stop(154.0, "End")
+        val fast = charger("Fast", 150.0, 50.0, eastKm = 4.9)
+
+        assertEquals(listOf("Start", "Fast", "End"), plan(start, end, chargers = FakeChargers(slow, fast)).names)
+        assertEquals(listOf("Start", "Slow", "End"), plan(start, end, chargers = FakeChargers(slow)).names)
+        assertEquals(listOf("Start", "Slow", "End"), plan(start, end, chargers = FakeChargers(slow, fast), vehicle = testCar.copy(plugs = setOf(VehiclePlug.TYPE2))).names)
+    }
+
+    @Test
+    fun `the advice for a gap is tried first`() {
+        fun reason(km: Double, start: Double, preferences: Preferences = Preferences()) =
+            plan(this.start, stop(km, "End"), start = start, chargers = FakeChargers(b), preferences = preferences).reason!!
+
+        // 150 km to B take 75%, so a start with 80% misses it by 5%.
+        assertEquals(
+            "No charger within range between km 0 and 150. It works with a full battery at the start, a minimum arrival of 5% or a top speed of 80 km/h",
+            reason(240.0, start = 80.0),
+        )
+        assertEquals(
+            "No charger within range between km 0 and 240. It works with every charger power and plug",
+            reason(240.0, start = 90.0, preferences = Preferences(minChargerKw = 300.0, maxSpeedKmh = 100.0)),
+        )
+        assertEquals("No charger within range between km 150 and 900", reason(900.0, start = 90.0))
+    }
+
+    @Test
+    fun `a country without charger data is named and gets no advice`() {
+        val chargers = object : ChargerSource {
+            override suspend fun near(line: List<LatLon>, distanceM: Double) = listOf(b)
+            override suspend fun missing(line: List<LatLon>) = "No data for the north yet".takeIf { line.any { it.km > 200 } }
+        }
+
+        val broken = plan(start, stop(400.0, "End"), chargers = chargers)
+        assertEquals(PlanStatus.INVALID, broken.status)
+        assertEquals("No data for the north yet", broken.reason)
+
+        // It works anyway, but another plan could be better.
+        val fine = plan(start, end, chargers = chargers)
+        assertEquals(PlanStatus.OK, fine.status)
+        assertEquals("No data for the north yet", fine.note)
+        assertNull(plan(start, stop(190.0, "End"), chargers = chargers).note)
     }
 
     @Test

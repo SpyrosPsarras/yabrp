@@ -80,6 +80,9 @@ interface WeatherSource {
 interface ChargerSource {
     /** Chargers within [distanceM] of the line. */
     suspend fun near(line: List<LatLon>, distanceM: Double): List<Charger>
+
+    /** Says for the user which countries on the line have no charger data yet. Null when all have. */
+    suspend fun missing(line: List<LatLon>): String? = null
 }
 
 /** A source failed. [code] is one of the error codes of design 8.6. */

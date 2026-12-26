@@ -1,5 +1,7 @@
 package yabrp.server.planner
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.StopKind
@@ -15,7 +17,9 @@ private const val PREFERRED_NETWORK = 0.8
 private const val AVOIDED_NETWORK = 2.0
 
 /** How the car charges at a charger. */
-internal class Plugged(val charger: Charger, val plug: VehiclePlug, val powerKw: Double, val charging: Charging)
+internal class Plugged(val charger: Charger, val plug: VehiclePlug, val powerKw: Double, val charging: Charging) {
+    val slow get() = plug == VehiclePlug.TYPE2
+}
 
 /** A place the plan can stop at. [index] is its point on the base road. */
 internal class Node(
@@ -43,6 +47,8 @@ internal class Search(
     private val nodes: List<Node>,
     private val start: Double,
     private val preferences: Preferences,
+    /** The last point of the road that the car gets to from a node with this battery %, without going below a floor. */
+    private val reach: (Node, Double, Double) -> Int,
     private val leg: (Node, Node) -> Leg,
 ) {
     /** The best way to arrive at a node with this battery %, to the whole percent. */
@@ -52,7 +58,8 @@ internal class Search(
 
     private val chargeLevels = (CHARGE_STEP_PERCENT..100 step CHARGE_STEP_PERCENT).map { it.toDouble() }
         .filter { it < preferences.maxChargePercent } + preferences.maxChargePercent
-    private val stopCost = preferences.stopOverheadMinutes * 60 + when (preferences.chargeStops) {
+    /** What a stop costs in seconds, without the charging. */
+    val stopCost = preferences.stopOverheadMinutes * 60 + when (preferences.chargeStops) {
         ChargeStops.OPTIMAL -> 0
         ChargeStops.FEWER -> 15 * 60
         ChargeStops.FEWEST -> 45 * 60
@@ -67,29 +74,35 @@ internal class Search(
         }
     }
 
-    fun passes(walk: Walk, to: Node): Boolean {
-        val floor = preferences.minArrivalChargerPercent
-        val arrival = if (to.kind == StopKind.DESTINATION) preferences.minArrivalDestinationPercent else floor
+    fun passes(walk: Walk, to: Node, reserve: Double = 0.0): Boolean {
+        val floor = preferences.minArrivalChargerPercent + reserve
+        val arrival = if (to.kind == StopKind.DESTINATION) preferences.minArrivalDestinationPercent + reserve else floor
         return walk.lowest >= floor - EPSILON && walk.end >= arrival - EPSILON
     }
 
-    fun best(allowed: (Charger) -> Boolean = { true }): Found {
+    /** Keeps [reserve] % more in the battery on every leg that is only an estimate. */
+    suspend fun best(reserve: Double = 0.0, allowed: (Plugged) -> Boolean = { true }): Found {
         val states = Array(nodes.size) { arrayOfNulls<State>(101) }
         states[0][start.toInt()] = State(0, start, 0.0, null, null)
         for (from in nodes.indices) {
+            currentCoroutineContext().ensureActive()
             val node = nodes[from]
             if (node.kind == StopKind.DESTINATION) break
             val departures = departures(from, states[from].filterNotNull()).sortedByDescending { it.battery }
             if (departures.isEmpty()) continue
+            val reach = reach(node, departures.first().battery, preferences.minArrivalChargerPercent)
             for (to in from + 1..nodes.lastIndex) {
                 val target = nodes[to]
+                // The nodes are in the order of the road, so the car gets to none of the rest.
+                if (target.index > reach) break
                 val isCharger = target.kind == StopKind.CHARGER
-                if (isCharger && !allowed(target.plugged!!.charger)) continue
+                if (isCharger && !allowed(target.plugged!!)) continue
                 val leg = leg(node, target)
+                val spare = if (leg.measured) 0.0 else reserve
                 for (departure in departures) {
                     val walk = leg.walk(departure.battery)
                     // With less battery it fails too.
-                    if (!passes(walk, target)) break
+                    if (!passes(walk, target, spare)) break
                     val cost = departure.cost + leg.seconds
                     val bucket = (walk.end + EPSILON).toInt().coerceIn(0, 100)
                     val known = states[to][bucket]
@@ -104,10 +117,12 @@ internal class Search(
         states.last().filterNotNull().minByOrNull { it.cost }?.let { return Found(choice(it), null) }
 
         val furthest = states.indexOfLast { row -> row.any { it != null } }
-        val reached = states[furthest].filterNotNull().maxBy { it.battery }
+        val arrivals = states[furthest].filterNotNull()
+        // Charging makes every arrival equal, so the fastest one has no stop for nothing.
+        val reached = if (nodes[furthest].plugged == null) arrivals.maxBy { it.battery } else arrivals.minBy { it.cost }
         return Found(
             choice(reached, goOn = true),
-            nodes[furthest] to nodes.drop(furthest + 1).first { it.kind != StopKind.CHARGER || allowed(it.plugged!!.charger) },
+            nodes[furthest] to nodes.drop(furthest + 1).first { it.kind != StopKind.CHARGER || allowed(it.plugged!!) },
         )
     }
 
@@ -136,28 +151,27 @@ internal class Search(
     /**
      * The next best choices, best first. A choice that only adds a stop to a better one is no alternative, so each has to
      * miss a charger of every better one. That gives the branches: the same search again, without one of those chargers.
+     * They go into [accepted] one by one, so a caller that runs out of time has the ones so far.
      */
-    fun alternatives(chosen: Choice, count: Int): List<Choice> {
+    suspend fun alternatives(chosen: Choice, count: Int, accepted: MutableList<Choice>, allowed: (Plugged) -> Boolean) {
         class Branch(val without: Set<String>, val choice: Choice)
 
-        val accepted = mutableListOf(chosen)
         val tried = mutableSetOf<Set<String>>()
         val open = mutableListOf<Branch>()
-        fun branch(without: Set<String>, choice: Choice) {
+        suspend fun branch(without: Set<String>, choice: Choice) {
             for (id in choice.chargerIds) {
                 val next = without + id
                 if (!tried.add(next)) continue
-                val found = best { it.id !in next }
+                val found = best { allowed(it) && it.charger.id !in next }
                 if (found.gap == null) open += Branch(next, found.choice)
             }
         }
         branch(emptySet(), chosen)
-        while (accepted.size <= count) {
+        while (accepted.size < count) {
             val next = open.minByOrNull { it.choice.cost } ?: break
             open -= next
-            if (accepted.none { next.choice.chargerIds.containsAll(it.chargerIds) }) accepted += next.choice
+            if ((accepted + chosen).none { next.choice.chargerIds.containsAll(it.chargerIds) }) accepted += next.choice
             branch(next.without, next.choice)
         }
-        return accepted.drop(1)
     }
 }

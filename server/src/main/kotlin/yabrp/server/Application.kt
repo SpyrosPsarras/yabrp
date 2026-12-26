@@ -5,6 +5,7 @@ import io.ktor.server.application.Application
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
+import io.ktor.server.http.HttpRequestLifecycle
 import io.ktor.server.http.content.staticResources
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.response.respond
@@ -12,16 +13,21 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import yabrp.server.api.apiRoutes
 import yabrp.server.api.installErrorReplies
 import yabrp.server.chargers.ChargerStore
+import yabrp.server.chargers.RoadChargers
+import yabrp.server.chargers.importClient
+import yabrp.server.chargers.loadCountry
 import yabrp.server.chargers.refreshChargers
 import yabrp.server.db.Database
 import yabrp.server.db.migrate
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.externalSources
+import yabrp.server.planner.ChargerSource
 import yabrp.server.plans.Plans
 import yabrp.shared.Health
 import java.nio.file.Path
@@ -39,8 +45,12 @@ fun main(args: Array<String>) {
     val dataDir = Path.of(env["YABRP_DATA_DIR"] ?: "/data")
     val database = Database(dataDir.resolve("yabrp.db"))
     database.migrate()
-    CoroutineScope(Dispatchers.IO).launch { refreshChargers(env, dataDir, ChargerStore(database)) }
-    embeddedServer(Netty, host = listenAddress(env), port = listenPort(env)) { module(database, env) }.start(wait = true)
+    val store = ChargerStore(database)
+    val client = importClient()
+    val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    background.launch { refreshChargers(env, dataDir, store, client) }
+    val chargers = RoadChargers(store, background) { loadCountry(it, env, client, dataDir, store) }
+    embeddedServer(Netty, host = listenAddress(env), port = listenPort(env)) { module(database, env, chargers = chargers) }.start(wait = true)
 }
 
 /** Without a token only this machine can connect. */
@@ -62,18 +72,20 @@ fun Application.module(
     sources: ExternalSources = externalSources(database, env),
     // The free test servers can make a plan wait a minute for its turn.
     timeLimit: Duration = 2.minutes,
+    chargers: ChargerSource = ChargerStore(database),
 ) {
     // With the defaults, so that a reader other than the app sees every field.
     install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
     installErrorReplies()
+    // Nobody waits for a plan whose page is gone.
+    install(HttpRequestLifecycle) { cancelCallOnClose = true }
 
     val named = env.setting("YABRP_SOURCES")
     val sourcesName = named ?: if (env.setting("YABRP_GOOGLE_SERVER_KEY") == null) "missing" else "google"
-    val chargers = ChargerStore(database)
     val plans = Plans(sources, sourcesName, chargers, timeLimit)
     routing {
         get("/healthz") { call.respond(Health("ok")) }
-        apiRoutes(plans, sources.places, chargers, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"), env.token())
+        apiRoutes(plans, sources.places, ChargerStore(database), sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"), env.token())
 
         if (named != null) staticResources("/", "testpage")
 

@@ -8,7 +8,6 @@ import yabrp.server.planner.Charger
 import yabrp.server.planner.Connector
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Plug
-import yabrp.server.planner.SourceException
 import java.nio.file.Path
 import java.time.Instant
 import kotlin.math.sin
@@ -133,10 +132,11 @@ class ChargerStoreTest {
     }
 
     @Test
-    fun `an empty database is an error and not a road without chargers`() {
-        val error = assertFailsWith<SourceException> { near(north, 1_000.0) }
+    fun `the store knows which countries it has`() {
+        assertEquals(emptySet(), runBlocking { store.countries() }.keys)
+        store.replace("NO", listOf(charger("1", 60.0, 10.0)))
 
-        assertEquals("CHARGER_DATA_EMPTY", error.code)
+        assertEquals(setOf("NO"), runBlocking { store.countries() }.keys)
     }
 
     @Test

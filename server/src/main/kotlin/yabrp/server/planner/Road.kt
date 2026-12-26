@@ -65,6 +65,8 @@ internal class Leg(
     private val batteryWh: Double,
     private val wayOut: Detour = Detour.NONE,
     private val wayIn: Detour = Detour.NONE,
+    /** A route source gave this road. Otherwise the ways to the chargers are guesses. */
+    val measured: Boolean = false,
 ) {
     val distanceM get() = wayOut.distanceM + road.along[to] - road.along[from] + wayIn.distanceM
     val seconds get() = wayOut.seconds + road.seconds[to] - road.seconds[from] + wayIn.seconds

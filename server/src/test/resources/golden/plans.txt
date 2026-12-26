@@ -95,7 +95,7 @@ or Start > C9 > C25 > End, 222.2 min
 or Start > C13 > C25 > End, 222.7 min
 
 # out of reach
-INVALID No charger within range between km 0 and 5
+INVALID No charger within range between km 0 and 5. It works with a full battery at the start or a minimum arrival of 5%
 200.0 km, drive 120.0 min, charge 0.0 min, total 120.0 min
   Start: 0.0 km, 0.0 min, - -> 12.0%, charge 0.0 min
   End: 200.0 km, 120.0 min, 0.0% -> -, charge 0.0 min, FAILS

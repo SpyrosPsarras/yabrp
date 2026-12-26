@@ -1,5 +1,6 @@
 package yabrp.server.planner
 
+import kotlinx.coroutines.withTimeoutOrNull
 import yabrp.shared.plan.BatteryPoint
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
@@ -15,6 +16,7 @@ import java.time.Instant
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaInstant
 
 private const val CORRIDOR_M = 5000.0
@@ -34,6 +36,14 @@ private const val WAYPOINTS_PER_CALL = PlanRequest.MAX_USER_STOPS + 2
 private const val RETRIES = 2
 private const val MAX_DROP_PERCENT = 3.0
 private const val ALTERNATIVES = 3
+private val ALTERNATIVES_TIME = 3.seconds
+
+/** After a verify failed, the next plan keeps this much more on roads that no verify has seen. Else it runs into the same guess again. */
+private const val RESERVE_PERCENT = 3.0
+
+/** What the advice for a gap tries. */
+private const val LOW_ARRIVAL_PERCENT = 5.0
+private const val LOW_SPEED_KMH = 80.0
 
 /** Plans charge stops. Design section 8. It reads no network and no disk, only its sources. */
 class Planner(
@@ -42,13 +52,14 @@ class Planner(
     private val weather: WeatherSource,
     private val chargers: ChargerSource,
 ) {
-    suspend fun plan(request: PlanRequest, vehicle: VehicleProfile): Plan {
+    /** [onValid] gets each valid plan at once, so a caller that stops the planning has the best one so far. */
+    suspend fun plan(request: PlanRequest, vehicle: VehicleProfile, onValid: (Plan) -> Unit = {}): Plan {
         val minimum = request.preferences.minArrivalChargerPercent
         if (request.startBatteryPercent < minimum) {
             return notFound("Start battery ${percent(request.startBatteryPercent)} is below your minimum ${percent(minimum)}")
         }
         return try {
-            Trip(request, vehicle).plan()
+            Trip(request, vehicle).plan(onValid)
         } catch (e: SourceException) {
             Plan(PlanStatus.ERROR, code = e.code, reason = e.message)
         }
@@ -82,7 +93,12 @@ class Planner(
         /** What verify measured. It replaces the estimates. */
         private val verified = mutableMapOf<Pair<Node, Node>, Leg>()
 
-        suspend fun plan(): Plan {
+        /** What a valid plan came to. */
+        private inner class Checked(val choice: Choice, val visits: List<Visit>, val route: Route) {
+            val cost = visits.sumOf { it.driveSeconds + it.chargeSeconds + if (it.node.plugged == null) 0.0 else search.stopCost }
+        }
+
+        suspend fun plan(onValid: (Plan) -> Unit): Plan {
             val baseRoute = routes.route(stops, options)
             val track = cut(baseRoute, preferences)
             baseTrack = track
@@ -96,13 +112,16 @@ class Planner(
             nodes.filter { it.kind != StopKind.CHARGER }.zip(request.stops)
                 .firstOrNull { (node, stop) -> stop.chargeHere && node.plugged == null }
                 ?.let { (node, _) -> return notFound("No charger your car can use at the stop ${node.name}") }
-            search = Search(nodes, request.startBatteryPercent, preferences, ::leg)
+            search = Search(nodes, request.startBatteryPercent, preferences, ::reach, ::leg)
 
-            var found = search.best()
+            var found = best()
             found.gap?.let { (from, to) ->
-                val reason = noCharger(base.along[from.index], base.along[to.index])
+                val reason = chargers.missing(base.points.subList(from.index, to.index + 1))
+                    ?: (noCharger(base.along[from.index], base.along[to.index]) + advice(baseRoute, near))
                 return result(PlanStatus.INVALID, reason, drive(found.choice), baseRoute, estimated = true)
             }
+            val note = chargers.missing(baseRoute.points)
+            var bestSoFar: Checked? = null
             for (attempt in 0..RETRIES) {
                 val choice = found.choice
                 val estimate = drive(choice)
@@ -110,21 +129,81 @@ class Planner(
                 val real = drive(choice)
                 val valid = real.all { it.valid }
                 val dropped = estimate.zip(real).any { (guess, now) -> guess.arrival - now.arrival > MAX_DROP_PERCENT }
-                if (!valid || dropped) {
+                if (valid) {
+                    val checked = Checked(choice, real, route)
+                    if (checked.cost < (bestSoFar?.cost ?: Double.MAX_VALUE)) {
+                        bestSoFar = checked
+                        onValid(result(PlanStatus.OK, null, real, route, estimated = false, note = note))
+                    }
+                }
+                if (attempt < RETRIES && (!valid || dropped)) {
                     // First the same chargers with another charge, only then other ones.
-                    val next = search.best { it.id in choice.chargerIds }.takeIf { it.gap == null } ?: search.best()
-                    if (attempt < RETRIES && next.gap == null) {
+                    val next = search.best { it.charger.id in choice.chargerIds }.takeIf { it.gap == null }
+                        ?: best(RESERVE_PERCENT * (attempt + 1)).takeIf { it.gap == null }
+                        ?: best()
+                    if (next.gap == null) {
                         found = next
                         continue
                     }
                 }
-                val others = search.alternatives(choice, ALTERNATIVES)
-                if (valid) return result(PlanStatus.OK, null, real, route, estimated = false, others)
+                val chosen = bestSoFar?.choice ?: choice
+                val slow = chosen.nodes.any { it.plugged?.slow == true }
+                val others = mutableListOf<Choice>()
+                withTimeoutOrNull(ALTERNATIVES_TIME) { search.alternatives(chosen, ALTERNATIVES, others) { slow || !it.slow } }
+                bestSoFar?.let { return result(PlanStatus.OK, null, it.visits, it.route, estimated = false, others, note) }
                 val failing = real.indexOfFirst { !it.valid }
                 val from = real.take(failing).sumOf { it.distanceM }
                 return result(PlanStatus.INVALID, noCharger(from, from + real[failing].distanceM), real, route, estimated = false, others)
             }
             error("The last attempt always returns")
+        }
+
+        /** A car that can charge fast uses a slow AC socket only when it cannot get there without. */
+        private suspend fun best(reserve: Double = 0.0): Found {
+            val fast = search.best(reserve) { !it.slow }
+            if (fast.gap == null) return fast
+            val all = search.best(reserve)
+            // A slow socket at the start of the same gap helps nobody.
+            return if (all.gap != null && all.gap.second === fast.gap.second) fast else all
+        }
+
+        /** The last point of the base road before the battery falls below [floor]. */
+        private fun reach(from: Node, battery: Double, floor: Double): Int {
+            var percent = battery - from.detour.wh / vehicle.batteryWh * 100
+            for (i in from.index + 1..base.points.lastIndex) {
+                percent = min(100.0, percent - (base.used[i] - base.used[i - 1]) / vehicle.batteryWh * 100)
+                if (percent < floor - 2 * EPSILON) return i - 1
+            }
+            return base.points.lastIndex
+        }
+
+        /** What would close the gap. Each is tried on the same road, so the advice always helps. */
+        private suspend fun advice(route: Route, near: List<Charger>): String {
+            val low = preferences.copy(
+                minArrivalChargerPercent = min(preferences.minArrivalChargerPercent, LOW_ARRIVAL_PERCENT),
+                minArrivalDestinationPercent = min(preferences.minArrivalDestinationPercent, LOW_ARRIVAL_PERCENT),
+            )
+            val works = listOf(
+                "a full battery at the start" to request.copy(startBatteryPercent = 100.0),
+                "a minimum arrival of ${percent(LOW_ARRIVAL_PERCENT)}" to request.copy(preferences = low),
+                "charging to 100%" to request.copy(preferences = preferences.copy(maxChargePercent = 100.0)),
+                "every charger power and plug" to request.copy(preferences = preferences.copy(minChargerKw = 0.0, plugs = emptySet())),
+                "a top speed of ${LOW_SPEED_KMH.roundToInt()} km/h" to
+                    request.copy(preferences = preferences.copy(maxSpeedKmh = min(preferences.maxSpeedKmh ?: LOW_SPEED_KMH, LOW_SPEED_KMH))),
+            ).filter { (_, other) -> other != request && Trip(other, vehicle).arrives(this, route, near) }.map { it.first }
+            return when (works.size) {
+                0 -> ""
+                1 -> ". It works with ${works.single()}"
+                else -> ". It works with ${works.dropLast(1).joinToString()} or ${works.last()}"
+            }
+        }
+
+        /** Whether the search finds a way with the road, heights and weather of [other]. */
+        private suspend fun arrives(other: Trip, route: Route, near: List<Charger>): Boolean {
+            forecast = other.forecast
+            base = cut(route, preferences).road(consumption, other.baseHeights, ::weatherAt)
+            search = Search(nodes(near), request.startBatteryPercent, preferences, ::reach, ::leg)
+            return best().gap == null
         }
 
         /**
@@ -151,7 +230,8 @@ class Planner(
             if (new.isNotEmpty()) asked += new.zip(elevations.elevations(new))
             val along = samples.map { track.along[it] }
             val road = roadHeights(along, samples.mapIndexed { s, i -> terrain[s] ?: asked.getValue(track.points[i]) })
-            return DoubleArray(track.points.size) { i -> interpolate(along.indices.toList(), track.along[i], { along[it] }, { road[it] }) }
+            val all = along.indices.toList()
+            return DoubleArray(track.points.size) { i -> interpolate(all, track.along[i], { along[it] }, { road[it] }) }
         }
 
         private suspend fun loadWeather(track: Track) {
@@ -227,7 +307,7 @@ class Planner(
             val road = track.road(consumption, heights(track, known = baseTrack), ::weatherAt)
             var from = 0
             choice.nodes.zipWithNext().forEachIndexed { i, pair ->
-                verified[pair] = Leg(road, from, road.legEnds[i], vehicle.batteryWh)
+                verified[pair] = Leg(road, from, road.legEnds[i], vehicle.batteryWh, measured = true)
                 from = road.legEnds[i]
             }
             return route
@@ -264,6 +344,7 @@ class Planner(
             route: Route,
             estimated: Boolean,
             others: List<Choice> = emptyList(),
+            note: String? = null,
         ): Plan {
             val alternatives = others.map(::drive)
             return Plan(
@@ -277,6 +358,7 @@ class Planner(
                 alternatives = alternatives.map { PlanAlternative(it.map(::stop), totals(it)) },
                 weatherIncluded = weatherIncluded,
                 sources = credits,
+                note = note,
             )
         }
 

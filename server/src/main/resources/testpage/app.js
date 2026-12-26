@@ -402,7 +402,8 @@ const views = {
           h('div', { class: 'dots', 'aria-hidden': 'true' }, plans.map((_, i) => h('i', { class: i === picked ? 'on' : '' }))),
           round('chevron-right', 'Next plan', () => select((picked + 1) % plans.length), 'round')),
         h('div', { style: 'height: 12px' }),
-        plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '. Try a fuller battery, a lower battery on arrival, a lower charger power or a lower speed.' }),
+        plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
+        plan.note && message({ info: true, text: plan.note + '.' }),
         !plan.weatherIncluded && message({ info: true, text: 'Weather not included. Planned with 15 °C and no wind.' }),
         picked > 0 ? message({ info: true, text: 'An estimate. The map shows the road of the best plan.' })
           : estimated && message({ info: true, text: 'An estimate. The road to the chargers was not checked.' }),

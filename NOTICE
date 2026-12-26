@@ -49,6 +49,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+3. Country borders from Natural Earth 5.1.2, https://www.naturalearthdata.com, in
+server/src/main/resources/borders.txt, simplified. Public domain.
+
 Add the copyright notice and licence of any copied code, table or data set here,
 in the same commit that adds it. Section 16 of the design lists which sources
 may be copied and which may not.

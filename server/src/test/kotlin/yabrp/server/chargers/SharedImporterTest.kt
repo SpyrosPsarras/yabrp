@@ -140,9 +140,27 @@ class SharedImporterTest {
 
     @Test
     fun `without countries there is no refresh`() {
-        runBlocking { refreshChargers(env - "YABRP_CHARGER_COUNTRIES", dir, store, client) }
+        assertFailsWith<CancellationException> {
+            runBlocking { refreshChargers(env - "YABRP_CHARGER_COUNTRIES", dir, store, client) { throw CancellationException("enough") } }
+        }
 
         assertEquals(listOf(), asked)
+    }
+
+    @Test
+    fun `a country that a trip has loaded is refreshed too, but not again at every start`() {
+        import()
+        asked.clear()
+        var waits = 0
+
+        assertFailsWith<CancellationException> {
+            runBlocking {
+                refreshChargers(env - "YABRP_CHARGER_COUNTRIES", dir, store, client) {
+                    assertEquals(waits > 0, asked.isNotEmpty())
+                    if (++waits == 2) throw CancellationException("enough")
+                }
+            }
+        }
     }
 
     private fun publish(bytes: ByteArray) {

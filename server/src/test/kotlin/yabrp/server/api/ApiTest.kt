@@ -16,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir
 import yabrp.server.chargers.ChargerStore
 import yabrp.server.db.Database
 import yabrp.server.db.migrate
+import yabrp.server.devsources.FakeRoutes
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.Place
 import yabrp.server.google.PlaceSearch
@@ -53,6 +54,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /** The whole server, on the made-up world of YABRP_SOURCES=fake. */
 class ApiTest {
@@ -118,14 +120,40 @@ class ApiTest {
     }
 
     @Test
-    fun `a source that fails names its code in the plan and in the trace`() = server(chargers = false) {
-        val created = post("/plans", trip()).read<PlanResponse>()
+    fun `a source that fails names its code in the plan and in the trace`() {
+        val broken = object : RouteSource {
+            override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route = throw SourceException("GOOGLE_NO_ROUTE", "none")
+        }
+        server(sources = withRoutes(broken)) {
+            val created = post("/plans", trip()).read<PlanResponse>()
 
-        assertEquals(PlanStatus.ERROR, created.plan.status)
-        assertEquals("CHARGER_DATA_EMPTY", created.plan.code)
-        val trace = client.get("/api/v1/plans/${created.id}/trace").read<PlanTrace>()
-        assertEquals("CHARGER_DATA_EMPTY", trace.calls.last().result)
-        assertEquals("CHARGER_DATA_EMPTY", trace.code)
+            assertEquals(PlanStatus.ERROR, created.plan.status)
+            assertEquals("GOOGLE_NO_ROUTE", created.plan.code)
+            val trace = client.get("/api/v1/plans/${created.id}/trace").read<PlanTrace>()
+            assertEquals("GOOGLE_NO_ROUTE", trace.calls.last().result)
+            assertEquals("GOOGLE_NO_ROUTE", trace.code)
+        }
+    }
+
+    @Test
+    fun `at the time limit the best plan so far counts`() {
+        // The checked road is 10% longer than the first guess, so the planner wants to check once more, and that takes too long.
+        var calls = 0
+        val slow = object : RouteSource {
+            override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
+                if (++calls == 3) delay(1.minutes)
+                val route = FakeRoutes.route(waypoints, options)
+                return if (calls == 1) route else route.copy(
+                    legs = route.legs.map { leg -> leg.copy(steps = leg.steps.map { it.copy(distanceM = it.distanceM * 1.1) }) },
+                )
+            }
+        }
+        server(sources = withRoutes(slow), timeLimit = 3.seconds) {
+            val created = post("/plans", trip(start = 100)).read<PlanResponse>()
+
+            assertEquals(3, calls)
+            assertEquals(PlanStatus.OK, created.plan.status, created.plan.reason)
+        }
     }
 
     @Test

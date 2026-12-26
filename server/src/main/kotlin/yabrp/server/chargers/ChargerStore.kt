@@ -8,7 +8,6 @@ import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.Connector
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Plug
-import yabrp.server.planner.SourceException
 import java.sql.Connection
 import java.time.Instant
 import kotlin.math.PI
@@ -61,6 +60,17 @@ class ChargerStore(private val database: Database) : ChargerSource {
         }
     }
 
+    /** The countries that have chargers, each with the time of its last import. */
+    suspend fun countries(): Map<String, Instant> = withContext(Dispatchers.IO) {
+        database.transaction { db ->
+            db.createStatement().use { query ->
+                query.executeQuery("SELECT country, imported FROM charger_import").use {
+                    buildMap { while (it.next()) put(it.getString(1), Instant.ofEpochSecond(it.getLong(2))) }
+                }
+            }
+        }
+    }
+
     private fun insert(db: Connection, country: String, chargers: List<Charger>) {
         val columns = "row_id, id, country, name, lat, lon, network, source, attribution, updated"
         val first = db.createStatement().use { query ->
@@ -90,10 +100,6 @@ class ChargerStore(private val database: Database) : ChargerSource {
     /** Leaves out stations without a known plug and power, because nobody can plan a stop there. */
     override suspend fun near(line: List<LatLon>, distanceM: Double): List<Charger> = withContext(Dispatchers.IO) {
         database.transaction { db ->
-            val empty = db.createStatement().use { query ->
-                query.executeQuery("SELECT 1 FROM charger LIMIT 1").use { !it.next() }
-            }
-            if (empty) throw SourceException("CHARGER_DATA_EMPTY", "There are no chargers yet. Import a country first.")
             read(db, rowsNear(db, line, distanceM))
         }
     }
@@ -182,7 +188,7 @@ private fun pieces(line: List<LatLon>): List<List<LatLon>> {
 }
 
 /** Metres from [point] to the nearest place on [line], on a flat map around the point. */
-private fun distance(point: LatLon, line: List<LatLon>): Double {
+internal fun distance(point: LatLon, line: List<LatLon>): Double {
     val shrink = shrink(point.lat)
     fun x(it: LatLon) = (it.lon - point.lon) * shrink * METRES_PER_DEGREE
     fun y(it: LatLon) = (it.lat - point.lat) * METRES_PER_DEGREE
