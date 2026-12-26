@@ -143,7 +143,8 @@ private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, sett
 
     // The sheet is never higher than its content, so a short page has fewer different heights.
     val all = (head + summary + body + foot + below).coerceAtMost(room)
-    val middle = (room * 0.6f).toInt().coerceAtMost(all)
+    // The main button comes on top of the 60%, so it does not cover the content when it appears.
+    val middle = ((room * 0.6f).toInt() + foot).coerceAtMost(all)
     val low = (head + summary + foot + below).coerceAtMost(middle)
     val heights = mapOf(Stand.LOW to low, Stand.MIDDLE to middle, Stand.HIGH to all)
     val target = if (page.full) room else heights.getValue(stand)

@@ -16,7 +16,7 @@ The map fills the window. Everything else floats on it.
 | Plan options, menu of a place | Dialog in the middle | Dialog from the bottom |
 | Battery line and table | Second card below the map, opened with a map button | At the end of the high sheet |
 
-The sheet of the page has two heights, and the one of the app three. Low shows the summary and leaves the map visible. Middle, only in the app, is up to 60% of the screen. High ends 56 px below the top. The sheet is never higher than its content. Drag the handle or the title, or tap the handle. In the app a finger on the list opens the sheet first and then scrolls. Every panel has Back at the left, the title in the middle and Plan options at the right.
+The sheet of the page has two heights, and the one of the app three. Low shows the summary and leaves the map visible. Middle, only in the app, is up to 60% of the screen plus the main button. High ends 56 px below the top. The sheet is never higher than its content. Drag the handle or the title, or tap the handle. In the app a finger on the list opens the sheet first and then scrolls. Every panel has Back at the left, the title in the middle and Plan options at the right.
 
 ## Main flow
 

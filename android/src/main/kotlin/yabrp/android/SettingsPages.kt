@@ -276,7 +276,7 @@ private fun ColumnScope.PlaceMenu(pages: PageStack, state: AppState, model: Mode
 private fun chooseTime(context: Context, dark: Boolean, now: Long?, chosen: (Long) -> Unit) {
     val zone = ZoneId.systemDefault()
     val start = LocalDateTime.ofInstant(Instant.ofEpochMilli(now ?: (System.currentTimeMillis() + 3_600_000)), zone)
-    val style = if (dark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+    val style = if (dark) R.style.TimeDialogDark else R.style.TimeDialogLight
     DatePickerDialog(context, style, { _, year, month, day ->
         TimePickerDialog(context, style, { _, hour, minute -> chosen(LocalDateTime.of(year, month + 1, day, hour, minute).atZone(zone).toInstant().toEpochMilli()) }, start.hour, start.minute, true).show()
     }, start.year, start.monthValue - 1, start.dayOfMonth).apply { datePicker.minDate = System.currentTimeMillis() - 1000 }.show()
