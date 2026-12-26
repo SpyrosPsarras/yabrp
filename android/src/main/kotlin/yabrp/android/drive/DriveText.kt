@@ -123,7 +123,9 @@ fun offlineAdvice(plan: Plan, status: LiveStatus): String {
     val next = status.stops.firstOrNull { it.distanceM > AT_STOP_M }
     if (profile == null || next == null) return "$start $again"
     val target = status.distanceM + next.distanceM
-    fun arrival(slower: Double) = status.batteryPercent - points(profile, status.distanceM, target, status.correction.copy(speed = max(0.5, status.correction.speed * slower)))
+    fun use(slower: Double) = points(profile, status.distanceM, target, status.correction.copy(speed = max(0.5, status.correction.speed * slower)))
+    // From the forecast that the panel shows, so that both say the same.
+    fun arrival(slower: Double) = next.arrivalPercent + use(1.0) - use(slower)
     // The margin below which yabrp warns, or the advice would say that all is well right after a warning.
     val goal = next.minimumPercent + 3
     if (arrival(1.0) >= goal) return "$start The old plan still works: you arrive at ${next.name} with ${percent(arrival(1.0))}. $again"

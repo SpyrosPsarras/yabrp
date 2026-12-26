@@ -82,6 +82,17 @@ class DriveTextTest {
     }
 
     @Test
+    fun `the advice says the same arrival as the panel`() {
+        val plan = roadPlan()
+        val tracker = yabrp.shared.live.TripTracker(plan.plan)
+        // The car said 90% once. A minute later that value still shows, and the forecast is already further.
+        tracker.add(at(0.0).let { LiveSample(1_000.0, 90.0, lat = it.lat, lon = it.lon) })
+        for (i in 1..12) tracker.add(at(i * 0.5).let { LiveSample(1_000.0 + i * 5, lat = it.lat, lon = it.lon) })
+        val panel = facts(DriveState(plan, status = tracker.status())).arrival.removePrefix("Arrive ")
+        assertTrue(offlineAdvice(plan.plan, tracker.status()), "with $panel" in offlineAdvice(plan.plan, tracker.status()))
+    }
+
+    @Test
     fun `off the route it says how to get back`() {
         val plan = roadPlan()
         val tracker = yabrp.shared.live.TripTracker(plan.plan)

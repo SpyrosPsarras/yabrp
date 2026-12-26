@@ -139,6 +139,17 @@ class DrivingTest {
     }
 
     @Test
+    fun `the plan of the user is back after a demo that made another one`() {
+        val mine = roadPlan()
+        app.model.replace(mine)
+        demoUntil(DemoKind.NORMAL, mine) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        app.model.replace(mine.copy(id = "from the demo"))
+        driving.end()
+        wait(1.0)
+        assertEquals("p1", app.model.state.value.plan!!.id)
+    }
+
+    @Test
     fun `the demo waits at a warning until the driver answers`() {
         demoUntil(DemoKind.MORE_USE) { it.notice?.kind == NoticeKind.LOW_ARRIVAL }
         val place = state.status!!.distanceM

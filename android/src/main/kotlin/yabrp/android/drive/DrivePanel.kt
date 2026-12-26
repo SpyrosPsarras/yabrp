@@ -77,7 +77,7 @@ fun DrivingScreen(key: MapKey, guidance: Drive, stops: () -> Unit) {
         }
     } else {
         Column(Modifier.fillMaxSize()) {
-            map(Modifier.weight(1f).fillMaxWidth())
+            map(Modifier.weight(1f).fillMaxWidth().statusBarsPadding())
             DrivePanel(state, guidance, reader, actions, Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.7f).dp))
         }
     }

@@ -168,7 +168,8 @@ class LiveDrive(
                     else -> {
                         follow(response)
                         mutable.update { DriveState(response, it.demo, position = it.position, replanning = true) }
-                        tracker?.add(LiveSample(time, status.batteryPercent, lat = here.lat, lon = here.lon))
+                        // The plan starts at this battery %. Only a value of the car may count as live.
+                        tracker?.add(LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon))
                         refresh()
                         onPlan(response)
                         "New plan. " + nextStop(response.plan) + response.plan.note?.let { " $it" }.orEmpty()

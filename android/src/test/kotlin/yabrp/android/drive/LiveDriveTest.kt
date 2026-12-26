@@ -118,6 +118,17 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `an estimate stays an estimate after a replan`() {
+        replan = { 200 to json.encodeToString(roadPlan(chargerKm = 60, endKm = 120, start = 89.0).copy(id = "p2")) }
+        drive.start(roadPlan())
+        for (i in 0..200) drive.add(at(i * 0.01).let { LiveSample(5_000.0 + i * 5, lat = it.lat, lon = it.lon) })
+        drive.replan()
+        waitFor { it.plan?.id == "p2" && !it.replanning }
+        assertFalse(state.status!!.batteryLive)
+        assertNull(state.status!!.batteryAgeS)
+    }
+
+    @Test
     fun `a new plan that fails keeps the old one`() {
         replan = { 200 to json.encodeToString(newPlan.copy(plan = newPlan.plan.copy(status = PlanStatus.NOTFOUND, reason = "No charger in reach"))) }
         demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)

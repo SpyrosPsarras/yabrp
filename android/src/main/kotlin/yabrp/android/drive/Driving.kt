@@ -35,6 +35,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     private val notifier = Notifier(app)
     private var demo: Job? = null
 
+    /** The plan of the user. A replan in a demo replaces it only until the demo ends. */
+    private var beforeDemo: PlanResponse? = null
+
     /** The yabrp screens that somebody can see now, on the phone and in the car. */
     private var visible = 0
 
@@ -123,6 +126,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         dongle.blocked = true
         live.start(response, demo = true)
         if (!live.state.value.running) return cleanUp()
+        beforeDemo = beforeDemo ?: app.model.state.value.plan
         demo = scope.launch {
             var plan = response
             val car = DemoDrive(plan.plan, kind, utc())
@@ -157,6 +161,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         demo = null
         gps.stop()
         dongle.blocked = false
+        beforeDemo?.let(app.model::replace)
+        beforeDemo = null
     }
 
     private fun newPlan(response: PlanResponse) {
