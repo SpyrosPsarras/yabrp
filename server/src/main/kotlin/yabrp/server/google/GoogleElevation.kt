@@ -8,6 +8,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import yabrp.server.planner.ElevationSource
 import yabrp.server.planner.LatLon
+import yabrp.shared.geo.encodePolyline
 
 /** The most points that one call takes (F26). */
 private const val MAX_POINTS = 512

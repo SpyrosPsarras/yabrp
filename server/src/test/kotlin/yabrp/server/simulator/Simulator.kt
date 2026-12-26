@@ -1,0 +1,184 @@
+package yabrp.server.simulator
+
+import yabrp.server.google.ExternalSources
+import yabrp.server.google.Place
+import yabrp.server.google.PlaceSearch
+import yabrp.server.planner.ChargerSource
+import yabrp.server.planner.ElevationSource
+import yabrp.server.planner.LatLon
+import yabrp.server.planner.RouteSource
+import yabrp.server.planner.Weather
+import yabrp.server.planner.WeatherSource
+import yabrp.server.planner.eGolf
+import yabrp.server.plans.Plans
+import yabrp.shared.api.LiveReply
+import yabrp.shared.api.LiveRequest
+import yabrp.shared.api.LiveSample
+import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.ReplanRequest
+import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.Preferences
+import yabrp.shared.plan.Stop
+import java.time.Instant
+import kotlin.random.Random
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.toKotlinInstant
+
+/** The roads, hills and chargers a simulated drive uses. */
+class World(val routes: RouteSource, val elevation: ElevationSource, val chargers: ChargerSource)
+
+class Trip(val from: Stop, val to: Stop, val startPercent: Double)
+
+/** One simulated drive. The table is about the leg to the stop [leg], 1 is the first after the start. */
+data class Drive(
+    val name: String,
+    val habits: Habits = Habits(),
+    val forecast: Weather = Weather(5.0, 0.0, 0.0, 0.0),
+    val real: Weather = forecast,
+    /** The next forecast is right. */
+    val forecastLearns: Boolean = false,
+    val leg: Int = 1,
+    /** Share of the leg where the phone loses the car, and for how long. */
+    val gapAt: Double? = null,
+    val gapMinutes: Double = 40.0,
+    /** Points more than planned at the charger before the leg. */
+    val extraCharge: Double = 0.0,
+    /** Share of the first leg where the driver takes another road, and then taps replan. */
+    val leaveAt: Double? = null,
+    val batteryStep: Double = 1.0,
+)
+
+/** Arrival % at the end of the leg, as three methods see it on the way. */
+class Guess(val share: Double, val corrected: Double, val plain: Double, val naive: Double, val factor: Double)
+
+class Outcome(val planned: Double, val guesses: List<Guess>, val real: Double, val notices: List<String>, val factors: List<Double>) {
+    fun error(share: Double, guess: (Guess) -> Double) = kotlin.math.abs(guess(guesses.first { it.share == share }) - real)
+}
+
+/** Drives a plan through the same code as the server's API, in fast time. */
+class Simulator(private val world: World, private val trip: Trip) {
+    suspend fun run(drive: Drive, seed: Int): Outcome {
+        val random = Random(seed)
+        var forecast = drive.forecast
+        val weather = object : WeatherSource {
+            override suspend fun weather(points: List<LatLon>, times: List<Instant>) = points.map { forecast }
+        }
+        val nowhere = object : PlaceSearch {
+            override suspend fun search(text: String) = emptyList<Place>()
+        }
+        val car = SimulatedCar(drive.habits, drive.real, random, trip.startPercent)
+        car.utc = Instant.parse("2026-12-26T09:00:00Z").epochSecond.toDouble()
+        fun clock() = Instant.ofEpochMilli((car.utc * 1000).toLong())
+        val plans = Plans(ExternalSources(world.routes, world.elevation, weather, nowhere), "simulator", world.chargers, 5.minutes, ::clock)
+        val request = PlanRequest(
+            listOf(trip.from, trip.to), trip.startPercent, "vw-e-golf-2019", clock().toKotlinInstant(),
+            // High minimums, so that a thirsty car still arrives and the real arrival is a number.
+            Preferences(minArrivalChargerPercent = 30.0, minArrivalDestinationPercent = 30.0, maxChargePercent = 95.0),
+        )
+        var made: PlanResponse = plans.create(request, eGolf())
+        check(made.plan.status == PlanStatus.OK) { "${made.plan.status} ${made.plan.reason}" }
+        if (drive.forecastLearns) forecast = drive.real
+        var road = SimulatedRoad(made.plan)
+        val sensors = SimulatedSensors(random, drive.batteryStep)
+        val waiting = mutableListOf<LiveSample>()
+        val notices = mutableListOf<String>()
+        val factors = mutableListOf<Double>()
+        var last: LiveReply? = null
+        var at = 0.0
+        var silent = false
+        var legStart = car.percent
+        var gapStart: Double? = null
+
+        suspend fun send() {
+            if (silent) return waiting.clear()
+            val reply = plans.live(made.id, LiveRequest(waiting.toList()))!!
+            waiting.clear()
+            last = reply
+            factors += reply.status.correction.driving
+            for (notice in reply.status.notices) {
+                val name = notice.kind.name.lowercase() + if (notice.canSkip) " (can skip)" else ""
+                if (notices.lastOrNull() != name) notices += name
+            }
+            if (reply.ended.isNotEmpty() && reply.status.notices.isEmpty()) notices += "ended"
+        }
+
+        suspend fun tick(place: LatLon, charging: Boolean = false) {
+            if (car.utc.toLong() % 5 == 0L) sensors.sample(car, place, charging)?.let { waiting += it }
+            if (car.utc.toLong() % 30 == 0L) send()
+        }
+
+        fun guess(share: Double, stop: Int): Guess {
+            val status = last!!.status
+            // What the model says without any correction, also after a replan.
+            val restPlanned = road.modelPercent(status.distanceM, road.stopsM[stop])
+            val usedPlanned = road.modelPercent(road.stopsM[stop - 1], status.distanceM)
+            val start = legStart
+            val corrected = status.stops.first { it.index == stop }.arrivalPercent
+            val ratio = if (usedPlanned > 0.5) (start - status.batteryPercent) / usedPlanned else 1.0
+            return Guess(share, corrected, status.batteryPercent - restPlanned, status.batteryPercent - ratio * restPlanned, status.correction.driving)
+        }
+
+        suspend fun leg(stop: Int, record: Boolean, leaveAt: Double? = null): Outcome? {
+            val from = road.stopsM[stop - 1]
+            val to = road.stopsM[stop]
+            val shares = ArrayDeque(if (record) listOf(0.25, 0.5, 0.75, 0.95) else emptyList())
+            val guesses = mutableListOf<Guess>()
+            legStart = car.percent
+            while (at < to) {
+                val share = (at - from) / (to - from)
+                if (leaveAt != null && share >= leaveAt) return null
+                if (record && drive.gapAt != null && share >= drive.gapAt) {
+                    val start = gapStart ?: car.utc.also { gapStart = it }
+                    silent = car.utc < start + drive.gapMinutes * 60
+                }
+                at += car.drive(road.kmh(at), road.slope(at), road.heading(at))
+                tick(road.place(at.coerceAtMost(to)))
+                if (shares.isNotEmpty() && share >= shares.first()) {
+                    send()
+                    guesses += guess(shares.removeFirst(), stop)
+                }
+            }
+            at = to
+            return Outcome(made.plan.stops[stop].arrivalPercent!!, guesses, car.percent, notices, factors)
+        }
+
+        send()
+        if (drive.leaveAt != null) {
+            leg(1, record = false, leaveAt = drive.leaveAt)
+            // A side road, 3 km away from the planned one.
+            val turn = road.place(at)
+            var side = 0.0
+            fun away() = LatLon(turn.lat + side / 111_195 * 0.5, turn.lon - side / 111_195 * 1.7)
+            while (side < 3000) {
+                side += car.drive(60.0, 0.0, 300.0)
+                tick(away())
+            }
+            check(last!!.status.replan) { "Nobody asked for a replan" }
+            made = plans.replan(made.id, ReplanRequest(away().lat, away().lon, last!!.status.batteryPercent, last!!.status.correction, last!!.profileVersion))!!
+            check(made.plan.status == PlanStatus.OK) { "${made.plan.status} ${made.plan.reason}" }
+            road = SimulatedRoad(made.plan)
+            at = 0.0
+            waiting.clear()
+            last = null
+            notices += "replanned with factor %.2f".format(made.plan.correction.driving)
+            send()
+            return leg(1, record = true)!!
+        }
+        for (stop in 1 until drive.leg) {
+            leg(stop, record = false)
+            val target = made.plan.stops[stop].departurePercent!! + if (stop == drive.leg - 1) drive.extraCharge else 0.0
+            while (car.percent < target.coerceAtMost(98.0)) {
+                car.stand(1, chargeKw = 38.0)
+                tick(road.place(at), charging = true)
+            }
+        }
+        return leg(drive.leg, record = true)!!
+    }
+}
+
+fun Outcome.row(name: String): String {
+    val values = guesses.joinToString(" | ") { "%.0f (%.0f, %.0f)".format(it.corrected, it.plain, it.naive) }
+    val end = "%.1f | %.2f".format(real, guesses.last().factor)
+    return "| $name | " + "%.0f".format(planned) + " | $values | $end | ${notices.joinToString().ifEmpty { "none" }} |"
+}

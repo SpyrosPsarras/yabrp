@@ -10,6 +10,7 @@ Each issue works in its own package, with tests in the same package under `src/t
 | I4 charger import | `yabrp.server.chargers` | `yabrp.shared.chargers` | `0003_chargers.sql` |
 | I5 Google and weather clients | `yabrp.server.google`, `yabrp.server.weather` | none | `0004_google_usage.sql` |
 | I6 server API and plans | `yabrp.server.api`, `yabrp.server.plans` | `yabrp.shared.api` | `0005_charger_import.sql` |
+| I16 live correction, I14 telemetry | `yabrp.server.plans` | `yabrp.shared.live`, `yabrp.shared.api` (`Live.kt`) | none |
 | I8 accounts | `yabrp.server.accounts` | `yabrp.shared.accounts` | `0001_accounts.sql` |
 | I9 vehicles | `yabrp.server.vehicles` | `yabrp.shared.vehicles` | `0002_vehicles.sql` |
 | I30 shared data server | `yabrp.server.dataserver`, and the download in `yabrp.server.chargers` | none | none |
@@ -52,6 +53,41 @@ The database, the log and the answers of the test servers are in `~/.local/share
 The free servers have limits. Open-Meteo counts every height as a call: 600 a minute and 10,000 a day. A new long trip takes up to 400, so the second new trip within a minute waits, and about 20 new long trips fit in a day. A trip that was planned before costs only its weather. Delete `dev-cache` in the data folder to ask again for roads and heights.
 
 `GET /api/v1/plans/{id}/trace` tells why a plan came out as it did. Plans and traces are in memory, the last 200.
+
+## Live correction
+
+`TripTracker` in `yabrp.shared.live` follows a trip. It has no network and no Android in it. The phone and the server run the same code: make one from the plan, give it every sample with `add`, read `status`. When a live reply holds a `profile`, give it to `use`.
+
+`Plan.profile` splits the energy of each piece of road into air, rolling, hills and heating. The correction multiplies only air and rolling. A factor on the whole energy cannot work: over a pass, the climb and the descent almost cancel, and a ratio of two small numbers says nothing.
+
+| Rule | Number |
+|---|---|
+| Compares the car with the model | every 2 km |
+| Trust | a Kalman filter: battery values are right to 1 point, a car to 15% of the model. About 15 to 40% trust after 10 km, 50 to 80% after 20 km, 90% after 40 km |
+| Forgets old road | the consumption may drift 3% per 20 km |
+| Limits of the driving factor | 0.7 to 1.6 |
+| Speed | the average of the last 20 km against the plan, 0.8 to 1.25. Below half of the planned speed is a jam and does not count |
+| Nothing learned | while charging, after 2 minutes within 100 m, off the route, in a gap over 5 minutes that is much longer than the drive |
+| Wrong battery value | 5 points or more from the estimate. Three in a row that agree count as true |
+| Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan. Ends 2 points higher |
+| Surplus | starts 8 points above the plan at the next charge stop, ends below 5. Or when the trip works without that charger with 5 points to spare |
+| Off the route | two positions more than 1 km away. Ends within 500 m |
+
+The design warns below the minimum + 3 points. The planner uses the battery down to the minimum, so that rule alone would warn on most good plans from the first km.
+
+New weather comes with a `live` call when the last forecast is 30 minutes old, and with every replan. The tracker then checks the last 20 km against the new forecast. If the new forecast has the head wind that the car already felt, the factor goes down, or the wind would count twice.
+
+A replan makes a new base route, which costs one Routes call more than design 8.5 says. Heights of the old road are used again. A car that is low on battery may go down to 3% to its first charger, if nothing else is in reach. The plan then has a `note`.
+
+`GET /api/v1/plans/{id}/trace` lists every correction, warning, forecast and replan under `live`. The log has the same without names of places.
+
+The simulator is in the tests, `yabrp.server.simulator`. It drives plans with its own physics and sensor faults and prints tables. With a copy of the dev data folder in `server/build/sim-data` it also drives from Oslo to Trondheim and Bergen.
+
+```sh
+mkdir -p server/build/sim-data
+cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db server/build/sim-data/
+./gradlew :server:test --tests '*SimulatedDrives*' -i
+```
 
 ## Where things are set
 
