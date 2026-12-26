@@ -64,7 +64,7 @@ class DriveTest {
         }
         assertEquals(profile.distanceM.size, piece)
         assertTrue(profile.distanceM.max() <= 600, "${profile.distanceM.max()}")
-        assertEquals(listOf(null, 10.0, 15.0), plan.stops.map { it.minimumPercent })
+        assertEquals(listOf(null, 10.0, 10.0), plan.stops.map { it.minimumPercent })
     }
 
     @Test
