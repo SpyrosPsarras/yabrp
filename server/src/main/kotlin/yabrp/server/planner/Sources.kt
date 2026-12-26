@@ -9,7 +9,12 @@ data class RouteStep(
     val distanceM: Double,
     val staticDurationS: Double,
     val points: List<LatLon>,
+    /** A ferry or a car train. */
     val ferry: Boolean = false,
+    /** Only for a ferry, when the source may show it. */
+    val name: String? = null,
+    /** The part of the time before a ferry leaves, when the source knows it. */
+    val boardingS: Double = 0.0,
 )
 
 /** The road between two waypoints. [durationS] includes traffic when the source knows it. */
@@ -27,7 +32,12 @@ data class RouteOptions(
     val avoidTolls: Boolean = false,
     val avoidHighways: Boolean = false,
     val avoidFerries: Boolean = false,
+    /** One of [RouteSource.ferries]. The route has to take it. */
+    val ferry: String? = null,
 )
+
+/** A ferry that could be on the way, with the whole trip as it would be with it. */
+data class FerryGuess(val name: String, val roadM: Double, val seconds: Double)
 
 data class Weather(
     val temperatureC: Double,
@@ -61,6 +71,9 @@ interface RouteSource {
 
     /** The waypoints are origin, stops in order, destination. Returns one leg per pair. */
     suspend fun route(waypoints: List<LatLon>, options: RouteOptions = RouteOptions()): Route
+
+    /** The ferries that [route] leaves out by itself, best guess first. */
+    suspend fun ferries(waypoints: List<LatLon>): List<FerryGuess> = emptyList()
 }
 
 interface ElevationSource {

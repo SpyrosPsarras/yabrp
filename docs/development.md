@@ -38,7 +38,7 @@ The Google cache (`google-cache.db`, design 9.1) does not use these migrations. 
 ## Run a server for tests
 
 ```sh
-scripts/dev-server        # builds, imports the chargers of Norway once, starts on http://127.0.0.1:8080
+scripts/dev-server        # builds, imports the chargers of Norway once (a trip loads other countries), starts on http://127.0.0.1:8080
 scripts/dev-server stop
 ```
 

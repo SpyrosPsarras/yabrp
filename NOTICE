@@ -53,6 +53,9 @@ SOFTWARE.
 3. Country borders from Natural Earth 5.1.2, https://www.naturalearthdata.com, in
 server/src/main/resources/borders.txt, simplified. Public domain.
 
+4. Mean temperatures from the NCEP/NCAR Reanalysis, provided by NOAA PSL, Boulder,
+Colorado, USA, https://psl.noaa.gov, in server/src/main/resources/climate.txt, rounded.
+
 Add the copyright notice and licence of any copied code, table or data set here,
 in the same commit that adds it. Section 16 of the design lists which sources
 may be copied and which may not.

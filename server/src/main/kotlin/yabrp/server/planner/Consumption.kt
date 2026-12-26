@@ -46,7 +46,9 @@ internal class Consumption(private val vehicle: VehicleProfile) {
         ferry: Boolean = false,
     ): Energy {
         val auxWh = auxKw(weather.temperatureC) * seconds / 3.6
-        if (ferry || distanceM <= 0) return Energy(0.0, 0.0, 0.0, auxWh)
+        // On board the car is off.
+        if (ferry) return Energy(0.0, 0.0, 0.0, 0.0)
+        if (distanceM <= 0) return Energy(0.0, 0.0, 0.0, auxWh)
 
         val headWind = weather.windMs * cos(Math.toRadians(weather.windFromDeg - headingDeg))
         val airSpeed = (distanceM / seconds + headWind) / REFERENCE_MS

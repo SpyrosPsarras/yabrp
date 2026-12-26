@@ -1,12 +1,12 @@
 #!/bin/sh
-# Starts a server for tests on port 8080 or YABRP_PORT, with the free test sources and OpenStreetMap chargers in Norway.
+# Starts a server for tests on port 8080 or YABRP_PORT, with the free test sources and open charger data. A trip loads the countries on its road.
 # usage: scripts/dev-server [stop]
 # YABRP_SERVER_DIST: folder of a server that is already built. Without it, Gradle builds one here.
 # YABRP_DATA_DIR: folder for the database, the answers of the test servers and the log. Keep it outside the repository.
 set -eu
 cd "$(dirname "$0")/.."
 export YABRP_DATA_DIR="${YABRP_DATA_DIR:-$HOME/.local/share/yabrp-dev}"
-export YABRP_SOURCES="${YABRP_SOURCES:-dev}" YABRP_CHARGER_SOURCE="${YABRP_CHARGER_SOURCE:-osm}"
+export YABRP_SOURCES="${YABRP_SOURCES:-dev}" YABRP_CHARGER_SOURCE="${YABRP_CHARGER_SOURCE:-open}"
 export YABRP_PORT="${YABRP_PORT:-8080}"
 export JAVA_OPTS="${JAVA_OPTS:--Xmx512m}"
 mkdir -p "$YABRP_DATA_DIR"
