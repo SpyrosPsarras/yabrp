@@ -141,4 +141,23 @@ class PlanTextTest {
 
     @Test
     fun `one point lands in the middle`() = assertEquals(listOf(150f to 100f), project(listOf(60.0 to 10.0), 300f, 200f))
+
+    @Test
+    fun `times of arrival add the extra time of each charge stop`() {
+        val zone = java.time.ZoneId.of("Europe/Oslo")
+        val start = java.time.ZonedDateTime.of(2026, 12, 26, 20, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val totals = yabrp.shared.plan.PlanTotals(330_000.0, driveMinutes = 270.0, chargeMinutes = 27.6, totalMinutes = 302.6)
+        val times = schedule(TRIP, totals, start).map { clock(it.first, start, zone) to clock(it.second, start, zone) }
+        assertEquals(listOf("20:00" to "20:00", "21:35" to "22:07", "22:57" to "22:57", "Sun 01:02" to "Sun 01:02"), times)
+    }
+
+    @Test
+    fun `the map marks the road to a stop that the battery does not reach`() {
+        val scene = scene(Plan(PlanStatus.INVALID, stops = TRIP), chosen = 1)
+        assertEquals(listOf("80%", "28 min", "40%", "4%"), scene.pins.map { it.text })
+        assertEquals(listOf(false, true, false, false), scene.pins.map { it.chosen })
+        assertEquals(1, scene.failed.size)
+        assertTrue(!scene.estimate)
+        assertTrue("an alternative has no road of its own", scene(Plan(PlanStatus.OK, stops = TRIP), TRIP.take(2)).estimate)
+    }
 }

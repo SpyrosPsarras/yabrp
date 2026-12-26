@@ -1,0 +1,272 @@
+package yabrp.android
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import yabrp.shared.api.PlanResponse
+import yabrp.shared.plan.BatteryPoint
+import yabrp.shared.plan.ChargeStops
+import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanAlternative
+import yabrp.shared.plan.PlanCharger
+import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.PlanTotals
+import yabrp.shared.plan.StopKind
+import yabrp.shared.plan.VehiclePlug
+import java.io.File
+import kotlin.math.sin
+
+private fun charger(name: String, network: String, kw: Double) = PlanCharger(name, name, network, VehiclePlug.CCS2, kw, "© OpenStreetMap contributors, ODbL 1.0")
+private val NORTH = listOf(
+    PlanStop(StopKind.ORIGIN, "Oslo", 59.91, 10.74, 0.0, 0.0, null, 90.0),
+    PlanStop(StopKind.CHARGER, "Stange", 60.63, 11.27, 105_000.0, 68.0, 35.0, 75.0, 21.0, charger = charger("Stange", "Mer", 150.0)),
+    PlanStop(StopKind.CHARGER, "Åkrestrømmen", 61.69, 11.21, 139_000.0, 109.0, 13.0, 75.0, 33.0, charger = charger("Åkrestrømmen", "Kople", 75.0)),
+    PlanStop(StopKind.CHARGER, "Kvikne", 62.57, 10.32, 123_000.0, 104.0, 15.0, 60.0, 24.0, charger = charger("Kvikne", "Recharge", 50.0)),
+    PlanStop(StopKind.DESTINATION, "Trondheim", 63.43, 10.39, 122_000.0, 101.0, 12.0, null),
+)
+
+/** A made-up winding road through the stops. */
+private fun road(stops: List<PlanStop>) = stops.zipWithNext().flatMap { (a, b) ->
+    (0..40).map { i -> val part = i / 40.0; (a.lat + (b.lat - a.lat) * part) to (a.lon + (b.lon - a.lon) * part + 0.12 * sin(part * Math.PI * 3) * sin(part * Math.PI)) }
+}
+
+private fun encode(points: List<Pair<Double, Double>>) = buildString {
+    fun add(value: Int) {
+        var left = if (value < 0) (value shl 1).inv() else value shl 1
+        while (left >= 0x20) { append(((left and 0x1f or 0x20) + 63).toChar()); left = left shr 5 }
+        append((left + 63).toChar())
+    }
+    var lat = 0
+    var lon = 0
+    points.forEach { (y, x) ->
+        val a = Math.round(y * 1e5).toInt()
+        val b = Math.round(x * 1e5).toInt()
+        add(a - lat); add(b - lon)
+        lat = a; lon = b
+    }
+}
+
+private fun battery(stops: List<PlanStop>): List<BatteryPoint> {
+    var passed = 0.0
+    return stops.flatMap { stop -> passed += stop.distanceM; listOfNotNull(stop.arrivalPercent, stop.departurePercent).map { BatteryPoint(passed, it) } }
+}
+
+private val GOOD = Plan(
+    PlanStatus.OK, stops = NORTH, totals = PlanTotals(489_000.0, 382.0, 78.0, 475.0), polyline = encode(road(NORTH)), battery = battery(NORTH), weatherIncluded = true, sources = listOf("Made-up test data"),
+    alternatives = listOf(PlanAlternative(NORTH.filter { it.name != "Kvikne" }, PlanTotals(490_000.0, 390.0, 95.0, 495.0))),
+)
+private val BAD = GOOD.copy(status = PlanStatus.INVALID, reason = "No charger within range between km 244 and 489", alternatives = emptyList(),
+    stops = NORTH.take(3) + NORTH.last().copy(distanceM = 245_000.0, driveMinutes = 205.0, arrivalPercent = -20.0, validStep = false))
+
+/** Goes through the app like a user, against a small server on this machine. Every step leaves a picture in build/pictures. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], application = TestApp::class, qualifiers = "w390dp-h844dp-xhdpi")
+class ScreensTest {
+    @get:Rule val app = createAndroidComposeRule<MainActivity>()
+    private var plan = GOOD
+    private var name = "390"
+    private val server = TinyServer { asked ->
+        when {
+            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000}"""
+            "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
+            "/search" in asked.line && "hamar" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
+            "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
+            "/search" in asked.line -> 200 to """[{"label":"Trondheim, Trøndelag, Norway","lat":63.43,"lon":10.4},{"label":"Trondheim S, Norway","lat":63.44,"lon":10.4}]"""
+            else -> 200 to Json.encodeToString(PlanResponse("p${plan.hashCode()}", plan))
+        }
+    }
+    private val model get() = app.activity.model
+
+    @After fun stop() = server.close()
+
+    private fun picture(step: String) {
+        app.waitForIdle()
+        val view = app.activity.window.decorView
+        app.runOnUiThread {
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+            File("build/pictures").apply { mkdirs() }.resolve("$name-$step.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    private fun text(text: String): SemanticsNodeInteraction {
+        try {
+            app.waitUntil(10_000) { app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        } catch (e: ComposeTimeoutException) {
+            picture("99-stuck")
+            throw AssertionError("No \"$text\" on ${model.state.value.copy(plan = null)}", e)
+        }
+        return app.onAllNodesWithText(text)[0]
+    }
+    private fun button(label: String) = app.onNodeWithContentDescription(label)
+    private fun search(word: String, result: String) {
+        app.onNode(hasSetTextAction()).performTextInput(word)
+        app.onNode(hasSetTextAction()).performImeAction()
+        text(result)
+    }
+
+    private fun toPlan(look: Look) {
+        app.runOnUiThread { model.setLook(look) }
+        picture("01-setup")
+        app.onAllNodesWithText("Server address")[0].performTextInput(server.url)
+        text("Connect").performClick()
+        text("Volkswagen e-Golf 2019").assertIsDisplayed()
+        picture("02-car")
+        text("Volkswagen e-Golf 2019").performClick()
+        app.runOnUiThread { model.setBattery(90) }
+        text("Where to?").assertIsDisplayed()
+        picture("03-home")
+        text("Where to?").performClick()
+        picture("04-search")
+        search("trondheim", "Trondheim S")
+        picture("05-results")
+        text("Trondheim S").performClick()
+        text("Current position").performClick()
+        search("oslo", "Norway")
+        text("Oslo").performClick()
+        picture("06-trip")
+        text("Plan").assertIsEnabled().performClick()
+        text("Navigate")
+        picture("07-plan-low")
+    }
+
+    private fun walk(look: Look) {
+        toPlan(look)
+        text("Navigate").assertIsNotEnabled()
+        button("Height of the panel").performClick()
+        picture("08-plan-middle")
+        // With large text the low and the middle height are the same.
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        picture("09-plan-high")
+        button("Next plan").performClick()
+        text("~8 h 15 min").assertIsDisplayed()
+        picture("10-alternative")
+        button("Previous plan").performClick()
+        text("7 h 55 min").assertIsDisplayed()
+        text("150 kW").performScrollTo().assertIsDisplayed()
+        text("Made-up test data").performScrollTo()
+        picture("11-plan-end")
+        text("Mer").performScrollTo().performClick()
+        text("From the start").assertIsDisplayed()
+        picture("12-stop")
+        text("Avoid").performClick()
+        text("Plan again").assertIsDisplayed()
+        picture("13-stop-changed")
+        assertEquals(setOf("Mer"), model.state.value.preferences.avoidedNetworks)
+        button("Close this stop").performClick()
+        button("Plan options").performClick()
+        text("Fewer").performClick().assertIsSelected()
+        picture("14-options")
+        assertEquals(ChargeStops.FEWER, model.state.value.preferences.chargeStops)
+        text("Power, limits and time per stop").performClick()
+        picture("15-charging")
+        button("Back").performClick()
+        text("Charging networks").performClick()
+        text("Kople").assertIsDisplayed()
+        picture("16-networks")
+        button("Close").performClick()
+        button("Settings").performClick()
+        picture("17-settings")
+        text("Vehicle").performClick()
+        picture("18-vehicle")
+        button("Back").performClick()
+        text("Appearance").performClick()
+        picture("19-appearance")
+        button("Back").performClick()
+        text("About and data").performClick()
+        picture("20-about")
+        button("Close").performClick()
+        plan = BAD
+        text("Plan again").performClick()
+        text("This plan does not work").assertIsDisplayed()
+        picture("21-failed")
+        val asked = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body)
+        assertEquals(setOf("Mer"), asked.preferences.avoidedNetworks)
+        button("Back to the trip").performClick()
+        text("Add stop").performClick()
+        search("hamar", "Innlandet, Norway")
+        text("Hamar").performClick()
+        assertEquals(listOf("Oslo", "Hamar", "Trondheim"), model.state.value.stops.map { it!!.label })
+        picture("22-extra-stop")
+        button("More for the start").performClick()
+        picture("23-start-menu")
+        button("Close").performClick()
+        server.close()
+        text("Plan").performClick()
+        app.waitUntil(20_000) { model.state.value.error != null }
+        picture("24-server-down")
+    }
+
+    @Test fun `the whole way, dark`() { name = "390-dark"; walk(Look.DARK) }
+
+    @Test fun `the whole way, light`() { name = "390-light"; walk(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    fun `the whole way on a small phone, dark`() { name = "360-dark"; walk(Look.DARK) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 1.5f)
+    fun `the whole way on a small phone with large text, light`() { name = "360-large-light"; walk(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w844dp-h390dp-land-xhdpi")
+    fun `a wide screen has the panel at the left`() {
+        name = "wide-dark"
+        toPlan(Look.DARK)
+        text("150 kW").performScrollTo().assertIsDisplayed()
+        picture("08-plan-stops")
+    }
+
+    @Test
+    fun `a finger on the list opens the sheet first`() {
+        name = "swipe"
+        toPlan(Look.DARK)
+        text("7 h 55 min").performTouchInput { swipeUp(startY = centerY, endY = centerY - 900f) }
+        app.waitForIdle()
+        text("150 kW").assertIsDisplayed()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `the drive has room for the live panel`() {
+        name = "390-dark"
+        toPlan(Look.DARK)
+        val guidance = Guidance.javaClass.getDeclaredField("mutable").apply { isAccessible = true }.get(Guidance) as MutableStateFlow<Drive>
+        try {
+            app.runOnUiThread { guidance.value = Drive(running = true, planId = model.state.value.plan!!.id, stops = NORTH, leg = 1) }
+            text("On the way").assertIsDisplayed()
+            text("End").assertIsDisplayed()
+            picture("25-drive")
+        } finally {
+            app.runOnUiThread { guidance.value = Drive() }
+        }
+    }
+}

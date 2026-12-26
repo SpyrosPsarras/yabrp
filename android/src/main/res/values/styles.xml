@@ -2,4 +2,12 @@
 <resources>
     <!-- Google's navigation view needs AppCompat colours. -->
     <style name="AppTheme" parent="Theme.AppCompat.NoActionBar" />
+
+    <!-- The colours that a car may use for our buttons. The names in Theme.kt are accent and charge. -->
+    <style name="CarTheme">
+        <item name="carColorPrimary">#5A3FC0</item>
+        <item name="carColorPrimaryDark">#B7A3FF</item>
+        <item name="carColorSecondary">#0C746B</item>
+        <item name="carColorSecondaryDark">#5FD0C5</item>
+    </style>
 </resources>

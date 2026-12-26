@@ -14,6 +14,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.plan.ChargeStops
+import yabrp.shared.plan.Preferences
 import yabrp.shared.api.VehicleSummary
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
@@ -74,8 +76,8 @@ class ModelTest {
         model.connect(server.url, " good ")
         assertEquals(Screen.CAR, model.waitFor().screen)
         model.chooseCar(VehicleSummary("e-golf", "e-Golf"))
-        assertEquals(Screen.FORM, model.state.value.screen)
-        assertEquals("a restart skips the first run", Screen.FORM, model().state.value.screen)
+        assertEquals(Screen.HOME, model.state.value.screen)
+        assertEquals("a restart skips the first run", Screen.HOME, model().state.value.screen)
         assertEquals("e-Golf", model().state.value.vehicle!!.name)
     }
 
@@ -268,12 +270,98 @@ class ModelTest {
     }
 
     @Test
-    fun `back leaves the app only from the form`() {
+    fun `back goes one step at a time and leaves the app only from the home screen`() {
         val model = ready()
-        assertFalse(model.back())
         model.plan()
         model.waitFor()
+        model.openStop(1)
+        val steps = buildList { while (model.back()) add(model.state.value.screen) }
+        assertEquals(listOf(Screen.PLAN, Screen.FORM, Screen.HOME), steps)
+        model.openSearch(1)
+        model.back()
+        assertEquals("the trip has a destination", Screen.FORM, model.state.value.screen)
+    }
+
+    @Test
+    fun `back from the first search goes home, because there is no trip yet`() {
+        val model = connected()
+        model.openSearch(1)
         assertTrue(model.back())
-        assertEquals(Screen.FORM, model.state.value.screen)
+        assertEquals(Screen.HOME, model.state.value.screen)
+    }
+
+    @Test
+    fun `settings and departure go with the plan, and settings stay for the next start`() {
+        val model = ready()
+        model.prefer { copy(chargeStops = ChargeStops.FEWEST, minChargerKw = 50.0) }
+        model.setNetwork("Mer", true)
+        model.setNetwork("Kople", false)
+        model.setNetwork("mer", false)
+        model.setLeaveAt(10_000)
+        model.plan()
+        val asked = model.waitFor().let { request() }
+        assertEquals(Preferences(chargeStops = ChargeStops.FEWEST, minChargerKw = 50.0, avoidedNetworks = setOf("Kople", "mer")), asked.preferences)
+        assertEquals(10_000L, asked.departure!!.toEpochMilliseconds())
+        assertEquals(10_000L, model.state.value.planStart)
+        assertEquals(asked.preferences, model().state.value.preferences)
+        assertTrue("only what the user chose is saved", "maxCharge" !in saved["preferences"]!!)
+        model.useAlternative(0)
+        model.waitFor()
+        assertEquals(asked.preferences, request().preferences)
+        clock = 20_000
+        model.plan()
+        model.waitFor()
+        assertNull("a time that has passed means now", request().departure)
+    }
+
+    @Test
+    fun `a plan is out of date when the trip or a setting changes, and not after a restart`() {
+        val model = ready()
+        model.plan()
+        assertFalse(model.waitFor().changed)
+        model.prefer { copy(speedPercent = 90.0) }
+        assertTrue(model.state.value.changed)
+        model.prefer { copy(speedPercent = 100.0) }
+        assertFalse(model.state.value.changed)
+        model.setBattery(50)
+        assertTrue(model.state.value.changed)
+        assertFalse(model().state.value.changed)
+    }
+
+    @Test
+    fun `places move and turn around`() {
+        val model = ready()
+        model.addStop()
+        model.pick(Place("Hamar", 60.79, 11.07))
+        model.moveStop(1, 2)
+        assertEquals(listOf("Current position", "Trondheim", "Hamar"), model.state.value.stops.map { it!!.label })
+        model.reverse()
+        assertEquals(listOf("Hamar", "Trondheim", "Current position"), model.state.value.stops.map { it!!.label })
+        model.moveStop(2, 3)
+        assertEquals(3, model.state.value.stops.size)
+    }
+
+    @Test
+    fun `chosen places come back for 30 days, networks of a plan stay`() {
+        val model = ready()
+        model.plan()
+        model.waitFor()
+        assertEquals(listOf("Trondheim"), model().state.value.recent.map { it.label })
+        assertEquals(setOf("Network X"), model().state.value.networks)
+        clock += 30 * 86_400_000L
+        assertTrue(model().state.value.recent.isEmpty())
+    }
+
+    @Test
+    fun `an alternative shows its own stops`() {
+        val model = ready()
+        model.plan()
+        model.waitFor()
+        model.showPlan(1)
+        assertEquals(3, model.state.value.shownStops.size)
+        model.openStop(9)
+        assertEquals(2, model.state.value.chosenStop)
+        model.showPlan(9)
+        assertEquals(1, model.state.value.shown)
     }
 }
