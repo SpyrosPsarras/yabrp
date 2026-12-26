@@ -31,7 +31,7 @@ android {
     }
 
     // The Google key is tied to the signature, so every build needs the same debug key. Without the file Android makes its own.
-    val debugKey = file("${System.getProperty("user.home")}/.local/sdk/yabrp-debug.keystore")
+    val debugKey = file("${System.getenv("HOME")}/.local/sdk/yabrp-debug.keystore")
     if (debugKey.exists()) signingConfigs.getByName("debug").storeFile = debugKey
 
     buildTypes {
