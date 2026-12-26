@@ -41,6 +41,13 @@ private const val NEW_ROAD_M = 50.0
 /** Origin, 25 stops and destination: the most that fit in one Routes call. */
 private const val WAYPOINTS_PER_CALL = PlanRequest.MAX_USER_STOPS + 2
 private const val RETRIES = 2
+
+/** A long trip has more guesses that can be wrong. Hamburg to Munich gets 46 minutes faster with these. */
+private const val LONG_TRIP_M = 600_000.0
+private const val RETRIES_LONG_TRIP = 7
+
+/** The slower one of the ways with and without a ferry gets no better plan when it is this far behind. */
+private const val FAR_BEHIND = 1.1
 private const val MAX_DROP_PERCENT = 3.0
 private const val ALTERNATIVES = 3
 private const val WITHOUT_FERRY = "Without ferry"
@@ -103,11 +110,13 @@ class Planner(
         val other = if (preferences.avoidFerries) null else otherWay(stops, route, options, vehicle)
 
         var best: Planned? = null
-        fun valid(planned: Planned) = synchronized(this@coroutineScope) {
+        /** Whether it is worth to look for a better one. */
+        fun valid(planned: Planned): Boolean = synchronized(this@coroutineScope) {
             if (best.let { it == null || planned.minutes < it.minutes }) {
                 best = planned
                 onValid(planned)
             }
+            planned.minutes < best!!.minutes * FAR_BEHIND
         }
         val second = other?.let {
             async {
@@ -202,7 +211,7 @@ class Planner(
 
         private fun cost(visits: List<Visit>) = visits.sumOf { it.driveSeconds + search.stopCost(it.node, it.chargeSeconds) }
 
-        suspend fun plan(baseRoute: Route, onValid: (Planned) -> Unit): Planned {
+        suspend fun plan(baseRoute: Route, onValid: (Planned) -> Boolean): Planned {
             val track = cut(baseRoute, preferences)
             baseDrive = Drive(track, heights(track, replan?.road), vehicle, preferences)
             loadWeather(track)
@@ -224,7 +233,9 @@ class Planner(
             }
             val note = chargers.missing(baseRoute.points)
             var bestSoFar: Checked? = null
-            for (attempt in 0..RETRIES) {
+            val retries = if (base.along.last() < LONG_TRIP_M) RETRIES else RETRIES_LONG_TRIP
+            var goOn = true
+            for (attempt in 0..retries) {
                 val choice = found.choice
                 val estimate = drive(choice)
                 val route = verify(choice)
@@ -235,10 +246,10 @@ class Planner(
                     val valued = Checked(choice, real, route, checked)
                     if (valued.cost < (bestSoFar?.cost ?: Double.MAX_VALUE)) {
                         bestSoFar = valued
-                        onValid(result(PlanStatus.OK, null, real, route, estimated = false, note = note))
+                        goOn = onValid(result(PlanStatus.OK, null, real, route, estimated = false, note = note))
                     }
                 }
-                if (attempt < RETRIES && (!valid || dropped)) {
+                if (attempt < retries && (!valid || dropped) && (goOn || bestSoFar == null)) {
                     // First the same chargers with another charge, only then other ones.
                     val next = search.best(attempt + 1) { it.charger.id in choice.chargerIds }.takeIf { it.gap == null }
                         ?: (attempt + 1 downTo 0).firstNotNullOfOrNull { careful -> best(careful).takeIf { it.gap == null } }
@@ -248,7 +259,7 @@ class Planner(
                         continue
                     }
                 }
-                if (attempt < RETRIES && valid) {
+                if (attempt < retries && valid && goOn) {
                     // With what the check taught, another plan can look faster now. Then it has to prove it.
                     val next = best()
                     val visits = drive(next.choice)

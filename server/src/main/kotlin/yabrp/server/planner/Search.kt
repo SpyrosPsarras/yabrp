@@ -13,7 +13,7 @@ internal const val EPSILON = 1e-6
 
 private const val CHARGE_STEP_PERCENT = 5
 
-/** By how many plans failed. The last one has to survive a charger on the wrong side of the motorway. */
+/** By how many plans failed. From the last one on, a plan has to survive a charger on the wrong side of the motorway. */
 private val RESERVE_PERCENT = listOf(0.0, 3.0, 15.0)
 private const val DOUBT_SECONDS = 300.0
 
@@ -114,7 +114,7 @@ internal class Search(
                 val isCharger = target.kind == StopKind.CHARGER
                 if (isCharger && !allowed(target.plugged!!)) continue
                 val leg = leg(node, target)
-                val spare = if (leg.measured) 0.0 else RESERVE_PERCENT[careful]
+                val spare = if (leg.measured) 0.0 else RESERVE_PERCENT[minOf(careful, RESERVE_PERCENT.lastIndex)]
                 val doubt = if (leg.measured) 0.0 else careful * DOUBT_SECONDS
                 for (departure in departures) {
                     val walk = leg.walk(departure.battery)
