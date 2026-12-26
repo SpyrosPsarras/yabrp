@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,7 +60,7 @@ private fun road(stops: List<PlanStop>) = stops.zipWithNext().flatMap { (a, b) -
     (0..40).map { i -> val part = i / 40.0; (a.lat + (b.lat - a.lat) * part) to (a.lon + (b.lon - a.lon) * part + 0.12 * sin(part * Math.PI * 3) * sin(part * Math.PI)) }
 }
 
-private fun encode(points: List<Pair<Double, Double>>) = buildString {
+fun encode(points: List<Pair<Double, Double>>) = buildString {
     fun add(value: Int) {
         var left = if (value < 0) (value shl 1).inv() else value shl 1
         while (left >= 0x20) { append(((left and 0x1f or 0x20) + 63).toChar()); left = left shr 5 }
@@ -255,6 +256,31 @@ class ScreensTest {
         app.waitForIdle()
         text("150 kW").assertIsDisplayed()
     }
+
+    private fun ferry(look: Look) {
+        plan = FERRY
+        toPlan(look)
+        picture("26-ferry-map")
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        picture("27-ferry")
+        text("Moss–Horten").assertIsDisplayed()
+        text("stays the same on board").assertIsDisplayed()
+        button("Next plan").performClick()
+        text("Without ferry").assertIsDisplayed()
+        picture("28-without-ferry")
+        tap("Use this plan")
+        app.waitUntil(10_000) { server.asked.count { "/plans" in it.line } == 2 }
+        assertTrue(Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body).preferences.avoidFerries)
+        app.waitUntil(10_000) { model.state.value.busy == null }
+        button("Plan options").performClick()
+        tap("Avoid ferries")
+        assertTrue(model.state.value.preferences.avoidFerries)
+        picture("29-ferry-options")
+    }
+
+    @Test fun `a trip with a ferry, dark`() { name = "390-dark"; ferry(Look.DARK) }
+
+    @Test fun `a trip with a ferry, light`() { name = "390-light"; ferry(Look.LIGHT) }
 
     @Suppress("UNCHECKED_CAST")
     @Test

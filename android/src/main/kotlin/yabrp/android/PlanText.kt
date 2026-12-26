@@ -2,6 +2,7 @@ package yabrp.android
 
 import yabrp.shared.api.Status
 import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.PlanTotals
@@ -35,6 +36,12 @@ fun kilometres(metres: Double): String = when {
     metres < 10_000 -> String.format(Locale.ROOT, "%.1f km", metres / 1000)
     else -> "${(metres / 1000).roundToInt()} km"
 }
+
+val PlanFerry.minutes get() = boardingMinutes + crossingMinutes
+
+/** Of the drive to this stop, without its ferries. */
+val PlanStop.roadMinutes get() = driveMinutes - ferries.sumOf { it.minutes }
+val PlanStop.roadM get() = distanceM - ferries.sumOf { it.distanceM }
 
 /** When the car arrives at each stop and leaves it. The extra time of a charge stop is what the total has more than driving and charging. */
 fun schedule(stops: List<PlanStop>, totals: PlanTotals, start: Long): List<Pair<Long, Long>> {
@@ -83,7 +90,7 @@ fun carLines(stop: PlanStop): List<String> {
     val leave = stop.departurePercent?.takeIf { stop.chargeMinutes > 0 }
     return listOf(
         if (arrival < 0) "Battery empty" else "Arrive ${percent(arrival)}" + leave?.let { ", leave ${percent(it)}" }.orEmpty(),
-        (if (leave == null) "" else "Charge ${duration(stop.chargeMinutes)}, ") + "${kilometres(stop.distanceM)} drive",
+        (if (leave == null) "" else "Charge ${duration(stop.chargeMinutes)}, ") + kilometres(stop.distanceM) + if (stop.ferries.isEmpty()) " drive" else ", ferry",
     )
 }
 

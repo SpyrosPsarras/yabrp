@@ -85,7 +85,9 @@ data class AppState(
 
     /** The trip or a setting is not the one of the plan any more. */
     val changed get() = plan != null && canPlan && planned != trip
-    val shownStops: List<PlanStop> get() = plan?.plan?.run { alternatives.getOrNull(shown - 1)?.stops ?: stops }.orEmpty()
+    /** The alternative on the screen, or null for the plan itself. */
+    val alternative get() = plan?.plan?.alternatives?.getOrNull(shown - 1)
+    val shownStops: List<PlanStop> get() = alternative?.stops ?: plan?.plan?.stops.orEmpty()
 }
 
 /** Remembers texts across restarts. Null removes one. */
@@ -305,16 +307,25 @@ class Model(
     fun useAlternative(index: Int) {
         val now = state.value
         val vehicle = now.vehicle ?: return
-        val stops = now.plan?.plan?.alternatives?.getOrNull(index)?.stops ?: return
+        val plan = now.plan?.plan ?: return
+        val stops = plan.alternatives.getOrNull(index)?.stops ?: return
+        val ferry = stops.any { it.ferries.isNotEmpty() }
+        // Otherwise the server takes the ferry again, because it is faster.
+        val dry = !ferry && plan.stops.any { it.ferries.isNotEmpty() }
         work("Checking this plan", SLOW) {
             val request = PlanRequest(
                 stops.map { Stop(it.lat, it.lon, it.name, chargeHere = it.charger != null) },
                 stops.first().departurePercent ?: now.battery.toDouble(),
-                vehicle.id, departure(now), now.preferences,
+                vehicle.id, departure(now), now.preferences.run { if (dry) copy(avoidFerries = true) else this },
             )
             val response = client().plan(request)
             val problem = problem(response.plan)
-            if (problem == null) show(now, response) else set { copy(error = "This way to charge does not work now. ${problem.second}") }
+            when {
+                problem != null -> set { copy(error = "This way does not work now. ${problem.second}") }
+                // The server cannot be told to take a ferry, only to avoid it.
+                ferry && response.plan.stops.none { it.ferries.isNotEmpty() } -> set { copy(error = "The server plans the road without the ferry, because it is faster. This plan stays as it is.") }
+                else -> show(now, response)
+            }
         }
     }
 

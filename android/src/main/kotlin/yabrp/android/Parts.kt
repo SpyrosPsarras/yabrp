@@ -126,9 +126,9 @@ fun Heading(text: String) = Text(text, Modifier.padding(top = 8.dp).semantics { 
 fun Note(text: String) = Text(text, color = LocalColours.current.muted, style = Type.small)
 
 @Composable
-fun Badge(text: String, bad: Boolean = false) {
+fun Badge(text: String, modifier: Modifier = Modifier, bad: Boolean = false) {
     val c = LocalColours.current
-    Text(text, Modifier.background(if (bad) c.badSoft else c.accentSoft, RoundedCornerShape(12.dp)).padding(10.dp, 3.dp), if (bad) c.bad else c.onAccentSoft, style = Type.small)
+    Text(text, modifier.background(if (bad) c.badSoft else c.accentSoft, RoundedCornerShape(12.dp)).padding(10.dp, 3.dp), if (bad) c.bad else c.onAccentSoft, style = Type.small)
 }
 
 /** A message in the panel. Red only when something is wrong. */

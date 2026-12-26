@@ -202,6 +202,33 @@ class ModelTest {
     }
 
     @Test
+    fun `the way without the ferry tells the server to avoid ferries, and the setting stays`() {
+        val model = ready()
+        plan = FERRY
+        model.plan()
+        model.waitFor()
+        assertFalse(request().preferences.avoidFerries)
+        plan = FERRY.copy(stops = FERRY.alternatives[0].stops, alternatives = emptyList())
+        model.useAlternative(0)
+        model.waitFor()
+        assertTrue(request().preferences.avoidFerries)
+        assertFalse(model.state.value.preferences.avoidFerries)
+        assertFalse(model.state.value.changed)
+    }
+
+    @Test
+    fun `a ferry that the server leaves out again is not shown as chosen`() {
+        val model = ready()
+        val dry = FERRY.alternatives[0]
+        plan = FERRY.copy(stops = dry.stops, alternatives = listOf(PlanAlternative(FERRY.stops, FERRY.totals!!, "With a ferry", estimated = false)))
+        model.plan()
+        model.waitFor()
+        model.useAlternative(0)
+        assertTrue("without the ferry" in model.waitFor().error!!)
+        assertFalse(request().preferences.avoidFerries)
+    }
+
+    @Test
     fun `cancel stops waiting`() {
         val model = ready()
         model.plan()

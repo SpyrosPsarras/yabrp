@@ -6,9 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import yabrp.shared.api.Status
 import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanCharger
+import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.PlanTotals
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehiclePlug
 
@@ -18,6 +21,20 @@ val TRIP = listOf(
     PlanStop(StopKind.CHARGER, "Charger A", 60.79, 11.07, 120_000.0, 95.0, 21.4, 71.0, 27.6, charger = CHARGER),
     PlanStop(StopKind.STOP, "Lillehammer", 61.11, 10.46, 60_000.0, 50.0, 40.0, 40.0),
     PlanStop(StopKind.DESTINATION, "Dombås", 62.07, 9.12, 150_000.0, 125.0, 4.0, null, validStep = false),
+)
+
+/** The faster way takes the ferry over the fjord. The other one drives around it. */
+val FERRY = Plan(
+    PlanStatus.OK, note = "Check the timetable of the ferry", polyline = encode(listOf(59.22 to 10.93, 59.43 to 10.65, 59.42 to 10.48, 59.27 to 10.41)), totals = PlanTotals(80_000.0, 105.0, 0.0, 105.0),
+    stops = listOf(
+        PlanStop(StopKind.ORIGIN, "Fredrikstad", 59.22, 10.93, 0.0, 0.0, null, 70.0),
+        PlanStop(StopKind.DESTINATION, "Tønsberg", 59.27, 10.41, 80_000.0, 105.0, 40.0, null,
+            ferries = listOf(PlanFerry("Moss–Horten", 30.0, 15.0, 10_000.0, 40_000.0, 35.0, 55.0, 59.43, 10.65, 59.42, 10.48))),
+    ),
+    alternatives = listOf(PlanAlternative(
+        listOf(PlanStop(StopKind.ORIGIN, "Fredrikstad", 59.22, 10.93, 0.0, 0.0, null, 70.0), PlanStop(StopKind.DESTINATION, "Tønsberg", 59.27, 10.41, 190_000.0, 140.0, 12.0, null)),
+        PlanTotals(190_000.0, 140.0, 0.0, 140.0), "Without ferry", estimated = false, polyline = encode(listOf(59.22 to 10.93, 59.74 to 10.20, 59.27 to 10.41)), note = "A long way around",
+    )),
 )
 
 class PlanTextTest {
@@ -53,6 +70,14 @@ class PlanTextTest {
         assertEquals(listOf("Arrive 40%", "60 km drive"), carLines(TRIP[2]))
         assertEquals(listOf("Battery empty", "150 km drive"), carLines(TRIP[3].copy(arrivalPercent = -12.0)))
         for (line in TRIP.drop(1).flatMap(::carLines)) assertTrue(line, line.length <= 28)
+    }
+
+    @Test
+    fun `a ferry is not driving`() {
+        val stop = FERRY.stops.last()
+        assertEquals(60.0, stop.roadMinutes, 1e-9)
+        assertEquals(70_000.0, stop.roadM, 1e-9)
+        assertEquals("80 km, ferry", carLines(stop)[1])
     }
 
     @Test
@@ -158,6 +183,9 @@ class PlanTextTest {
         assertEquals(listOf(false, true, false, false), scene.pins.map { it.chosen })
         assertEquals(1, scene.failed.size)
         assertTrue(!scene.estimate)
-        assertTrue("an alternative has no road of its own", scene(Plan(PlanStatus.OK, stops = TRIP), TRIP.take(2)).estimate)
+        assertTrue("an alternative has no road of its own", scene(Plan(PlanStatus.OK, stops = TRIP), PlanAlternative(TRIP.take(2), PlanTotals(1.0, 1.0, 1.0, 1.0))).estimate)
+        val dry = scene(FERRY, FERRY.alternatives.single())
+        assertTrue("a checked road is its own", !dry.estimate && dry.crossings.isEmpty() && dry.road.size == 3)
+        assertEquals(listOf("Moss–Horten"), scene(FERRY).crossings.map { it.name })
     }
 }

@@ -116,7 +116,7 @@ private fun MapScreen(state: AppState, drive: Drive, model: Model, pages: PageSt
     val planned = state.screen == Screen.PLAN || state.screen == Screen.STOP || state.screen == Screen.NAVIGATION
     val scene = remember(planned, state.screen == Screen.STOP, state.plan, state.shown, state.chosenStop, state.stops, state.screen == Screen.HOME) {
         when {
-            planned -> scene(state.plan?.plan, state.shownStops, state.chosenStop.takeIf { state.screen == Screen.STOP })
+            planned -> scene(state.plan?.plan, state.alternative, state.chosenStop.takeIf { state.screen == Screen.STOP })
             state.screen == Screen.HOME -> Scene()
             else -> Scene(places(state.stops))
         }
@@ -352,10 +352,12 @@ private fun planPage(state: AppState, drive: Drive, model: Model, pages: PageSta
             Summary(state, model)
         },
         body = {
-            if (!plan.weatherIncluded) Message("Weather not included. Planned with 15 °C and no wind.")
-            if (state.shown == 0 && plan.estimated) Message("An estimate. The road to the chargers was not checked.")
-            if (state.shown > 0) Message("An estimate. The dotted line is the road of the best plan.") { WideButton("Check and use this plan", enabled = state.busy == null) { model.useAlternative(state.shown - 1) } }
-            val totals = plan.alternatives.getOrNull(state.shown - 1)?.totals ?: plan.totals
+            val other = state.alternative
+            (if (other == null || other.estimated) plan.note else other.note)?.let { Message("$it.") }
+            if (other == null && plan.estimated) Message("An estimate. The road to the chargers was not checked.")
+            val use = @Composable { WideButton(if (other?.estimated == true) "Check and use this plan" else "Use this plan", enabled = state.busy == null) { model.useAlternative(state.shown - 1) } }
+            if (other?.estimated == true) Message("An estimate. The dotted line is the road of the best plan.", action = use) else if (other != null) use()
+            val totals = other?.totals ?: plan.totals
             val times = totals?.let { schedule(state.shownStops, it, state.planStart) }
             StopList(state.shownStops, times, state.planStart, model::openStop)
             Heading("Battery along the way")
@@ -379,22 +381,26 @@ private fun planPage(state: AppState, drive: Drive, model: Model, pages: PageSta
 private fun Summary(state: AppState, model: Model) {
     val c = LocalColours.current
     val plan = state.plan!!.plan
-    val totals = plan.totals ?: return
-    val all = listOf(totals) + plan.alternatives.map { it.totals }
+    val all = listOf(plan.totals ?: return) + plan.alternatives.map { it.totals }
     val pager = rememberPagerState(state.shown) { all.size }
     LaunchedEffect(state.shown) { if (pager.currentPage != state.shown) pager.animateScrollToPage(state.shown) }
     LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { if (it != model.state.value.shown) model.showPlan(it) } }
     HorizontalPager(pager, pageSpacing = 12.dp) { i ->
-        val stops = if (i == 0) plan.stops else plan.alternatives[i - 1].stops
+        val other = plan.alternatives.getOrNull(i - 1)
+        val stops = other?.stops ?: plan.stops
+        val ferries = stops.flatMap { it.ferries }
         CardBox {
-            Between {
-                Text((if (i > 0) "~" else "") + duration(all[i].totalMinutes), color = c.text, style = Type.large)
-                Badge(if (i > 0) "Estimate" else if (plan.status == PlanStatus.OK) "Best plan" else "Does not work", bad = i == 0 && plan.status != PlanStatus.OK)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text((if (other?.estimated == true) "~" else "") + duration(all[i].totalMinutes), color = c.text, style = Type.large)
+                Box(Modifier.weight(1f), Alignment.CenterEnd) {
+                    Badge(if (other != null) other.name ?: "Estimate" else if (plan.status == PlanStatus.OK) "Best plan" else "Does not work", bad = i == 0 && plan.status != PlanStatus.OK)
+                }
             }
             FlowRow(Modifier.padding(top = 8.dp), Arrangement.spacedBy(14.dp), Arrangement.spacedBy(4.dp)) {
-                Fact(R.drawable.ic_car, duration(all[i].driveMinutes), "Driving")
+                Fact(R.drawable.ic_car, duration(all[i].driveMinutes - ferries.sumOf { it.minutes }), "Driving")
+                if (ferries.isNotEmpty()) Fact(R.drawable.ic_ship, duration(ferries.sumOf { it.minutes }), "Ferry")
                 Fact(R.drawable.ic_battery_charging, duration(all[i].chargeMinutes), "Charging")
-                Fact(R.drawable.ic_route, kilometres(all[i].distanceM), "Distance")
+                Fact(R.drawable.ic_route, kilometres(all[i].distanceM - ferries.sumOf { it.distanceM }), "Distance")
                 val charges = stops.count { it.charger != null }
                 Fact(R.drawable.ic_plug_zap, "$charges charge ${if (charges == 1) "stop" else "stops"}", null)
             }
@@ -413,10 +419,7 @@ private fun Summary(state: AppState, model: Model) {
 private fun StopList(stops: List<PlanStop>, times: List<Pair<Long, Long>>?, start: Long, open: (Int) -> Unit) = Column {
     val c = LocalColours.current
     stops.forEachIndexed { i, stop ->
-        if (i > 0) Text(
-            "${duration(stop.driveMinutes)} · ${kilometres(stop.distanceM)}${if (stop.validStep) "" else " · the battery does not reach"}",
-            Modifier.padding(14.dp, 8.dp), if (stop.validStep) c.muted else c.bad, style = Type.small,
-        )
+        if (i > 0) Way(stop, times?.get(i - 1)?.second, start)
         val time = times?.get(i)?.let { clock(if (i == 0) it.second else it.first, start) }.orEmpty()
         CardBox(color = if (stop.validStep) c.card else c.badSoft, tap = { open(i) }) {
             val charger = stop.charger
@@ -448,19 +451,55 @@ private fun StopList(stops: List<PlanStop>, times: List<Pair<Long, Long>>?, star
     }
 }
 
+/** The drive to a stop, with each ferry as a step of its own. */
+@Composable
+private fun Way(stop: PlanStop, left: Long?, start: Long) {
+    val c = LocalColours.current
+    val leg = @Composable { minutes: Double, metres: Double ->
+        Text(
+            "${duration(minutes)} · ${kilometres(metres)}${if (stop.validStep) "" else " · the battery does not reach"}",
+            Modifier.padding(14.dp, 8.dp), if (stop.validStep) c.muted else c.bad, style = Type.small,
+        )
+    }
+    var minutes = 0.0
+    var metres = 0.0
+    stop.ferries.forEach { ferry ->
+        leg(ferry.afterMinutes - minutes, ferry.afterM - metres)
+        CardBox {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Sign(R.drawable.ic_ship)
+                Text(ferry.name ?: "Ferry", Modifier.weight(1f), c.text, style = Type.strong)
+                left?.let { Text(clock(it + (ferry.afterMinutes * 60_000).toLong(), start), color = c.muted, style = Type.text) }
+            }
+            Text((if (ferry.boardingMinutes > 0) "${duration(ferry.boardingMinutes)} for boarding, " else "") + "${duration(ferry.crossingMinutes)} at sea", Modifier.padding(top = 6.dp), c.muted, style = Type.small)
+            Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Sign(R.drawable.ic_battery_medium)
+                Text(level(ferry.batteryPercent), color = c.text, style = Type.strong)
+                Text("stays the same on board", color = c.muted, style = Type.text)
+            }
+            Text("The timetable is not known. Check the departure.", Modifier.padding(top = 6.dp), c.text, style = Type.small)
+        }
+        minutes = ferry.afterMinutes + ferry.minutes
+        metres = ferry.afterM + ferry.distanceM
+    }
+    leg(stop.driveMinutes - minutes, stop.distanceM - metres)
+}
+
 private fun level(percent: Double?) = when { percent == null -> "?"; percent < 0 -> "Empty"; else -> percent(percent) }
 
 /** Every number of the plan. It scrolls to the side. */
 @Composable
 private fun Numbers(stops: List<PlanStop>, times: List<Pair<Long, Long>>, start: Long) {
     val c = LocalColours.current
-    val columns = listOf(
+    val columns = listOfNotNull(
         "Stop" to stops.map { it.name.substringBefore(',') },
         "Arrive" to stops.map { it.arrivalPercent?.let(::level).orEmpty() },
         "Leave" to stops.mapIndexed { i, it -> if (i == stops.lastIndex) "" else level(it.departurePercent) },
         "Charging" to stops.map { if (it.charger == null) "" else duration(it.chargeMinutes) },
-        "Next leg" to stops.indices.map { stops.getOrNull(it + 1)?.distanceM?.let(::kilometres).orEmpty() },
-        "Driving" to stops.indices.map { stops.getOrNull(it + 1)?.driveMinutes?.let(::duration).orEmpty() },
+        "Next leg" to stops.indices.map { stops.getOrNull(it + 1)?.roadM?.let(::kilometres).orEmpty() },
+        "Driving" to stops.indices.map { stops.getOrNull(it + 1)?.roadMinutes?.let(::duration).orEmpty() },
+        if (stops.all { it.ferries.isEmpty() }) null
+        else "Ferry" to stops.indices.map { i -> stops.getOrNull(i + 1)?.ferries?.takeIf { it.isNotEmpty() }?.let { all -> duration(all.sumOf { it.minutes }) }.orEmpty() },
         "Arrival" to times.mapIndexed { i, it -> if (i == 0) "" else clock(it.first, start) },
         "Departure" to times.mapIndexed { i, it -> if (i == times.lastIndex) "" else clock(it.second, start) },
     )
@@ -498,7 +537,7 @@ private fun stopPage(state: AppState, model: Model): SheetPage {
     val stops = state.shownStops
     val stop = stops.getOrNull(state.chosenStop) ?: return planPage(state, Drive(), model, PageStack())
     val charger = stop.charger
-    val totals = state.plan?.plan?.run { alternatives.getOrNull(state.shown - 1)?.totals ?: totals }
+    val totals = state.alternative?.totals ?: state.plan?.plan?.totals
     val time = totals?.let { schedule(stops, it, state.planStart)[state.chosenStop] }
     return SheetPage(
         "stop ${state.chosenStop}",

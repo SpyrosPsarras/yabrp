@@ -165,6 +165,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Heading("Charge stops")
             Stops(state, model)
             Note("Optimal is the shortest total time. Fewer and Fewest accept a longer trip to stop less often.")
+            Heading("Ferries")
+            Ferries(state, model)
             if (state.canAvoid) { Heading("Avoid on route"); Avoid(state, model) }
         }
 
@@ -188,6 +190,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Heading("Charge stops")
             Stops(state, model)
             ArriveWith(state, model, "Arrive at destination with")
+            Heading("Ferries")
+            Ferries(state, model)
             if (state.canAvoid) { Heading("Avoid on route"); Avoid(state, model) }
             Heading("Chargers")
             ListBox(listOf(
@@ -203,7 +207,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 
 private const val NO_LIMIT = 160
 
-/** The test sources refuse to avoid tolls, motorways and ferries. */
+/** The test sources refuse to avoid tolls and motorways. */
 private val AppState.canAvoid get() = status?.sources == "google"
 
 private fun networks(state: AppState) = (state.preferences.preferredNetworks.size + state.preferences.avoidedNetworks.size).let { if (it == 0) "None" else "$it" }
@@ -217,11 +221,14 @@ private fun ArriveWith(state: AppState, model: Model, label: String) =
     SlideRow(label, state.preferences.minArrivalDestinationPercent.roundToInt(), 0..80) { model.prefer { copy(minArrivalDestinationPercent = it.toDouble()) } }
 
 @Composable
+private fun Ferries(state: AppState, model: Model) =
+    Segments("Ferries", listOf(false to "When faster", true to "Avoid ferries"), state.preferences.avoidFerries) { model.prefer { copy(avoidFerries = it) } }
+
+@Composable
 private fun Avoid(state: AppState, model: Model) = Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     val wishes = state.preferences
     Chip("Tolls", wishes.avoidTolls) { model.prefer { copy(avoidTolls = !avoidTolls) } }
     Chip("Motorways", wishes.avoidHighways) { model.prefer { copy(avoidHighways = !avoidHighways) } }
-    Chip("Ferries", wishes.avoidFerries) { model.prefer { copy(avoidFerries = !avoidFerries) } }
 }
 
 @Composable

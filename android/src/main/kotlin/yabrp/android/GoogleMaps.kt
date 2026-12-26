@@ -27,6 +27,15 @@ fun GoogleMap.show(context: Context, scene: Scene, density: Float, dark: Boolean
         addPolyline(line(scene.road, c.accent.toArgb(), 6f, 2f).apply { if (scene.estimate) pattern(listOf(Dot(), Gap(8 * density))) })
         scene.failed.forEach { addPolyline(line(it, c.bad.toArgb(), 6f, 3f)) }
     }
+    scene.crossings.forEach { sea ->
+        val way = listOf(sea.from, sea.to)
+        addPolyline(line(way, c.panel.toArgb(), 10f, 4f))
+        addPolyline(line(way, c.accent.toArgb(), 4f, 5f).pattern(listOf(Dot(), Gap(6 * density))))
+        addMarker(
+            MarkerOptions().position(LatLng(sea.middle.first, sea.middle.second)).contentDescription("Ferry ${sea.name}").anchor(0.5f, 1f)
+                .icon(BitmapDescriptorFactory.fromBitmap(pinBitmap(context, density, sea.pin, c))),
+        )
+    }
     scene.pins.forEachIndexed { i, pin ->
         addMarker(
             MarkerOptions().position(LatLng(pin.lat, pin.lon)).contentDescription("${pin.name}, ${pin.text}").anchor(0.5f, 1f).zIndex(if (pin.chosen) 1000f else i.toFloat())

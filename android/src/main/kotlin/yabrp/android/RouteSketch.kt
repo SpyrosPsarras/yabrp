@@ -18,6 +18,7 @@ import androidx.core.graphics.withClip
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanStop
 import kotlin.math.ceil
 
@@ -27,21 +28,31 @@ data class Pin(
     val charge: Boolean = false, val failed: Boolean = false, val chosen: Boolean = false,
 )
 
+/** A ferry, from port to port. */
+data class Crossing(val from: Pair<Double, Double>, val to: Pair<Double, Double>, val name: String) {
+    val middle get() = (from.first + to.first) / 2 to (from.second + to.second) / 2
+    val pin get() = Pin(middle.first, middle.second, R.drawable.ic_ship, "", name)
+}
+
 /** What a map shows, the Google map and the sketch alike. */
-data class Scene(val pins: List<Pin> = emptyList(), val road: List<Pair<Double, Double>> = emptyList(), val failed: List<List<Pair<Double, Double>>> = emptyList(), val estimate: Boolean = false) {
+data class Scene(
+    val pins: List<Pin> = emptyList(), val road: List<Pair<Double, Double>> = emptyList(), val failed: List<List<Pair<Double, Double>>> = emptyList(), val estimate: Boolean = false, val crossings: List<Crossing> = emptyList(),
+) {
     val points get() = road + pins.map { it.lat to it.lon }
 }
 
 /** [numbers] puts the number of the stop in front, because the list in a car has the same ones. */
-fun scene(plan: Plan?, stops: List<PlanStop> = plan?.stops.orEmpty(), chosen: Int? = null, numbers: Boolean = false): Scene {
+fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numbers: Boolean = false): Scene {
+    val stops = other?.stops ?: plan?.stops.orEmpty()
     if (plan == null || stops.isEmpty()) return Scene()
-    val road = decodePolyline(plan.polyline).ifEmpty { stops.map { it.lat to it.lon } }
+    // An alternative with only other chargers has no road of its own.
+    val road = decodePolyline(other?.polyline ?: plan.polyline).ifEmpty { stops.map { it.lat to it.lon } }
     val pins = stopLines(stops).zip(stops).mapIndexed { i, (line, stop) ->
         val text = if (stop.charger != null) duration(stop.chargeMinutes) else percent((stop.arrivalPercent ?: stop.departurePercent ?: 0.0).coerceAtLeast(0.0))
         Pin(stop.lat, stop.lon, stopIcon(stops, i), if (numbers) "${line.marker}  $text" else text, line.name, stop.charger != null, !stop.validStep, i == chosen)
     }
-    val other = stops !== plan.stops && stops != plan.stops
-    return Scene(pins, road, if (other) emptyList() else failedParts(road, stops), other)
+    val crossings = stops.flatMap { it.ferries }.map { Crossing(it.fromLat to it.fromLon, it.toLat to it.toLon, it.name ?: "Ferry") }
+    return Scene(pins, road, if (other != null) emptyList() else failedParts(road, stops), other != null && other.polyline == null, crossings)
 }
 
 @DrawableRes
@@ -69,7 +80,7 @@ private fun failedParts(road: List<Pair<Double, Double>>, stops: List<PlanStop>)
 fun drawPin(canvas: Canvas, context: Context, x: Float, y: Float, density: Float, pin: Pin, c: Colours): RectF {
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 15 * density; typeface = Typeface.DEFAULT_BOLD }
     val icon = 16 * density
-    val wide = paint.measureText(pin.text) + icon + 24 * density
+    val wide = icon + if (pin.text.isEmpty()) 20 * density else paint.measureText(pin.text) + 24 * density
     val box = RectF(x - wide / 2, y - 34 * density, x + wide / 2, y - 6 * density)
     val shape = Path().apply {
         addRoundRect(box, 14 * density, 14 * density, Path.Direction.CW)
@@ -114,7 +125,7 @@ class RouteSketch(context: Context) : View(context) {
     var scene = Scene()
         set(value) {
             field = value
-            contentDescription = if (value.pins.isEmpty()) "Empty map" else "Sketch of the route: ${value.pins.joinToString { "${it.name}, ${it.text}" }}"
+            contentDescription = if (value.pins.isEmpty()) "Empty map" else "Sketch of the route: ${(value.pins.map { "${it.name}, ${it.text}" } + value.crossings.map { "ferry ${it.name}" }).joinToString()}"
             invalidate()
         }
     var dark = true
@@ -162,6 +173,13 @@ class RouteSketch(context: Context) : View(context) {
         draw(scene.road, c.accent.toArgb(), 6f)
         lines.pathEffect = null
         scene.failed.forEach { draw(it, c.bad.toArgb(), 6f) }
+        scene.crossings.forEach { sea ->
+            draw(listOf(sea.from, sea.to), c.panel.toArgb(), 10f)
+            lines.pathEffect = DashPathEffect(floatArrayOf(1f, 9 * density), 0f)
+            draw(listOf(sea.from, sea.to), c.accent.toArgb(), 4f)
+            lines.pathEffect = null
+        }
+        scene.crossings.forEach { sea -> drawPin(this, context, flat.x(sea.middle.second) + area.left, flat.y(sea.middle.first) + area.top, density * text, sea.pin, c) }
 
         // Start and end last, so a charger next to them does not hide them. The open stop is on top of all.
         val last = scene.pins.lastIndex

@@ -26,6 +26,8 @@ fun BatteryChart(state: AppState) {
     val line = state.plan?.plan?.battery?.takeIf { it.isNotEmpty() && state.shown == 0 } ?: buildList {
         var passed = 0.0
         state.shownStops.forEach { stop ->
+            // On board the line is flat.
+            stop.ferries.forEach { add(BatteryPoint(passed + it.afterM, it.batteryPercent)); add(BatteryPoint(passed + it.afterM + it.distanceM, it.batteryPercent)) }
             passed += stop.distanceM
             listOfNotNull(stop.arrivalPercent, stop.departurePercent).forEach { add(BatteryPoint(passed, it.coerceAtLeast(0.0))) }
         }
