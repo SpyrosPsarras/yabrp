@@ -1,10 +1,8 @@
 # How yabrp looks and works
 
-yabrp follows the layout, order and density of A Better Route Planner (ABRP), so that an ABRP user needs no explanation. This page is the reference for the browser page and the Android app. It describes ABRP's website 8.0.5, seen without an account on 2026-12-26, in our own words.
+yabrp follows the layout, order and density of A Better Route Planner (ABRP), so that an ABRP user needs no explanation. This page is the reference for the browser page and the Android app. Its source is ABRP's website 8.0.5, seen without an account on 2026-12-26. ABRP's Android app did not start on the emulated phone.
 
-We rebuild the layout with our own code. We never copy ABRP's code, icons, images, logo, name, colours or texts (design F16 and R14).
-
-**D** marks a deliberate difference from ABRP.
+We copy the layout, never ABRP's code, icons, images, logo, name, colours or texts (design F16 and R14). **D** marks a deliberate difference from ABRP.
 
 ## Frame
 
@@ -18,7 +16,7 @@ The map fills the window. Everything else floats on it.
 | Plan options, menu of a place | Dialog in the middle | Dialog from the bottom |
 | Battery line and table | Second card below the map, opened with a map button | At the end of the high sheet |
 
-The sheet has two heights. Low shows the summary and leaves the map visible. High ends 56 px below the top. Drag the handle or the title, or tap the handle. The top of every panel is the same: Back at the left, the title in the middle, Plan options at the right.
+The sheet of the page has two heights, and the one of the app three. Low shows the summary and leaves the map visible. Middle, only in the app, is up to 60% of the screen plus the main button. High ends 56 px below the top. The sheet is never higher than its content. Drag the handle or the title, or tap the handle. In the app a finger on the list opens the sheet first and then scrolls. Every panel has Back at the left, the title in the middle and Plan options at the right.
 
 ## Main flow
 
@@ -34,11 +32,12 @@ Back, the back gesture and Escape go one step back.
 
 - **Alternatives.** Wide: a row of chips with the total time. Phone: swipe the summary card, with dots below it. **D**: Previous and Next buttons beside the dots, because a swipe does not work for everybody.
 - **Summary card.** Total time large, a badge at the right, then driving, charging, distance and number of charge stops as icons with numbers.
-- **D**: only the first plan is worked out in full. Alternatives show `~` and the badge Estimate, and the map keeps the road of the first plan as a dotted line.
+- **D**: alternatives with other chargers are estimates. They show `~` and the badge Estimate, and the map keeps the road of the first plan as a dotted line. The way with or without a ferry is worked out in full, with its own name and road.
 - **Stops.** One card per stop. Charger: power and time of arrival, network, name, then battery "34% to 75%" and minutes. Between the cards: driving time and distance to the next stop.
+- **Ferry.** A step of its own between two parts of the drive: ports, time to be there, boarding and time at sea, the battery that stays the same on board, and a reminder to check the timetable. The summary shows ferry time apart from driving. On the map the crossing is a dotted line with a ship.
 - **Map.** One line for the road. A label at each stop: battery at the start and the destination, minutes at a charger. The open stop has the accent colour.
 - **Battery.** Always whole percent. The line chart has distance below and a dashed line at the lowest arrival. **D**: ABRP's website showed us only the table. We put a chart above it.
-- **Charge time** is the time on the plug. The extra minutes per stop are in the total and in the times of arrival, not in the charge time.
+- **Charge time** is the time on the plug. The extra minutes per stop count only in the total and the times of arrival.
 
 ## Waiting and errors
 
@@ -46,11 +45,11 @@ Back, the back gesture and Escape go one step back.
 - No plan: a red message above the trip, with the reason of the server.
 - A trip that does not work but has stops: the plan opens with the badge Does not work, the reason, and the failing part in red in the list and on the map.
 - No server: the message says so. On the first screen it has Try again.
-- Weather missing or an estimated plan: a grey message, not a red one.
+- Missing weather or an estimated plan: a grey message.
 
 ## Settings
 
-Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at the destination, networks. Settings, for all trips:
+Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at the destination, ferries (When faster, Avoid), networks. Settings, for all trips:
 
 | Page | Holds |
 |---|---|
@@ -62,16 +61,24 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 
 - **D**: dark on the first visit, whatever the device says.
 - **D**: every change is kept at once. There is no Save.
-- **D**: avoiding tolls, motorways and ferries is not on the browser page, because its test sources refuse it. With Google's routes it belongs in Plan options, as chips below the battery at the destination.
+- **D**: avoiding tolls and motorways is not on the browser page, because its test sources refuse it. With Google's routes it belongs in Plan options, as chips below the battery at the destination.
 - **D**: nothing is shown that the server does not have: account, live traffic, free or busy chargers, prices, tolls, energy in kWh, amenities, saved plans, nearby chargers.
+
+## Only in the Android app
+
+- **First run.** Server address and token, then the car, without a map. Settings has a row Server to change it.
+- **Search** starts with a tap on Search, not while typing. Google counts every search.
+- **D: route sketch.** Without a Google key there is no road map. The sketch takes its place: the real shape of the route, the same labels, a grid of latitude and longitude, and a scale. A small note says what it is. It has no roads or place names.
+- **An alternative** has a button to use it. The server then works it out in full. The way without a ferry is asked for with ferries avoided, or the server takes the ferry again.
+- **Driving.** The top of the sheet is the live panel (`drive/DrivePanel.kt`): battery now with its source in large type, the next stop with distance, expected arrival against the plan and one reason. A warning with Replan and Ignore, or the answer to a replan, is above it. At the bottom Stops, Replan and End, and Continue at a charger. On a ferry the panel shows the ship and the first stop after the port.
 
 ## Car screen
 
-Not seen in ABRP: it needs a car and a subscription. Ours follows design 5.6 and Android's templates. The order is that of the phone: summary, stops with arrival battery and charge time, one main button. Same words, icons and colours, dark by default.
+Not seen in ABRP: it needs a car and a subscription. Ours follows design 5.6 and Android's templates. The order is that of the phone: summary, stops with arrival battery and charge time, one main button. Same words, icons and colours. The car decides between dark and light, and may replace a colour that is hard to read. We can set the stop icons, the ground of the turn card and the button colours. The rest belongs to Google's templates.
 
 ## Colours
 
-The names are those in `style.css`. Use them in Android too. Text on its background has a contrast of at least 4.5:1 in both looks.
+The names are those in `style.css` and in the app's `Theme.kt`. Text on its background has a contrast of at least 4.5:1 in both looks.
 
 | Name | Dark | Light | Used for |
 |---|---|---|---|
@@ -89,7 +96,7 @@ The names are those in `style.css`. Use them in Android too. Text on its backgro
 
 ## Sizes
 
-1 px here is 1 dp in Android.
+1 px here is 1 dp in Android, and 1 sp for type.
 
 - Spacing: 16 at the edges, 12 between cards, 14 inside a card, 8 between small things.
 - Corners: panel 24, card 18, round controls half their height.

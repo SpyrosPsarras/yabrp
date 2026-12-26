@@ -31,8 +31,12 @@ private fun utc() = System.currentTimeMillis() / 1000.0
 class Driving(private val app: App, private val scope: CoroutineScope) {
     val dongle = Dongle.of(app)
     val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan)
-    private val gps = Gps(app) { live.add(it) }
+    private val gps = Gps(app) { sample ->
+        live.add(sample)
+        if (oneMoreTry.now(dongle.state.value, sample)) dongle.retry()
+    }
     private val notifier = Notifier(app)
+    private var oneMoreTry = OneMoreTry()
     private var demo: Job? = null
 
     /** The plan of the user. A replan in a demo replaces it only until the demo ends. */
@@ -111,6 +115,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         demo?.cancel()
         dongle.blocked = false
         live.start(response)
+        oneMoreTry = OneMoreTry()
         if (live.state.value.running) {
             gps.start()
             dongle.open()

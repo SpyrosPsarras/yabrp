@@ -22,6 +22,7 @@ import yabrp.android.CarMap
 import yabrp.android.Drive
 import yabrp.android.Guidance
 import yabrp.android.button
+import yabrp.android.carColor
 import yabrp.android.carStep
 import yabrp.android.distance
 import yabrp.android.estimate
@@ -83,10 +84,10 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val atStop = turns.arrived || state.running && state.atCharger
         val actions = ActionStrip.Builder()
         if (atStop) actions.addAction(button("Continue") { driving.goOn() })
-        else if (state.running) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
+        else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
         if (state.notice != null) actions.addAction(button(if (state.notice.kind == NoticeKind.SURPLUS) "OK" else "Ignore") { driving.live.ignore() })
         actions.addAction(button("End") { driving.end() })
-        val template = NavigationTemplate.Builder().setActionStrip(actions.build()).setMapActionStrip(mapActions(carContext, map))
+        val template = NavigationTemplate.Builder().setBackgroundColor(carColor { it.accentSoft }).setActionStrip(actions.build()).setMapActionStrip(mapActions(carContext, map))
         val facts = MessageInfo.Builder(car.title).apply { if (car.text.isNotEmpty()) setText(car.text) }.build()
         template.setNavigationInfo(
             when {
@@ -101,7 +102,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
             // The card above has the turn, so everything goes here.
             val text = "${car.next}. ${car.title}" + if (state.running) ". ${car.text}" else ""
             template.setDestinationTravelEstimate(estimate(turn.distanceToNextDestinationMeters, turn.timeToNextDestinationSeconds, text))
-        } else if (ahead != null && !atStop) {
+        } else if (ahead != null && !atStop && state.aboard == null) {
             template.setDestinationTravelEstimate(estimate(ahead.distanceM.toInt(), secondsTo(state), car.next))
         }
         return template.build()
@@ -119,13 +120,14 @@ class CarText(val title: String, val text: String, val next: String)
 fun carText(state: DriveState): CarText {
     val facts = facts(state)
     val source = when {
+        state.aboard != null -> "on board"
         state.status == null -> "waiting for GPS"
         state.status.batteryLive -> "live"
         else -> "estimate"
     }
     val battery = (if (state.demo) "Demo. " else "") + "Battery ${facts.battery}, $source"
-    val arrival = listOf(facts.arrival, facts.planned).filter { it != "" }.joinToString(", ")
-    val reason = state.reason?.takeIf { !facts.atCharger }?.replaceFirstChar(Char::uppercase)
+    val arrival = if (state.aboard != null) facts.then.orEmpty() else listOf(facts.arrival, facts.planned).filter { it != "" }.joinToString(", ")
+    val reason = state.reason?.takeIf { !facts.atCharger && state.aboard == null }?.replaceFirstChar(Char::uppercase)
     val title = state.notice?.let(::headline) ?: battery
     val text = listOfNotNull(if (state.notice == null) arrival else battery, reason).filter { it != "" }.joinToString(". ")
     return CarText(title, text, facts.next)

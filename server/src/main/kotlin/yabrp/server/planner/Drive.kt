@@ -82,10 +82,10 @@ internal fun Track.weatherSamples(from: Int): List<Int> {
 }
 
 /** Asks for the weather at up to 20 places from the point [from] to the end, for the time the car passes them. */
-internal suspend fun WeatherSource.along(track: Track, from: Int, start: Instant): List<Pair<LatLon, Weather>> {
+internal suspend fun WeatherSource.along(track: Track, from: Int, start: Instant, chargingS: (Int) -> Double = { 0.0 }): List<Pair<LatLon, Weather>> {
     val samples = track.weatherSamples(from)
     val points = samples.map { track.points[it] }
-    return points.zip(weather(points, samples.map { start.plusMillis(((track.seconds[it] - track.seconds[from]) * 1000).toLong()) }))
+    return points.zip(weather(points, samples.map { start.plusMillis(((track.seconds[it] - track.seconds[from] + chargingS(it)) * 1000).toLong()) }))
 }
 
 // shortcut: the nearest forecast in space, so a road driven twice gets one hour's weather. Upgrade for long return trips.

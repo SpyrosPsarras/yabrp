@@ -6,9 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import yabrp.shared.api.Status
 import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanCharger
+import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.PlanTotals
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehiclePlug
 
@@ -18,6 +21,20 @@ val TRIP = listOf(
     PlanStop(StopKind.CHARGER, "Charger A", 60.79, 11.07, 120_000.0, 95.0, 21.4, 71.0, 27.6, charger = CHARGER),
     PlanStop(StopKind.STOP, "Lillehammer", 61.11, 10.46, 60_000.0, 50.0, 40.0, 40.0),
     PlanStop(StopKind.DESTINATION, "Dombås", 62.07, 9.12, 150_000.0, 125.0, 4.0, null, validStep = false),
+)
+
+/** The faster way takes the ferry over the fjord. The other one drives around it. */
+val FERRY = Plan(
+    PlanStatus.OK, note = "Check the timetable of the ferry", polyline = encode(listOf(59.22 to 10.93, 59.43 to 10.65, 59.42 to 10.48, 59.27 to 10.41)), totals = PlanTotals(80_000.0, 105.0, 0.0, 105.0),
+    stops = listOf(
+        PlanStop(StopKind.ORIGIN, "Fredrikstad", 59.22, 10.93, 0.0, 0.0, null, 70.0),
+        PlanStop(StopKind.DESTINATION, "Tønsberg", 59.27, 10.41, 80_000.0, 105.0, 40.0, null,
+            ferries = listOf(PlanFerry("Moss–Horten", 30.0, 15.0, 10_000.0, 40_000.0, 35.0, 55.0, 59.43, 10.65, 59.42, 10.48))),
+    ),
+    alternatives = listOf(PlanAlternative(
+        listOf(PlanStop(StopKind.ORIGIN, "Fredrikstad", 59.22, 10.93, 0.0, 0.0, null, 70.0), PlanStop(StopKind.DESTINATION, "Tønsberg", 59.27, 10.41, 190_000.0, 140.0, 12.0, null)),
+        PlanTotals(190_000.0, 140.0, 0.0, 140.0), "Without ferry", estimated = false, polyline = encode(listOf(59.22 to 10.93, 59.74 to 10.20, 59.27 to 10.41)), note = "A long way around",
+    )),
 )
 
 class PlanTextTest {
@@ -53,6 +70,14 @@ class PlanTextTest {
         assertEquals(listOf("Arrive 40%", "60 km drive"), carLines(TRIP[2]))
         assertEquals(listOf("Battery empty", "150 km drive"), carLines(TRIP[3].copy(arrivalPercent = -12.0)))
         for (line in TRIP.drop(1).flatMap(::carLines)) assertTrue(line, line.length <= 28)
+    }
+
+    @Test
+    fun `a ferry is not driving`() {
+        val stop = FERRY.stops.last()
+        assertEquals(60.0, stop.roadMinutes, 1e-9)
+        assertEquals(70_000.0, stop.roadM, 1e-9)
+        assertEquals("80 km, ferry", carLines(stop)[1])
     }
 
     @Test
@@ -141,4 +166,26 @@ class PlanTextTest {
 
     @Test
     fun `one point lands in the middle`() = assertEquals(listOf(150f to 100f), project(listOf(60.0 to 10.0), 300f, 200f))
+
+    @Test
+    fun `times of arrival add the extra time of each charge stop`() {
+        val zone = java.time.ZoneId.of("Europe/Oslo")
+        val start = java.time.ZonedDateTime.of(2026, 12, 26, 20, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val totals = yabrp.shared.plan.PlanTotals(330_000.0, driveMinutes = 270.0, chargeMinutes = 27.6, totalMinutes = 302.6)
+        val times = schedule(TRIP, totals, start).map { clock(it.first, start, zone) to clock(it.second, start, zone) }
+        assertEquals(listOf("20:00" to "20:00", "21:35" to "22:07", "22:57" to "22:57", "Sun 01:02" to "Sun 01:02"), times)
+    }
+
+    @Test
+    fun `the map marks the road to a stop that the battery does not reach`() {
+        val scene = scene(Plan(PlanStatus.INVALID, stops = TRIP), chosen = 1)
+        assertEquals(listOf("80%", "28 min", "40%", "4%"), scene.pins.map { it.text })
+        assertEquals(listOf(false, true, false, false), scene.pins.map { it.chosen })
+        assertEquals(1, scene.failed.size)
+        assertTrue(!scene.estimate)
+        assertTrue("an alternative has no road of its own", scene(Plan(PlanStatus.OK, stops = TRIP), PlanAlternative(TRIP.take(2), PlanTotals(1.0, 1.0, 1.0, 1.0))).estimate)
+        val dry = scene(FERRY, FERRY.alternatives.single())
+        assertTrue("a checked road is its own", !dry.estimate && dry.crossings.isEmpty() && dry.road.size == 3)
+        assertEquals(listOf("Moss–Horten"), scene(FERRY).crossings.map { it.name })
+    }
 }

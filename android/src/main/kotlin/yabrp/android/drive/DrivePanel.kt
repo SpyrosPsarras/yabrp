@@ -1,178 +1,106 @@
 package yabrp.android.drive
 
-import android.content.res.Configuration
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import yabrp.android.Drive
-import yabrp.android.Guidance
-import yabrp.android.LocalDark
-import yabrp.android.MapKey
-import yabrp.android.NavigationMap
-import yabrp.android.RouteSketch
+import androidx.compose.ui.unit.sp
+import yabrp.android.Badge
+import yabrp.android.CardBox
+import yabrp.android.LocalColours
+import yabrp.android.Message
+import yabrp.android.Note
+import yabrp.android.R
+import yabrp.android.Sign
+import yabrp.android.Type
+import yabrp.android.WideButton
 import yabrp.android.obd.DongleState
 import yabrp.shared.api.NoticeKind
 
-/** What the buttons of the panel do. */
-class DriveActions(
-    val replan: () -> Unit,
-    val ignore: () -> Unit,
-    val clear: () -> Unit,
-    val retry: () -> Unit,
-    val goOn: () -> Unit,
-    val stops: () -> Unit,
-    val end: () -> Unit,
-)
+/** Above the panel, in the head of the sheet. */
+fun driveTitle(state: DriveState) = when {
+    state.aboard != null -> "Ferry"
+    state.arrived -> "Arrived"
+    state.atCharger -> "At the charger"
+    else -> "On the way"
+}
 
+/** The top of the sheet while the car drives: a warning or an answer, then the battery and the next stop. */
 @Composable
-fun DrivingScreen(key: MapKey, guidance: Drive, stops: () -> Unit) {
+fun DrivePanel(state: DriveState) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
     val driving = LocalContext.current.driving
-    val state by driving.live.state.collectAsState()
     val dongle by driving.dongle.state.collectAsState()
-    if (!state.running) return
-    val actions = DriveActions(driving.live::replan, driving.live::ignore, driving.live::clearMessage, { driving.dongle.retry() }, driving::goOn, stops, driving::end)
-    // Without a chosen dongle there is nothing to retry.
-    val reader = dongle.takeIf { driving.dongle.chosen != null && !state.demo }
-    val map = @Composable { modifier: Modifier ->
-        if (key == MapKey.READY && guidance.running) NavigationMap(state.plan?.plan, modifier) else DriveSketch(state, modifier)
+    val message = state.message
+    val notice = state.notice
+    val replan = @Composable { modifier: Modifier, main: Boolean ->
+        WideButton(if (state.replanning) "Planning" else "Replan", modifier, main = main, enabled = !state.replanning, tap = driving.live::replan)
     }
-    if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-        Row(Modifier.fillMaxSize()) {
-            map(Modifier.weight(1f).fillMaxHeight())
-            DrivePanel(state, guidance, reader, actions, Modifier.weight(1f).fillMaxHeight().statusBarsPadding())
+    if (message != null) Message(message) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            replan(Modifier.weight(1f), false)
+            WideButton("OK", Modifier.weight(1f), main = true, tap = driving.live::clearMessage)
         }
-    } else {
-        Column(Modifier.fillMaxSize()) {
-            map(Modifier.weight(1f).fillMaxWidth().statusBarsPadding())
-            DrivePanel(state, guidance, reader, actions, Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.7f).dp))
+    } else if (notice != null) Message(notice.text, bad = notice.kind != NoticeKind.SURPLUS) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            replan(Modifier.weight(1f), true)
+            WideButton(if (notice.kind == NoticeKind.SURPLUS) "OK" else "Ignore", Modifier.weight(1f), tap = driving.live::ignore)
         }
     }
-}
-
-/** The road, the stops and the car, while there is no Google map. */
-@Composable
-private fun DriveSketch(state: DriveState, modifier: Modifier) {
-    val night = LocalDark.current
-    AndroidView(::RouteSketch, modifier) {
-        it.dark = night
-        if (it.tag !== state.plan) {
-            it.tag = state.plan
-            it.show(state.plan?.plan)
-        }
-        it.car = state.position?.let { here -> here.lat to here.lon }
+    DriveFacts(state)
+    if (state.noGps) Note("No GPS signal. The numbers wait for the next position.")
+    // At a charger and on a ferry the car is off, so silence is normal. Without a chosen dongle there is nothing to retry.
+    val quiet = state.demo || state.atCharger || state.aboard != null || driving.dongle.chosen == null
+    if (!quiet && dongle == DongleState.Checking) Note("Asking the car for the battery")
+    (dongle as? DongleState.Stopped)?.takeIf { !quiet }?.let { stopped ->
+        Message(stopped.reason.text) { WideButton("Retry") { driving.dongle.retry() } }
     }
 }
 
-/** Battery, next stop and warnings. Big text and big buttons only, because the car moves (design 5.7). */
+/** Battery and next stop. Large, because the driver only glances at it. */
 @Composable
-fun DrivePanel(state: DriveState, guidance: Drive, dongle: DongleState?, actions: DriveActions, modifier: Modifier = Modifier) = Surface(modifier, shadowElevation = 8.dp) {
+fun DriveFacts(state: DriveState) = CardBox {
+    val c = LocalColours.current
+    // Between the end of the drive and the next screen it is drawn once more.
+    if (!state.running) return@CardBox
     val facts = facts(state)
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp).navigationBarsPadding(), Arrangement.spacedBy(10.dp)) {
-        val message = state.message
-        if (message != null) Banner(message, error = false) {
-            Wide(if (state.replanning) "Planning" else "Replan", !state.replanning, main = false, actions.replan)
-            Wide("OK", true, main = true, actions.clear)
-        } else state.notice?.let { notice ->
-            val good = notice.kind == NoticeKind.SURPLUS
-            Banner(notice.text, error = !good) {
-                Wide(if (state.replanning) "Planning" else "Replan", !state.replanning, main = true, actions.replan)
-                Wide(if (good) "OK" else "Ignore", true, main = false, actions.ignore)
-            }
-        }
-        guidance.message?.let { Text(it) }
-
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-            Text(facts.battery, style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.SemiBold)
-            Column(Modifier.weight(1f)) {
-                Text("Battery")
-                Text(facts.source, color = muted)
-            }
-            if (state.demo) Text("Demo", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-        }
-        if (state.noGps) Text("No GPS signal. The numbers wait for the next position.")
-        // While the car charges, silence is normal.
-        if (dongle is DongleState.Stopped && !state.atCharger) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(dongle.reason.text, Modifier.weight(1f), muted, style = MaterialTheme.typography.bodyMedium)
-                TextButton(actions.retry, Modifier.heightIn(48.dp)) { Text("Retry") }
-            }
-        }
-        if (dongle == DongleState.Checking) Text("Asking the car for the battery", color = muted)
-        HorizontalDivider()
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
-            Text(facts.next, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            Text(facts.distance, style = MaterialTheme.typography.titleLarge)
-        }
-        if (facts.arrival != "") {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(facts.arrival, Modifier.alignByBaseline(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(facts.planned, Modifier.alignByBaseline(), muted, style = MaterialTheme.typography.titleMedium)
-            }
-        }
-        state.reason?.takeIf { !facts.atCharger }?.let { Text(it.replaceFirstChar(Char::uppercase)) }
-        facts.then?.let { Text(it, color = muted) }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Wide("Stops", true, main = false, actions.stops)
-            when {
-                facts.atCharger || guidance.arrived -> Wide("Continue", true, main = true, actions.goOn)
-                state.notice == null && message == null -> Wide(if (state.replanning) "Planning" else "Replan", !state.replanning, main = false, actions.replan)
-            }
-            Wide("End", true, main = false, actions.end)
-        }
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Sign(R.drawable.ic_battery_medium, c.charge, 28.dp)
+        Text(facts.battery, color = c.text, style = Type.title.copy(fontSize = 34.sp, lineHeight = 40.sp))
+        Text(facts.source, Modifier.weight(1f), c.muted, style = Type.small)
+        if (state.demo) Badge("Demo")
     }
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Sign(facts.icon, if (facts.icon == R.drawable.ic_zap) c.charge else c.text)
+        Text(facts.next, Modifier.weight(1f), c.text, style = Type.large)
+        Text(facts.distance, color = c.text, style = Type.large)
+    }
+    if (facts.arrival != "") Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp)) {
+        Text(facts.arrival, Modifier.alignByBaseline(), c.text, style = Type.large)
+        Text(facts.planned, Modifier.alignByBaseline(), c.muted, style = Type.text)
+    }
+    state.reason?.takeIf { !facts.atCharger && state.aboard == null }?.let { Text(it.replaceFirstChar(Char::uppercase), Modifier.padding(top = 2.dp), c.text, style = Type.text) }
+    facts.then?.let { Text(it, Modifier.padding(top = 6.dp), c.muted, style = Type.text) }
 }
 
+/** The bottom of the sheet. */
 @Composable
-private fun RowScope.Wide(text: String, enabled: Boolean, main: Boolean, action: () -> Unit) {
-    val modifier = Modifier.weight(1f).heightIn(56.dp)
-    if (main) Button(action, modifier, enabled) { Text(text) } else OutlinedButton(action, modifier, enabled, colors = ButtonDefaults.outlinedButtonColors(contentColor = LocalContentColor.current)) { Text(text) }
-}
-
-@Composable
-private fun Banner(text: String, error: Boolean, buttons: @Composable RowScope.() -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Card(
-        Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Assertive },
-        colors = CardDefaults.cardColors(if (error) colors.errorContainer else colors.secondaryContainer, if (error) colors.onErrorContainer else colors.onSecondaryContainer),
-    ) {
-        Column(Modifier.padding(14.dp), Arrangement.spacedBy(10.dp)) {
-            Text(text, style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), content = buttons)
-        }
+fun DriveButtons(state: DriveState, arrived: Boolean, stops: () -> Unit) = Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val driving = LocalContext.current.driving
+    WideButton("Stops", Modifier.weight(1f), tap = stops)
+    when {
+        arrived || state.atCharger -> WideButton("Continue", Modifier.weight(1.2f), main = true, tap = driving::goOn)
+        // The card with a warning or an answer has its own.
+        state.notice == null && state.message == null && state.aboard == null ->
+            WideButton(if (state.replanning) "Planning" else "Replan", Modifier.weight(1.2f), enabled = !state.replanning, tap = driving.live::replan)
     }
+    WideButton("End", Modifier.weight(1f), tap = driving::end)
 }

@@ -64,6 +64,39 @@ class DriveTextTest {
         assertTrue(facts.atCharger)
     }
 
+    private fun ferry(km: Double): DriveState {
+        val plan = roadPlan(ferry = 40..60)
+        val tracker = yabrp.shared.live.TripTracker(plan.plan)
+        val demo = DemoDrive(plan.plan, DemoKind.NORMAL, 1_000.0)
+        while (tracker.distanceM < km * 1000) tracker.add(demo.next()!!)
+        return DriveState(plan, status = tracker.status())
+    }
+
+    @Test
+    fun `before a ferry the next stop is still the charger, and the ferry comes first`() {
+        val facts = facts(ferry(20.0))
+        assertEquals("Charger A", facts.next)
+        assertEquals("the sea is not a road", "60 km", facts.distance)
+        assertEquals("First the ferry Here–There, in 20 km", facts.then)
+        assertNull(ferry(20.0).aboard)
+    }
+
+    @Test
+    fun `on board the battery stays, and the next stop comes after the port`() {
+        for (km in listOf(39.8, 50.0, 59.0)) {
+            val state = ferry(km)
+            val facts = facts(state)
+            assertEquals("$km", "Here–There", facts.next)
+            assertEquals("71%", facts.battery)
+            assertEquals("stays the same on board", facts.source)
+            assertEquals("After the port: Charger A, 40 km, arrive 53%", facts.then)
+            assertEquals("Ferry", driveTitle(state))
+            assertEquals("After the port: Charger A, 40 km, arrive 53%", carText(state).text)
+        }
+        assertEquals("Charger A", facts(ferry(62.0)).next)
+        assertEquals("Then charge to 80%, 30 min", facts(ferry(62.0)).then)
+    }
+
     @Test
     fun `before the first position it shows the plan`() {
         val facts = facts(DriveState(roadPlan()))

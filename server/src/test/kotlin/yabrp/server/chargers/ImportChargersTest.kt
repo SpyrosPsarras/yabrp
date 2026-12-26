@@ -99,8 +99,8 @@ class ImportChargersTest {
         val asked = CompletableDeferred<Unit>()
         val page = """<a href="https://data.bundesnetzagentur.de/Ladesaeulenregister_BNetzA_2026-12-08.csv">"""
         val list = """
-            Ladeeinrichtungs-ID;Betreiber;Anzeigename (Karte);Status;Nennleistung Ladeeinrichtung [kW];Breitengrad;Längengrad;Standortbezeichnung;Steckertypen1;Nennleistung Stecker1
-            1;Test;Test;In Betrieb;22;50,5;8,25;;AC Typ 2 Steckdose;22
+            Ladeeinrichtungs-ID;Betreiber;Anzeigename (Karte);Status;Nennleistung Ladeeinrichtung [kW];Straße;Hausnummer;Ort;Breitengrad;Längengrad;Standortbezeichnung;Steckertypen1;Nennleistung Stecker1
+            1;Test;Test;In Betrieb;22;Am Ring;1;Kassel;50,5;8,25;;AC Typ 2 Steckdose;22
         """.trimIndent()
         val client = HttpClient(MockEngine { request ->
             val url = request.url.toString()

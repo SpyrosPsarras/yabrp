@@ -14,7 +14,7 @@ private const val STEP_S = 5.0
 enum class DemoKind(val label: String, val use: Double, val dongleUntil: Double) {
     NORMAL("As planned", 1.0, 1.0),
     MORE_USE("25% more use", 1.25, 1.0),
-    LOST_DONGLE("Dongle lost on the way", 1.0, 0.15),
+    LOST_DONGLE("Dongle lost", 1.0, 0.15),
 }
 
 /** A car that drives a plan at the planned speed. Only for debug builds: no GPS, no dongle, no real car. */
@@ -85,7 +85,8 @@ class DemoDrive(plan: Plan, private val kind: DemoKind, startUtc: Double) {
             val stop = road.plan.stops[next]
             if (stop.chargeMinutes > 0 && (stop.departurePercent ?: 0.0) > percent) chargeUntil = stop.departurePercent else next++
         }
-        return sample(speed * 3.6, battery = true)
+        // Only a ferry needs nothing, and there the car is off.
+        return sample(speed * 3.6, battery = p.airWh[i] + p.rollWh[i] > 0)
     }
 
     private fun sample(speed: Double, battery: Boolean): LiveSample {

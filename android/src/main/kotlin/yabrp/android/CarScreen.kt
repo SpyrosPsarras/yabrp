@@ -7,7 +7,6 @@ import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Point
 import android.graphics.Rect
-import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import androidx.car.app.AppManager
@@ -21,6 +20,7 @@ import androidx.car.app.SurfaceContainer
 import androidx.car.app.constraints.ConstraintManager
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.CarColor
 import androidx.car.app.model.CarIcon
 import androidx.car.app.model.CarText
 import androidx.car.app.model.DateTimeWithZone
@@ -43,6 +43,8 @@ import androidx.car.app.navigation.model.Step
 import androidx.car.app.navigation.model.TravelEstimate
 import androidx.car.app.navigation.model.Trip
 import androidx.car.app.validation.HostValidator
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -186,7 +188,10 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         val room = limit - rows.size
         val left = lines.drop(first)
         val shown = if (left.size <= room) left else left.take(room - 1)
-        shown.forEach { (line, stop) -> rows += row("${line.marker}  ${line.name}", *carLines(stop).toTypedArray()).build() }
+        shown.forEachIndexed { i, (line, stop) ->
+            val color = if (!stop.validStep) carColor { it.bad } else if (stop.charger != null) carColor { it.charge } else CarColor.DEFAULT
+            rows += row("${line.marker}  ${line.name}", *carLines(stop).toTypedArray()).setImage(carIcon(carContext, stopIcon(plan.stops, first + i), color), Row.IMAGE_TYPE_ICON).build()
+        }
         if (shown.size < left.size) {
             rows += Row.Builder().setTitle("${left.size - shown.size} more stops").setBrowsable(true)
                 .setOnClickListener { screenManager.push(PlanScreen(carContext, map, first + shown.size)) }.build()
@@ -208,6 +213,11 @@ class NoteScreen(carContext: CarContext, private val text: String) : Screen(carC
 }
 
 fun button(title: String, tap: () -> Unit) = Action.Builder().setTitle(title).setOnClickListener(tap).build()
+
+/** One of our colours, in both looks. The car picks one, and takes its own when ours is hard to read. */
+fun carColor(pick: (Colours) -> Color) = CarColor.createCustom(pick(LIGHT).toArgb(), pick(DARK).toArgb())
+
+private fun carIcon(carContext: CarContext, icon: Int, color: CarColor) = CarIcon.Builder(IconCompat.createWithResource(carContext, icon)).setTint(color).build()
 
 fun mapActions(carContext: CarContext, map: CarMap) = ActionStrip.Builder().addAction(Action.PAN).addAction(
     Action.Builder().setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_my_location)).build()).setOnClickListener { map.camera() }.build(),
@@ -314,8 +324,9 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     fun draw() {
         val plan = model.state.value.plan?.plan
-        sketch?.run { dark = carContext.isDarkMode; show(plan); car = this@CarMap.car }
-        map?.show(plan, (container?.dpi ?: 160) / 160f, carContext.isDarkMode)
+        val shown = scene(plan, numbers = true)
+        sketch?.run { dark = carContext.isDarkMode; scene = shown; car = this@CarMap.car }
+        map?.show(carContext, shown, (container?.dpi ?: 160) / 160f, carContext.isDarkMode)
         camera()
     }
 
@@ -335,14 +346,20 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         val ready = map ?: return
         val size = container ?: return
         if (following) ready.followMyLocation(GoogleMap.CameraPerspective.TILTED)
-        else ready.fit(model.state.value.plan?.plan, free?.width() ?: size.width, free?.height() ?: size.height)
+        else ready.fit(scene(model.state.value.plan?.plan).points, size.width, size.height, covered(), size.dpi / 160f)
+    }
+
+    /** How much of each side the car covers with its list and buttons. */
+    private fun covered(): Rect {
+        val area = free?.takeIf { !it.isEmpty } ?: return Rect()
+        val size = container ?: return Rect()
+        return Rect(area.left, area.top, (size.width - area.right).coerceAtLeast(0), (size.height - area.bottom).coerceAtLeast(0))
     }
 
     private fun pad() {
-        val area = free?.takeIf { !it.isEmpty } ?: return
-        val size = container ?: return
-        sketch?.free = RectF(area)
-        map?.setPadding(area.left, area.top, (size.width - area.right).coerceAtLeast(0), (size.height - area.bottom).coerceAtLeast(0))
+        val sides = covered()
+        sketch?.covered = sides
+        map?.setPadding(sides.left, sides.top, sides.right, sides.bottom)
     }
 
     override fun onVisibleAreaChanged(visibleArea: Rect) {

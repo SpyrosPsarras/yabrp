@@ -3,92 +3,250 @@ package yabrp.android
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.view.MotionEvent
 import android.view.View
+import androidx.annotation.DrawableRes
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.withClip
+import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.distanceM
 import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanStop
+import kotlin.math.ceil
 
-val ROUTE_COLOR = Color.rgb(26, 115, 232)
-private val CHARGER_COLOR = Color.rgb(0, 105, 92)
-private val STOP_COLOR = Color.rgb(74, 85, 104)
-private val FAILED_COLOR = Color.rgb(186, 26, 26)
+/** A label on the map: an icon, and the battery or the minutes at a charger. */
+data class Pin(
+    val lat: Double, val lon: Double, @DrawableRes val icon: Int, val text: String, val name: String,
+    val charge: Boolean = false, val failed: Boolean = false, val chosen: Boolean = false,
+)
 
-fun markerColor(stop: PlanStop) = if (!stop.validStep) FAILED_COLOR else if (stop.charger != null) CHARGER_COLOR else STOP_COLOR
-
-/** A round marker with a number or letter, centred on [x], [y]. */
-fun drawMarker(canvas: Canvas, x: Float, y: Float, radius: Float, text: String, color: Int) {
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    paint.color = Color.WHITE
-    canvas.drawCircle(x, y, radius, paint)
-    paint.color = color
-    canvas.drawCircle(x, y, radius * 0.86f, paint)
-    paint.color = Color.WHITE
-    paint.textSize = radius * 1.15f
-    paint.isFakeBoldText = true
-    paint.textAlign = Paint.Align.CENTER
-    canvas.drawText(text, x, y - (paint.ascent() + paint.descent()) / 2, paint)
+/** A ferry, from port to port. */
+data class Crossing(val from: Pair<Double, Double>, val to: Pair<Double, Double>, val name: String) {
+    val middle get() = (from.first + to.first) / 2 to (from.second + to.second) / 2
+    val pin get() = Pin(middle.first, middle.second, R.drawable.ic_ship, "", name)
 }
 
-fun markerBitmap(density: Float, text: String, color: Int): Bitmap {
-    val size = (32 * density).toInt()
-    return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { drawMarker(Canvas(it), size / 2f, size / 2f, size / 2f, text, color) }
+/** What a map shows, the Google map and the sketch alike. */
+data class Scene(
+    val pins: List<Pin> = emptyList(), val road: List<Pair<Double, Double>> = emptyList(), val failed: List<List<Pair<Double, Double>>> = emptyList(), val estimate: Boolean = false, val crossings: List<Crossing> = emptyList(),
+) {
+    val points get() = road + pins.map { it.lat to it.lon }
 }
 
-/** Stands in for the map while there is no Google key: the route line and the stops, without roads. */
+/** [numbers] puts the number of the stop in front, because the list in a car has the same ones. */
+fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numbers: Boolean = false): Scene {
+    val stops = other?.stops ?: plan?.stops.orEmpty()
+    if (plan == null || stops.isEmpty()) return Scene()
+    // An alternative with only other chargers has no road of its own.
+    val road = decodePolyline(other?.polyline ?: plan.polyline).ifEmpty { stops.map { it.lat to it.lon } }
+    val pins = stopLines(stops).zip(stops).mapIndexed { i, (line, stop) ->
+        val text = if (stop.charger != null) duration(stop.chargeMinutes) else percent((stop.arrivalPercent ?: stop.departurePercent ?: 0.0).coerceAtLeast(0.0))
+        Pin(stop.lat, stop.lon, stopIcon(stops, i), if (numbers) "${line.marker}  $text" else text, line.name, stop.charger != null, !stop.validStep, i == chosen)
+    }
+    val crossings = stops.flatMap { it.ferries }.map { Crossing(it.fromLat to it.fromLon, it.toLat to it.toLon, it.name ?: "Ferry") }
+    return Scene(pins, road, if (other != null) emptyList() else failedParts(road, stops), other != null && other.polyline == null, crossings)
+}
+
+@DrawableRes
+fun stopIcon(stops: List<PlanStop>, i: Int) = when {
+    stops[i].charger != null -> R.drawable.ic_zap
+    i == 0 -> R.drawable.ic_navigate
+    i == stops.lastIndex -> R.drawable.ic_flag
+    else -> R.drawable.ic_map_pin
+}
+
+/** The parts of the road that lead to a stop which the battery does not reach. */
+private fun failedParts(road: List<Pair<Double, Double>>, stops: List<PlanStop>): List<List<Pair<Double, Double>>> {
+    if (stops.all { it.validStep }) return emptyList()
+    var passed = 0.0
+    val at = road.mapIndexed { i, (lat, lon) -> if (i > 0) passed += distanceM(LatLon(road[i - 1].first, road[i - 1].second), LatLon(lat, lon)); passed }
+    var from = 0.0
+    return stops.mapNotNull { stop ->
+        val start = from
+        from += stop.distanceM
+        if (stop.validStep) null else road.filterIndexed { i, _ -> at[i] in start..from }
+    }
+}
+
+/** Draws a [Pin] with its point at [x], [y], and gives back its box. */
+fun drawPin(canvas: Canvas, context: Context, x: Float, y: Float, density: Float, pin: Pin, c: Colours): RectF {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 15 * density; typeface = Typeface.DEFAULT_BOLD }
+    val icon = 16 * density
+    val wide = icon + if (pin.text.isEmpty()) 20 * density else paint.measureText(pin.text) + 24 * density
+    val box = RectF(x - wide / 2, y - 34 * density, x + wide / 2, y - 6 * density)
+    val shape = Path().apply {
+        addRoundRect(box, 14 * density, 14 * density, Path.Direction.CW)
+        moveTo(x - 6 * density, box.bottom - 1); lineTo(x, y); lineTo(x + 6 * density, box.bottom - 1); close()
+    }
+    paint.color = (if (pin.chosen) c.accent else c.card).toArgb()
+    paint.setShadowLayer(4 * density, 0f, density, 0x66000000)
+    canvas.drawPath(shape, paint)
+    paint.clearShadowLayer()
+    if (pin.failed) {
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2 * density
+        paint.color = c.bad.toArgb()
+        canvas.drawRoundRect(box, 14 * density, 14 * density, paint)
+        paint.style = Paint.Style.FILL
+    }
+    val text = (if (pin.chosen) c.onAccent else c.text).toArgb()
+    ContextCompat.getDrawable(context, pin.icon)?.mutate()?.run {
+        setTint(if (pin.charge && !pin.chosen) c.charge.toArgb() else text)
+        val left = (box.left + 10 * density).toInt()
+        val top = (box.centerY() - icon / 2).toInt()
+        setBounds(left, top, left + icon.toInt(), top + icon.toInt())
+        draw(canvas)
+    }
+    paint.color = text
+    canvas.drawText(pin.text, box.left + 14 * density + icon, box.centerY() - (paint.ascent() + paint.descent()) / 2, paint)
+    return box
+}
+
+/** The same label for a marker of the Google map. Its point is at the bottom in the middle. */
+fun pinBitmap(context: Context, density: Float, pin: Pin, c: Colours): Bitmap {
+    val wide = drawPin(Canvas(), context, 0f, 0f, density, pin, c).width() + 12 * density
+    val high = 42 * density
+    return Bitmap.createBitmap(ceil(wide).toInt(), ceil(high).toInt(), Bitmap.Config.ARGB_8888).also { drawPin(Canvas(it), context, wide / 2, high - 1, density, pin, c) }
+}
+
+/**
+ * Takes the place of the map while there is no Google key: the real shape of the route on a grid of latitude and longitude, with a scale.
+ * It has no roads and no names, and does not pretend to.
+ */
 class RouteSketch(context: Context) : View(context) {
-    private var stops: List<PlanStop> = emptyList()
-    private var line: List<Pair<Double, Double>> = emptyList()
-    var dark = false
-        set(value) { field = value; invalidate() }
-
-    /** The part of the view that nothing covers. Null is all of it. */
-    var free: RectF? = null
+    var scene = Scene()
+        set(value) {
+            field = value
+            contentDescription = if (value.pins.isEmpty()) "Empty map" else "Sketch of the route: ${(value.pins.map { "${it.name}, ${it.text}" } + value.crossings.map { "ferry ${it.name}" }).joinToString()}"
+            invalidate()
+        }
+    var dark = true
         set(value) { field = value; invalidate() }
 
     /** Where the car is, during a drive. */
     var car: Pair<Double, Double>? = null
         set(value) { if (value != field) { field = value; invalidate() } }
 
-    fun show(plan: Plan?) {
-        stops = plan?.stops.orEmpty()
-        line = decodePolyline(plan?.polyline.orEmpty()).ifEmpty { stops.map { it.lat to it.lon } }
-        contentDescription = plan?.let { "Sketch of the route ${title(it)}" }
-        invalidate()
+    /** How much of each side something covers. */
+    var covered = Rect()
+        set(value) { field = value; invalidate() }
+
+    /** Room for the note at the top. */
+    var noteDp = 0f
+        set(value) { field = value; invalidate() }
+
+    /** The part of the view that nothing covers. */
+    private val free get() = RectF(covered.left.toFloat(), covered.top.toFloat(), (width - covered.right).toFloat(), (height - covered.bottom).toFloat())
+
+    /** Gets the number of the pin that the user taps. */
+    var tap: ((Int) -> Unit)? = null
+    private var boxes = emptyList<Pair<Int, RectF>>()
+
+    override fun onDraw(canvas: Canvas) = canvas.withClip(0, 0, width, height) {
+        val c = colours(dark)
+        val density = resources.displayMetrics.density
+        // Labels grow with the text size of the phone, as far as the map has room.
+        val text = resources.configuration.fontScale.coerceIn(1f, 1.3f)
+        drawColor(c.ground.toArgb())
+        val area = free.apply { left += 44 * density; right -= 44 * density; top += (44 * text + noteDp) * density; bottom -= 20 * density }
+        if (area.width() <= 0 || area.height() <= 0) return@withClip
+        // Without a trip it shows the middle of Norway. One place alone gets some room around it.
+        val points = scene.points.ifEmpty { listOf(58.5 to 6.0, 64.0 to 12.0) }.let { all -> if (all.distinct().size > 1) all else all.first().let { (lat, lon) -> listOf(lat - 0.2 to lon, lat + 0.2 to lon) } }
+        val flat = Flat(points, area.width(), area.height())
+        val lines = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND }
+        grid(this, flat, area, lines, c, density)
+
+        lines.style = Paint.Style.STROKE
+        fun draw(road: List<Pair<Double, Double>>, color: Int, wide: Float) {
+            val path = Path()
+            thin(road.map { (lat, lon) -> flat.x(lon) + area.left to flat.y(lat) + area.top }, 2 * density).forEachIndexed { i, (x, y) -> if (i == 0) path.moveTo(x, y) else path.lineTo(x, y) }
+            lines.color = color
+            lines.strokeWidth = wide * density
+            drawPath(path, lines)
+        }
+        draw(scene.road, c.panel.toArgb(), 10f)
+        if (scene.estimate) lines.pathEffect = DashPathEffect(floatArrayOf(1f, 11 * density), 0f)
+        draw(scene.road, c.accent.toArgb(), 6f)
+        lines.pathEffect = null
+        scene.failed.forEach { draw(it, c.bad.toArgb(), 6f) }
+        scene.crossings.forEach { sea ->
+            draw(listOf(sea.from, sea.to), c.panel.toArgb(), 10f)
+            lines.pathEffect = DashPathEffect(floatArrayOf(1f, 9 * density), 0f)
+            draw(listOf(sea.from, sea.to), c.accent.toArgb(), 4f)
+            lines.pathEffect = null
+        }
+        scene.crossings.forEach { sea -> drawPin(this, context, flat.x(sea.middle.second) + area.left, flat.y(sea.middle.first) + area.top, density * text, sea.pin, c) }
+
+        // Start and end last, so a charger next to them does not hide them. The open stop is on top of all.
+        val last = scene.pins.lastIndex
+        boxes = scene.pins.withIndex().sortedBy { (i, pin) -> if (pin.chosen) 2 else if (i == 0 || i == last) 1 else 0 }
+            .map { (i, pin) -> i to drawPin(this, context, flat.x(pin.lon) + area.left, flat.y(pin.lat) + area.top, density * text, pin, c) }
+        car?.let { (lat, lon) ->
+            lines.style = Paint.Style.FILL
+            lines.color = c.panel.toArgb()
+            drawCircle(flat.x(lon) + area.left, flat.y(lat) + area.top, 10 * density, lines)
+            lines.color = c.charge.toArgb()
+            drawCircle(flat.x(lon) + area.left, flat.y(lat) + area.top, 7 * density, lines)
+        }
     }
 
-    override fun onDraw(canvas: Canvas) {
-        // Compose does not clip a view, and drawColor fills everything.
-        canvas.clipRect(0, 0, width, height)
-        canvas.drawColor(if (dark) Color.rgb(32, 36, 40) else Color.rgb(232, 238, 236))
-        if (stops.isEmpty()) return
-        val density = resources.displayMetrics.density
-        val radius = 12 * density
-        val area = RectF(free ?: RectF(0f, 0f, width.toFloat(), height.toFloat())).apply { inset(radius * 1.6f, radius * 1.6f) }
-        if (area.width() <= 0 || area.height() <= 0) return
-        val all = project(line + stops.map { it.lat to it.lon } + listOfNotNull(car), area.width(), area.height())
-        val path = Path()
-        thin(all.take(line.size), 2 * density).forEachIndexed { i, (x, y) -> if (i == 0) path.moveTo(area.left + x, area.top + y) else path.lineTo(area.left + x, area.top + y) }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND }
-        paint.color = if (dark) Color.BLACK else Color.WHITE
-        paint.strokeWidth = 8 * density
-        canvas.drawPath(path, paint)
-        paint.color = if (dark) Color.rgb(138, 180, 248) else ROUTE_COLOR
-        paint.strokeWidth = 5 * density
-        canvas.drawPath(path, paint)
-        val lines = stopLines(stops)
-        // Start and end last, so a charger next to them does not hide them.
-        all.drop(line.size).take(stops.size).withIndex().sortedBy { (i, _) -> i == 0 || i == stops.lastIndex }.forEach { (i, at) ->
-            drawMarker(canvas, area.left + at.first, area.top + at.second, radius, lines[i].marker, markerColor(stops[i]))
+    /** Whole degrees or parts of them, about 90 dp apart, with their numbers at the edge, and a scale in km. */
+    private fun grid(canvas: Canvas, flat: Flat, area: RectF, paint: Paint, c: Colours, density: Float) {
+        val shown = free
+        fun step(span: Double, pixels: Float) = GRID.firstOrNull { it / span * pixels >= 90 * density } ?: GRID.last()
+        val north = flat.latAt(-area.top)
+        val south = flat.latAt(height - area.top)
+        val west = flat.lonAt(-area.left)
+        val east = flat.lonAt(width - area.left)
+        paint.style = Paint.Style.FILL
+        paint.textSize = 11 * density
+        fun degrees(value: Double, step: Double, letters: String) =
+            "%.${if (step >= 1) 0 else if (step >= 0.1) 1 else 2}f° ${if (value < 0) letters[1] else letters[0]}".format(java.util.Locale.ROOT, kotlin.math.abs(value))
+        val high = step(north - south, height.toFloat())
+        for (n in ceil(south / high).toInt()..(north / high).toInt()) {
+            val y = flat.y(n * high) + area.top
+            paint.color = c.grid.toArgb()
+            canvas.drawRect(0f, y, width.toFloat(), y + density, paint)
+            paint.color = c.muted.toArgb()
+            if (y > shown.top + (30 + noteDp) * density && y < shown.bottom - 30 * density) canvas.drawText(degrees(n * high, high, "NS"), shown.left + 8 * density, y - 4 * density, paint)
         }
-        if (car != null) all.last().let { (x, y) ->
-            paint.style = Paint.Style.FILL
-            paint.color = Color.WHITE
-            canvas.drawCircle(area.left + x, area.top + y, 9 * density, paint)
-            paint.color = Color.rgb(230, 81, 0)
-            canvas.drawCircle(area.left + x, area.top + y, 6.5f * density, paint)
+        val wide = step(east - west, width.toFloat())
+        for (n in ceil(west / wide).toInt()..(east / wide).toInt()) {
+            val x = flat.x(n * wide) + area.left
+            paint.color = c.grid.toArgb()
+            canvas.drawRect(x, 0f, x + density, height.toFloat(), paint)
         }
+        val km = SCALE.lastOrNull { it / 111.2 * flat.scale <= 90 * density } ?: return
+        val right = shown.right - 16 * density
+        val left = right - (km / 111.2 * flat.scale).toFloat()
+        val y = shown.bottom - 12 * density
+        paint.color = c.muted.toArgb()
+        canvas.drawRect(left, y, right, y + 2 * density, paint)
+        for (x in listOf(left, right - 2 * density)) canvas.drawRect(x, y - 5 * density, x + 2 * density, y, paint)
+        val text = "${if (km < 1) "${(km * 1000).toInt()} m" else "${km.toInt()} km"}"
+        canvas.drawText(text, (left + right - paint.measureText(text)) / 2, y - 6 * density, paint)
+    }
+
+    // The list of the stops does the same for TalkBack and a keyboard.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val open = tap ?: return false
+        if (event.action != MotionEvent.ACTION_UP) return true
+        val room = 8 * resources.displayMetrics.density
+        boxes.lastOrNull { (_, box) -> RectF(box).apply { inset(-room, -room) }.contains(event.x, event.y) }?.let { open(it.first) }
+        return true
+    }
+
+    private companion object {
+        val GRID = listOf(0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 45.0)
+        val SCALE = listOf(0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0)
     }
 }

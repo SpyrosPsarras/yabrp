@@ -1,5 +1,7 @@
 package yabrp.android.drive
 
+import androidx.annotation.DrawableRes
+import yabrp.android.R
 import yabrp.android.duration
 import yabrp.android.kilometres
 import yabrp.android.percent
@@ -13,6 +15,8 @@ import yabrp.shared.geo.nearest
 import yabrp.shared.plan.Correction
 import yabrp.shared.plan.EnergyProfile
 import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanFerry
+import yabrp.shared.plan.StopKind
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -25,6 +29,7 @@ private const val NEWS_POINTS = 2.0
 
 /** What the driver sees, on the phone and in the car. */
 data class Facts(
+    @DrawableRes val icon: Int,
     val battery: String,
     val source: String,
     val next: String,
@@ -37,6 +42,17 @@ data class Facts(
 )
 
 private fun DriveState.chargesAt(stop: StopForecast) = (plan?.plan?.stops?.getOrNull(stop.index)?.chargeMinutes ?: 0.0) > 0
+
+/** The ferries before the next stop that are not behind the car, with the metres to the port. */
+private val DriveState.ferries: List<Pair<PlanFerry, Double>> get() {
+    val next = status?.stops?.firstOrNull() ?: return emptyList()
+    val stop = plan?.plan?.stops?.getOrNull(next.index) ?: return emptyList()
+    val driven = stop.distanceM - next.distanceM
+    return stop.ferries.map { it to it.afterM - driven }.filter { (ferry, toPort) -> toPort + ferry.distanceM > 100 }
+}
+
+/** The ferry that the car waits for or is on. */
+val DriveState.aboard: PlanFerry? get() = ferries.firstOrNull()?.takeIf { (_, toPort) -> toPort < AT_STOP_M }?.first
 
 val DriveState.atCharger get() = status?.stops?.firstOrNull()?.let { it.distanceM < AT_STOP_M && chargesAt(it) } == true
 
@@ -58,20 +74,30 @@ fun facts(state: DriveState): Facts {
     val stop = plan.stops[ahead.firstOrNull()?.index ?: 1]
     val target = stop.departurePercent?.takeIf { stop.chargeMinutes > 0 }
     val planned = percent(stop.arrivalPercent ?: 0.0)
-    if (status?.offRoute == true) return Facts(battery, batterySource(status), "Off the planned road", "", "", "", null, false)
+    if (status?.offRoute == true) return Facts(R.drawable.ic_route, battery, batterySource(status), "Off the planned road", "", "", "", null, false)
+    val icon = if (stop.charger != null) R.drawable.ic_zap else if (stop.kind == StopKind.DESTINATION) R.drawable.ic_flag else R.drawable.ic_map_pin
+    val seas = state.ferries
+    // The sea is not a road to drive.
+    val road = max(0.0, (ahead.firstOrNull()?.distanceM ?: stop.distanceM) - (if (status == null) stop.ferries.map { it to 0.0 } else seas).sumOf { (ferry, toPort) -> ferry.distanceM + min(0.0, toPort) })
+    val arrive = "arrive ${percent(ahead.firstOrNull()?.arrivalPercent ?: stop.arrivalPercent ?: 0.0)}"
+    state.aboard?.let { ferry ->
+        return Facts(R.drawable.ic_ship, battery, "stays the same on board", ferry.name ?: "Ferry", "", "", "", "After the port: ${stop.name}, ${kilometres(road)}, $arrive", false)
+    }
     if (state.atCharger) {
         val after = ahead.getOrNull(1)
-        return Facts(battery, batterySource(status), stop.name, "", "Charge to ${percent(target ?: 0.0)} here", "about ${duration(stop.chargeMinutes)}", after?.let { "Then: ${it.name}, ${kilometres(it.distanceM)}" }, true)
+        return Facts(icon, battery, batterySource(status), stop.name, "", "Charge to ${percent(target ?: 0.0)} here", "about ${duration(stop.chargeMinutes)}", after?.let { "Then: ${it.name}, ${kilometres(it.distanceM)}" }, true)
     }
     val charger = ahead.drop(1).firstOrNull { state.chargesAt(it) }
+    val sea = seas.firstOrNull()?.let { (ferry, toPort) -> "First the ferry ${ferry.name.orEmpty()}, in ${kilometres(toPort)}".replace(" ,", ",") }
     val then = when {
+        sea != null -> sea
         target != null -> "Then charge to ${percent(target)}, ${duration(stop.chargeMinutes)}"
         charger != null -> "Next charger: ${charger.name}, ${kilometres(charger.distanceM)}, arrive ${percent(charger.arrivalPercent)}"
         else -> null
     }
     val forecast = ahead.firstOrNull()
     return Facts(
-        battery, batterySource(status), stop.name, kilometres(forecast?.distanceM ?: stop.distanceM),
+        icon, battery, batterySource(status), stop.name, kilometres(road),
         "Arrive ${percent(forecast?.arrivalPercent ?: stop.arrivalPercent ?: 0.0)}", "plan $planned", then, false,
     )
 }

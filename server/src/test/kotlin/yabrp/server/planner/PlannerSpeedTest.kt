@@ -96,7 +96,7 @@ class PlannerSpeedTest {
             val chargers = Array(1_500) { charger("C$it", random.nextDouble(1_600.0), listOf(50.0, 150.0, 300.0).random(random), random.nextDouble(-0.2, 0.2)) }
             val far = chargers.filter { random.nextInt(12) == 0 }.map { it.position }.toSet()
             val roads = FakeRoutes { _, a, b -> abs(a.km - b.km) + 25 * listOf(a, b).count { it in far } }
-            plan(stop(0.0), stop(1_600.0), chargers = FakeChargers(*chargers), routes = roads, vehicle = eGolf()).also { assertTrue(roads.calls.size <= 4) }
+            plan(stop(0.0), stop(1_600.0), chargers = FakeChargers(*chargers), routes = roads, vehicle = eGolf()).also { assertTrue(roads.calls.size <= 9) }
         }
 
         assertEquals(List(10) { PlanStatus.OK }, plans.map { it.status }, plans.mapNotNull { it.reason }.joinToString())

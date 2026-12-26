@@ -80,6 +80,22 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `a ferry brings no warning and no lost battery`() {
+        val plan = roadPlan(endKm = 240, ferry = 40..60)
+        drive.start(plan)
+        var utc = 1_000.0
+        val car = DemoDrive(plan.plan, DemoKind.NORMAL, utc)
+        while ((state.status?.distanceM ?: 0.0) < 40_000) drive.add(car.next()!!.also { utc = it.utc!! })
+        // An hour in the queue and below deck.
+        drive.add(at(40.1).let { LiveSample(utc + 3_600, lat = it.lat, lon = it.lon) })
+        drive.tick(utc + 7_200)
+        assertNull(state.notice)
+        assertFalse(state.liveLost)
+        assertFalse(state.noGps)
+        assertEquals(71.0, state.status!!.batteryPercent, 1.0)
+    }
+
+    @Test
     fun `a plan without a road cannot be followed, and says so`() {
         val plan = roadPlan().let { it.copy(plan = it.plan.copy(profile = null)) }
         drive.start(plan)

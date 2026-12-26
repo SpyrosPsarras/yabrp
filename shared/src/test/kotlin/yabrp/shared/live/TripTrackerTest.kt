@@ -99,6 +99,79 @@ class TripTrackerTest {
     }
 
     @Test
+    fun `without any battery value it follows the plan`() {
+        val car = car()
+        car.shows = { null }
+        car.drive(50.0)
+        near(car.percent, car.status.batteryPercent, 1.0)
+        near(90 - 100 * 150 / 320.0, car.status.stops.first().arrivalPercent, 1.0)
+        car.stand(minutes = 6.0, kw = 0.0)
+        near(car.percent, car.status.batteryPercent, 1.0, "after a long red light")
+        car.drive(90.0)
+        near(car.percent, car.status.batteryPercent, 1.0)
+        assertEquals(emptyList(), car.status.notices)
+        assertFalse(car.status.batteryLive)
+    }
+
+    /** From km 40 to km 60 the road is a ferry. The car is off on board, and the ship leaves the drawn line. */
+    private fun sail(car: TestCar, eastKm: Double, minutes: Int) {
+        repeat(minutes * 12) {
+            car.km = 40 + 20.0 * it / (minutes * 12)
+            car.utc += 5
+            car.tracker.add(car.sample(eastKm = eastKm * sin(it * 3.14 / (minutes * 12))).copy(soc = null, isCharging = null))
+        }
+        car.km = 60.0
+    }
+
+    @Test
+    fun `on a ferry the battery stays, nothing warns, and the drive goes on after the port`() {
+        for (dongle in listOf(true, false)) {
+            val car = car(ferryPlan())
+            if (!dongle) car.shows = { null }
+            car.drive(40.0)
+            val before = car.status.batteryPercent
+            // The queue is longer than planned.
+            car.shows = { null }
+            car.stand(minutes = 50.0, kw = 0.0)
+            sail(car, eastKm = 6.0, minutes = 60)
+            assertFalse(car.status.offRoute)
+            near(before, car.status.batteryPercent, 1.0, "dongle $dongle")
+            assertEquals(emptyList(), car.status.notices)
+            assertEquals(emptyList(), steps.filter { it.kind == StepKind.WARNING })
+            val driving = car.driving
+            if (dongle) car.shows = { it }
+            car.drive(75.0)
+            near(car.percent, car.status.batteryPercent, 1.0, "dongle $dongle")
+            near(driving, car.driving, 0.05, "the wait is not bad driving")
+            assertEquals(emptyList(), car.status.notices)
+        }
+    }
+
+    @Test
+    fun `below deck there is no GPS, and the car comes back at the other port`() {
+        val car = car(ferryPlan())
+        car.drive(40.0)
+        val before = car.status.batteryPercent
+        car.km = 60.0
+        car.utc += 3 * 3600
+        car.shows = { null }
+        car.drive(61.0)
+        near(before, car.status.batteryPercent, 1.5)
+        near(61_000.0, car.status.distanceM, 700.0)
+    }
+
+    @Test
+    fun `a car that drives away from the port is off the route`() {
+        val car = car(ferryPlan())
+        car.drive(40.0)
+        repeat(20) {
+            car.utc += 60
+            car.tracker.add(car.sample(eastKm = 2.0 * it))
+        }
+        assertTrue(car.status.offRoute)
+    }
+
+    @Test
     fun `a charge that the car says nothing about is taken from the plan`() {
         val car = car()
         car.drive(100.0)
