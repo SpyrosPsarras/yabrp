@@ -101,6 +101,34 @@ cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db serve
 ./gradlew :server:test --tests '*SimulatedDrives*' -i
 ```
 
+## The drive in the app
+
+`yabrp.android.drive` holds everything between Start drive and End.
+
+| File | Holds |
+|---|---|
+| `LiveDrive.kt` | The trip: `TripTracker`, warnings, replan. Plain Kotlin, one thread, no Android |
+| `DriveText.kt` | Every text about the drive, and the advice for a replan without a server |
+| `Outbox.kt` | Samples on their way to the server |
+| `Driving.kt` | Joins GPS, dongle, guidance, service and demo |
+| `LiveService.kt` | The foreground service and the notifications |
+| `DrivePanel.kt`, `DriveParts.kt` | The phone |
+| `CarDrive.kt` | The car |
+
+Without a Google key the button says Start drive, and the trip runs without turns. With a key it says Navigate, and trip and guidance start and end together.
+
+**Demo drive.** Debug builds have it below Start drive on the plan. It drives the plan 20 or 100 times faster, as planned, with 25% more use, or with a dongle that goes silent. It blocks the dongle and sends the server no samples. A replan does ask the server. It stops at each warning until you answer.
+
+**Pictures without a phone.** `PicturesTest` draws the app at each step of a demo drive into `android/build/pictures`.
+
+**Phone code against a real server.** `RealServerTest` runs only with an address, for example a server with `YABRP_SOURCES=fake` and imported chargers:
+
+```sh
+YABRP_TEST_SERVER=http://127.0.0.1:8099 ./gradlew :android:testDebugUnitTest --tests '*RealServerTest*' --rerun -i
+```
+
+yabrp does not ask a car that charges, so the dongle is silent at a charger. `TripTracker` then counts the charge at the speed of the plan. After charging, Continue asks the dongle again.
+
 ## Where things are set
 
 | What | Where |
