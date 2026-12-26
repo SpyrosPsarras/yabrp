@@ -24,6 +24,8 @@ dependencies {
     // Not used yet. Here so that parallel issues do not all edit this file.
     // I4 and I5: calls to Google, Open-Meteo and the charger sources.
     implementation(libs.ktor.client.cio)
+    // I5: the public OSRM server speaks only TLS 1.3, which CIO cannot.
+    implementation(libs.ktor.client.java)
     implementation(libs.ktor.client.content.negotiation)
     testImplementation(libs.ktor.client.mock)
     // I8: device tokens, admin login and Argon2id.
