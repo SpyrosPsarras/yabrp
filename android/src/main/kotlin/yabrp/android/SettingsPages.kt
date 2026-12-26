@@ -5,8 +5,7 @@ import android.app.TimePickerDialog
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +33,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -42,9 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -69,9 +67,10 @@ enum class Page(val title: String) {
 class PageStack(start: List<String> = emptyList()) {
     val names = mutableStateListOf<String>().apply { addAll(start) }
 
-    /** The stop that [Page.PLACE] is about. */
     val open get() = names.isNotEmpty()
     val top get() = names.lastOrNull()?.let { Page.valueOf(it.substringBefore(' ')) }
+
+    /** The place of the trip that [Page.PLACE] is about. */
     val place get() = names.lastOrNull()?.substringAfter(' ', "")?.toIntOrNull() ?: 0
     fun open(page: Page, place: Int = 0) { names += "${page.name} $place" }
     fun back() { names.removeAt(names.lastIndex) }
@@ -87,12 +86,11 @@ fun Pages(pages: PageStack, state: AppState, model: Model) {
     val low = page == Page.OPTIONS || page == Page.PLACE
     val last = state.stops.lastIndex
     val title = if (page != Page.PLACE) page.title else when (pages.place) { 0 -> "Start"; last -> "Destination"; else -> "Stop ${pages.place}" }
-    val nothing = remember { MutableInteractionSource() }
-    Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable(nothing, null) { pages.close() }.then(Modifier)) {
+    Box(Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { pages.close() } }) {
         val shape = if (low) RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp) else RoundedCornerShape(0.dp)
         Column(
             Modifier.align(if (low) Alignment.BottomCenter else Alignment.TopEnd).widthIn(max = 480.dp).fillMaxWidth().then(if (low) Modifier else Modifier.fillMaxHeight())
-                .clip(shape).background(LocalColours.current.panel).clickable(nothing, null) { }.then(if (low) Modifier.navigationBarsPadding() else Modifier.safeDrawingPadding()).imePadding(),
+                .clip(shape).background(LocalColours.current.panel).pointerInput(Unit) { detectTapGestures { } }.then(if (low) Modifier.navigationBarsPadding() else Modifier.safeDrawingPadding()).imePadding(),
         ) {
             Box(Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp)) {
                 TopRow(title, if (pages.names.size > 1) ({ RoundButton(R.drawable.ic_back, "Back") { pages.back() } }) else null, { RoundButton(R.drawable.ic_close, "Close") { pages.close() } })

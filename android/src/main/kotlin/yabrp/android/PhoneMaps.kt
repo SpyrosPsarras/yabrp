@@ -49,7 +49,7 @@ fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modi
             it.covered = covered
             it.noteDp = 34f * density.fontScale
         }
-        val note = mapNote(key) ?: "Sketch of your route. The Google map did not load. Check the internet connection and the Android key of your server."
+        val note = if (key == MapKey.NONE) "Sketch, no Google key" else mapNote(key) ?: "Sketch of your route. The Google map did not load. Check the internet connection and the Android key of your server."
         Text(
             note,
             Modifier.padding(start = with(density) { covered.left.toDp() } + 12.dp, top = with(density) { covered.top.toDp() } + 12.dp, end = 80.dp)
