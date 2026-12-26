@@ -9,6 +9,7 @@ Each issue works in its own package, with tests in the same package under `src/t
 | I3 planner core | `yabrp.server.planner` | `yabrp.shared.planner` | none |
 | I4 charger import | `yabrp.server.chargers` | `yabrp.shared.chargers` | `0003_chargers.sql` |
 | I5 Google and weather clients | `yabrp.server.google`, `yabrp.server.weather` | none | `0004_google_usage.sql` |
+| I6 server API and plans | `yabrp.server.api`, `yabrp.server.plans` | `yabrp.shared.api` | `0005_charger_import.sql` |
 | I8 accounts | `yabrp.server.accounts` | `yabrp.shared.accounts` | `0001_accounts.sql` |
 | I9 vehicles | `yabrp.server.vehicles` | `yabrp.shared.vehicles` | `0002_vehicles.sql` |
 
@@ -23,7 +24,7 @@ Files that several issues touch:
 
 Migrations are SQL files in `server/src/main/resources/migrations`. `Migrations.kt` lists them in order, and the position is the version in `PRAGMA user_version`.
 
-1. The five issues above fill only their reserved file. They do not add files.
+1. Issues I3, I4, I5, I8 and I9 fill only their reserved file. They do not add files.
 2. Later issues take the next number and append the file to the list. If two branches do that, Git reports a conflict in the list. The second one to merge renumbers its file.
 3. Until the first release a reserved file may still change. The server does not run a file twice, so delete your local `yabrp.db` after such a change.
 4. After the first release, never edit a migration. Add a new one.
@@ -31,6 +32,25 @@ Migrations are SQL files in `server/src/main/resources/migrations`. `Migrations.
 A script can hold several statements. It runs inside a transaction, so do not write `BEGIN` or `COMMIT`.
 
 The Google cache (`google-cache.db`, design 9.1) does not use these migrations. I6 drops and recreates it.
+
+## Run a server for tests
+
+```sh
+scripts/dev-server        # builds, imports the chargers of Norway once, starts on http://127.0.0.1:8080
+scripts/dev-server stop
+```
+
+The database, the log and the answers of the test servers are in `~/.local/share/yabrp-dev`, or in `YABRP_DATA_DIR`. With `YABRP_SERVER_DIST` the script starts a server that is already built, for example one from another machine. The page at `/` plans a trip in the browser. It exists only with `YABRP_SOURCES=dev` or `fake`.
+
+| Variable | Effect |
+|---|---|
+| `YABRP_SOURCES` | `dev` uses free public servers, `fake` a made-up world without a network. Empty means Google |
+| `YABRP_TOKEN` | Every call under `/api/v1` needs it as a bearer token, and the server listens on all addresses. Without it, only this machine can connect |
+| `YABRP_GOOGLE_ANDROID_KEY` | `/api/v1/status` gives it to the app |
+
+The free servers have limits. Open-Meteo counts every height as a call: 600 a minute and 10,000 a day. A new long trip takes up to 400, so the second new trip within a minute waits, and about 20 new long trips fit in a day. A trip that was planned before costs only its weather. Delete `dev-cache` in the data folder to ask again for roads and heights.
+
+`GET /api/v1/plans/{id}/trace` tells why a plan came out as it did. Plans and traces are in memory, the last 200.
 
 ## Where things are set
 
