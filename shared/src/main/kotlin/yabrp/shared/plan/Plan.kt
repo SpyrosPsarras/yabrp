@@ -1,0 +1,85 @@
+package yabrp.shared.plan
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class Plan(
+    val status: PlanStatus,
+    /** The error code of design 8.6. Only for [PlanStatus.ERROR]. */
+    val code: String? = null,
+    /** Why the plan is not ok, for the user. */
+    val reason: String? = null,
+    val stops: List<PlanStop> = emptyList(),
+    val totals: PlanTotals? = null,
+    /** The road to the chargers is a guess, no route source has checked it. */
+    val estimated: Boolean = false,
+    /** The road as an encoded polyline with 5 decimals. */
+    val polyline: String = "",
+    val battery: List<BatteryPoint> = emptyList(),
+    /** The next best plans, best first. Their numbers are estimates. */
+    val alternatives: List<PlanAlternative> = emptyList(),
+    val weatherIncluded: Boolean = false,
+    /** The charger data sources to credit. */
+    val sources: List<String> = emptyList(),
+)
+
+@Serializable
+enum class PlanStatus {
+    @SerialName("ok") OK,
+    @SerialName("invalid") INVALID,
+    @SerialName("notfound") NOTFOUND,
+    @SerialName("error") ERROR,
+}
+
+@Serializable
+enum class StopKind {
+    @SerialName("origin") ORIGIN,
+    @SerialName("stop") STOP,
+    @SerialName("charger") CHARGER,
+    @SerialName("destination") DESTINATION,
+}
+
+/** A stop and the drive to it from the stop before. */
+@Serializable
+data class PlanStop(
+    val kind: StopKind,
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val distanceM: Double,
+    val driveMinutes: Double,
+    /** Null at the origin. */
+    val arrivalPercent: Double? = null,
+    /** Null at the destination. */
+    val departurePercent: Double? = null,
+    val chargeMinutes: Double = 0.0,
+    /** False when the drive to this stop fails. */
+    val validStep: Boolean = true,
+    val charger: PlanCharger? = null,
+)
+
+@Serializable
+data class PlanCharger(
+    val id: String,
+    val name: String,
+    val network: String?,
+    val plug: VehiclePlug,
+    val powerKw: Double,
+    val attribution: String,
+)
+
+@Serializable
+data class PlanTotals(
+    val distanceM: Double,
+    val driveMinutes: Double,
+    val chargeMinutes: Double,
+    /** Driving, charging and the overhead of each charge stop. */
+    val totalMinutes: Double,
+)
+
+@Serializable
+data class BatteryPoint(val distanceM: Double, val percent: Double)
+
+@Serializable
+data class PlanAlternative(val stops: List<PlanStop>, val totals: PlanTotals)
