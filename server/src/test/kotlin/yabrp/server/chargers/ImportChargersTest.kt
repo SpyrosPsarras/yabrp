@@ -4,7 +4,11 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.io.TempDir
 import yabrp.server.db.Database
@@ -87,6 +91,27 @@ class ImportChargersTest {
         assertFailsWith<IllegalArgumentException> { import("NO") }
 
         assertEquals(listOf("osm:node/1"), stored())
+    }
+
+    @Test
+    fun `a slow source does not hold up a country of another source`() = runBlocking {
+        val open = mapOf("YABRP_CHARGER_SOURCE" to "open")
+        val asked = CompletableDeferred<Unit>()
+        val page = """<a href="https://data.bundesnetzagentur.de/Ladesaeulenregister_BNetzA_2026-12-08.csv">"""
+        val list = """
+            Ladeeinrichtungs-ID;Betreiber;Anzeigename (Karte);Status;Nennleistung Ladeeinrichtung [kW];Breitengrad;Längengrad;Standortbezeichnung;Steckertypen1;Nennleistung Stecker1
+            1;Test;Test;In Betrieb;22;50,5;8,25;;AC Typ 2 Steckdose;22
+        """.trimIndent()
+        val client = HttpClient(MockEngine { request ->
+            val url = request.url.toString()
+            if ("bundesnetzagentur" !in url) { asked.complete(Unit); awaitCancellation() }
+            respond(if (url.endsWith(".csv")) list else page)
+        })
+        val spain = launch { importCountry("ES", open, client, dir, store) }
+        asked.await()
+
+        assertEquals("DE: 1 stations, 1 with a known plug and power", withTimeout(5_000) { importCountry("DE", open, client, dir, store) })
+        spain.cancel()
     }
 
     @Test

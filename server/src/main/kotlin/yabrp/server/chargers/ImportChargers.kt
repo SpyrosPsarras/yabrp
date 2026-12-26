@@ -25,6 +25,7 @@ import yabrp.server.planner.Charger
 import java.nio.file.Path
 import java.time.Instant
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 import kotlin.system.exitProcess
 import kotlin.time.Duration
@@ -127,14 +128,16 @@ suspend fun importCountry(
     store: ChargerStore,
 ): String {
     require(country in Locale.getISOCountries()) { "$country is not a country code such as NO" }
-    return oneAtATime.withLock { import(country, env, client, dataDir, store) }
+    val importer = chargerImporter(country, env, client, dataDir)
+    // Only the countries of one source take turns, so a slow source does not hold up the others.
+    return turns.computeIfAbsent(importer.javaClass) { Mutex() }.withLock { import(country, importer, store) }
 }
 
-/** A large country takes a good part of a small server's memory. */
-private val oneAtATime = Mutex()
+/** A large country takes a good part of a small server's memory, and the free servers want one request at a time. */
+private val turns = ConcurrentHashMap<Class<*>, Mutex>()
 
-private suspend fun import(country: String, env: Map<String, String>, client: HttpClient, dataDir: Path, store: ChargerStore): String {
-    val chargers = chargerImporter(country, env, client, dataDir).chargers(country)
+private suspend fun import(country: String, importer: ChargerImporter, store: ChargerStore): String {
+    val chargers = importer.chargers(country)
     check(chargers.isNotEmpty()) { "The source has no chargers for $country" }
     withContext(Dispatchers.IO) { store.replace(country, chargers) }
     return "$country: ${chargers.size} stations, ${chargers.count { it.connectors.isNotEmpty() }} with a known plug and power"
