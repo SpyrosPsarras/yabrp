@@ -1,0 +1,68 @@
+package yabrp.android
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import yabrp.shared.api.ApiError
+import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.SearchRequest
+import yabrp.shared.api.SearchResult
+import yabrp.shared.api.Status
+import yabrp.shared.api.VehicleSummary
+import yabrp.shared.plan.PlanRequest
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+// A newer server may send fields that this app does not know.
+val json = Json { ignoreUnknownKeys = true }
+
+/** [message] is for the user. [code] is UNREACHABLE, NOT_YABRP or a code of the server. */
+class ServerException(val code: String, message: String) : Exception(message)
+
+class YabrpClient(private val server: String, private val token: String) {
+    suspend fun status(): Status = call("status")
+    suspend fun vehicles(): List<VehicleSummary> = call("vehicles/catalogue")
+    suspend fun search(text: String): List<SearchResult> = call("destinations/search", json.encodeToString(SearchRequest(text)))
+
+    /** A plan can need several slow sources. */
+    suspend fun plan(request: PlanRequest): PlanResponse = call("plans", json.encodeToString(request), timeoutMs = 180_000)
+
+    private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000): T {
+        val (status, text) = withContext(Dispatchers.IO) { send(path, body, timeoutMs) }
+        if (status == 401) throw ServerException("UNAUTHORIZED", "The server refused the token. Check it in the server settings.")
+        val answer = runCatching { json.decodeFromString<T>(text) }
+        if (status == 200 && answer.isSuccess) return answer.getOrThrow()
+        val error = runCatching { json.decodeFromString<ApiError>(text) }.getOrNull()
+        if (status == 200 || error == null) {
+            throw ServerException("NOT_YABRP", "Something answers at ${name()}, but it is not a yabrp server that this app understands (HTTP $status).")
+        }
+        throw ServerException(error.code, explain(error.code, error.message))
+    }
+
+    private fun send(path: String, body: String?, timeoutMs: Int): Pair<Int, String> = try {
+        val connection = URL("$server/api/v1/$path").openConnection() as HttpURLConnection
+        try {
+            // A redirect could carry the token to another server.
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 10_000
+            connection.readTimeout = timeoutMs
+            connection.setRequestProperty("Accept", "application/json")
+            if (token.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer $token")
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.use { it.write(body.toByteArray()) }
+            }
+            val status = connection.responseCode
+            val stream = if (status < 400) connection.inputStream else connection.errorStream
+            status to stream?.use { it.readBytes().decodeToString() }.orEmpty()
+        } finally {
+            connection.disconnect()
+        }
+    } catch (_: IOException) {
+        throw ServerException("UNREACHABLE", "Cannot reach your server at ${name()}. Check that it runs and that this phone is on the right network.")
+    }
+
+    private fun name() = server.substringAfter("://")
+}

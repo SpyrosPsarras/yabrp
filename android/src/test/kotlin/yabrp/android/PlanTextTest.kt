@@ -1,0 +1,126 @@
+package yabrp.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import yabrp.shared.api.Status
+import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanCharger
+import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.StopKind
+import yabrp.shared.plan.VehiclePlug
+
+val CHARGER = PlanCharger("c1", "Charger A", "Network X", VehiclePlug.CCS2, 50.0, "NOBIL, CC BY 4.0")
+val TRIP = listOf(
+    PlanStop(StopKind.ORIGIN, "Oslo", 59.91, 10.75, 0.0, 0.0, null, 80.0),
+    PlanStop(StopKind.CHARGER, "Charger A", 60.79, 11.07, 120_000.0, 95.0, 21.4, 71.0, 27.6, charger = CHARGER),
+    PlanStop(StopKind.STOP, "Lillehammer", 61.11, 10.46, 60_000.0, 50.0, 40.0, 40.0),
+    PlanStop(StopKind.DESTINATION, "Dombås", 62.07, 9.12, 150_000.0, 125.0, 4.0, null, validStep = false),
+)
+
+class PlanTextTest {
+    @Test
+    fun `times and distances are short`() {
+        assertEquals("0 min", duration(0.2))
+        assertEquals("28 min", duration(27.6))
+        assertEquals("1 h", duration(59.7))
+        assertEquals("4 h 35 min", duration(275.0))
+        assertEquals("910 m", kilometres(912.0))
+        assertEquals("4.2 km", kilometres(4_210.0))
+        assertEquals("412 km", kilometres(412_300.0))
+    }
+
+    @Test
+    fun `each stop says what the driver does there`() {
+        val (start, charger, stop, end) = stopLines(TRIP)
+        assertEquals(StopLine("A", "Oslo", "Leave with 80%", null, null, false), start)
+        assertEquals("1", charger.marker)
+        assertEquals("Arrive 21%, charge 28 min to 71%", charger.battery)
+        assertEquals("120 km, 1 h 35 min", charger.drive)
+        assertEquals("50 kW CCS2, Network X", charger.charger)
+        assertEquals("2", stop.marker)
+        assertEquals("Arrive 40%", stop.battery)
+        assertEquals("B", end.marker)
+        assertEquals("Arrive 4%", end.battery)
+        assertTrue(end.failed)
+    }
+
+    @Test
+    fun `a stop that the car cannot reach has no negative battery`() {
+        assertEquals("Battery empty before this stop", stopLines(listOf(TRIP[0], TRIP[3].copy(arrivalPercent = -12.0)))[1].battery)
+    }
+
+    @Test
+    fun `a good plan has no problem`() = assertNull(problem(Plan(PlanStatus.OK)))
+
+    @Test
+    fun `a failed plan says why`() {
+        assertEquals("No charger between km 210 and 340", problem(Plan(PlanStatus.INVALID, reason = "No charger between km 210 and 340"))!!.second)
+        assertTrue(problem(Plan(PlanStatus.NOTFOUND))!!.second.isNotBlank())
+        assertTrue("key" in problem(Plan(PlanStatus.ERROR, code = "GOOGLE_KEY_REJECTED"))!!.second)
+        assertTrue("charger" in problem(Plan(PlanStatus.ERROR, code = "CHARGER_DATA_EMPTY", reason = "x"))!!.second)
+        assertTrue("log" in problem(Plan(PlanStatus.ERROR, code = "INTERNAL"))!!.second)
+        assertTrue("did not answer" in problem(Plan(PlanStatus.ERROR, code = "SOURCE_UNAVAILABLE"))!!.second)
+        assertTrue("SOMETHING_NEW" in problem(Plan(PlanStatus.ERROR, code = "SOMETHING_NEW"))!!.second)
+    }
+
+    @Test
+    fun `the server status warns about what will go wrong`() {
+        assertEquals(emptyList<String>(), warnings(Status("1", "google", 5000, 3600)))
+        assertTrue("charger" in warnings(Status("1", "google", 0)).single())
+        assertTrue("key" in warnings(Status("1", "missing", 10, 60)).single())
+        assertTrue("made-up" in warnings(Status("1", "fake", 10, 60)).single())
+        assertTrue("40 days" in warnings(Status("1", "google", 10, 40 * 86_400L)).single())
+    }
+
+    @Test
+    fun `the battery now follows the distance left to the next stop`() {
+        assertEquals(80, batteryAt(TRIP, 1, 120_000.0))
+        assertEquals(51, batteryAt(TRIP, 1, 60_000.0))
+        assertEquals(21, batteryAt(TRIP, 1, 0.0))
+        assertEquals(80, batteryAt(TRIP, 1, 500_000.0))
+        assertNull(batteryAt(TRIP, 9, 0.0))
+    }
+
+    @Test
+    fun `the drive panel shows the battery now and the next stop`() {
+        assertEquals("Battery about 51%" to "Next: Charger A, arrive 21%, charge to 71%", driveLines(TRIP, 0, 60_000.0, arrived = false))
+        assertEquals("Charge to 71%, about 28 min" to "Then: Lillehammer, arrive 40%", driveLines(TRIP, 0, 0.0, arrived = true))
+        assertEquals("Arrived at Dombås" to "", driveLines(TRIP, 2, 0.0, arrived = true))
+    }
+
+    @Test
+    fun `navigate explains why it is off`() {
+        val plan = Plan(PlanStatus.OK, stops = TRIP)
+        assertNull(navigateBlocked(MapKey.READY, plan))
+        assertTrue("Google key" in navigateBlocked(MapKey.NONE, plan)!!)
+        assertTrue("again" in navigateBlocked(MapKey.RESTART, plan)!!)
+        assertTrue("plan" in navigateBlocked(MapKey.READY, Plan(PlanStatus.NOTFOUND))!!)
+    }
+
+    @Test
+    fun `decodes the polyline of Google's documentation`() {
+        assertEquals(listOf(38.5 to -120.2, 40.7 to -120.95, 43.252 to -126.453), decodePolyline("_p~iF~ps|U_ulLnnqC_mqNvxq`@"))
+    }
+
+    @Test
+    fun `a broken polyline draws nothing`() {
+        assertEquals(emptyList<Any>(), decodePolyline(""))
+        assertEquals(emptyList<Any>(), decodePolyline("_p~iF~ps|U_"))
+    }
+
+    @Test
+    fun `the sketch fits, keeps north up and the shape`() {
+        val (south, north, east) = project(listOf(60.0 to 10.0, 61.0 to 10.0, 60.0 to 12.0), 300f, 200f)
+        assertTrue(north.second < south.second)
+        assertTrue(east.first > south.first)
+        // At 60 degrees north, 2 degrees of longitude are about as long as 1 degree of latitude.
+        assertEquals(1.0, ((east.first - south.first) / (south.second - north.second)).toDouble(), 0.05)
+        for ((x, y) in listOf(south, north, east)) assertTrue(x in 0f..300f && y in 0f..200f)
+    }
+
+    @Test
+    fun `one point lands in the middle`() = assertEquals(listOf(150f to 100f), project(listOf(60.0 to 10.0), 300f, 200f))
+}
