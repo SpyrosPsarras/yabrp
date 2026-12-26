@@ -171,7 +171,7 @@ class Plans(
             val learned = request.correction?.let { given ->
                 trip.profiles.getOrNull(request.profileVersion)?.let { given.after(it, trip.profiles.last(), driven) } ?: given
             } ?: tracker.correction
-            stopsAhead(old, driven, request) to Replan(learned, trip.drive)
+            stopsAhead(old, driven, request) to Replan(learned, trip.drive, driven)
         }
         val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = now.toKotlinInstant())
         val response = create(plan, old.vehicle, replan, id)

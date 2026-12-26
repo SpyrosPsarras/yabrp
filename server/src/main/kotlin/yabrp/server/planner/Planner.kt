@@ -51,8 +51,15 @@ private const val LOW_SPEED_KMH = 80.0
 /** A car on its way may go this low to its first charger, when nothing else is in reach. */
 private const val EMERGENCY_PERCENT = 3.0
 
-/** A plan for the rest of a trip. [road] is the road of the plan before, whose heights are known. */
-class Replan(val correction: Correction, val road: Drive?)
+/** A driver who waits for a replan gets one from what is known when a source takes longer. */
+private val SOURCE_LIMIT = 10.seconds
+
+/** Without a road source, the car goes back to the known road within this distance behind and ahead of it. */
+private const val BEHIND_M = 2_000.0
+private const val AHEAD_M = 20_000.0
+
+/** A plan for the rest of a trip. [road] is the road of the plan before, and the car has driven [distanceM] of it. */
+class Replan(val correction: Correction, val road: Drive?, val distanceM: Double = 0.0)
 
 /** [drive] is null when the plan has no checked road. */
 class Planned(val plan: Plan, val drive: Drive?)
@@ -102,6 +109,11 @@ class Planner(
         private val asked = mutableMapOf<LatLon, Double>()
         private lateinit var forecast: List<Pair<LatLon, Weather>>
         private var weatherIncluded = false
+
+        /** A source that failed is not asked again for this plan. */
+        private var heightsDown = false
+        private var roadsDown = false
+        private var weatherNote: String? = null
         private lateinit var nodes: List<Node>
         private lateinit var search: Search
         private var emergency = false
@@ -116,7 +128,7 @@ class Planner(
         }
 
         suspend fun plan(onValid: (Planned) -> Unit): Planned {
-            val baseRoute = routes.route(stops, options)
+            val baseRoute = baseRoute()
             val track = cut(baseRoute, preferences)
             baseDrive = Drive(track, heights(track, replan?.road), vehicle, preferences)
             loadWeather(track)
@@ -236,7 +248,7 @@ class Planner(
          * The road's height at each point. Only places that are not on the [known] road cost an elevation call.
          * Every leg end is a sample, because a charger can sit on a hill beside the road.
          */
-        private suspend fun heights(track: Track, known: Drive?): DoubleArray {
+        private suspend fun heights(track: Track, known: Drive?): Heights {
             val samples = mutableListOf(0)
             for (i in track.points.indices) {
                 // Half a metre, because the distances are sums of fractions.
@@ -246,26 +258,75 @@ class Planner(
             if (known != null) {
                 samples.forEachIndexed { s, i ->
                     val spot = known.track.points.nearest(track.points[i])
-                    if (spot.distanceM <= NEW_ROAD_M) {
-                        val height = known.heights[spot.index]
-                        terrain[s] = if (spot.part == 0.0) height else height + (known.heights[spot.index + 1] - height) * spot.part
+                    if (spot.distanceM <= NEW_ROAD_M && !known.heights.guessed[min(spot.index, known.heights.guessed.lastIndex)]) {
+                        val metres = known.heights.metres
+                        val height = metres[spot.index]
+                        terrain[s] = if (spot.part == 0.0) height else height + (metres[spot.index + 1] - height) * spot.part
                     }
                 }
             }
             val new = samples.indices.filter { terrain[it] == null && track.points[samples[it]] !in asked }.map { track.points[samples[it]] }.distinct()
-            if (new.isNotEmpty()) asked += new.zip(elevations.elevations(new))
-            val along = samples.map { track.along[it] }
-            val road = roadHeights(along, samples.mapIndexed { s, i -> terrain[s] ?: asked.getValue(track.points[i]) })
+            if (new.isNotEmpty() && !heightsDown) {
+                val answer = ask { elevations.elevations(new) }
+                if (answer == null) heightsDown = true else asked += new.zip(answer)
+            }
+            for (s in samples.indices) terrain[s] = terrain[s] ?: asked[track.points[samples[s]]]
+            val guessed = BooleanArray(track.points.size - 1)
+            for (s in 1..samples.lastIndex) if (terrain[s - 1] == null || terrain[s] == null) guessed.fill(true, samples[s - 1], samples[s])
+            val sure = samples.indices.filter { terrain[it] != null }
+            if (sure.isEmpty()) return Heights(DoubleArray(track.points.size), guessed)
+            val along = sure.map { track.along[samples[it]] }
+            val road = roadHeights(along, sure.map { terrain[it]!! })
             val all = along.indices.toList()
-            return DoubleArray(track.points.size) { i -> interpolate(all, track.along[i], { along[it] }, { road[it] }) }
+            return Heights(DoubleArray(track.points.size) { i -> interpolate(all, track.along[i], { along[it] }, { road[it] }) }, guessed)
         }
 
         private suspend fun loadWeather(track: Track) {
-            forecast = try {
-                weather.along(track, 0, options.departure ?: Instant.now()).also { weatherIncluded = true }
-            } catch (_: SourceException) {
-                listOf(track.points.first() to Weather(15.0, 0.0, 0.0, 0.0))
+            val new = ask { weather.along(track, 0, options.departure ?: Instant.now()) }
+            val known = new ?: replan?.road?.forecast
+            weatherIncluded = known != null
+            baseDrive.forecast = known
+            if (new == null && known != null) weatherNote = "No new weather. The plan uses the forecast of the running plan"
+            forecast = known ?: listOf(track.points.first() to Weather(15.0, 0.0, 0.0, 0.0))
+        }
+
+        /** Null when the source fails, or when a driver would wait too long for it. */
+        private suspend fun <T : Any> ask(source: suspend () -> T): T? = try {
+            if (replan == null) source() else withTimeoutOrNull(SOURCE_LIMIT) { source() }
+        } catch (_: SourceException) {
+            null
+        }
+
+        private suspend fun baseRoute(): Route {
+            val known = replan?.road?.track ?: return routes.route(stops, options)
+            ask { routes.route(stops, options) }?.let { return it }
+            roadsDown = true
+            val from = known.along.indexOfFirst { it >= replan.distanceM - BEHIND_M }.coerceAtLeast(0)
+            val to = known.along.indexOfLast { it <= replan.distanceM + AHEAD_M }.coerceAtLeast(from)
+            val places = mutableListOf(known.points.nearest(stops.first(), from, to).index)
+            for (stop in stops.subList(1, stops.lastIndex)) places += known.points.nearest(stop, places.last()).index
+            return known.route(stops, places + known.points.lastIndex)
+        }
+
+        /** A route through [places] along this road, with a straight line between the road and a place beside it. */
+        private fun Track.route(places: List<LatLon>, indices: List<Int>): Route {
+            fun side(from: LatLon, to: LatLon): RouteStep? {
+                val metres = distanceM(from, to) * DETOUR_FACTOR
+                return if (metres < NEW_ROAD_M) null else RouteStep(metres, metres / DETOUR_MS, listOf(from, to))
             }
+            val legs = (1..places.lastIndex).map { leg ->
+                val (from, to) = indices[leg - 1] to indices[leg]
+                val steps = listOfNotNull(side(places[leg - 1], points[from])) +
+                    (from until to).map {
+                        // The driver's own speed is in the known times, and the planner puts it in again.
+                        val seconds = (seconds[it + 1] - seconds[it]) * if (ferry[it]) 1.0 else preferences.speedPercent / 100
+                        RouteStep(along[it + 1] - along[it], seconds, listOf(points[it], points[it + 1]), ferry[it])
+                    } + listOfNotNull(side(points[to], places[leg]))
+                val time = steps.sumOf { it.staticDurationS }
+                RouteLeg(steps.sumOf { it.distanceM }, time, time, steps)
+            }
+            val line = legs.flatMap { it.steps }.flatMap { it.points }
+            return Route(line.filterIndexed { i, point -> i == 0 || point != line[i - 1] }.ifEmpty { listOf(places.first(), places.last()) }, legs)
         }
 
         private fun weatherAt(point: LatLon) = forecast.near(point)
@@ -318,13 +379,17 @@ class Planner(
 
         /** Asks for the real road through the chosen stops and keeps its legs. */
         private suspend fun verify(choice: Choice): Route {
-            val parts = choice.nodes.map { it.position }
-                .windowed(WAYPOINTS_PER_CALL, WAYPOINTS_PER_CALL - 1, partialWindows = true)
-                .filter { it.size > 1 }
-                .map { routes.route(it, options) }
-            val route = Route(parts.flatMap { it.points }, parts.flatMap { it.legs })
+            val asked = if (roadsDown) null else ask {
+                choice.nodes.map { it.position }
+                    .windowed(WAYPOINTS_PER_CALL, WAYPOINTS_PER_CALL - 1, partialWindows = true)
+                    .filter { it.size > 1 }
+                    .map { routes.route(it, options) }
+            }
+            if (asked == null) roadsDown = true
+            val route = asked?.let { parts -> Route(parts.flatMap { it.points }, parts.flatMap { it.legs }) }
+                ?: baseDrive.track.route(choice.nodes.map { it.position }, choice.nodes.map { it.index })
             val track = cut(route, preferences)
-            checked = Drive(track, heights(track, baseDrive), vehicle, preferences)
+            checked = Drive(track, heights(track, baseDrive), vehicle, preferences).also { it.forecast = baseDrive.forecast }
             val road = track.road(consumption, checked.heights, correction, ::weatherAt)
             var from = 0
             choice.nodes.zipWithNext().forEachIndexed { i, pair ->
@@ -374,7 +439,7 @@ class Planner(
                 reason = reason,
                 stops = visits.map(::stop),
                 totals = totals(visits),
-                estimated = estimated,
+                estimated = estimated || roadsDown,
                 polyline = encodePolyline(route.points),
                 battery = battery(visits),
                 alternatives = alternatives.map { PlanAlternative(it.map(::stop), totals(it)) },
@@ -382,9 +447,21 @@ class Planner(
                 sources = credits,
                 profile = drive?.profile(::weatherAt),
                 correction = correction,
-                note = listOfNotNull(if (emergency && status == PlanStatus.OK) lowNote(visits[1]) else null, note).joinToString(". ").ifEmpty { null },
+                note = listOfNotNull(
+                    if (emergency && status == PlanStatus.OK) lowNote(visits[1]) else null,
+                    note,
+                    heightsNote(drive ?: baseDrive),
+                    weatherNote,
+                    if (roadsDown) "The road service does not answer. The roads to the chargers are a guess, drawn as straight lines" else null,
+                ).joinToString(". ").ifEmpty { null },
             )
             return Planned(plan, drive)
+        }
+
+        private fun heightsNote(drive: Drive): String? {
+            val metres = drive.heights.guessed.indices.sumOf { if (drive.heights.guessed[it]) drive.track.along[it + 1] - drive.track.along[it] else 0.0 }
+            if (metres < 1000) return null
+            return "Heights are missing for ${(metres / 1000).roundToInt()} km. The plan counts $CAREFUL_CLIMB_M_PER_KM m of climb for each of them"
         }
 
         private fun lowNote(first: Visit) =

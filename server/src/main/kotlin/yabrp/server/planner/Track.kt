@@ -12,21 +12,30 @@ private const val SEGMENT_M = 200.0
 /** Only for a leg without any time. */
 private const val FALLBACK_MS = 50 / 3.6
 
+/** For a road without known heights. 95% of the stretches of 50 to 150 km on 9 trips from Norway need no more energy for hills than this. */
+internal const val CAREFUL_CLIMB_M_PER_KM = 7
+
+/** Heights of the road in metres, one per point. [guessed] marks the segments between points without a known height. */
+internal class Heights(val metres: DoubleArray, val guessed: BooleanArray) {
+    fun climb(segment: Int, lengthM: Double) =
+        metres[segment + 1] - metres[segment] + if (guessed[segment]) lengthM / 1000 * CAREFUL_CLIMB_M_PER_KM else 0.0
+}
+
 /**
  * A route cut into segments of at most 200 m, with the car's own speed. Arrays count from the start, one value per point.
  * [drawn] is the length of the drawn line, where [along] is the length the route source gives.
  */
 internal class Track(val points: List<LatLon>, val along: DoubleArray, val drawn: DoubleArray, val seconds: DoubleArray, val ferry: BooleanArray, val legEnds: List<Int>) {
-    fun road(consumption: Consumption, heights: DoubleArray, correction: Correction, weather: (LatLon) -> Weather): Road {
+    fun road(consumption: Consumption, heights: Heights, correction: Correction, weather: (LatLon) -> Weather): Road {
         val wh = DoubleArray(points.size - 1) { energy(it, consumption, heights, weather).wh(correction) }
         return Road(points, along, seconds, legEnds, wh)
     }
 
     /** The energy from a point to the next one. */
-    fun energy(segment: Int, consumption: Consumption, heights: DoubleArray, weather: (LatLon) -> Weather) = consumption.segment(
+    fun energy(segment: Int, consumption: Consumption, heights: Heights, weather: (LatLon) -> Weather) = consumption.segment(
         along[segment + 1] - along[segment],
         seconds[segment + 1] - seconds[segment],
-        heights[segment + 1] - heights[segment],
+        heights.climb(segment, along[segment + 1] - along[segment]),
         headingDeg(points[segment], points[segment + 1]),
         weather(points[segment]),
         ferry[segment],

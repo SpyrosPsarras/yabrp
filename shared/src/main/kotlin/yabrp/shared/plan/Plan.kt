@@ -22,11 +22,11 @@ data class Plan(
     val weatherIncluded: Boolean = false,
     /** The roads, heights, weather and charger data to credit. */
     val sources: List<String> = emptyList(),
-    /** For following the battery while driving. Null when there is no checked road. */
+    /** For following the battery while driving. Null when there is no road through the stops. */
     val profile: EnergyProfile? = null,
     /** What an earlier part of the trip taught. It is in the battery % of this plan, not in [profile]. */
     val correction: Correction = Correction.NONE,
-    /** Something the driver must know about a plan that works. */
+    /** Something the driver must know, for example what the plan had to guess. */
     val note: String? = null,
 )
 
