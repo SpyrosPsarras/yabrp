@@ -69,6 +69,9 @@ class FakeChargers(private vararg val chargers: Charger) : ChargerSource {
     override suspend fun near(line: List<LatLon>, distanceM: Double) = chargers.toList()
 }
 
+/** The limits behind the hand-worked numbers of the tests. They stay when the defaults change. */
+val testLimits = Preferences(minArrivalDestinationPercent = 15.0, maxChargePercent = 80.0)
+
 fun plan(
     vararg stops: Stop,
     start: Double = 90.0,
@@ -76,7 +79,7 @@ fun plan(
     routes: RouteSource = FakeRoutes(),
     elevations: ElevationSource = FakeElevations(),
     weather: WeatherSource = FakeWeather(),
-    preferences: Preferences = Preferences(),
+    preferences: Preferences = testLimits,
     vehicle: VehicleProfile = testCar,
 ): Plan = runBlocking {
     Planner(routes, elevations, weather, chargers)

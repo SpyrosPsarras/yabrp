@@ -42,8 +42,8 @@ data class Stop(
 @Serializable
 data class Preferences(
     val minArrivalChargerPercent: Double = 10.0,
-    val minArrivalDestinationPercent: Double = 15.0,
-    val maxChargePercent: Double = 80.0,
+    val minArrivalDestinationPercent: Double = 10.0,
+    val maxChargePercent: Double = 100.0,
     val chargeStops: ChargeStops = ChargeStops.OPTIMAL,
     val minChargerKw: Double = 0.0,
     /** Empty means every plug of the car. */

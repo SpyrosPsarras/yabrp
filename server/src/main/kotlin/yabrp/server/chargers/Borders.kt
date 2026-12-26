@@ -1,6 +1,6 @@
 package yabrp.server.chargers
 
-import yabrp.server.google.decodePolyline
+import yabrp.shared.geo.decodePolyline
 import yabrp.server.planner.LatLon
 import java.util.Locale
 

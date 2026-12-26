@@ -5,6 +5,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import yabrp.shared.geo.distanceM
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
@@ -74,7 +75,7 @@ class PlannerSpeedTest {
 
     private suspend fun long(onValid: (Plan) -> Unit = {}): Plan {
         val request = PlanRequest(listOf(stop(0.0), stop(1_600.0)), 90.0, "vw-e-golf-2019")
-        return Planner(routes, FakeElevations { 200 + 150 * sin(it.km / 8) }, FakeWeather(), dense).plan(request, eGolf(), onValid)
+        return Planner(routes, FakeElevations { 200 + 150 * sin(it.km / 8) }, FakeWeather(), dense).planned(request, eGolf(), onValid = { onValid(it.plan) }).plan
     }
 
     @Test

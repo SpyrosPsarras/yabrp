@@ -1,0 +1,173 @@
+package yabrp.shared.api
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import yabrp.shared.plan.Correction
+import yabrp.shared.plan.EnergyProfile
+import yabrp.shared.plan.StopKind
+
+/** One reading of the car, with the names, units and signs of design 11.2. Nothing is required. */
+@Serializable
+data class LiveSample(
+    /** Seconds since 1970. Missing means now. */
+    val utc: Double? = null,
+    /** Battery % as the dashboard shows it. */
+    val soc: Double? = null,
+    @SerialName("soc_raw") val socRaw: Double? = null,
+    /** kW, positive out of the battery. */
+    val power: Double? = null,
+    /** km/h. */
+    val speed: Double? = null,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    /** 0 or 1, as the next two. */
+    @SerialName("is_charging") val isCharging: Int? = null,
+    @SerialName("is_dcfc") val isDcfc: Int? = null,
+    @SerialName("is_parked") val isParked: Int? = null,
+    val voltage: Double? = null,
+    /** A, positive out of the battery. */
+    val current: Double? = null,
+    val odometer: Double? = null,
+    val soh: Double? = null,
+    @SerialName("batt_temp") val battTemp: Double? = null,
+    @SerialName("ext_temp") val extTemp: Double? = null,
+    val elevation: Double? = null,
+    val heading: Double? = null,
+    /** "obd", "http", "abrp" or "manual". */
+    val source: String? = null,
+)
+
+/** The samples since the last call, oldest first, at most [MAX_SAMPLES]. */
+@Serializable
+data class LiveRequest(
+    val samples: List<LiveSample>,
+    /** The [LiveReply.profileVersion] the caller has. 0 is the profile of the plan. */
+    val profileVersion: Int = 0,
+) {
+    init {
+        require(samples.size <= MAX_SAMPLES) { "Send at most $MAX_SAMPLES samples in one call" }
+    }
+
+    companion object {
+        const val MAX_SAMPLES = 200
+    }
+}
+
+@Serializable
+data class LiveReply(
+    val planId: String,
+    val status: LiveStatus,
+    /** Warnings that ended since the last call. */
+    val ended: List<Notice>,
+    /** Samples without any use: older than the last one, or with impossible values. */
+    val droppedSamples: Int,
+    val profileVersion: Int,
+    /** The road with newer weather. Null when the caller has this version. */
+    val profile: EnergyProfile? = null,
+)
+
+/** The trip as it stands. The phone computes the same without a signal. */
+@Serializable
+data class LiveStatus(
+    /** Time of the last sample. */
+    val utc: Double,
+    val batteryPercent: Double,
+    /** False when [batteryPercent] is an estimate, because the car has not told it for 2 minutes. */
+    val batteryLive: Boolean,
+    /** Seconds since the car told its battery %. Null when it never did. */
+    val batteryAgeS: Long?,
+    /** What the plan expected at this point of the road. */
+    val expectedPercent: Double,
+    /** Metres driven along the planned road. */
+    val distanceM: Double,
+    val offRoute: Boolean,
+    val correction: Correction,
+    /** The stops ahead and the destination. Empty off the route. */
+    val stops: List<StopForecast>,
+    /** Why the next arrival differs from the plan. Null off the route. */
+    val why: ArrivalChange?,
+    /** The warnings that are on now. */
+    val notices: List<Notice>,
+    /** Offer the driver a replan. */
+    val replan: Boolean,
+)
+
+@Serializable
+data class StopForecast(
+    /** Its place in the stops of the plan. */
+    val index: Int,
+    val kind: StopKind,
+    val name: String,
+    /** From here, along the road. */
+    val distanceM: Double,
+    val arrivalPercent: Double,
+    val plannedPercent: Double,
+    val minimumPercent: Double,
+    /** The lowest battery % on the way from the stop before. */
+    val lowestPercent: Double,
+)
+
+/** Battery points at the next arrival, compared with the plan. Below zero is worse than planned. They add up to the whole change. */
+@Serializable
+data class ArrivalChange(
+    /** Used or charged differently until now. */
+    val untilNow: Double,
+    /** The forecast for the road ahead changed. */
+    val weather: Double,
+    /** The road ahead at the driver's speed. */
+    val speed: Double,
+    /** The road ahead at the consumption learned on this trip. */
+    val driving: Double,
+)
+
+@Serializable
+enum class NoticeKind {
+    /** The next stop is close to its minimum or below it. */
+    @SerialName("low_arrival") LOW_ARRIVAL,
+    /** The arrival is fine, but the battery gets too low before it, on a climb. */
+    @SerialName("low_on_the_way") LOW_ON_THE_WAY,
+    @SerialName("off_route") OFF_ROUTE,
+    /** Much more battery than planned at the next charge stop. */
+    @SerialName("surplus") SURPLUS,
+}
+
+@Serializable
+data class Notice(
+    val kind: NoticeKind,
+    /** When it started. A notice is the same one as long as [kind], [stopIndex] and this stay the same. */
+    val sinceUtc: Double,
+    /** Null for [NoticeKind.OFF_ROUTE]. */
+    val stopIndex: Int? = null,
+    val percent: Double? = null,
+    val plannedPercent: Double? = null,
+    val minimumPercent: Double? = null,
+    /** For [NoticeKind.SURPLUS]: the trip works without this charger. */
+    val canSkip: Boolean = false,
+    /** For the driver. */
+    val text: String,
+)
+
+/** Plans the rest of a trip from here. */
+@Serializable
+data class ReplanRequest(
+    val lat: Double,
+    val lon: Double,
+    val batteryPercent: Double,
+    /** What the phone learned, with the [profileVersion] it used. Null means what the server learned. */
+    val correction: Correction? = null,
+    val profileVersion: Int = 0,
+    /** Metres driven along the plan, from [LiveStatus.distanceM]. Helps when the road passes a place twice. */
+    val distanceM: Double? = null,
+) {
+    init {
+        require(lat in -90.0..90.0 && lon in -180.0..180.0) { "The position is not valid" }
+        require(batteryPercent in 0.0..100.0) { "The battery must be 0 to 100%" }
+    }
+}
+
+@Serializable
+data class TelemetryReply(val accepted: Int, val dropped: Int)
+
+/** The newest battery % that any source sent. */
+@Serializable
+data class LatestSample(val sample: LiveSample, val ageS: Long)

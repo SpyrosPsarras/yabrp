@@ -22,7 +22,11 @@ data class Plan(
     val weatherIncluded: Boolean = false,
     /** The roads, heights, weather and charger data to credit. */
     val sources: List<String> = emptyList(),
-    /** What the user should know about a plan that is ok. */
+    /** For following the battery while driving. Null when there is no checked road. */
+    val profile: EnergyProfile? = null,
+    /** What an earlier part of the trip taught. It is in the battery % of this plan, not in [profile]. */
+    val correction: Correction = Correction.NONE,
+    /** Something the driver must know about a plan that works. */
     val note: String? = null,
 )
 
@@ -59,6 +63,8 @@ data class PlanStop(
     /** False when the drive to this stop fails. */
     val validStep: Boolean = true,
     val charger: PlanCharger? = null,
+    /** The user's minimum battery % for arriving here. Null at the origin. */
+    val minimumPercent: Double? = null,
 )
 
 @Serializable

@@ -12,11 +12,11 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.testTimeSource
 import org.junit.jupiter.api.io.TempDir
 import yabrp.server.google.Place
-import yabrp.server.google.encodePolyline
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
+import yabrp.shared.geo.encodePolyline
 import java.nio.file.Path
 import kotlin.math.abs
 import kotlin.test.Test

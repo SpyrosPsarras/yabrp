@@ -3,13 +3,17 @@ const phone = matchMedia('(max-width: 800px)'), deviceDark = matchMedia('(prefer
 
 // What the browser remembers. The numbers are the defaults of PlanRequest.
 const usual = {
-  minArrivalChargerPercent: 10, minArrivalDestinationPercent: 15, maxChargePercent: 80, chargeStops: 'optimal', minChargerKw: 0,
+  minArrivalChargerPercent: 10, minArrivalDestinationPercent: 10, maxChargePercent: 100, chargeStops: 'optimal', minChargerKw: 0,
   preferredNetworks: [], avoidedNetworks: [], stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null,
 }
 const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [] }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
-kept.settings = { ...usual, ...kept.settings }
-function keep() { try { localStorage.yabrp = JSON.stringify(kept) } catch { /* works without storage too */ } }
+kept.settings = { ...usual, ...kept.changed }
+/** Keeps only the settings that differ from the defaults, so that a new default reaches everybody who never chose one. */
+function keep() {
+  kept.changed = Object.fromEntries(Object.entries(kept.settings).filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(usual[name])))
+  try { localStorage.yabrp = JSON.stringify({ ...kept, settings: undefined }) } catch { /* works without storage too */ }
+}
 
 let token = sessionStorage.token, cars = [], server = null, problem = null
 let view = 'home', target = 1, chosenStop = 0

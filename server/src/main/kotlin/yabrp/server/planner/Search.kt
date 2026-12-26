@@ -49,6 +49,8 @@ internal class Search(
     private val preferences: Preferences,
     /** The last point of the road that the car gets to from a node with this battery %, without going below a floor. */
     private val reach: (Node, Double, Double) -> Int,
+    /** Replaces every minimum on the first leg. For a car that is already on its way with a low battery. */
+    private val firstMinimum: Double? = null,
     private val leg: (Node, Node) -> Leg,
 ) {
     /** The best way to arrive at a node with this battery %, to the whole percent. */
@@ -74,7 +76,8 @@ internal class Search(
         }
     }
 
-    fun passes(walk: Walk, to: Node, reserve: Double = 0.0): Boolean {
+    fun passes(from: Node, walk: Walk, to: Node, reserve: Double = 0.0): Boolean {
+        if (firstMinimum != null && from.kind == StopKind.ORIGIN) return walk.lowest >= firstMinimum - EPSILON
         val floor = preferences.minArrivalChargerPercent + reserve
         val arrival = if (to.kind == StopKind.DESTINATION) preferences.minArrivalDestinationPercent + reserve else floor
         return walk.lowest >= floor - EPSILON && walk.end >= arrival - EPSILON
@@ -90,7 +93,8 @@ internal class Search(
             if (node.kind == StopKind.DESTINATION) break
             val departures = departures(from, states[from].filterNotNull()).sortedByDescending { it.battery }
             if (departures.isEmpty()) continue
-            val reach = reach(node, departures.first().battery, preferences.minArrivalChargerPercent)
+            val floor = firstMinimum?.takeIf { node.kind == StopKind.ORIGIN } ?: preferences.minArrivalChargerPercent
+            val reach = reach(node, departures.first().battery, floor)
             for (to in from + 1..nodes.lastIndex) {
                 val target = nodes[to]
                 // The nodes are in the order of the road, so the car gets to none of the rest.
@@ -102,7 +106,7 @@ internal class Search(
                 for (departure in departures) {
                     val walk = leg.walk(departure.battery)
                     // With less battery it fails too.
-                    if (!passes(walk, target, spare)) break
+                    if (!passes(node, walk, target, spare)) break
                     val cost = departure.cost + leg.seconds
                     val bucket = (walk.end + EPSILON).toInt().coerceIn(0, 100)
                     val known = states[to][bucket]
