@@ -1,6 +1,6 @@
 # yabrp design
 
-Status: draft for owner approval. Nothing gets built before approval.
+Status: approved by the owner on 2026-12-26.
 Date: 2026-12-25. Revised the same day: search, storage, free-tier caps, price tier, LAN admin login, ABRP parity, telemetry format, Play name, dongle findings, proposed answers to open questions. Second review: battery walk with bounded regeneration, user stops in the search, verify with real elevation, expiry of Google data, billing account limits, dongle stop rules, car notifications, trace privacy, throwaway spike app, power units, fallbacks for R4. Third revision, 2026-12-26, after two owner decisions: the dongle check starts when the app opens, and R4 is accepted, so Q8 is closed. Fourth revision, 2026-12-26: directions run inside yabrp (D9). Turn-by-turn on the phone and in Android Auto moves from S9 into S3 and S4. Section 3.6 settles the navigation questions N1 to N7.
 
 ## How to read this
@@ -54,11 +54,11 @@ Choices most worth your attention:
 - P70, P72: the car app becomes a navigation app. Battery and warnings show inside its navigation screen.
 - P2: replan only after a tap until S6. P63: I1 uses a throwaway Play app.
 
-Open questions: Q4 (account type before I1, app ID after R14), Q7 (public name, after R14), Q9 to Q11 (new, about navigation). Q1 to Q3 and Q5 carry proposed answers. Q6 and Q8 are closed.
+Open questions: Q4 (app ID, after R14), Q7 (public name, after R14), Q10 (public release on the pre-GA car SDK, before S7). Q1 to Q3 and Q5 follow the proposed answers. Q6, Q8, Q9 and Q11 are closed.
 
 What you must do, and when:
 
-1. Before I1: pick the Play account type (Q4), create the throwaway Play app, a Google Cloud project that plays the self-hoster, and its keys (I1 owner steps).
+1. Before I1: create the throwaway Play app, a Google Cloud project that plays the self-hoster, and its keys (I1 owner steps).
 2. During S1: request a NOBIL key (I4), confirm e-Golf heat pump and trim (I9).
 3. Before the public Play app: run the R14 check, then answer Q4 (app ID), Q7 and Q10.
 4. S3 to S5: phone, car and dongle checklists in I11, I12, I13, I15, I16, I28, I29. Navigation drive tests need a passenger to run the phone. The I15 alarm and 12 V tests need a safe time and place. They include opening yabrp next to the locked car.
@@ -1394,11 +1394,11 @@ Ordered by how much the answer changes what gets built. "Proposed" answers are d
 - **Q1.** Who uses one server? Proposed: one household plus a few people its admin invites. No public sign-up (10.1).
 - **Q2.** Which remote access recipe should the guide lead with? Proposed: Tailscale, because it opens no ports. Caddy with a domain is second (6.4, P12).
 - **Q3.** When does the web planner come? Proposed: after Android Auto and before the public Play release, in S6 (I22). Its map loads bill the self-hoster's browser key, 10,000 free a month.
-- **Q4.** Open. Play developer account: personal or organisation, and what app ID? The account type is needed before I1, because the throwaway spike app (P63) lives in that account. The app ID can wait until R14. It can never change after release. A personal account brings the 12-tester rule (R13). Proposed ID: `io.github.<owner>.evplan`. Reasons: `<owner>.github.io` is a domain the owner already controls, so no domain purchase; it matches `ghcr.io/<owner>`; and it is neutral, so a forced rename under R14 does not leave "abrp" in a permanent ID. Decide it after R14 and Q7.
+- **Q4.** The Play developer account exists since 2026-12-26. The app ID is still open. The account type is needed before I1, because the throwaway spike app (P63) lives in that account. The app ID can wait until R14. It can never change after release. A personal account brings the 12-tester rule (R13). Proposed ID: `io.github.<owner>.evplan`. Reasons: `<owner>.github.io` is a domain the owner already controls, so no domain purchase; it matches `ghcr.io/<owner>`; and it is neutral, so a forced rename under R14 does not leave "abrp" in a permanent ID. Decide it after R14 and Q7.
 - **Q5.** Which countries first? Proposed: Norway, so NOBIL joins Open Charge Map in the first charger work (I4, P13). Greece is next, once the licence of its official charger registry is known.
 - **Q6.** Closed by D9. Navigation runs inside yabrp from S3 on the phone and S4 in the car. Each self-hoster's key pays for it (N2). The pre-GA car part has the fallback G4 (R10).
 - **Q7.** New. What name does the Play listing use? Proposed: a new public name without "ABRP" or "Better Route Planner". The repository can stay `yabrp`. R14 gives the check to run first.
 - **Q8.** Closed. Nothing goes to Google support. The owner accepted R4 on 2026-12-26, and the design builds on the current readings. G1 to G4 in 3.5 stay as a note in case Google objects later.
-- **Q9.** New. A server without an Android key gives the app no map and no navigation, because the app ships with no key (P67). Is that acceptable? Proposed: yes. The guide makes the Android key a required setup step. The other way, an owner's map key in the build, brings his key back into the app (anti-goal 3).
+- **Q9.** Closed: accepted by the owner on 2026-12-26. A server without an Android key gives the app no map and no navigation, because the app ships with no key (P67). Is that acceptable? Proposed: yes. The guide makes the Android key a required setup step. The other way, an owner's map key in the build, brings his key back into the app (anti-goal 3).
 - **Q10.** New. Should the public Play release (S7) wait until Google marks Navigation SDK support for Android Auto as GA? Proposed: no. Release with the preview, keep G4 ready, and switch if Google objects (F3, R10).
-- **Q11.** New. During guidance, Google receives the phone's position through the Navigation SDK (anti-goal 5). Do you accept that as part of D9? Proposed: yes. The consent screen and the privacy policy say so, and yabrp itself still sends location only to the user's server.
+- **Q11.** Closed: accepted by the owner on 2026-12-26. During guidance, Google receives the phone's position through the Navigation SDK (anti-goal 5). Do you accept that as part of D9? Proposed: yes. The consent screen and the privacy policy say so, and yabrp itself still sends location only to the user's server.
