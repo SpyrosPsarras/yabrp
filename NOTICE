@@ -1,0 +1,12 @@
+yabrp
+Copyright (c) 2026 Spyros Psarras
+Licensed under the MIT License, see LICENSE.
+
+This repository contains no third-party source code or data yet, apart from the
+Gradle wrapper (gradlew, gradlew.bat, gradle/wrapper/gradle-wrapper.jar),
+Copyright the original authors, Apache License 2.0,
+https://www.apache.org/licenses/LICENSE-2.0
+
+Add the copyright notice and licence of any copied code, table or data set here,
+in the same commit that adds it. Section 16 of the design lists which sources
+may be copied and which may not.

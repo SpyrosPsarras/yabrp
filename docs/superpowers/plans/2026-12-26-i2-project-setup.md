@@ -14,7 +14,7 @@
 
 - The Navigation SDK replaces the Maps SDK. `play-services-maps` is excluded from every Android configuration (F31, N5).
 - `BLUETOOTH_SCAN`, which the Navigation SDK merges in, is removed (N5).
-- Minimum API 24, target API 36, minimum car API level 5 (section 17). Compile API 37, because `core-ktx` 1.20.0 asks for it.
+- Minimum API 24, target API 36, minimum car API level 5 (section 17), which I13 declares with the car service. Compile API 37.1, because Compose 1.13.1 asks for it.
 - The Navigation SDK needs `desugar_jdk_libs_nio` 2.1.5.
 - SQLite through sqlite-jdbc, plain SQL, no ORM (P18). Numbered SQL files tracked with `PRAGMA user_version` (P9).
 - Every version sits in `gradle/libs.versions.toml`. The Gradle version sits in the wrapper file with its checksum.
