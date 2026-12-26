@@ -1,5 +1,6 @@
 package yabrp.server
 
+import io.ktor.http.ContentType
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.install
@@ -7,24 +8,65 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
+import kotlinx.serialization.json.Json
+import yabrp.server.api.apiRoutes
+import yabrp.server.api.installErrorReplies
+import yabrp.server.chargers.ChargerStore
 import yabrp.server.db.Database
 import yabrp.server.db.migrate
+import yabrp.server.google.ExternalSources
+import yabrp.server.google.externalSources
+import yabrp.server.plans.Plans
 import yabrp.shared.Health
 import java.nio.file.Path
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import yabrp.server.chargers.main as importChargers
 
-fun main() {
-    val dataDir = Path.of(System.getenv("YABRP_DATA_DIR") ?: "/data")
+const val VERSION = "0.1"
+
+fun main(args: Array<String>) {
+    if (args.firstOrNull() == "import-chargers") return importChargers(args.drop(1).toTypedArray())
+    val env = System.getenv()
+    val dataDir = Path.of(env["YABRP_DATA_DIR"] ?: "/data")
     val database = Database(dataDir.resolve("yabrp.db"))
     database.migrate()
-    embeddedServer(Netty, port = 8080) { module(database) }.start(wait = true)
+    embeddedServer(Netty, host = listenAddress(env), port = 8080) { module(database, env) }.start(wait = true)
 }
 
-fun Application.module(database: Database) {
-    install(ContentNegotiation) { json() }
+/** Without a token only this machine can connect. */
+fun listenAddress(env: Map<String, String>) = if (env.token() == null) "127.0.0.1" else "0.0.0.0"
+
+private fun Map<String, String>.token() = setting("YABRP_TOKEN")
+
+private fun Map<String, String>.setting(name: String) = this[name]?.trim()?.ifEmpty { null }
+
+fun Application.module(
+    database: Database,
+    env: Map<String, String> = System.getenv(),
+    sources: ExternalSources = externalSources(database, env),
+    // The free test servers can make a plan wait a minute for its turn.
+    timeLimit: Duration = 2.minutes,
+) {
+    // With the defaults, so that a reader other than the app sees every field.
+    install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
+    installErrorReplies()
+
+    val named = env.setting("YABRP_SOURCES")
+    val sourcesName = named ?: if (env.setting("YABRP_GOOGLE_SERVER_KEY") == null) "missing" else "google"
+    val chargers = ChargerStore(database)
+    val plans = Plans(sources, sourcesName, chargers, timeLimit)
     routing {
         get("/healthz") { call.respond(Health("ok")) }
+        apiRoutes(plans, sources.places, chargers, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"), env.token())
+
+        if (named != null) {
+            val page = checkNotNull(Application::class.java.getResource("/testpage.html")).readText()
+            get("/") { call.respondText(page, ContentType.Text.Html) }
+        }
 
         // I4: charger routes
 

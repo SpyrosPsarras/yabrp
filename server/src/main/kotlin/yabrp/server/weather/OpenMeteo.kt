@@ -27,6 +27,8 @@ private val hourFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm").withZ
 
 /** The free Open-Meteo forecast, without a key. For non-commercial use, data under CC BY 4.0. */
 class OpenMeteoWeather(private val http: HttpClient) : WeatherSource {
+    override val credit = "Weather: Open-Meteo.com, CC BY 4.0"
+
     override suspend fun weather(points: List<LatLon>, times: List<Instant>): List<Weather> {
         require(points.size == times.size) { "Each point needs a time" }
         if (points.isEmpty()) return emptyList()

@@ -16,6 +16,7 @@ import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteSource
 import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
+import java.nio.file.Path
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val NAME = "The public OSRM test server"
@@ -28,8 +29,9 @@ private const val MAX_SNAP_M = 5_000
  * Its policy: a user agent that names the application, one request a second, no heavy use.
  * https://fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/
  */
-class OsrmRoutes(http: HttpClient) : RouteSource {
-    private val server = PublicServer(NAME, http, Pace(limit = 1, window = 1_100.milliseconds))
+class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
+    override val credit = "Roads: © OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright. Routing: OSRM server of FOSSGIS"
+    private val server = PublicServer(NAME, http, Pace(limit = 1, window = 1_100.milliseconds), cache)
 
     override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
         require(waypoints.size >= 2) { "A route needs an origin and a destination" }

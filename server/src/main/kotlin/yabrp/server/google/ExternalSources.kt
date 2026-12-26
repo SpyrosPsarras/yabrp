@@ -18,6 +18,7 @@ import yabrp.server.planner.ElevationSource
 import yabrp.server.planner.RouteSource
 import yabrp.server.planner.WeatherSource
 import yabrp.server.weather.OpenMeteoWeather
+import java.nio.file.Path
 
 class ExternalSources(
     val routes: RouteSource,
@@ -54,7 +55,8 @@ fun externalSources(
         }
         "dev" -> {
             log.warn("YABRP_SOURCES=dev is for testing only. Roads, heights and place search come from free public servers, not from Google")
-            ExternalSources(OsrmRoutes(http), OpenMeteoElevation(http), OpenMeteoWeather(http), PhotonSearch(http))
+            val cache = env["YABRP_DATA_DIR"]?.let { Path.of(it, "dev-cache") }
+            ExternalSources(OsrmRoutes(http, cache), OpenMeteoElevation(http, cache), OpenMeteoWeather(http), PhotonSearch(http))
         }
         "fake" -> {
             log.warn("YABRP_SOURCES=fake is for testing only. Roads, hills, weather and places are made up")

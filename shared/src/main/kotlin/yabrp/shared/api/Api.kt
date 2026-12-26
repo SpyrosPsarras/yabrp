@@ -1,0 +1,33 @@
+package yabrp.shared.api
+
+import kotlinx.serialization.Serializable
+import yabrp.shared.plan.Plan
+
+/** A saved plan. The ID also finds its trace. */
+@Serializable
+data class PlanResponse(val id: String, val plan: Plan)
+
+@Serializable
+data class SearchRequest(val text: String)
+
+@Serializable
+data class SearchResult(val label: String, val lat: Double, val lon: Double, val placeId: String? = null)
+
+@Serializable
+data class VehicleSummary(val id: String, val name: String)
+
+/** Every request that fails answers with this. [code] is one of design 8.6, or BAD_REQUEST, NOT_FOUND, UNAUTHORIZED. */
+@Serializable
+data class ApiError(val code: String, val message: String)
+
+@Serializable
+data class Status(
+    val version: String,
+    /** "google", "dev", "fake" or "missing". */
+    val sources: String,
+    val chargers: Int,
+    /** Seconds since the last good charger import. Null when there was none. */
+    val chargerAgeS: Long? = null,
+    /** The key for the map and navigation in the app. Null when the server has none. */
+    val androidKey: String? = null,
+)

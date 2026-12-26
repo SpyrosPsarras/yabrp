@@ -1,0 +1,119 @@
+package yabrp.server.api
+
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.Application
+import io.ktor.server.application.createRouteScopedPlugin
+import io.ktor.server.application.install
+import io.ktor.server.plugins.PayloadTooLargeException
+import io.ktor.server.plugins.bodylimit.RequestBodyLimit
+import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.request.contentType
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.respond
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.RoutingContext
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.route
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import org.slf4j.LoggerFactory
+import yabrp.server.VERSION
+import yabrp.server.chargers.ChargerStore
+import yabrp.server.google.MAX_PLACES
+import yabrp.server.google.PlaceSearch
+import yabrp.server.planner.SourceException
+import yabrp.server.plans.Plans
+import yabrp.shared.api.ApiError
+import yabrp.shared.api.SearchRequest
+import yabrp.shared.api.SearchResult
+import yabrp.shared.api.Status
+import yabrp.shared.api.VehicleSummary
+import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.VehicleProfile
+import java.security.MessageDigest
+import java.time.Duration
+import java.time.Instant
+
+private const val MAX_BODY_BYTES = 100_000L
+private const val MAX_SEARCH_TEXT = 200
+
+private class RequestException(val status: HttpStatusCode, val error: ApiError) : Exception(error.message)
+
+private fun badRequest(message: String) = RequestException(HttpStatusCode.BadRequest, ApiError("BAD_REQUEST", message))
+
+private fun notFound(what: String) = RequestException(HttpStatusCode.NotFound, ApiError("NOT_FOUND", "$what does not exist"))
+
+/** The cars that come with the server. */
+private val catalogue = listOf("vw-e-golf-2019").map { id ->
+    val file = checkNotNull(VehicleProfile::class.java.classLoader.getResource("vehicles/$id.json")) { "The car $id is missing" }
+    Json.decodeFromString<VehicleProfile>(file.readText())
+}
+
+/** Every failed request answers with an [ApiError], and never with the inside of the server. */
+fun Application.installErrorReplies() {
+    val log = LoggerFactory.getLogger("yabrp.server.api")
+    install(StatusPages) {
+        exception<RequestException> { call, e -> call.respond(e.status, e.error) }
+        exception<SourceException> { call, e -> call.respond(HttpStatusCode.BadGateway, ApiError(e.code, e.message.orEmpty())) }
+        exception<PayloadTooLargeException> { call, _ ->
+            call.respond(HttpStatusCode.PayloadTooLarge, ApiError("BAD_REQUEST", "The request is too large"))
+        }
+        exception<Throwable> { call, e ->
+            log.error("A request failed", e)
+            call.respond(HttpStatusCode.InternalServerError, ApiError("INTERNAL", "Something went wrong on the server. Its log says more"))
+        }
+        status(HttpStatusCode.NotFound) { call, status -> call.respond(status, ApiError("NOT_FOUND", "This address does not exist")) }
+        status(HttpStatusCode.MethodNotAllowed) { call, status -> call.respond(status, ApiError("BAD_REQUEST", "This address needs another method")) }
+    }
+}
+
+fun Route.apiRoutes(plans: Plans, places: PlaceSearch, chargers: ChargerStore, sourcesName: String, androidKey: String?, token: String?) =
+    route("/api/v1") {
+        if (token != null) {
+            val wanted = "Bearer $token".toByteArray()
+            install(createRouteScopedPlugin("Token") {
+                onCall { call ->
+                    val given = call.request.headers["Authorization"].orEmpty().toByteArray()
+                    if (!MessageDigest.isEqual(wanted, given)) {
+                        throw RequestException(HttpStatusCode.Unauthorized, ApiError("UNAUTHORIZED", "The server needs its access token"))
+                    }
+                }
+            })
+        }
+        install(RequestBodyLimit) { bodyLimit { MAX_BODY_BYTES } }
+
+        get("/status") {
+            val (count, imported) = chargers.summary()
+            val age = imported?.let { Duration.between(it, Instant.now()).seconds.coerceAtLeast(0) }
+            call.respond(Status(VERSION, sourcesName, count, age, androidKey))
+        }
+        get("/vehicles/catalogue") { call.respond(catalogue.map { VehicleSummary(it.id, it.name) }) }
+        post("/destinations/search") {
+            val text = read<SearchRequest>().text.trim()
+            if (text.isEmpty() || text.length > MAX_SEARCH_TEXT) throw badRequest("The search text must have 1 to $MAX_SEARCH_TEXT characters")
+            call.respond(places.search(text).take(MAX_PLACES).map { SearchResult(it.address, it.position.lat, it.position.lon, it.placeId) })
+        }
+        post("/plans") {
+            val request = read<PlanRequest>()
+            val vehicle = catalogue.find { it.id == request.vehicleId } ?: throw badRequest("The server does not know this car")
+            call.respond(plans.create(request, vehicle))
+        }
+        get("/plans/{id}") { call.respond(plans.find(call.parameters["id"]!!) ?: throw notFound("This plan")) }
+        get("/plans/{id}/trace") { call.respond(plans.trace(call.parameters["id"]!!) ?: throw notFound("This plan")) }
+    }
+
+private suspend inline fun <reified T> RoutingContext.read(): T {
+    // A web page of someone else can post plain text to this machine, but the browser stops JSON.
+    if (!call.request.contentType().match(ContentType.Application.Json)) throw badRequest("The request must be application/json")
+    val text = call.receiveText()
+    return try {
+        Json.decodeFromString<T>(text)
+    } catch (_: SerializationException) {
+        throw badRequest("The request is not the JSON that this call needs")
+    } catch (e: IllegalArgumentException) {
+        // The checks of the request classes, written for the user.
+        throw badRequest(e.message.orEmpty())
+    }
+}
