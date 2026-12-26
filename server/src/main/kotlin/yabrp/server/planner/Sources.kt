@@ -55,16 +55,23 @@ data class Charger(
 
 /** The outside world, as the planner sees it. */
 interface RouteSource {
+    /** What a plan must show when it used this source. Null when there is nothing to credit. */
+    val credit: String? get() = null
+
     /** The waypoints are origin, stops in order, destination. Returns one leg per pair. */
     suspend fun route(waypoints: List<LatLon>, options: RouteOptions = RouteOptions()): Route
 }
 
 interface ElevationSource {
+    val credit: String? get() = null
+
     /** Metres above sea level, one value per point, in the same order. */
     suspend fun elevations(points: List<LatLon>): List<Double>
 }
 
 interface WeatherSource {
+    val credit: String? get() = null
+
     /** One value per point, for the time the car passes it. */
     suspend fun weather(points: List<LatLon>, times: List<Instant>): List<Weather>
 }
