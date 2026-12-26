@@ -100,6 +100,7 @@ class PlannerSpeedTest {
         }
 
         assertEquals(List(10) { PlanStatus.OK }, plans.map { it.status }, plans.mapNotNull { it.reason }.joinToString())
+        assertTrue(plans.count { it.alternatives.isNotEmpty() } >= 8, "${plans.map { it.alternatives.size }}")
         for (plan in plans) for (other in plan.alternatives) assertTrue(other.totals.totalMinutes > plan.totals!!.totalMinutes - 1.1)
     }
 

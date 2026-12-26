@@ -1,6 +1,5 @@
 package yabrp.server.planner
 
-import kotlinx.coroutines.withTimeoutOrNull
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.nearest
@@ -21,6 +20,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlin.time.toJavaInstant
 
 private const val CORRIDOR_M = 5000.0
@@ -39,7 +39,7 @@ private const val WAYPOINTS_PER_CALL = PlanRequest.MAX_USER_STOPS + 2
 private const val RETRIES = 2
 private const val MAX_DROP_PERCENT = 3.0
 private const val ALTERNATIVES = 3
-private val ALTERNATIVES_TIME = 3.seconds
+private val ALTERNATIVES_TIME = 2.seconds
 
 /** A leg this much longer than its guess has a charger on the wrong side of the motorway or far from an exit. */
 private const val SURPRISE_M = 5000.0
@@ -184,10 +184,13 @@ class Planner(
                 }
                 val chosen = bestSoFar?.choice ?: choice
                 val slow = chosen.nodes.any { it.plugged?.slow == true }
-                val others = mutableListOf<Choice>()
-                withTimeoutOrNull(ALTERNATIVES_TIME) { search.alternatives(chosen, ALTERNATIVES, others) { slow || !it.slow } }
-                // The checks are used up, so nobody knows whether these are really faster.
-                bestSoFar?.let { best -> others.removeAll { cost(drive(it)) < best.cost - CLEARLY_FASTER_S } }
+                // The checks are used up, so nobody knows whether one that looks faster really is.
+                val least = bestSoFar?.let { it.cost - CLEARLY_FASTER_S } ?: 0.0
+                suspend fun others(careful: Int) = search.alternatives(
+                    chosen, ALTERNATIVES, TimeSource.Monotonic.markNow() + ALTERNATIVES_TIME, careful, { cost(drive(it)) >= least },
+                ) { slow || !it.slow }
+                // On a long trip all guesses can look too good. Then the careful ones stay near the checked plan.
+                val others = others(careful = 0).ifEmpty { others(careful = 1) }
                 bestSoFar?.let { return result(PlanStatus.OK, null, it.visits, it.route, estimated = false, others, note, it.drive) }
                 val failing = real.indexOfFirst { !it.valid }
                 val from = real.take(failing).sumOf { it.distanceM }

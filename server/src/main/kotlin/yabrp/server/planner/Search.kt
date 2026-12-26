@@ -6,6 +6,7 @@ import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehiclePlug
+import kotlin.time.TimeMark
 
 /** Battery % closer than this are the same. */
 internal const val EPSILON = 1e-6
@@ -167,18 +168,27 @@ internal class Search(
     /**
      * The next best choices, best first. A choice that only adds a stop to a better one is no alternative, so each has to
      * miss a charger of every better one. That gives the branches: the same search again, without one of those chargers.
-     * They go into [accepted] one by one, so a caller that runs out of time has the ones so far.
+     * After [until] it looks no further and takes the best of what it has. A choice that is not [good] does not count.
      */
-    suspend fun alternatives(chosen: Choice, count: Int, accepted: MutableList<Choice>, allowed: (Plugged) -> Boolean) {
+    suspend fun alternatives(
+        chosen: Choice,
+        count: Int,
+        until: TimeMark,
+        careful: Int,
+        good: (Choice) -> Boolean,
+        allowed: (Plugged) -> Boolean,
+    ): List<Choice> {
         class Branch(val without: Set<String>, val choice: Choice)
 
+        val accepted = mutableListOf<Choice>()
         val tried = mutableSetOf<Set<String>>()
         val open = mutableListOf<Branch>()
         suspend fun branch(without: Set<String>, choice: Choice) {
             for (id in choice.chargerIds) {
+                if (until.hasPassedNow()) return
                 val next = without + id
                 if (!tried.add(next)) continue
-                val found = best { allowed(it) && it.charger.id !in next }
+                val found = best(careful) { allowed(it) && it.charger.id !in next }
                 if (found.gap == null) open += Branch(next, found.choice)
             }
         }
@@ -186,8 +196,9 @@ internal class Search(
         while (accepted.size < count) {
             val next = open.minByOrNull { it.choice.cost } ?: break
             open -= next
-            if ((accepted + chosen).none { next.choice.chargerIds.containsAll(it.chargerIds) }) accepted += next.choice
+            if (good(next.choice) && (accepted + chosen).none { next.choice.chargerIds.containsAll(it.chargerIds) }) accepted += next.choice
             branch(next.without, next.choice)
         }
+        return accepted
     }
 }
