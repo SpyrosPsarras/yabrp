@@ -1,7 +1,7 @@
 # yabrp design
 
 Status: draft for owner approval. Nothing gets built before approval.
-Date: 2026-12-25. Revised the same day: search, storage, free-tier caps, price tier, LAN admin login, ABRP parity, telemetry format, Play name, dongle findings, proposed answers to open questions. Second review: battery walk with bounded regeneration, user stops in the search, verify with real elevation, expiry of Google data, billing account limits, dongle stop rules, car notifications, trace privacy, throwaway spike app, power units, fallbacks for R4.
+Date: 2026-12-25. Revised the same day: search, storage, free-tier caps, price tier, LAN admin login, ABRP parity, telemetry format, Play name, dongle findings, proposed answers to open questions. Second review: battery walk with bounded regeneration, user stops in the search, verify with real elevation, expiry of Google data, billing account limits, dongle stop rules, car notifications, trace privacy, throwaway spike app, power units, fallbacks for R4. Third revision, 2026-12-26, after two owner decisions: the dongle check starts when the app opens, and R4 is accepted, so Q8 is closed.
 
 ## How to read this
 
@@ -11,7 +11,7 @@ Date: 2026-12-25. Revised the same day: search, storage, free-tier caps, price t
 - `R1`..`Rn` are risks. Each has the test that settles it.
 - `I1`..`In` are proposed GitHub issues. `S0`..`S9` are delivery stages.
 - `Q1`..`Qn` are questions for the owner. Most now carry a proposed answer he can reject.
-- `G1`..`G3` are fallback designs in case Google answers no to a terms question (3.5).
+- `G1`..`G3` are fallback designs in case Google later objects to a reading of its terms (3.5). The owner accepted that risk (R4).
 
 Nothing here is legal advice. Where Google's terms matter, the text quotes them and links them. The owner must read those clauses himself.
 
@@ -25,7 +25,7 @@ What the user gets:
 - S1, S2: a self-hosted server that plans from `curl`, with setup page, users, metrics and traces.
 - S3: plans on the phone. Search, share from Google Maps, edit stops, open the plan in Google Maps.
 - S4: plan and battery in Android Auto. One tap sends the next stop to Google Maps.
-- S5: live battery from the e-Golf dongle or HTTP tools. Warnings show over Google Maps when a stop looks unreachable.
+- S5: live battery from the e-Golf dongle as soon as the app opens, or from HTTP tools. Warnings show over Google Maps when a stop looks unreachable.
 - S6: learned consumption and charge curve, trip history, optional automatic replan, web planner.
 - S7: public Play release. S8: ABRP extras. S9: built-in navigation, blocked today.
 
@@ -34,7 +34,7 @@ What it does not do, and why:
 - No turn-by-turn of its own. Google's terms forbid building it from route data, and the Navigation SDK is pre-GA in cars (F3).
 - No Android Automotive app (terms, F4), no iOS, no 1,400 measured car models (no open data), no live charger status outside Norway (no open source).
 - After 29 days a plan loses its route line, and stops from search or share lose their coordinates. Google allows 30 days of caching (9.1).
-- The dongle never polls on its own. The driver starts each trip with a tap (11.7).
+- The dongle never reads in the background on its own. It sends one check when yabrp opens on the phone or in the car, reads only while the car is on and not charging, and stops at the first sign of off. An Android Auto connection alone starts nothing (11.7).
 
 A self-hoster needs a machine with Docker and about 1 GB RAM, a Google Cloud billing account with one server key, and Tailscale or a domain for HTTPS. Google costs nothing only if no other project on the same billing account uses Routes, Elevation or Geocoding (F23).
 
@@ -43,19 +43,19 @@ Choices most worth your attention:
 - P46, P58, P65: what is stored, Google data in a separate file that expires after 29 days and is never backed up.
 - P47: speed from Google step data. G1 in 3.5 is the fallback.
 - P55, P57: battery walked point by point along each leg, and no `ok` plan without a passed verify.
-- P49, P61: dongle starts after a tap and an HV-on reply, stops at the first sign of off.
+- P49, P61: dongle checks once when the app opens, reads only while the car is on, stops at the first sign of off. The new risk is that check near a locked car (R15).
 - P14, P59: hard spending guard on Google's Pacific-time day and month.
 - P60: warnings as Android Auto notifications over Google Maps.
 - P2: replan only after a tap until S6. P63: I1 uses a throwaway Play app.
 
-Open questions: Q4 (account type before I1, app ID after R14), Q7 (public name, after R14), Q8 (send the Google question in 3.5). Q1 to Q3 and Q5 carry proposed answers.
+Open questions: Q4 (account type before I1, app ID after R14), Q7 (public name, after R14). Q1 to Q3 and Q5 carry proposed answers. Q8 is closed: nothing goes to Google support.
 
 What you must do, and when:
 
 1. Before I1: pick the Play account type (Q4), create the throwaway Play app and its map key (I1 owner steps).
-2. During S1: request a NOBIL key (I4), confirm e-Golf heat pump and trim (I9), send the 3.5 question (Q8).
+2. During S1: request a NOBIL key (I4), confirm e-Golf heat pump and trim (I9).
 3. Before the public Play app: run the R14 check, then answer Q4 (app ID) and Q7.
-4. S3 to S5: phone, car and dongle checklists in I11, I12, I13, I15, I16. The I15 alarm and 12 V tests need a safe time and place.
+4. S3 to S5: phone, car and dongle checklists in I11, I12, I13, I15, I16. The I15 alarm and 12 V tests need a safe time and place. They include opening yabrp next to the locked car.
 5. S7: Play Console release, privacy policy, demo server (I20).
 
 ## 1. Intent
@@ -146,7 +146,8 @@ Findings from the re-check:
 - `NavigationTemplate` belongs to the navigation category, which brings turn-by-turn duties. yabrp v1 is not a navigation app.
 - `ACTION_NAVIGATE` from the car carries one destination, so yabrp hands off one stop at a time (earlier research, not re-checked).
 - **F24.** [CarAppExtender](https://developer.android.com/reference/androidx/car/app/notification/CarAppExtender): "notifications only show up in the car screen if it is extended with CarAppExtender", and are posted with `CarNotificationManager.notify`. "A heads-up-notification (HUN) will show if the importance is set to IMPORTANCE_HIGH". `setOnlyAlertOnce(true)` alerts once. `CarAppExtender.Builder.setContentIntent` sets what a tap in the car does, and `CarPendingIntent.getCarApp` makes an intent that starts the car app. The page does not say whether the car app must be open; I1 tests it with Google Maps in front (R17).
-- **F25.** [Background start rules](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start): apps targeting Android 12 or later "can't start foreground services while the app is running in the background", with exceptions such as a user action on a notification or activity. A service that needs a while-in-use permission such as location must be started "while your app has a visible activity", unless it starts "by interacting with a notification" or another listed case. The page does not mention Android Auto car screens.
+- **F25.** [Background start rules](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start), re-checked 2026-12-26: apps targeting Android 12 or later "can't start foreground services while the app is running in the background", with exceptions. Two of them: "Your app transitions from a user-visible state, such as an activity", and a user action on "a bubble, notification, widget, or activity". A service that needs a while-in-use permission must be started "while your app has a visible activity", unless a second list applies, for example "The service starts by interacting with a notification". The page names body sensor, camera, microphone and location as while-in-use permissions, not Bluetooth. The page does not mention Android Auto car screens.
+- **F27.** [Foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types), re-checked 2026-12-26: type `connectedDevice` needs the `FOREGROUND_SERVICE_CONNECTED_DEVICE` permission and a granted runtime permission such as `BLUETOOTH_CONNECT`. So a dongle-only service needs no location permission, and only the first rule of F25 applies to it. Opening yabrp on the phone gives a visible activity, so the phone may start that service. Whether an open car screen counts as a user-visible state is not documented. I1 tests it.
 
 ### 3.3 Google Play
 
@@ -165,57 +166,17 @@ Reported by earlier research, not re-checked: internal testing has no car review
 - **F18.** Open geocoders. The public Nominatim server allows "an absolute maximum of 1 request per second" summed over all users of one application, and bans "Auto-complete search" ([usage policy](https://operations.osmfoundation.org/policies/nominatim/)). Every yabrp server would count as one application. Running Nominatim yourself needs "a minimum of 2GB of RAM" and a planet import needs "at least 1TB" of disk ([installation](https://nominatim.org/release-docs/latest/admin/Installation/)). The main Overpass server says use in apps that only read OSM data "is strongly discouraged" ([Overpass API wiki](https://wiki.openstreetmap.org/wiki/Overpass_API)). Geofabrik country extracts on 2026-12-25: Norway 1.3 GB, Greece 328 MB, Germany 4.6 GB ([Geofabrik Europe](https://download.geofabrik.de/europe.html)).
 - **F19.** OpenStreetMap tags fixed speed cameras as `highway=speed_camera` ([wiki](https://wiki.openstreetmap.org/wiki/Tag:highway%3Dspeed_camera)). German law §23(1c) StVO: a driver must not operate a device meant to show traffic enforcement, and on multi-purpose devices "dürfen die entsprechenden Gerätefunktionen nicht verwendet werden" ([gesetze-im-internet.de](https://www.gesetze-im-internet.de/stvo_2013/__23.html)). Other countries have their own rules, not checked here.
 
-### 3.5 If Google answers no (R4)
+### 3.5 If Google objects later (R4)
 
-The design assumes yes to the three readings below. Each has a fallback that changes only the named issues, so building does not wait for Google. I3 and I5 keep step data behind one function that returns segment speeds, so G1 is a small change.
+The owner accepted R4 on 2026-12-26. yabrp builds on the three readings below and asks Google nothing. If Google ever objects to one of them, that item switches to its fallback, and only the named issues change. I3 and I5 keep step data behind one function that returns segment speeds, so G1 stays a small change.
 
-| Code | Reading the design assumes | Fallback if Google says no | Issues that change |
+| Code | Reading yabrp builds on | Fallback if Google objects | Issues |
 |---|---|---|---|
-| G1 | Step `distanceMeters` and `staticDuration` may feed the energy model while a Google map shows yabrp's results (EEA §20.1 bans using "steps ... With any Map") | The field mask drops steps. Segment speed is leg distance / leg `duration`, the same along the whole leg. On a leg that mixes town and motorway this is too slow on the motorway, so energy comes out low. Until R8 measures the error, the default minimum arrival % at chargers and destination rises by 5 points. Ferries can no longer be found from maneuvers, so ferry segments get driving energy at the leg speed, which errs on the safe side | I3, I5, I25 |
-| G2 | The server may hold Google's leg and step values and elevation in memory for one active trip, at most 24 hours (8.5) | The server drops all Google values when a plan request ends. Every replan is a full plan from 8.4 step 1. Replans cost 2 to 4 Routes and 2 to 6 Elevation calls instead of 1 to 3 and 0 to 3. 90 plans and replans a month stay under the guard (6.7) | I6, I16 |
-| G3 | yabrp's own numbers computed from Google durations and distances may be kept as long as the user wants (P46) | Planned times, distances, energy and battery % per leg move into the Google cache (P58) and expire with the route line. The main database keeps the user's inputs and the chosen charger IDs. Old plans show stops and chargers with "Replan to see times and battery". Traces keep decisions and call details, not per-leg numbers. Trip summaries come from the car's own data and stay | I6, I11, I17, I18 |
+| G1 | Step `distanceMeters` and `staticDuration` feed the energy model while a Google map shows yabrp's results (EEA §20.1 bans using "steps ... With any Map") | Drop steps from the field mask. Speed = leg distance / leg `duration`. Raise the default minimum arrival % by 5 points until R8 measures the error. Ferry segments get driving energy | I3, I5, I25 |
+| G2 | The server holds Google's leg and step values and elevation in memory for one active trip, at most 24 hours (8.5) | Drop all Google values when a plan request ends. Every replan is a full plan: 2 to 4 Routes and 2 to 6 Elevation calls, still under the guard (6.7) | I6, I16 |
+| G3 | yabrp's own numbers computed from Google durations and distances are kept as long as the user wants (P46) | Per-leg times, distances, energy and battery % move into the Google cache and expire after 29 days (P58). Old plans show stops with "Replan to see times and battery" | I6, I11, I17, I18 |
 
-The owner can send this to Google Maps Platform support (Q8). It holds no personal details:
-
-```
-Subject: EEA terms questions for an open-source EV route planner
-
-Hello,
-
-I build an open-source EV trip planner. Each user runs their own server
-with their own Google Maps Platform project and billing account, under
-the EEA terms. The server calls the Routes API (computeRoutes with
-TRAFFIC_AWARE), the Elevation API and the Geocoding API. A phone app
-shows the result on a Maps SDK for Android map, on the phone and in
-Android Auto. The app never shows Google's turn instructions.
-
-1. Step data. The server reads each step's distanceMeters and
-   staticDuration to estimate speed and battery use along the route.
-   Next to the map it shows only its own results, such as battery % at
-   each stop and charge times, never step values or descriptions. Is
-   this allowed under EEA Service Specific Terms section 20.1
-   ("Customer may not use description or steps from the Routes API
-   With any Map")?
-
-2. Memory during a drive. For one drive, at most 24 hours, the server
-   keeps the route's leg and step values and elevation values in
-   memory, never on disk, to recompute battery use when the car's live
-   battery level changes. Is this allowed?
-
-3. Derived numbers. The server stores its own results as long as the
-   user keeps the plan: planned arrival times, distances it measured on
-   the route line, and battery % at each stop. It does not store
-   Google's durations, distances or responses. Do these results count
-   as Google Maps Content that must be deleted after 30 days?
-
-4. Shared places. A user shares a place from the Google Maps app to
-   our app. The shared link contains coordinates. May we keep those
-   coordinates as the user's own input, or do the 30-day limits apply?
-
-Thank you.
-```
-
-A yes to question 4 would let shared stops keep their coordinates (P65).
+This covers only these three points. Everything else stays as strict as before: the 29-day expiry (P58), no Google step text next to a map, the spending guard (6.7), the block on built-in navigation (F3), and shared coordinates treated as Google content (P65).
 
 ## 4. Features against ABRP
 
@@ -311,7 +272,7 @@ Then:
 1. Pick a username and password, or log in.
 2. Location consent screen (F2): what is stored, where, for how long, with a link to delete it.
 3. Pick a car from the catalogue. Set battery health % and reference consumption, or keep defaults.
-4. Optional: pair the OBD dongle.
+4. Optional: pair the OBD dongle. From then on, opening yabrp checks the car once (11.7).
 
 Error example, shown in plain words with the fix:
 
@@ -353,6 +314,7 @@ The user opens the app, picks a destination by search, long-press on the map or 
 - Search runs on its own full-screen list with no map (P42). The phone sends the typed text to its server. The server asks the Geocoding API (P44) and returns up to 5 results with Google's formatted address. When the user picks one, only its lat/lng and place_id go on to the map screen. The stop is labelled with the text the user typed, which they can edit (F11: no Geocoding text on the map).
 - Business names often geocode badly (F11). The search screen offers "Share from Google Maps" and "Pick on map" as the other two ways (R16).
 - The distance on screen is computed by yabrp from the route line. Times and battery numbers are yabrp's own results (P46).
+- "Start 92%" is the live battery % when the dongle reads (11.7). Otherwise it is typed in, or the last known value with its age.
 - The plan ID is visible so any plan can be traced (section 12).
 - "Open in Maps" opens Google Maps with up to 3 waypoints on mobile browsers and 9 elsewhere ([Maps URLs](https://developers.google.com/maps/documentation/urls/get-started), re-checked). Longer plans open in parts.
 - A failed plan still shows, with the broken leg in red and a reason, as ABRP does.
@@ -410,15 +372,16 @@ What Google Maps sends is undocumented. The spike (I1) records real examples. Se
 - "Navigate" sends the next stop, charger or user stop, to Google Maps with `ACTION_NAVIGATE`. After the stop, the driver comes back to yabrp and taps Navigate again for the next one.
 - While Google Maps is in front, yabrp's warnings reach the driver as car notifications (5.7).
 - "Battery 64%" says where the number comes from: live, estimate, or typed in. If live data is old it says "estimate, live data lost 6 min ago".
+- Opening this screen starts the dongle check, the same as opening the phone app (11.7). If the car is off or charging, the panel says "Car off or charging. No live battery." with [Retry].
 - Replan uses current position and battery.
 
 ### 5.7 Drive and replan
 
-1. The driver taps "Start drive" on the phone or on yabrp's car screen. This starts an active trip on the server and the trip service on the phone (11.3). Opening yabrp in the car does not start a trip by itself.
+1. The driver taps "Start drive" on the phone or on yabrp's car screen. This starts an active trip on the server and adds trip tracking to the live service on the phone (11.3): GPS, warnings and replan prompts. Opening yabrp starts the dongle check (11.7), not a trip. Without a trip, yabrp does not record or upload location.
 2. The phone keeps the active plan locally until the trip ends, so the car screen works without signal. It keeps only what 9.1 allows: the route line, the stops, the chargers, and yabrp's own numbers. No Google durations or step data reach the phone. The phone deletes the route line and Google-origin stop coordinates 29 days after the Google call (P58). Without signal, distance and time to the next stop come from GPS along the stored line and yabrp's planned speeds. The map may show grey where tiles are not cached, but the line, pins and numbers stay.
 3. yabrp shows predicted and live battery %.
 4. If the next stop now looks unreachable with margin, yabrp shows "Arrive Charger A at 6%, below your 10%. Replan?" and replans after one tap. Automatic replans stay off until S6 (P2: avoids surprise Google calls and surprise screen changes while driving).
-5. Where the driver sees a warning (P60). The trip service on the phone (11.3) checks each live sample and GPS fix, so warnings also work without signal.
+5. Where the driver sees a warning (P60). The live service on the phone (11.3), during a trip, checks each live sample and GPS fix, so warnings also work without signal.
    - Android Auto running, Google Maps or another app in front: a heads-up notification on the car screen, posted with `CarAppExtender` on a high-importance channel (F24). It alerts once per problem. Tapping it opens yabrp's car screen with the prompt and [Replan] [Ignore]. After a replan, [Navigate] sends the next stop to Google Maps again.
    - Android Auto running, yabrp's car screen in front: the prompt shows on that screen.
    - No Android Auto: the same text as a heads-up notification on the phone. Tapping it opens the phone plan screen with the prompt. With the phone in a holder running Google Maps, this is what the driver sees.
@@ -751,7 +714,7 @@ All in SQLite in `/data` on the self-hoster's server. Nothing goes to the projec
 | Elevation | Never on disk | Memory during a plan or active trip | F1 |
 | Chargers | Source, source ID, licence, attribution, position, plugs, power, network, updated time | Replaced on import | |
 | OSM extras, S8 | Amenities near chargers, speed cameras | Replaced on import | ODbL, P51 |
-| Telemetry samples | The fields of 11.2 | 30 days, configurable | P33: long enough to learn, short enough to limit exposure |
+| Telemetry samples | The fields of 11.2. Samples read outside a trip have no position (11.3) | 30 days, configurable | P33: long enough to learn, short enough to limit exposure |
 | Trip and charge summaries | Distance, energy, start and end %, curve points, no route trace | Until deleted | Feeds S6 learning without keeping where you drove |
 | Google usage counts | Per SKU per day and month | 2 years | Spending guard |
 
@@ -860,15 +823,20 @@ The ABRP-format endpoint (P54):
 
 ### 11.3 On the phone
 
-- Trip service (P60). During an active trip, a foreground service of types `location` and `connectedDevice` runs with a visible notification. It holds the active plan, reads GPS, runs the dongle reader when one is paired, and checks for warnings (11.4). Android 12 and later block starting a foreground service from the background. A location service also needs a visible activity or a notification tap (F25). So the service starts only from a user tap: "Start drive" in the phone app, or in yabrp's car screen. It never starts on its own: not at boot, not when Android Auto connects, not from a server message. Location permission stays "while in use". The docs do not say whether a tap on the car screen counts as visible for these rules. R17 and I1 settle it. If it does not count, the car screen tells the driver to tap "Start drive" on the phone before driving. The service stops when the trip ends (5.7).
-- The dongle reader runs inside the trip service, only inside the gates of 11.7. One round reads battery %, voltage, current and charging state every 5 seconds. Temperatures and odometer are read every 60 seconds, capacity once per drive (P38: matches ABRP's ideal rate and its 10-second need for calibration; OVMS polls voltage, current and speed about once a second on the e-Up, and EVNotify sends 8 requests then pauses 3 seconds, so 5 seconds is gentler than both).
+- Live service (P60). One foreground service with a visible notification. It has two jobs, each with its own service type:
+  - Dongle reading, type `connectedDevice` (F27). It starts when yabrp opens with a paired dongle and the check of 11.7 passes. It keeps running while the car reports on, also with Google Maps in front, and stops by the rules of 11.7. The notification shows the live battery % and a [Stop] button.
+  - Trip, type `location`. Only a tap on "Start drive", in the phone app or on yabrp's car screen, adds it. It reads GPS, holds the active plan and checks for warnings (11.4). It ends with the trip (5.7). Ending a trip does not stop the dongle reading.
+- Start rules (F25, F27). The service starts only from a visible yabrp screen: yabrp opened or brought to the front on the phone, yabrp's car screen opened, or a tap on either. Never at boot, from an Android Auto connection alone, from a server message or from a timer. On the phone this is allowed, because an open activity is a visible state. Location permission stays "while in use", and the location type is added only by a tap while a yabrp screen is visible.
+- The car screen is not covered by the docs. I1 tests both service types from the car screen with the phone locked (R17). If the car screen cannot start the service, it says "Open yabrp on the phone once to start live battery and trips". If I1 shows that Android Auto opens yabrp's car screen by itself when the phone connects, the car-screen check waits for the first touch on that screen, so a connection alone still sends nothing.
+- Samples read outside a trip carry no position and no GPS speed. The phone shows them, uses the latest as the start battery % for a new plan, and uploads them like any other sample. The server keeps them 30 days (9.1). They give S6 the battery % before and after a charge. Warnings need an active plan, so these samples trigger none.
+- The dongle reader runs inside the live service, only inside the gates of 11.7. One round reads battery %, voltage, current and charging state every 5 seconds. Temperatures and odometer are read every 60 seconds, capacity once per drive (P38: matches ABRP's ideal rate and its 10-second need for calibration; OVMS polls voltage, current and speed about once a second on the e-Up, and EVNotify sends 8 requests then pauses 3 seconds, so 5 seconds is gentler than both).
 - Power in kW = voltage in V × current in A / 1000. With current positive out of the battery (11.2), driving gives positive power, regeneration gives negative power with `is_charging` 0, and charging gives negative power with `is_charging` 1. Tests cover all three signs from e-Golf raw replies (13.1).
 - The phone uses samples at once for the car screen, and uploads them in batches every 30 seconds. If offline, it queues them and sends later.
-- Android permissions: Bluetooth connect, location while in use, notifications, foreground service types for connected device and location. Play policy review of these is R5.
+- Android permissions: Bluetooth connect, location while in use, notifications, foreground service types for connected device and location. Location is used only during a trip. Play policy review of these is R5.
 
 ### 11.4 How it corrects the plan
 
-The correction code lives in the `shared` module (P64). The phone's trip service runs it on every sample and GPS fix, so prompts work without signal. The server runs the same code on uploaded samples for the trace.
+The correction code lives in the `shared` module (P64). During a trip, the phone's live service runs it on every sample and GPS fix, so prompts work without signal. The server runs the same code on uploaded samples for the trace.
 
 1. For the active trip, it compares live % with the plan's predicted % at the same distance along the route.
 2. It keeps a trip correction factor on consumption, smoothed over the last 20 km (P39: reacts to real drift without jumping on short hills).
@@ -880,7 +848,7 @@ The correction code lives in the `shared` module (P64). The phone's trip service
 
 - The battery % switches to "estimate" and shows the age of the last live value.
 - The estimate continues from the last live % using the plan's consumption with the trip factor.
-- When the reader has stopped (11.7), it does not reconnect by itself. The car screen and the trip notification show "Live battery stopped" with [Resume]. Resume counts as a new tap. Nothing blocks the plan or the car screen.
+- When the reader has stopped (11.7), it does not try again in the background. The car screen and the phone show "Live battery stopped: car off or charging" with [Retry]. Opening yabrp or bringing it to the front also tries again, within the limits of 11.7. During a trip, a tap on the "live data lost" notification below opens yabrp, which counts as opening. Nothing blocks the plan or the car screen.
 - After 10 minutes without data, the phone shows one notification on the default-importance channel (5.7), not repeated.
 
 ### 11.6 e-Golf 2019 over the dongle
@@ -910,22 +878,25 @@ Verdict: probably works. One owner read battery %, pack voltage and current from
 
 One owner's alarm went off while a dongle polled with the car locked and AC charging ([EVNotify issue 224](https://github.com/EVNotify/EVNotify/issues/224)). The 12 V battery charges only while the high-voltage system is active. With the ignition off, the car reported -6%. So the reader follows these gates (P49, P61):
 
-1. Start only after a tap. Polling starts only when the driver starts a trip ("Start drive" on the phone or the car screen) or taps [Resume]. Never from an Android Auto connection alone: a connection shows that the phone projects to the screen, not that the ignition is on or the car is unlocked.
-2. Probe first. After the tap the reader sends one request, `22 7448`. If the battery controller reports HV active without charging, polling starts. Any other reply, or none, stops the reader with "Car seems off. Switch it on, then tap Start drive."
-3. Every round reads `22 7448` first. The reader stops at the first of these:
+1. Start on open. With a paired dongle, the reader starts its check when yabrp opens or comes back to the front on the phone, when yabrp's car screen opens (11.3), or on a tap on [Retry]. Never from an Android Auto connection alone: a connection shows that the phone projects to the screen, not that the ignition is on or the car is unlocked. Never at boot, from a timer or from a server message. There is no background retry loop.
+2. Check first. The reader connects over Bluetooth and sets up the dongle with AT commands. These go to the dongle, not to the car. It sets the protocol by hand (`ATSP6`, or the 29-bit one of F21), never by automatic search, because the search sends frames to the car. Then it sends one request, `22 7448`, with no retry. If the battery controller reports HV active without charging, reading starts at once and the live battery % shows after the first round. Any other reply, or none, stops the reader. It lets go of Bluetooth and shows "Car off or charging. No live battery." with [Retry].
+3. Hold-off. After a check that found the car off, charging or silent, opening yabrp or bringing it to the front sends no new check for 2 minutes. [Retry] always sends one. So switching apps next to a locked car sends at most one request every 2 minutes, plus one per Retry tap.
+4. Every round reads `22 7448` first. The reader stops at the first of these:
    - `22 7448` does not report HV active without charging;
    - a request gets no answer, after one retry;
    - the Bluetooth link drops;
-   - Android Auto disconnects, when it was connected at trip start;
-   - GPS shows no movement for 10 minutes;
-   - the trip ends.
-   After a stop, only a new tap starts it again.
-4. Bound. A full round is at most 8 requests (4 fast values, and on the slow round 2 temperatures, odometer and capacity). Once the car switches off, the reader sends at most the rest of the current round, one more `22 7448` and its retry: at most 9 requests, within about 10 seconds. A tap while the car is off or locked sends 1 request. A test with a fake dongle checks these bounds (13.1).
-5. DC charging is not polled in v1, until the I15 owner tests show it is safe.
-6. It rejects impossible values: battery % outside 0 to 100, voltage outside the profile range, current beyond the profile limit, or a battery % jump of more than 5 points between rounds.
-7. It lets go of the Bluetooth link when it stops, so the dongle can sleep.
+   - Android Auto disconnects, when it was connected when the reader started;
+   - the user taps [Stop] in the notification.
+   After a stop, only rule 1 starts it again.
+5. Standing still slows the reader, it does not stop it. After 10 minutes without movement, it reads one round every 60 seconds instead of every 5. It goes back to 5 seconds as soon as movement starts. During a trip, movement comes from GPS. Outside a trip yabrp uses no location, so 10 minutes with an unchanged battery % count as standing still. Each slow round still starts with `22 7448`, so a car switched off in a queue or on a ferry stops the reader at once. A driver who keeps the car on needs no tap. After a ferry with the car off, opening yabrp or tapping the "live data lost" notification starts it again (11.5).
+6. Bound. A full round is at most 8 requests (4 fast values, and on the slow round 2 temperatures, odometer and capacity). Once the car switches off, the reader sends at most the rest of the current round, one more `22 7448` and its retry: at most 9 requests, within about 10 seconds, or about 60 seconds when standing still. A check while the car is off, locked or charging sends 1 request. A test with a fake dongle checks these bounds (13.1).
+7. No charging is polled in v1, AC or DC. The check and every round stop the reader when `22 7448` reports charging, until the I15 owner tests show that polling during DC charging is safe.
+8. It rejects impossible values: battery % outside 0 to 100, voltage outside the profile range, current beyond the profile limit, or a battery % jump of more than 5 points between rounds.
+9. It lets go of the Bluetooth link when it stops, so the dongle can sleep.
 
-Not guaranteed until I15 tests it in the car: that `22 7448` reports the HV state correctly on the 2019 e-Golf; that 1 to 9 requests to a car that has just been switched off or locked do not set off the alarm or keep the car awake; that the dongle sleeps once the reader lets go. The dongle stays powered from the OBD port even when yabrp sends nothing. Until I15 steps 5 and 6 pass, the pairing screen and the guide say: unplug the dongle before you leave the car locked and charging.
+Added risk. Before, a request reached the car only after a tap on "Start drive". Now anyone who opens yabrp near the locked car, for example at home while it charges, sends one request to it. The hold-off keeps that to one request every 2 minutes, plus one per Retry tap. I15 step 5 tests exactly this case. If it sets off the alarm, the check goes back to a Retry tap only (R15).
+
+Not guaranteed until I15 tests it in the car: that `22 7448` reports the HV state correctly on the 2019 e-Golf; that the single check sent to a locked or charging car does not set off the alarm; that the AT setup with a fixed protocol sends nothing to the car; that 1 to 9 requests to a car that has just been switched off or locked do not set off the alarm or keep the car awake; that the dongle sleeps once the reader lets go. The slow rounds of rule 5 rely on `22 7448` being right, because no time limit stops them while the car reports on. The dongle stays powered from the OBD port even when yabrp sends nothing. Until I15 steps 5 and 6 pass, the pairing screen and the guide say: unplug the dongle before you leave the car locked and charging.
 
 Because charging is not polled, S6 learns the charge curve from the battery % read before and after each charge and the charge time, not from a live curve. If I15 shows that polling with the car on during DC charging is safe, the reader can log the real curve.
 
@@ -993,7 +964,7 @@ On the private metrics port:
 - Security tests: key never in output, auth required where it should be, rate limits, admin cookies on both ports (10.2). The admin's view of another user's trace holds no hidden field (12.1).
 - ABRP endpoint tests: the example requests from ABRP's spec (GET query, form POST, JSON body, bulk) give the same stored samples (F17).
 - Android: JVM unit tests for view models and the share parser. Car screens with `androidx.car.app:app-testing`, which runs screens without a car host. Compose UI tests on an emulator if a runner can host one. Heavy builds go to the offload runners.
-- Dongle reader: parser and gate tests against recorded responses from the owner's car, including the -6% ignition-off case. Recordings must not contain positions. Power sign tests for driving, regeneration and charging (11.3), from recorded replies. The charging case uses a constructed reply until I15 step 7 records a real one, because v1 does not poll while charging. A fake dongle checks that no request goes out before a tap or from an Android Auto connection alone, that each stop rule of 11.7 stops the reader, and the request bounds after the car switches off.
+- Dongle reader: parser and gate tests against recorded responses from the owner's car, including the -6% ignition-off case. Recordings must not contain positions. Power sign tests for driving, regeneration and charging (11.3), from recorded replies. The charging case uses a constructed reply until I15 step 7 records a real one, because v1 does not poll while charging. A fake dongle checks that no request goes out from an Android Auto connection alone, at boot or from a timer. It checks that opening the app sends exactly one `22 7448`, and that after a reply other than HV on nothing more goes out until a Retry tap, or an open after the 2-minute hold-off. It also checks that each stop rule of 11.7 stops the reader, that 10 minutes standing still slows rounds to 60 seconds without stopping them, and the request bounds after the car switches off. A test checks that samples read outside a trip carry no position (11.3).
 - Share-in parser: tests built from the examples I1 records, with public places, not anyone's home.
 
 ### 13.2 What only the owner can test
@@ -1014,7 +985,7 @@ Each issue that needs him lists his steps as a checklist, so he can run them in 
 | R1 | A POI app cannot draw a Maps SDK map in `MapWithContentTemplate` in a real car, or internal testing install does not show it | Car screen falls back to `PlaceListMapTemplate` with the host's map and our pins | I1: hello-world car app on internal testing, in the car and in the Desktop Head Unit |
 | R2 | The Android map key cannot be set at runtime | Owner's key stays in the build (7.4). No change for users | I1: try every documented way, record the result |
 | R3 | Google Maps share text does not carry all stops, or the short link cannot be expanded | Share-in takes only the destination, user adds stops | I1: share 5 cases, record text and expanded URL |
-| R4 | Reading of Google terms is wrong on any of: storing yabrp's own numbers derived from Google durations (9.1); holding Google values and elevation in memory during an active trip (8.5); using step data in calculations while a map is on screen (EEA §20.1 bans using "steps ... With any Map"); Android Auto as "embedded" | The fallback for that item in 3.5 (G1 to G3). Building does not wait | Owner reads the quoted clauses and sends the question in 3.5 to Google Maps Platform support (Q8) |
+| R4 | Reading of Google terms is wrong on any of: storing yabrp's own numbers derived from Google durations (9.1); holding Google values and elevation in memory during an active trip (8.5); using step data in calculations while a map is on screen (EEA §20.1 bans using "steps ... With any Map"). Separately: Android Auto as "embedded" | For the first three, the fallback for that item in 3.5 (G1 to G3). 3.5 has no fallback for Android Auto | Accepted by the owner on 2026-12-26 for the first three. Nothing is sent to Google. If Google objects later, that item switches to its fallback. For Android Auto, Google documents Maps SDK maps in Android Auto (3.2), and the owner reads the quoted clause |
 | R5 | Play rejects the foreground service or location declarations for the dongle reader | Live data only while the app is open | Submit to closed testing with declarations before S5 ends |
 | R6 | Car review rejects the app, or needs more than a demo login | Public release slips. Internal testing still works | Submit a closed testing build early in S7 |
 | R7 | e-Golf battery % cannot be read reliably over the vLinker MC+, or the dashboard conversion stays off by more than 2 points | Live data for e-Golf drops to typed values. HTTP endpoints still work | I15 owner tests: read in the car at about 10%, 50% and 90% and compare with the dashboard; 10 minutes while driving |
@@ -1025,9 +996,9 @@ Each issue that needs him lists his steps as a checklist, so he can run them in 
 | R12 | Self-hosters cannot get HTTPS working | Self-hosting fails anti-goal 1 | Someone who has not seen the project follows the guide on a clean machine |
 | R13 | New personal Play account needs 12 testers for 14 days | Production release waits | Only matters for S7. Internal testing does not need it |
 | R14 | The name "yabrp", or any wording close to "A Better Routeplanner", breaks Play's impersonation or trademark rules (F16) | Listing rejected or app suspended. Renaming after release loses the listing name but not the app ID | Before creating the public Play app (I1's throwaway app is exempt, P63): search the EUIPO and USPTO registers for marks containing "ABRP" or "Better Routeplanner". Choose the listing name (Q7) and app ID (Q4) after that. Submit the listing to closed testing and read the review result. The description may mention ABRP only to state the telemetry compatibility, with "not affiliated with ABRP or Iternio" |
-| R15 | Polling sets off the car alarm or drains the 12 V battery | Dongle reading stays manual until the gates are fixed | I15 owner tests: locked and AC charging, car off, and a night with the dongle plugged in |
+| R15 | Polling, or the one check sent when yabrp opens near a locked or charging car, sets off the car alarm or drains the 12 V battery | The check on open goes back to a Retry tap only. Dongle reading stays manual until the gates are fixed | I15 owner tests: open yabrp next to the car while it is locked and AC charging, and while it is off; switch off during a trip; a night with the dongle plugged in |
 | R16 | Geocoding finds too few destinations from typed business names (F11) | Add the Places UI Kit, which is exempt from the Places limits (§15.3). It returns only a place ID and runs on an app-side key, so each self-hoster would add an Android key that the server hands to the app. Cost 10 USD per 1,000 sessions after 10,000 free (F13) | I11: type 20 public queries, 10 addresses and 10 business names, and count how often the right place is in the top 3. Below 8 of 10 business names, open an issue for the UI Kit |
-| R17 | A car heads-up notification does not show over Google Maps, or a tap on yabrp's car screen cannot start the location foreground service (F24, F25) | Warnings show on the phone and on yabrp's own car screen only. The driver starts the trip on the phone before driving | I1 checks 5 and 6 |
+| R17 | A car heads-up notification does not show over Google Maps, or opening yabrp's car screen cannot start the `connectedDevice` service, or a tap there cannot add the location type (F24, F25, F27) | Warnings show on the phone and on yabrp's own car screen only. The car screen asks the driver to open yabrp on the phone once, which starts the dongle reading and, after "Start drive", the trip | I1 checks 5 and 6 |
 
 ## 15. Delivery
 
@@ -1052,7 +1023,7 @@ Each stage is useful on its own.
 
 | Issue | Title | Depends on | Owner action |
 |---|---|---|---|
-| I1 | Spike, throwaway: car map, runtime map key, Google Maps share, car notification, trip service start | none | Yes: I1 owner steps below |
+| I1 | Spike, throwaway: car map, runtime map key, Google Maps share, car notification, service start on open | none | Yes: I1 owner steps below |
 | I2 | Gradle project with `shared`, `server`, `android`, CI, licence notices | design approval | |
 | I3 | Planner core: model, battery walk, charge time, search with user stops, verify loop, golden tests, no I/O | I2 | |
 | I4 | Charger import from Open Charge Map and NOBIL into SQLite with corridor query | I2 | Yes: request NOBIL key |
@@ -1066,7 +1037,7 @@ Each stage is useful on its own.
 | I12 | Share-in from Google Maps | I1, I6, I10 | Yes: phone test |
 | I13 | Android Auto car screen and next-stop hand-off | I11, I1 | Yes: car test |
 | I14 | Telemetry endpoint with the 11.2 sample, device tokens for tools, retention | I8, I9 | |
-| I15 | Trip service (11.3) and dongle reader for e-Golf 2019 with the gates of 11.7 | I10, I14 | Yes: car tests below |
+| I15 | Live service (11.3) and dongle reader for e-Golf 2019 with the gates of 11.7 | I10, I14 | Yes: car tests below |
 | I16 | Live correction in `shared`, replan prompts, car and phone notifications (5.7) | I6, I13, I15 | Yes: drive test with Google Maps in front |
 | I17 | Metrics, health checks, admin trace viewer with the reduced view (12.1) | I6, I7 | |
 | I18 | Learning: consumption, charge curve, trip history, optional automatic replan | I14, I16 | Yes: drives |
@@ -1089,7 +1060,7 @@ I1 acceptance checks:
 3. Five Google Maps shares go into the app: one place, a dropped pin, directions with no stops, directions with 3 stops, a saved list. The app logs the received text and the expanded URL. Use public landmarks only. Settles R3.
 4. A car-screen button sends one destination to Google Maps with `ACTION_NAVIGATE` and Google Maps starts guidance.
 5. With Google Maps guidance in front, the spike posts a notification with `CarAppExtender` on a high-importance channel through `CarNotificationManager`. It shows as a heads-up on the car screen. Tapping it opens the spike's car screen. Repeat once with the spike's car screen never opened in this session. Settles part of R17.
-6. A tap on the spike's car screen, with the phone locked, starts a foreground service of type `location`, and GPS fixes arrive. Record any `ForegroundServiceStartNotAllowedException` or the Logcat line about restricted location access (F25). Settles the rest of R17.
+6. Service start on open (11.3). With the phone locked and the spike's phone app closed, opening the spike's car screen starts a foreground service of type `connectedDevice`, with no tap. Then a tap on a car-screen button adds type `location`, and GPS fixes arrive. Repeat on the phone: opening the phone app starts the `connectedDevice` service, and it keeps running with Google Maps in front. Then connect Android Auto with the spike as the last used app, and note whether Android Auto opens the spike's car screen by itself. Record any `ForegroundServiceStartNotAllowedException`, `SecurityException` or the Logcat line about restricted location access (F25). Settles the rest of R17.
 
 I1 owner steps (P63):
 
@@ -1101,11 +1072,16 @@ I1 owner steps (P63):
 
 I15 owner checklist (settles R7 and R15):
 
-1. Pair the dongle over Bluetooth Classic. With the car on, send each request in 11.6 and save the replies. Remove positions before sharing a recording.
+1. Pair the dongle over Bluetooth Classic. With the car on, open yabrp and check that the live battery % shows within about 10 seconds. Send each request in 11.6 and save the replies. Remove positions before sharing a recording.
 2. If `7E5` does not answer, try the 29-bit addressing from F21.
-3. Repeat every 5 seconds for 10 minutes while driving, including a downhill stretch. A passenger runs the phone and watches the dashboard for warnings. Stop at the first warning. Power must be positive while driving and negative while regenerating (11.3).
+3. Repeat every 5 seconds for 10 minutes while driving, including a downhill stretch. A passenger runs the phone and watches the dashboard for warnings. Stop at the first warning. Power must be positive while driving and negative while regenerating (11.3). Include a stop of 15 minutes with the car on, during a trip: rounds slow to one a minute and do not stop. When you drive on, they go back to every 5 seconds with no tap.
 4. Compare `028C` with the dashboard at about 10%, 50% and 90%. Note all three conversion results and the e-Up request `22 1DD0` to `765`. Pick the formula, or fit a line, that matches.
-5. **Warning: the next test may set off the car alarm. Do it at home, with the key at hand, at a time it will not disturb anyone.** Lock the car while it AC charges, with the reader started. Check in the reader log that it stopped and sent at most 9 requests after the lock. Then switch the car off during a trip and check the same. Then connect Android Auto without starting a trip and check that the log shows no requests.
+5. **Warning: the next test may set off the car alarm. Do it at home, with the key at hand, at a time it will not disturb anyone.** Check the car and dashboard for alarms and warnings after each part.
+   1. Lock the car while it AC charges, with yabrp closed. Stand next to the car and open yabrp on the phone. The log must show exactly 1 request and "Car off or charging". Bring yabrp to the front 3 times within 2 minutes: no new request. Tap Retry once: 1 request.
+   2. Repeat part 1 with the car off and locked, not charging.
+   3. With the car on and the reader running, plug in the AC charger, then lock the car. Check that the reader stopped and sent at most 9 requests after the plug-in.
+   4. Switch the car off during a trip and check the same.
+   5. Connect Android Auto without opening yabrp on the phone or on the car screen. The log must show no requests.
 6. **Warning: this test may flatten the 12 V battery. Do it only when a flat battery is not a problem, for example with a jump starter at hand.** Leave the dongle plugged in for one night with the phone nearby. Next morning check that the car starts normally, and that the dongle went to sleep. Until steps 5 and 6 pass, unplug the dongle whenever the car is left locked and charging (11.7).
 7. Optional, only after 5 and 6 pass: with the car switched on during a DC charge, check whether polling causes any warning. The result decides whether the reader may log live charge curves (11.7).
 
@@ -1205,12 +1181,12 @@ I1 is throwaway. Its code lives on a branch that is never merged. Its findings g
 | P57 | Verify routes user stops and chargers together (splits above 25), fetches elevation only for new road, raises charge before dropping a charger, `invalid` if the last verify fails |
 | P58 | Google-origin coordinates and route lines in `/data/google-cache.db`, deleted 29 days after the call, never in backups, snapshots or traces |
 | P59 | Spending guard days and months on US Pacific time |
-| P60 | Trip service starts only from a tap; warnings as car heads-up notifications over Google Maps, phone notifications otherwise |
-| P61 | Dongle starts after a tap and an HV-on probe, stops on the first sign of off, at most 9 requests after the car switches off |
+| P60 | One live service: dongle reading starts when yabrp opens, trip tracking and location only after a "Start drive" tap; warnings as car heads-up notifications over Google Maps, phone notifications otherwise |
+| P61 | Dongle sends one check when yabrp opens (at most one per 2 minutes, plus Retry), reads only while the car is on and not charging, slows instead of stopping when standing still, stops on the first sign of off, at most 9 requests after the car switches off |
 | P62 | Admin sees other users' traces without location fields; users see and download their own full traces |
 | P63 | I1 uses a throwaway Play app and package ID, never published or reused |
 | P64 | Live correction code in `shared`, run on the phone and the server |
-| P65 | Coordinates from a Google Maps share treated as Google content, until Google says otherwise (3.5) |
+| P65 | Coordinates from a Google Maps share treated as Google content |
 
 P51 detail: the server downloads the country extract weekly, keeps only amenities within 300 m of a charger and `highway=speed_camera` nodes, and deletes the download. Norway is 1.3 GB, Germany 4.6 GB (F18), so it is opt-in. The public Overpass server is not an option (F18). I23 checks Geofabrik's download terms.
 
@@ -1225,4 +1201,4 @@ Ordered by how much the answer changes what gets built. "Proposed" answers are d
 - **Q5.** Which countries first? Proposed: Norway, so NOBIL joins Open Charge Map in the first charger work (I4, P13). Greece is next, once the licence of its official charger registry is known.
 - **Q6.** Closed. D6 already keeps built-in navigation for later. It waits in S9 because of terms (F3: Navigation SDK pre-GA in vehicles) and cost (R10: it would bill the owner's app key for every user).
 - **Q7.** New. What name does the Play listing use? Proposed: a new public name without "ABRP" or "Better Route Planner". The repository can stay `yabrp`. R14 gives the check to run first.
-- **Q8.** New. Send the question in 3.5 to Google Maps Platform support? Proposed: yes, during S1. Building follows the current design meanwhile. A no on any item switches to its fallback (G1 to G3) in the issues named there.
+- **Q8.** Closed. Nothing goes to Google support. The owner accepted R4 on 2026-12-26, and the design builds on the current readings. G1 to G3 in 3.5 stay as a note in case Google objects later.
