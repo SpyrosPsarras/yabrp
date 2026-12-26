@@ -1,0 +1,18 @@
+# yabrp dongle recording 1
+# Built by hand. The battery answer and the voltage are the ones the car gave on 2026-11-15. The rest is what an ELM327 prints.
+0 > ATZ\r
+800 < ATZ\r\r\rELM327 v2.2\r\r>
+800 > ATE0\r
+830 < ATE0\rOK\r\r>
+830 > ATSP6\r
+860 < OK\r\r>
+860 > ATH1\r
+890 < OK\r\r>
+890 > ATCRA 7ED\r
+920 < OK\r\r>
+920 > ATSH 7E5\r
+950 < OK\r\r>
+950 > ATRV\r
+980 < 13.1V\r\r>
+980 > 22028C\r
+1050 < 7ED 04 62 02 8C B4 \r\r>

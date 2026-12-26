@@ -54,6 +54,17 @@ The free servers have limits. Open-Meteo counts every height as a call: 600 a mi
 
 `GET /api/v1/plans/{id}/trace` tells why a plan came out as it did. Plans and traces are in memory, the last 200.
 
+## The dongle
+
+`yabrp.android.obd` reads an e-Golf 2019 through a Vgate vLinker MC+. `DongleReader` holds the safety rules of design 11.7. Nothing else may send a request to the car.
+
+A debug build has a second icon, "yabrp dongle test". It connects, sends one check or reads one round, and gives text to copy. That text is a recording. To make it a test:
+
+1. Save it as a file in `android/src/test/resources/obd/`. It has no position, address or vehicle number. The lines with `#` are notes, and one of them is the odometer. Remove it if the car should stay unknown.
+2. Play it with `ReplayDongle`, as in `RecordingTest`.
+
+The conversion to the battery % of the dashboard is two numbers in `EGolf.kt`, `DASHBOARD_FACTOR` and `DASHBOARD_OFFSET`.
+
 ## Where things are set
 
 | What | Where |
