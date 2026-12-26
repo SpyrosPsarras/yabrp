@@ -8,6 +8,7 @@ import yabrp.shared.plan.StopKind
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -50,7 +51,7 @@ fun stopLines(stops: List<PlanStop>): List<StopLine> = stops.mapIndexed { i, sto
     )
 }
 
-fun title(plan: Plan): String = if (plan.stops.isEmpty()) "Plan" else stopLines(plan.stops).let { "${it.first().name} to ${it.last().name}" }
+fun title(plan: Plan): String? = if (plan.stops.isEmpty()) null else stopLines(plan.stops).let { "${it.first().name} to ${it.last().name}" }
 
 /** Headline and reason when the plan cannot be driven. */
 fun problem(plan: Plan): Pair<String, String>? = when (plan.status) {
@@ -151,6 +152,16 @@ fun driveLines(stops: List<PlanStop>, leg: Int, remainingM: Double?, arrived: Bo
     return "Battery about $now%" to "Next: ${next.name}, arrive ${percent(next.arrivalPercent ?: 0.0)}" + target?.let { ", charge to $it" }.orEmpty()
 }
 
+/** Leaves out points closer than [step] to the one before. A long route has thousands, and drawing them all blocks scrolling. */
+fun thin(points: List<Pair<Float, Float>>, step: Float): List<Pair<Float, Float>> {
+    if (points.size < 3) return points
+    val kept = mutableListOf(points.first())
+    for (point in points.subList(1, points.lastIndex)) {
+        if (hypot(point.first - kept.last().first, point.second - kept.last().second) >= step) kept += point
+    }
+    return kept + points.last()
+}
+
 fun mapNote(key: MapKey): String? = when (key) {
     MapKey.READY -> null
     MapKey.NONE -> "Sketch only. The real map needs a Google key on your server."
@@ -161,7 +172,7 @@ fun mapNote(key: MapKey): String? = when (key) {
 fun navigateBlocked(key: MapKey, plan: Plan?): String? = when {
     plan == null -> "Make a plan first."
     problem(plan) != null -> "This plan cannot be driven yet."
-    key == MapKey.NONE -> "Navigation needs a Google key on your server. The plan works without it."
+    key == MapKey.NONE -> "Navigation needs a Google key on your server."
     key == MapKey.RESTART -> mapNote(key)
     else -> null
 }

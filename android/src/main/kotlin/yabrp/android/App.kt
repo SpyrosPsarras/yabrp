@@ -7,13 +7,16 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import androidx.core.location.LocationListenerCompat
 import androidx.core.location.LocationManagerCompat
+import androidx.core.location.LocationRequestCompat
 import com.google.android.libraries.navigation.NavigationApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,9 +72,13 @@ open class App : Application() {
         val manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val providers = manager.getProviders(true)
         val source = listOf("fused", LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).firstOrNull { it in providers } ?: return null
-        val fresh = withTimeoutOrNull(15_000) {
+        val fresh = withTimeoutOrNull(20_000) {
             suspendCancellableCoroutine<Location?> { waiting ->
-                LocationManagerCompat.getCurrentLocation(manager, source, null as android.os.CancellationSignal?, { it.run() }) { waiting.resume(it) }
+                val listener = LocationListenerCompat { if (waiting.isActive) waiting.resume(it) }
+                waiting.invokeOnCancellation { LocationManagerCompat.removeUpdates(manager, listener) }
+                // With less than high accuracy Android may leave GPS off and never answer.
+                val request = LocationRequestCompat.Builder(1000).setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY).setMaxUpdates(1).build()
+                LocationManagerCompat.requestLocationUpdates(manager, source, request, listener, Looper.getMainLooper())
             }
         }
         val found = fresh ?: providers.mapNotNull { manager.getLastKnownLocation(it) }.maxByOrNull { it.time }

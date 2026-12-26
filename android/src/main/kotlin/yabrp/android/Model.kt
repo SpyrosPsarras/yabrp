@@ -28,6 +28,8 @@ enum class Screen { SETUP, CAR, FORM, SEARCH, PLAN, NAVIGATION }
 /** What the state of the Google key means for the map. The SDK takes one key per app run. */
 enum class MapKey { NONE, READY, RESTART }
 
+enum class Look(val label: String) { DARK("Dark"), LIGHT("Light"), DEVICE("Follow the device") }
+
 /** Without a position it is the phone's own position. */
 @Serializable
 data class Place(val label: String, val lat: Double? = null, val lon: Double? = null, val placeId: String? = null)
@@ -35,6 +37,7 @@ data class Place(val label: String, val lat: Double? = null, val lon: Double? = 
 val HERE = Place("Current position")
 
 data class AppState(
+    val look: Look = Look.DARK,
     val screen: Screen = Screen.SETUP,
     val server: String = "",
     val connected: Boolean = false,
@@ -79,7 +82,7 @@ class Model(
     private val expand: (String) -> List<String>,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val mutable = MutableStateFlow(start())
+    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK))
     val state: StateFlow<AppState> = mutable
     private var job: Job? = null
     private var waitingShare: String? = null
@@ -95,7 +98,7 @@ class Model(
         // The route line and shared positions come from Google, and may stay for 30 days (design P58).
         if (saved != null && now() - saved.atMs > KEEP_MS) store["plan"] = null
         val plan = saved?.response?.takeIf { store["plan"] != null }
-        val state = AppState(if (vehicle == null) Screen.CAR else Screen.FORM, server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle)
+        val state = AppState(screen = if (vehicle == null) Screen.CAR else Screen.FORM, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle)
         return if (plan == null) state else state.withPlan(plan)
     }
 
@@ -149,6 +152,11 @@ class Model(
         store["key"] = status.androidKey
         if (vehicle == null) store["vehicle"] = null
         set { copy(screen = Screen.CAR, server = url, connected = true, status = status, mapKey = useKey(status.androidKey), vehicles = vehicles, vehicle = vehicle) }
+    }
+
+    fun setLook(look: Look) {
+        store["look"] = look.name
+        set { copy(look = look) }
     }
 
     fun openSetup() = set { copy(screen = Screen.SETUP, error = null, notice = null) }

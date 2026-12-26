@@ -247,6 +247,15 @@ class ModelTest {
     }
 
     @Test
+    fun `the app is dark until the user chooses, and remembers the choice`() {
+        assertEquals(Look.DARK, model().state.value.look)
+        model().setLook(Look.DEVICE)
+        assertEquals(Look.DEVICE, model().state.value.look)
+        saved["look"] = "from a newer app"
+        assertEquals(Look.DARK, model().state.value.look)
+    }
+
+    @Test
     fun `back leaves the app only from the form`() {
         val model = ready()
         assertFalse(model.back())

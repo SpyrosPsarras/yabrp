@@ -4,6 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.content.res.Configuration
 import android.os.Build
+import android.graphics.Color.TRANSPARENT as Transparent
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
@@ -28,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -53,6 +59,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -70,6 +77,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -89,16 +97,24 @@ import kotlin.math.roundToInt
 
 private val LIGHT = lightColorScheme(
     primary = Color(0xFF00695C), onPrimary = Color.White, primaryContainer = Color(0xFFB2DFDB), onPrimaryContainer = Color(0xFF00201B),
+    secondaryContainer = Color(0xFFD5E8E3), onSecondaryContainer = Color(0xFF0E1F1B), background = Color(0xFFF8FAF9), surface = Color(0xFFF8FAF9),
+    surfaceVariant = Color(0xFFDFE5E2), onSurfaceVariant = Color(0xFF434B48), surfaceContainerHighest = Color(0xFFE7ECEA),
 )
 private val DARK = darkColorScheme(
     primary = Color(0xFF80CBC4), onPrimary = Color(0xFF003731), primaryContainer = Color(0xFF005048), onPrimaryContainer = Color(0xFFB2DFDB),
+    secondaryContainer = Color(0xFF2B403B), onSecondaryContainer = Color(0xFFD5E8E3), background = Color(0xFF101413), surface = Color(0xFF101413),
+    surfaceVariant = Color(0xFF38403D), onSurfaceVariant = Color(0xFFBFC9C5), surfaceContainerHighest = Color(0xFF2A302E),
 )
 
 @Composable
 fun YabrpApp(model: Model) {
     val state by model.state.collectAsState()
     val drive by Guidance.state.collectAsState()
-    MaterialTheme(if (isSystemInDarkTheme()) DARK else LIGHT) {
+    val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme() }
+    val activity = LocalContext.current as ComponentActivity
+    // The icons of the status bar must stand out from the app, not from the device setting.
+    LaunchedEffect(dark) { SystemBarStyle.auto(Transparent, Transparent) { dark }.let { activity.enableEdgeToEdge(it, it) } }
+    CompositionLocalProvider(LocalDark provides dark) { MaterialTheme(if (dark) DARK else LIGHT) {
         BackHandler(state.screen != Screen.FORM && (state.connected || state.screen != Screen.SETUP)) { model.back() }
         // Guidance can start or end in the car too.
         LaunchedEffect(drive.running) {
@@ -115,7 +131,7 @@ fun YabrpApp(model: Model) {
             }
         }
         state.busy?.let { Waiting(it, state.waitHint, model::cancel) }
-    }
+    } }
 }
 
 @Composable
@@ -187,7 +203,7 @@ private fun SetupScreen(state: AppState, model: Model) {
         focus.clearFocus()
         model.connect(server, token)
     }
-    ScrollPage(if (state.connected) "Server settings" else "Welcome to yabrp", if (state.connected) ({ model.back() }) else null) {
+    ScrollPage(if (state.connected) "Settings" else "Welcome to yabrp", if (state.connected) ({ model.back() }) else null) {
         Text("yabrp plans trips on your own yabrp server. Type its address and token.")
         Messages(state)
         OutlinedTextField(
@@ -204,6 +220,16 @@ private fun SetupScreen(state: AppState, model: Model) {
             keyboardActions = KeyboardActions { connect() },
         )
         Button(connect, Modifier.fillMaxWidth().heightIn(56.dp), enabled = server.isNotBlank()) { Text("Connect") }
+        Text("Look", style = MaterialTheme.typography.titleMedium)
+        Look.entries.forEach { look ->
+            Row(
+                Modifier.fillMaxWidth().selectable(look == state.look, role = Role.RadioButton) { model.setLook(look) }.heightIn(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(look == state.look, null)
+                Text(look.label, Modifier.padding(start = 12.dp))
+            }
+        }
     }
 }
 
@@ -232,7 +258,7 @@ private fun FormScreen(state: AppState, model: Model) {
     val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { model.plan() }
     ScrollPage(
         "Plan a trip", null,
-        actions = { TextButton(model::openSetup) { Text("Server") } },
+        actions = { TextButton(model::openSetup) { Text("Settings") } },
         bottom = {
             Surface(shadowElevation = 8.dp) {
                 Button(
@@ -244,7 +270,7 @@ private fun FormScreen(state: AppState, model: Model) {
         },
     ) {
         Messages(state)
-        if (state.error != null) OutlinedButton(model::refresh) { Text("Check the server again") }
+        if (state.error != null && state.status == null) OutlinedButton(model::refresh) { Text("Check the server again") }
         OutlinedCard(Modifier.fillMaxWidth()) {
             state.stops.forEachIndexed { i, place ->
                 val role = when (i) { 0 -> "From"; state.stops.lastIndex -> "To"; else -> "Stop $i" }
@@ -338,7 +364,9 @@ private fun SearchScreen(state: AppState, model: Model) {
 private fun PlanResultScreen(state: AppState, drive: Drive, model: Model) {
     val response = state.plan ?: return
     val plan = response.plan
-    Page(title(plan), { model.back() }, bottom = { NavigateBar(state, response, drive, model) }) { padding ->
+    val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE && plan.stops.isNotEmpty()
+    val navigate = @Composable { NavigateBar(state, response, drive, model) }
+    Page(title(plan) ?: "${state.stops.first()?.label} to ${state.stops.last()?.label}", { model.back() }, bottom = { if (!wide) navigate() }) { padding ->
         val map: @Composable (Modifier) -> Unit = { modifier ->
             Column(modifier) {
                 RouteMap(plan, state.mapKey, Modifier.weight(1f).fillMaxWidth())
@@ -349,13 +377,17 @@ private fun PlanResultScreen(state: AppState, drive: Drive, model: Model) {
         }
         when {
             plan.stops.isEmpty() -> PlanDetails(state, response, drive, model, Modifier.padding(padding))
-            LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE -> Row(Modifier.padding(padding)) {
-                map(Modifier.weight(1f).fillMaxHeight())
+            // The stops get the whole height, because it is scarce here.
+            wide -> Row(Modifier.padding(padding)) {
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    map(Modifier.weight(1f))
+                    navigate()
+                }
                 PlanDetails(state, response, drive, model, Modifier.weight(1f))
             }
             else -> Column(Modifier.padding(padding)) {
-                map(Modifier.weight(0.38f))
-                PlanDetails(state, response, drive, model, Modifier.weight(0.62f))
+                map(Modifier.weight(0.34f))
+                PlanDetails(state, response, drive, model, Modifier.weight(0.66f))
             }
         }
     }
@@ -383,7 +415,7 @@ private fun PlanDetails(state: AppState, response: PlanResponse, drive: Drive, m
         }
         if (plan.stops.isNotEmpty()) item { StopList(plan.stops) }
         if (plan.alternatives.isNotEmpty()) item { Alternatives(plan, model) }
-        item { Credits(state, response) }
+        item { Credits(response) }
     }
 }
 
@@ -422,12 +454,11 @@ private fun Alternatives(plan: Plan, model: Model) = Column(verticalArrangement 
 }
 
 @Composable
-private fun Credits(state: AppState, response: PlanResponse) = Column {
+private fun Credits(response: PlanResponse) = Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
     val plan = response.plan
     val lines = buildList {
-        if (plan.sources.isNotEmpty()) add("Chargers: ${plan.sources.joinToString()}")
-        if (state.status?.sources == "dev") add("Roads and places: OpenStreetMap contributors")
-        if (plan.status.ordinal < 2) add(if (plan.weatherIncluded) "Weather: Open-Meteo.com, CC BY 4.0" else "Weather not included")
+        if (plan.stops.isNotEmpty() && !plan.weatherIncluded) add("Weather not included")
+        addAll(plan.sources)
         add("Plan ${response.id}")
     }
     lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }

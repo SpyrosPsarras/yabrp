@@ -122,5 +122,15 @@ class PlanTextTest {
     }
 
     @Test
+    fun `the sketch drops points that nobody can see, but keeps the ends`() {
+        val line = List(10_000) { it * 0.05f to 0f }
+        val thin = thin(line, 4f)
+        assertTrue("${thin.size}", thin.size in 100..130)
+        assertEquals(line.first(), thin.first())
+        assertEquals(line.last(), thin.last())
+        assertEquals(emptyList<Any>(), thin(emptyList(), 4f))
+    }
+
+    @Test
     fun `one point lands in the middle`() = assertEquals(listOf(150f to 100f), project(listOf(60.0 to 10.0), 300f, 200f))
 }

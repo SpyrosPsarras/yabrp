@@ -1,7 +1,6 @@
 package yabrp.android
 
 import android.annotation.SuppressLint
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -9,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
@@ -21,10 +21,13 @@ import com.google.android.gms.maps.MapView
 import com.google.android.libraries.navigation.NavigationView
 import yabrp.shared.plan.Plan
 
+/** The app is dark now. The maps are not part of the Material theme and need to know. */
+val LocalDark = staticCompositionLocalOf { true }
+
 @Composable
 fun RouteMap(plan: Plan, key: MapKey, modifier: Modifier) {
     if (key == MapKey.READY) return PlanMap(plan, modifier)
-    val night = isSystemInDarkTheme()
+    val night = LocalDark.current
     AndroidView(::RouteSketch, modifier) {
         it.dark = night
         it.show(plan)
@@ -35,7 +38,7 @@ fun RouteMap(plan: Plan, key: MapKey, modifier: Modifier) {
 @Composable
 private fun PlanMap(plan: Plan, modifier: Modifier) {
     val context = LocalContext.current
-    val night = isSystemInDarkTheme()
+    val night = LocalDark.current
     var map by remember { mutableStateOf<GoogleMap?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     val view = remember { MapView(context).apply { onCreate(null); getMapAsync { map = it } } }
@@ -52,7 +55,7 @@ private fun PlanMap(plan: Plan, modifier: Modifier) {
 @Composable
 fun NavigationMap(plan: Plan?, modifier: Modifier) {
     val context = LocalContext.current
-    val night = isSystemInDarkTheme()
+    val night = LocalDark.current
     val view = remember {
         NavigationView(context).apply {
             onCreate(null)

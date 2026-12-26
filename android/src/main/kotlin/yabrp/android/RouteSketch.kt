@@ -56,15 +56,17 @@ class RouteSketch(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
+        // Compose does not clip a view, and drawColor fills everything.
+        canvas.clipRect(0, 0, width, height)
         canvas.drawColor(if (dark) Color.rgb(32, 36, 40) else Color.rgb(232, 238, 236))
         if (stops.isEmpty()) return
         val density = resources.displayMetrics.density
-        val radius = 14 * density
+        val radius = 12 * density
         val area = RectF(free ?: RectF(0f, 0f, width.toFloat(), height.toFloat())).apply { inset(radius * 1.6f, radius * 1.6f) }
         if (area.width() <= 0 || area.height() <= 0) return
         val all = project(line + stops.map { it.lat to it.lon }, area.width(), area.height())
         val path = Path()
-        all.take(line.size).forEachIndexed { i, (x, y) -> if (i == 0) path.moveTo(area.left + x, area.top + y) else path.lineTo(area.left + x, area.top + y) }
+        thin(all.take(line.size), 2 * density).forEachIndexed { i, (x, y) -> if (i == 0) path.moveTo(area.left + x, area.top + y) else path.lineTo(area.left + x, area.top + y) }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND }
         paint.color = if (dark) Color.BLACK else Color.WHITE
         paint.strokeWidth = 8 * density
@@ -73,6 +75,9 @@ class RouteSketch(context: Context) : View(context) {
         paint.strokeWidth = 5 * density
         canvas.drawPath(path, paint)
         val lines = stopLines(stops)
-        all.drop(line.size).forEachIndexed { i, (x, y) -> drawMarker(canvas, area.left + x, area.top + y, radius, lines[i].marker, markerColor(stops[i])) }
+        // Start and end last, so a charger next to them does not hide them.
+        all.drop(line.size).withIndex().sortedBy { (i, _) -> i == 0 || i == stops.lastIndex }.forEach { (i, at) ->
+            drawMarker(canvas, area.left + at.first, area.top + at.second, radius, lines[i].marker, markerColor(stops[i]))
+        }
     }
 }

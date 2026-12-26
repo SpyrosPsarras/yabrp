@@ -30,7 +30,7 @@ class YabrpClient(private val server: String, private val token: String) {
 
     private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000): T {
         val (status, text) = withContext(Dispatchers.IO) { send(path, body, timeoutMs) }
-        if (status == 401) throw ServerException("UNAUTHORIZED", "The server refused the token. Check it in the server settings.")
+        if (status == 401) throw ServerException("UNAUTHORIZED", "The server refused the token. It must be the same as YABRP_TOKEN on your server.")
         val answer = runCatching { json.decodeFromString<T>(text) }
         if (status == 200 && answer.isSuccess) return answer.getOrThrow()
         val error = runCatching { json.decodeFromString<ApiError>(text) }.getOrNull()

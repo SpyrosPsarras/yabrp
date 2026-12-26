@@ -149,7 +149,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
             return MessageTemplate.Builder(text).setHeader(Header.Builder().setTitle("yabrp").setStartHeaderAction(Action.APP_ICON).build()).build()
         }
         val list = ListTemplate.Builder().setSingleList(rows(response))
-            .setHeader(Header.Builder().setTitle(title(response.plan)).setStartHeaderAction(start).build())
+            .setHeader(Header.Builder().setTitle(title(response.plan) ?: "yabrp").setStartHeaderAction(start).build())
         val actions = ActionStrip.Builder().addAction(button("Navigate") { navigate(response) }).build()
         // Older hosts cannot show a map beside a list.
         if (carContext.carAppApiLevel < 7) return list.setActionStrip(actions).build()
