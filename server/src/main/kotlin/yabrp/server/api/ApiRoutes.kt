@@ -16,6 +16,7 @@ import io.ktor.server.routing.RoutingContext
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.Json
@@ -71,6 +72,8 @@ fun Application.installErrorReplies() {
         exception<PayloadTooLargeException> { call, _ ->
             call.respond(HttpStatusCode.PayloadTooLarge, ApiError("BAD_REQUEST", "The request is too large"))
         }
+        // The page is gone, so there is nobody to answer.
+        exception<CancellationException> { _, _ -> }
         exception<Throwable> { call, e ->
             log.error("A request failed", e)
             call.respond(HttpStatusCode.InternalServerError, ApiError("INTERNAL", "Something went wrong on the server. Its log says more"))

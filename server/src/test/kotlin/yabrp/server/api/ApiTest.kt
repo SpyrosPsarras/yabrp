@@ -8,9 +8,12 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.io.TempDir
 import yabrp.server.chargers.ChargerStore
@@ -42,7 +45,10 @@ import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.PlanStatus
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
+import java.net.Socket
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit.SECONDS
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -133,6 +139,37 @@ class ApiTest {
             assertEquals("GOOGLE_NO_ROUTE", trace.calls.last().result)
             assertEquals("GOOGLE_NO_ROUTE", trace.code)
         }
+    }
+
+    @Test
+    fun `a page that goes away stops its plan`() {
+        val (started, stopped) = List(2) { CountDownLatch(1) }
+        val slow = object : RouteSource {
+            override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route = try {
+                started.countDown()
+                delay(1.minutes)
+                error("not reached")
+            } finally {
+                stopped.countDown()
+            }
+        }
+        val server = embeddedServer(Netty, port = 0, host = "127.0.0.1") { module(database, fake, withRoutes(slow)) }.start()
+        val log = ByteArrayOutputStream()
+        val out = System.out
+        try {
+            System.setOut(PrintStream(log))
+            val port = runBlocking { server.engine.resolvedConnectors().first().port }
+            Socket("127.0.0.1", port).use {
+                val head = "POST /api/v1/plans HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${trip().length}\r\n\r\n"
+                it.getOutputStream().write((head + trip()).toByteArray())
+                assertTrue(started.await(20, SECONDS))
+            }
+            assertTrue(stopped.await(5, SECONDS))
+        } finally {
+            server.stop(0, 0)
+            System.setOut(out)
+        }
+        assertFalse("A request failed" in log.toString())
     }
 
     @Test
