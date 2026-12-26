@@ -1,14 +1,13 @@
 package yabrp.server
 
-import io.ktor.http.ContentType
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
+import io.ktor.server.http.content.staticResources
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.response.respond
-import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import kotlinx.coroutines.CoroutineScope
@@ -41,11 +40,17 @@ fun main(args: Array<String>) {
     val database = Database(dataDir.resolve("yabrp.db"))
     database.migrate()
     CoroutineScope(Dispatchers.IO).launch { refreshChargers(env, dataDir, ChargerStore(database)) }
-    embeddedServer(Netty, host = listenAddress(env), port = 8080) { module(database, env) }.start(wait = true)
+    embeddedServer(Netty, host = listenAddress(env), port = listenPort(env)) { module(database, env) }.start(wait = true)
 }
 
 /** Without a token only this machine can connect. */
 fun listenAddress(env: Map<String, String>) = if (env.token() == null) "127.0.0.1" else "0.0.0.0"
+
+/** YABRP_PORT, or 8080. */
+fun listenPort(env: Map<String, String>): Int {
+    val port = env.setting("YABRP_PORT") ?: return 8080
+    return checkNotNull(port.toIntOrNull()?.takeIf { it in 1..65535 }) { "YABRP_PORT must be a number from 1 to 65535" }
+}
 
 private fun Map<String, String>.token() = setting("YABRP_TOKEN")
 
@@ -70,10 +75,7 @@ fun Application.module(
         get("/healthz") { call.respond(Health("ok")) }
         apiRoutes(plans, sources.places, chargers, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"), env.token())
 
-        if (named != null) {
-            val page = checkNotNull(Application::class.java.getResource("/testpage.html")).readText()
-            get("/") { call.respondText(page, ContentType.Text.Html) }
-        }
+        if (named != null) staticResources("/", "testpage")
 
         // I4: charger routes
 

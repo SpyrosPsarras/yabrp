@@ -41,12 +41,13 @@ scripts/dev-server        # builds, imports the chargers of Norway once, starts 
 scripts/dev-server stop
 ```
 
-The database, the log and the answers of the test servers are in `~/.local/share/yabrp-dev`, or in `YABRP_DATA_DIR`. With `YABRP_SERVER_DIST` the script starts a server that is already built, for example one from another machine. The page at `/` plans a trip in the browser. It exists only with `YABRP_SOURCES=dev` or `fake`.
+The database, the log and the answers of the test servers are in `~/.local/share/yabrp-dev`, or in `YABRP_DATA_DIR`. With `YABRP_SERVER_DIST` the script starts a server that is already built, for example one from another machine. The page at `/` plans a trip in the browser. Its files are in `server/src/main/resources/testpage`, and [ui.md](ui.md) says how it should look. It exists only with `YABRP_SOURCES=dev` or `fake`.
 
 | Variable | Effect |
 |---|---|
 | `YABRP_SOURCES` | `dev` uses free public servers, `fake` a made-up world without a network. Empty means Google |
 | `YABRP_TOKEN` | Every call under `/api/v1` needs it as a bearer token, and the server listens on all addresses. Without it, only this machine can connect |
+| `YABRP_PORT` | The port of the server, 8080 without it. A second server also needs its own `YABRP_DATA_DIR` |
 | `YABRP_GOOGLE_ANDROID_KEY` | `/api/v1/status` gives it to the app |
 
 The free servers have limits. Open-Meteo counts every height as a call: 600 a minute and 10,000 a day. A new long trip takes up to 400, so the second new trip within a minute waits, and about 20 new long trips fit in a day. A trip that was planned before costs only its weather. Delete `dev-cache` in the data folder to ask again for roads and heights.
