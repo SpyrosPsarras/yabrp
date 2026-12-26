@@ -136,6 +136,81 @@ class DevSourcesTest {
     private fun routeError(http: HttpClient) =
         assertFailsWith<SourceException> { runBlocking { OsrmRoutes(http).route(listOf(oslo, trondheim)) } }
 
+    /** A server that drives around every ferry: 1,000 km between two places on different sides of the sea, else 50 km. */
+    private fun around() = HttpClient(MockEngine { request ->
+        requests += request
+        val places = request.url.toString().substringAfter("driving/").substringBefore("?").split(";").map { place ->
+            place.split(",").map { it.toDouble() }.let { (lon, lat) -> LatLon(lat, lon) }
+        }
+        val legs = places.zipWithNext { a, b ->
+            val km = if (a.lat > 58 == b.lat > 58) 50 else 1_000
+            """{"distance":${km * 1000},"steps":[{"distance":${km * 1000},"duration":${km * 40},"mode":"driving","name":"",
+                "geometry":"${encodePolyline(listOf(a, b)).replace("\\", "\\\\")}"}]}"""
+        }
+        respond("""{"code":"Ok","waypoints":[],"routes":[{"legs":[${legs.joinToString()}]}]}""")
+    })
+
+    @Test
+    fun `the ferry of the options goes into the leg that crosses the sea`() {
+        val (north, charger, south) = listOf(LatLon(59.3, 10.2), LatLon(59.1, 10.1), LatLon(57.2, 9.8))
+        val source = OsrmRoutes(around())
+        val route = runBlocking { source.route(listOf(north, charger, south), RouteOptions(ferry = "Larvik - Hirtshals")) }
+
+        assertEquals(1, requests.size)
+        assertEquals(2, route.legs.size)
+        assertTrue(route.legs[0].steps.none { it.ferry })
+        val ferry = route.legs[1].steps.single { it.ferry }
+        assertEquals("Larvik - Hirtshals", ferry.name)
+        assertEquals((225 + 60) * 60.0, ferry.staticDurationS)
+        assertEquals(3600.0, ferry.boardingS)
+        assertEquals(route.legs[1].steps.sumOf { it.distanceM }, route.legs[1].distanceM, 1e-6)
+        assertTrue(route.legs[1].distanceM < 300_000)
+
+        val home = runBlocking { source.route(listOf(south, north), RouteOptions(ferry = "Larvik - Hirtshals")) }
+        assertTrue(home.legs.single().steps.single { it.ferry }.points.first().lat < 58)
+    }
+
+    @Test
+    fun `one request tells how long the trip is with each ferry`() {
+        val (north, south) = listOf(LatLon(59.1, 10.1), LatLon(57.2, 9.8))
+        val http = HttpClient(MockEngine { request ->
+            requests += request
+            val lats = request.url.toString().substringAfter("driving/").substringBefore("?").split(";").map { it.substringAfter(",").toDouble() }
+            // 100 km for a degree, and 1,000 more across the sea.
+            val km = lats.map { a -> lats.map { b -> 100 * kotlin.math.abs(a - b) + if ((a > 58) == (b > 58)) 0 else 1_000 } }
+            respond("""{"code":"Ok","durations":${km.map { row -> row.map { it * 40 } }},"distances":${km.map { row -> row.map { it * 1000 } }}}""")
+        })
+        val best = runBlocking { OsrmRoutes(http).ferries(listOf(north, south)) }.first()
+
+        assertEquals(1, requests.size)
+        // Sandefjord to Strömstad stays in the north, and Kristiansand is further away.
+        assertEquals("Larvik - Hirtshals", best.name)
+        assertEquals(45_000.0, best.roadM, 1.0)
+        assertEquals(45 * 40 * 0.85 + 285 * 60, best.seconds, 1.0)
+    }
+
+    @Test
+    fun `without ferries the road goes around those that OSRM takes by itself`() {
+        val (rodby, puttgarden) = listOf(LatLon(54.65, 11.35), LatLon(54.50, 11.23))
+        val http = HttpClient(MockEngine { request ->
+            requests += request
+            val parts = request.url.toString().substringAfter("driving/").substringBefore("?").split(";").size - 1
+            val mode = if (parts == 1) "ferry" else "driving"
+            val leg = """{"distance":100,"steps":[{"distance":100,"duration":9,"mode":"$mode","geometry":"${encodePolyline(listOf(rodby, puttgarden)).replace("\\", "\\\\")}"}]}"""
+            respond("""{"code":"Ok","waypoints":[],"routes":[{"legs":[${List(parts) { leg }.joinToString()}]}]}""")
+        })
+        val road = runBlocking { OsrmRoutes(http).route(listOf(rodby, puttgarden), RouteOptions(avoidFerries = true)) }
+
+        assertTrue(requests.last().url.toString().contains(";9.47,55.5;"))
+        assertEquals(200.0, road.legs.single().distanceM)
+        assertTrue(road.legs.single().steps.none { it.ferry })
+
+        // A ferry that it has no way around.
+        assertFailsWith<SourceException> {
+            runBlocking { OsrmRoutes(http(osrmReply())).route(listOf(oslo, trondheim), RouteOptions(avoidFerries = true)) }
+        }
+    }
+
     private fun http(reply: String, status: Int = 200) = HttpClient(
         MockEngine { requests += it; respond(reply, HttpStatusCode.fromValue(status)) },
     )

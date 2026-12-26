@@ -16,10 +16,10 @@ private const val FALLBACK_MS = 50 / 3.6
  * A route cut into segments of at most 200 m, with the car's own speed. Arrays count from the start, one value per point.
  * [drawn] is the length of the drawn line, where [along] is the length the route source gives.
  */
-internal class Track(val points: List<LatLon>, val along: DoubleArray, val drawn: DoubleArray, val seconds: DoubleArray, val ferry: BooleanArray, val legEnds: List<Int>) {
+internal class Track(val points: List<LatLon>, val along: DoubleArray, val drawn: DoubleArray, val seconds: DoubleArray, val ferry: BooleanArray, val legEnds: List<Int>, val ferries: List<Crossing> = emptyList()) {
     fun road(consumption: Consumption, heights: DoubleArray, correction: Correction, weather: (LatLon) -> Weather): Road {
         val wh = DoubleArray(points.size - 1) { energy(it, consumption, heights, weather).wh(correction) }
-        return Road(points, along, seconds, legEnds, wh)
+        return Road(points, along, seconds, legEnds, wh, ferries)
     }
 
     /** The energy from a point to the next one. */
@@ -40,12 +40,18 @@ internal fun cut(route: Route, preferences: Preferences): Track {
     val seconds = mutableListOf(0.0)
     val ferry = mutableListOf<Boolean>()
     val legEnds = mutableListOf<Int>()
+    val ferries = mutableListOf<Crossing>()
     for (leg in route.legs) {
         for (step in leg.steps) {
             if (step.distanceM <= 0 || step.points.isEmpty()) continue
             // A hair more than a whole number of segments is only rounding.
             val pieces = ceil(step.distanceM / SEGMENT_M - 1e-6).toInt().coerceAtLeast(1)
             val time = driveSeconds(leg, step, preferences)
+            if (step.ferry) {
+                val before = ferries.lastOrNull()?.takeIf { it.to == points.lastIndex && it.name == step.name }
+                if (before != null) ferries -= before
+                ferries += Crossing(before?.from ?: points.lastIndex, points.lastIndex + pieces, step.name, (before?.boardingS ?: 0.0) + step.boardingS)
+            }
             val startAlong = along.last()
             val startDrawn = drawn.last()
             val length = step.points.zipWithNext(::distanceM).sum()
@@ -61,7 +67,7 @@ internal fun cut(route: Route, preferences: Preferences): Track {
         }
         legEnds += points.lastIndex
     }
-    return Track(points, along.toDoubleArray(), drawn.toDoubleArray(), seconds.toDoubleArray(), ferry.toBooleanArray(), legEnds)
+    return Track(points, along.toDoubleArray(), drawn.toDoubleArray(), seconds.toDoubleArray(), ferry.toBooleanArray(), legEnds, ferries)
 }
 
 /** Traffic slows the whole leg (P47), then the driver's own limits count. */

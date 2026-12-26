@@ -1,5 +1,8 @@
 package yabrp.server.planner
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import yabrp.shared.geo.Spot
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.nearest
@@ -8,6 +11,7 @@ import yabrp.shared.plan.Correction
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanCharger
+import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
@@ -39,6 +43,11 @@ private const val WAYPOINTS_PER_CALL = PlanRequest.MAX_USER_STOPS + 2
 private const val RETRIES = 2
 private const val MAX_DROP_PERCENT = 3.0
 private const val ALTERNATIVES = 3
+private const val WITHOUT_FERRY = "Without ferry"
+
+/** An alternative this much longer than the guess for the other way helps nobody. */
+private const val WITHOUT_FERRY_AT_MOST = 1.6
+private const val WITH_FERRY_AT_MOST = 1.15
 private val ALTERNATIVES_TIME = 2.seconds
 
 /** A leg this much longer than its guess has a charger on the wrong side of the motorway or far from an exit. */
@@ -76,25 +85,92 @@ class Planner(
             return notFound("Start battery ${percent(request.startBatteryPercent)} is below your minimum ${percent(minimum)}")
         }
         return try {
-            Trip(request, vehicle, replan).plan(onValid)
+            fastest(request, vehicle, replan, onValid)
         } catch (e: SourceException) {
             Planned(Plan(PlanStatus.ERROR, code = e.code, reason = e.message), null)
         }
     }
 
+    /** Another way than the one of the route source, with or without a ferry. */
+    private class OtherWay(val name: String, val route: Route, val options: RouteOptions)
+
+    /** Plans the whole trip with and without a ferry, because a ferry also saves hours of charging. The slower one is an alternative. */
+    private suspend fun fastest(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, onValid: (Planned) -> Unit): Planned = coroutineScope {
+        val preferences = request.preferences
+        val options = RouteOptions(request.departure?.toJavaInstant(), preferences.avoidTolls, preferences.avoidHighways, preferences.avoidFerries)
+        val stops = request.stops.map { LatLon(it.lat, it.lon) }
+        val route = routes.route(stops, options)
+        val other = if (preferences.avoidFerries) null else otherWay(stops, route, options, vehicle)
+
+        var best: Planned? = null
+        fun valid(planned: Planned) = synchronized(this@coroutineScope) {
+            if (best.let { it == null || planned.minutes < it.minutes }) {
+                best = planned
+                onValid(planned)
+            }
+        }
+        val second = other?.let {
+            async {
+                try {
+                    Trip(request, vehicle, replan, it.options).plan(it.route, ::valid)
+                } catch (_: SourceException) {
+                    null
+                }
+            }
+        }
+        val first = Trip(request, vehicle, replan, options).plan(route, ::valid)
+        val rest = second?.await()
+        when {
+            rest?.plan?.status != PlanStatus.OK -> first
+            first.plan.status != PlanStatus.OK -> rest
+            first.minutes <= rest.minutes -> first.with(rest, other.name)
+            else -> rest.with(first, if (first.plan.stops.any { it.ferries.isNotEmpty() }) "With a ferry" else WITHOUT_FERRY)
+        }
+    }
+
+    private val Planned.minutes get() = plan.totals!!.totalMinutes
+
+    private fun Planned.with(slower: Planned, name: String): Planned {
+        val alternative = PlanAlternative(slower.plan.stops, slower.plan.totals!!, name, estimated = false, slower.plan.polyline, slower.plan.note)
+        return Planned(plan.copy(alternatives = listOf(alternative) + plan.alternatives), drive)
+    }
+
+    private suspend fun otherWay(stops: List<LatLon>, route: Route, options: RouteOptions, vehicle: VehicleProfile): OtherWay? {
+        // Driving, and charging for it at full power.
+        fun guess(seconds: Double, roadM: Double) = seconds + roadM / 1000 * vehicle.referenceWhPerKm * 3.6 / vehicle.dcKw
+        fun guess(route: Route) = guess(route.legs.sumOf { it.durationS }, route.legs.flatMap { it.steps }.filter { !it.ferry }.sumOf { it.distanceM })
+        suspend fun ask(options: RouteOptions) = try {
+            routes.route(stops, options)
+        } catch (_: SourceException) {
+            null
+        }
+        val now = guess(route)
+        if (route.legs.any { leg -> leg.steps.any { it.ferry } }) {
+            val dry = options.copy(avoidFerries = true)
+            return ask(dry)?.takeIf { guess(it) < now * WITHOUT_FERRY_AT_MOST }?.let { OtherWay(WITHOUT_FERRY, it, dry) }
+        }
+        val ferry = try {
+            routes.ferries(stops).minByOrNull { guess(it.seconds, it.roadM) }
+        } catch (_: SourceException) {
+            null
+        }
+        if (ferry == null || guess(ferry.seconds, ferry.roadM) > now * WITH_FERRY_AT_MOST) return null
+        val with = options.copy(ferry = ferry.name)
+        return ask(with)?.let { OtherWay("With the ferry ${ferry.name}", it, with) }
+    }
+
     private fun notFound(reason: String) = Planned(Plan(PlanStatus.NOTFOUND, reason = reason), null)
 
     /** One run of the planner. */
-    private inner class Trip(private val request: PlanRequest, private val vehicle: VehicleProfile, private val replan: Replan?) {
+    private inner class Trip(
+        private val request: PlanRequest,
+        private val vehicle: VehicleProfile,
+        private val replan: Replan?,
+        private val options: RouteOptions,
+    ) {
         private val preferences = request.preferences
         private val consumption = Consumption(vehicle)
         private val correction = replan?.correction ?: Correction.NONE
-        private val options = RouteOptions(
-            request.departure?.toJavaInstant(),
-            preferences.avoidTolls,
-            preferences.avoidHighways,
-            preferences.avoidFerries,
-        )
         private val stops = request.stops.map { LatLon(it.lat, it.lon) }
 
         private lateinit var base: Road
@@ -126,8 +202,7 @@ class Planner(
 
         private fun cost(visits: List<Visit>) = visits.sumOf { it.driveSeconds + search.stopCost(it.node, it.chargeSeconds) }
 
-        suspend fun plan(onValid: (Planned) -> Unit): Planned {
-            val baseRoute = routes.route(stops, options)
+        suspend fun plan(baseRoute: Route, onValid: (Planned) -> Unit): Planned {
             val track = cut(baseRoute, preferences)
             baseDrive = Drive(track, heights(track, replan?.road), vehicle, preferences)
             loadWeather(track)
@@ -240,7 +315,7 @@ class Planner(
                 "every charger power and plug" to request.copy(preferences = preferences.copy(minChargerKw = 0.0, plugs = emptySet())),
                 "a top speed of ${LOW_SPEED_KMH.roundToInt()} km/h" to
                     request.copy(preferences = preferences.copy(maxSpeedKmh = min(preferences.maxSpeedKmh ?: LOW_SPEED_KMH, LOW_SPEED_KMH))),
-            ).filter { (_, other) -> other != request && Trip(other, vehicle, replan).arrives(this, route, near) }.map { it.first }
+            ).filter { (_, other) -> other != request && Trip(other, vehicle, replan, options).arrives(this, route, near) }.map { it.first }
             return when (works.size) {
                 0 -> ""
                 1 -> ". It works with ${works.single()}"
@@ -328,9 +403,17 @@ class Planner(
             .maxByOrNull { (plug, kw) -> min(kw, if (plug == VehiclePlug.TYPE2) vehicle.acKw else vehicle.dcKw) }
             ?.let { (plug, kw) -> Plugged(charger, plug, kw, Charging(vehicle, plug, kw)) }
 
+        /** Not a place on a ferry, because the car cannot leave it there. */
+        private fun nearestRoad(place: LatLon, from: Int, to: Int): Spot {
+            val spot = base.points.nearest(place, from, to)
+            val ferry = base.ferries.find { spot.index >= it.from && spot.index < it.to } ?: return spot
+            return listOf(from to ferry.from, ferry.to to to).filter { (a, b) -> a < b }
+                .map { (a, b) -> base.points.nearest(place, a, b) }.minByOrNull { it.distanceM } ?: spot
+        }
+
         private fun candidate(plugged: Plugged, from: Int, to: Int): Node? {
             val charger = plugged.charger
-            val spot = base.points.nearest(charger.position, from, to)
+            val spot = nearestRoad(charger.position, from, to)
             if (spot.distanceM > CORRIDOR_M) return null
             val distance = spot.distanceM * DETOUR_FACTOR
             val seconds = distance / DETOUR_MS
@@ -392,7 +475,7 @@ class Planner(
                 val arrival = max(0.0, walk.end)
                 val departure = max(arrival, choice.chargeTo[i] ?: arrival)
                 val seconds = if (choice.chargeTo[i] == null) 0.0 else node.plugged!!.charging.seconds(arrival, departure)
-                visits += Visit(node, leg, arrival, departure, seconds, search.passes(choice.nodes[i - 1], walk, node))
+                visits += Visit(node, leg, arrival, departure, seconds, search.passes(choice.nodes[i - 1], walk, node), leg.ferries(battery))
                 battery = departure
             }
             return visits
@@ -429,9 +512,17 @@ class Planner(
                 sources = credits,
                 profile = drive?.profile(::weatherAt),
                 correction = correction,
-                note = listOfNotNull(if (emergency && status == PlanStatus.OK) lowNote(visits[1]) else null, note, weatherNote).joinToString(". ").ifEmpty { null },
+                note = listOfNotNull(if (emergency && status == PlanStatus.OK) lowNote(visits[1]) else null, ferryNote(visits), note, weatherNote).joinToString(". ").ifEmpty { null },
             )
             return Planned(plan, drive)
+        }
+
+        private fun ferryNote(visits: List<Visit>): String? {
+            val ferries = visits.flatMap { it.ferries }
+            if (ferries.isEmpty()) return null
+            val names = ferries.mapNotNull { it.name }.distinct()
+            val which = if (names.isEmpty()) "a ferry" else "the ferry ${names.joinToString(" and ")}"
+            return "This plan takes $which. It does not know the timetable, so check the departure and book before you go"
         }
 
         private fun lowNote(first: Visit) =
@@ -470,6 +561,7 @@ class Planner(
                     PlanCharger(it.charger.id, it.charger.name, it.charger.network, it.plug, it.powerKw, it.charger.attribution)
                 },
                 minimumPercent = minimum(node),
+                ferries = visit.ferries,
             )
         }
     }
@@ -482,6 +574,7 @@ class Planner(
         val departure: Double,
         val chargeSeconds: Double,
         val valid: Boolean,
+        val ferries: List<PlanFerry> = emptyList(),
     ) {
         val distanceM get() = leg?.distanceM ?: 0.0
         val driveSeconds get() = leg?.seconds ?: 0.0

@@ -1,7 +1,11 @@
 package yabrp.server.planner
 
+import yabrp.shared.plan.PlanFerry
 import kotlin.math.max
 import kotlin.math.min
+
+/** A ferry between the points [from] and [to] of a road. */
+internal class Crossing(val from: Int, val to: Int, val name: String?, val boardingS: Double)
 
 /**
  * A driven road, cut into segments. [along] and [seconds] count from the start, one value per point.
@@ -13,6 +17,7 @@ internal class Road(
     val seconds: DoubleArray,
     val legEnds: List<Int>,
     segmentWh: DoubleArray,
+    val ferries: List<Crossing> = emptyList(),
 ) {
     /** Energy used from the start to each point. */
     val used = DoubleArray(points.size)
@@ -71,6 +76,26 @@ internal class Leg(
     val distanceM get() = wayOut.distanceM + road.along[to] - road.along[from] + wayIn.distanceM
     val wh get() = wayOut.wh + road.used[to] - road.used[from] + wayIn.wh
     val seconds get() = wayOut.seconds + road.seconds[to] - road.seconds[from] + wayIn.seconds
+
+    /** The ferries on the way, for a car that leaves with [start] %. */
+    fun ferries(start: Double): List<PlanFerry> = road.ferries.filter { it.from >= from && it.to <= to }.map { ferry ->
+        var percent = start
+        val after = wayOut.distanceM + road.along[ferry.from] - road.along[from]
+        battery(start) { distance, now -> if (distance <= after) percent = now }
+        PlanFerry(
+            ferry.name,
+            crossingMinutes = (road.seconds[ferry.to] - road.seconds[ferry.from] - ferry.boardingS) / 60,
+            boardingMinutes = ferry.boardingS / 60,
+            distanceM = road.along[ferry.to] - road.along[ferry.from],
+            afterM = after,
+            afterMinutes = (wayOut.seconds + road.seconds[ferry.from] - road.seconds[from]) / 60,
+            batteryPercent = percent,
+            fromLat = road.points[ferry.from].lat,
+            fromLon = road.points[ferry.from].lon,
+            toLat = road.points[ferry.to].lat,
+            toLon = road.points[ferry.to].lon,
+        )
+    }
 
     /** The battery walk of design 8.2. */
     fun walk(start: Double): Walk {

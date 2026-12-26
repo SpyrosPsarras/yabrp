@@ -456,17 +456,94 @@ class PlannerTest {
     }
 
     @Test
-    fun `a ferry uses only the heating`() {
+    fun `a ferry costs no energy and the plan says that it takes one`() {
         val ferry = object : RouteSource {
             override suspend fun route(waypoints: List<LatLon>, options: RouteOptions) = Route(
                 waypoints,
-                listOf(RouteLeg(100_000.0, 3600.0, 3600.0, listOf(RouteStep(100_000.0, 3600.0, waypoints, ferry = true)))),
+                listOf(RouteLeg(100_000.0, 3600.0, 3600.0, listOf(RouteStep(100_000.0, 3600.0, waypoints, ferry = true, name = "Here - There", boardingS = 1200.0)))),
             )
         }
         val plan = plan(start, stop(100.0, "End"), routes = ferry, preferences = testLimits.copy(maxSpeedKmh = 50.0))
 
         assertEquals(90.0, plan.stops.last().arrivalPercent!!, 1e-6)
         assertEquals(60.0, plan.totals!!.driveMinutes, 1e-6)
+        assertContains(plan.note!!, "ferry Here - There")
+        val step = plan.stops.last().ferries.single()
+        assertEquals(listOf(40.0, 20.0, 90.0, 0.0), listOf(step.crossingMinutes, step.boardingMinutes, step.batteryPercent, step.afterM).map { Math.round(it * 1e6) / 1e6 })
+        // The car is off, also in the cold.
+        val cold = plan(start, stop(100.0, "End"), routes = ferry, weather = FakeWeather(Weather(-10.0, 0.0, 0.0, 0.0)), vehicle = eGolf())
+        assertEquals(90.0, cold.stops.last().arrivalPercent!!, 1e-6)
+    }
+
+    /** The road is 400 km. A ferry from km 40 to km 360 takes 200 minutes, so the car drives 80 km. */
+    private class Sea(private val ferryMinutes: Double = 200.0) : RouteSource {
+        val roads = FakeRoutes()
+        val asked = mutableListOf<RouteOptions>()
+
+        override suspend fun ferries(waypoints: List<LatLon>) = listOf(FerryGuess("A - B", 80_000.0, 80_000 / KMH_110 + ferryMinutes * 60))
+
+        override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
+            asked += options
+            if (options.ferry == null) return roads.route(waypoints, options)
+            val legs = waypoints.zipWithNext { a, b ->
+                fun road(from: LatLon, to: LatLon) = ((to.km - from.km) * 1000).let { RouteStep(it, it / KMH_110, listOf(from, to)) }
+                val steps = if (a.km < 40 && b.km > 360) {
+                    listOf(road(a, at(40.0)), RouteStep(320_000.0, ferryMinutes * 60, listOf(at(40.0), at(360.0)), true, "A - B"), road(at(360.0), b))
+                } else {
+                    listOf(road(a, b))
+                }
+                val seconds = steps.sumOf { it.staticDurationS }
+                RouteLeg(steps.sumOf { it.distanceM }, seconds, seconds, steps)
+            }
+            return Route(legs.flatMap { leg -> leg.steps.flatMap { it.points } }, legs)
+        }
+    }
+
+    // 1% at 40 kW is 36 seconds, so the road needs 220 minutes of driving and more than an hour of charging.
+    private val slowCar = testCar.copy(dcKw = 40.0)
+    private val shore = FakeChargers(*Array(9) { charger("C$it", 40.0 * it + 20, 40.0) })
+
+    @Test
+    fun `a ferry that saves charging wins although the road is less driving`() {
+        // 80 km of driving and the ferry take 244 minutes, the road 218 without the charging.
+        val plan = plan(start, stop(400.0, "End"), chargers = shore, vehicle = slowCar, routes = Sea())
+
+        assertEquals(PlanStatus.OK, plan.status, plan.reason)
+        assertEquals(listOf("Start", "End"), plan.names)
+        val ferry = plan.stops.last().ferries.single()
+        assertEquals("A - B", ferry.name)
+        assertEquals(40_000.0, ferry.afterM, 200.0)
+        assertEquals(70.0, ferry.batteryPercent, 0.2)
+        assertEquals(50.0, plan.stops.last().arrivalPercent!!, 0.2)
+
+        val road = plan.alternatives.first()
+        assertEquals("Without ferry", road.name)
+        assertContains(plan.note!!, "ferry A - B")
+        assertNull(road.note)
+        assertFalse(road.estimated)
+        assertTrue(road.polyline!!.isNotEmpty())
+        assertTrue(road.stops.none { it.ferries.isNotEmpty() })
+        assertTrue(road.totals.totalMinutes > plan.totals!!.totalMinutes)
+    }
+
+    @Test
+    fun `a ferry that is a bit slower is an alternative, a far slower one is not`() {
+        val near = plan(start, stop(400.0, "End"), chargers = shore, vehicle = slowCar, routes = Sea(ferryMinutes = 280.0))
+        assertTrue(near.stops.none { it.ferries.isNotEmpty() })
+        assertEquals("With the ferry A - B", near.alternatives.first().name)
+
+        val far = plan(start, stop(400.0, "End"), chargers = shore, vehicle = slowCar, routes = Sea(ferryMinutes = 900.0))
+        assertTrue(far.alternatives.all { it.name == null })
+    }
+
+    @Test
+    fun `without ferries nobody asks for one`() {
+        val sea = Sea()
+        val plan = plan(start, stop(400.0, "End"), chargers = shore, routes = sea, preferences = testLimits.copy(avoidFerries = true))
+
+        assertEquals(PlanStatus.OK, plan.status, plan.reason)
+        assertTrue(sea.asked.all { it.avoidFerries && it.ferry == null })
+        assertTrue(plan.alternatives.all { it.name == null })
     }
 
     @Test

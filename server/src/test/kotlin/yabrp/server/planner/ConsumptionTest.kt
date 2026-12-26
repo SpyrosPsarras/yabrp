@@ -67,11 +67,11 @@ class ConsumptionTest {
     @Test
     fun `heating runs by the clock, between the points of the table`() {
         val car = testCar.copy(auxTable = listOf(AuxPoint(0.0, 3.0), AuxPoint(20.0, 1.0)))
-        fun ferryHour(temperature: Double) =
-            Consumption(car).segmentWh(20_000.0, 3600.0, 50.0, 0.0, calm.copy(temperatureC = temperature), ferry = true)
-        assertEquals(3000.0, ferryHour(-15.0), 1e-9)
-        assertEquals(2000.0, ferryHour(10.0), 1e-9)
-        assertEquals(1000.0, ferryHour(35.0), 1e-9)
+        fun hour(temperature: Double) =
+            Consumption(car).segmentWh(0.0, 3600.0, 0.0, 0.0, calm.copy(temperatureC = temperature))
+        assertEquals(3000.0, hour(-15.0), 1e-9)
+        assertEquals(2000.0, hour(10.0), 1e-9)
+        assertEquals(1000.0, hour(35.0), 1e-9)
     }
 
     @Test
