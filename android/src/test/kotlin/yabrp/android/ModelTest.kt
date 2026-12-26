@@ -61,7 +61,8 @@ class ModelTest {
     private fun ready() = connected().apply {
         openSearch(1)
         search("trondheim")
-        pick(waitFor { it.results != null }.results!!.single())
+        // The app does all this on the main thread. Here the search ends on its own thread, so wait for its end too.
+        pick(waitFor { it.results != null && it.busy == null }.results!!.single())
     }
 
     private fun request() = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body)
