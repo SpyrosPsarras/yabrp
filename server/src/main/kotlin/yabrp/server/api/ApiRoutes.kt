@@ -17,15 +17,25 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import org.slf4j.LoggerFactory
 import yabrp.server.VERSION
 import yabrp.server.chargers.ChargerStore
 import yabrp.server.google.MAX_PLACES
 import yabrp.server.google.PlaceSearch
 import yabrp.server.planner.SourceException
+import yabrp.server.plans.NoLiveTrip
 import yabrp.server.plans.Plans
+import yabrp.server.plans.Telemetry
 import yabrp.shared.api.ApiError
+import yabrp.shared.api.LiveRequest
+import yabrp.shared.api.LiveSample
+import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
@@ -57,6 +67,7 @@ fun Application.installErrorReplies() {
     install(StatusPages) {
         exception<RequestException> { call, e -> call.respond(e.status, e.error) }
         exception<SourceException> { call, e -> call.respond(HttpStatusCode.BadGateway, ApiError(e.code, e.message.orEmpty())) }
+        exception<NoLiveTrip> { call, e -> call.respond(HttpStatusCode.Conflict, ApiError("NO_LIVE", e.message.orEmpty())) }
         exception<PayloadTooLargeException> { call, _ ->
             call.respond(HttpStatusCode.PayloadTooLarge, ApiError("BAD_REQUEST", "The request is too large"))
         }
@@ -69,7 +80,7 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, places: PlaceSearch, chargers: ChargerStore, sourcesName: String, androidKey: String?, token: String?) =
+fun Route.apiRoutes(plans: Plans, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, sourcesName: String, androidKey: String?, token: String?) =
     route("/api/v1") {
         if (token != null) {
             val wanted = "Bearer $token".toByteArray()
@@ -102,14 +113,44 @@ fun Route.apiRoutes(plans: Plans, places: PlaceSearch, chargers: ChargerStore, s
         }
         get("/plans/{id}") { call.respond(plans.find(call.parameters["id"]!!) ?: throw notFound("This plan")) }
         get("/plans/{id}/trace") { call.respond(plans.trace(call.parameters["id"]!!) ?: throw notFound("This plan")) }
+        post("/plans/{id}/live") {
+            val body = json()
+            val request = decode<LiveRequest>(body)
+            telemetry.add(request.samples, unknownFields((body as? JsonObject)?.get("samples")))
+            call.respond(plans.live(call.parameters["id"]!!, request) ?: throw notFound("This plan"))
+        }
+        post("/plans/{id}/replan") {
+            call.respond(plans.replan(call.parameters["id"]!!, read<ReplanRequest>()) ?: throw notFound("This plan"))
+        }
+        post("/telemetry") {
+            val body = json()
+            call.respond(telemetry.add(decode<List<LiveSample>>(body), unknownFields(body)))
+        }
+        get("/telemetry/latest") { call.respond(telemetry.latest() ?: throw notFound("A battery value")) }
     }
 
-private suspend inline fun <reified T> RoutingContext.read(): T {
+/** Other tools send more than yabrp knows. */
+private val lenient = Json { ignoreUnknownKeys = true }
+private val sampleFields = LiveSample.serializer().descriptor.elementNames.toSet()
+
+private fun unknownFields(samples: JsonElement?) = (samples as? JsonArray).orEmpty().sumOf { sample -> (sample as? JsonObject)?.keys.orEmpty().count { it !in sampleFields } }
+
+private suspend inline fun <reified T> RoutingContext.read(): T = decode(json(), Json)
+
+private suspend fun RoutingContext.json(): JsonElement {
     // A web page of someone else can post plain text to this machine, but the browser stops JSON.
     if (!call.request.contentType().match(ContentType.Application.Json)) throw badRequest("The request must be application/json")
     val text = call.receiveText()
     return try {
-        Json.decodeFromString<T>(text)
+        Json.parseToJsonElement(text)
+    } catch (_: SerializationException) {
+        throw badRequest("The request is not the JSON that this call needs")
+    }
+}
+
+private inline fun <reified T> decode(body: JsonElement, json: Json = lenient): T {
+    return try {
+        json.decodeFromJsonElement<T>(body)
     } catch (_: SerializationException) {
         throw badRequest("The request is not the JSON that this call needs")
     } catch (e: IllegalArgumentException) {

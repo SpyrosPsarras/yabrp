@@ -2,7 +2,7 @@ package yabrp.server.planner
 
 import java.time.Instant
 
-data class LatLon(val lat: Double, val lon: Double)
+typealias LatLon = yabrp.shared.geo.LatLon
 
 /** One road step as the route source reports it. The time is without traffic. */
 data class RouteStep(

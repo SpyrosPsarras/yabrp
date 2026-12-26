@@ -22,6 +22,7 @@ import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteSource
 import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
+import yabrp.shared.geo.decodePolyline
 import java.time.Clock
 
 /** Design 8.4 step 1. Tolls or traffic on polylines would bill Enterprise (F14). */
