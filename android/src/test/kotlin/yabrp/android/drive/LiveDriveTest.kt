@@ -145,6 +145,18 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `a new plan tells only what the driver does not know yet`() {
+        val plan = roadPlan().let { it.copy(plan = it.plan.copy(note = "No weather forecast")) }
+        for ((note, said) in listOf("No weather forecast" to false, "You arrive at the first charger with 4%" to true)) {
+            replan = { 200 to json.encodeToString(newPlan.copy(plan = newPlan.plan.copy(note = note))) }
+            demo(plan, DemoKind.NORMAL, 10.0)
+            drive.replan()
+            waitFor { it.plan?.id == "p2" && !it.replanning }
+            assertEquals(said, note in state.message!!)
+        }
+    }
+
+    @Test
     fun `a new plan that fails keeps the old one`() {
         replan = { 200 to json.encodeToString(newPlan.copy(plan = newPlan.plan.copy(status = PlanStatus.NOTFOUND, reason = "No charger in reach"))) }
         demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)

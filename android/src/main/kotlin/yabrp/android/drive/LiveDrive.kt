@@ -173,7 +173,7 @@ class LiveDrive(
                         tracker?.add(LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon))
                         refresh()
                         onPlan(response)
-                        "New plan. " + nextStop(response.plan) + response.plan.note?.let { " $it" }.orEmpty()
+                        "New plan. " + nextStop(response.plan) + response.plan.note?.takeIf { it != plan.plan.note }?.let { " $it." }.orEmpty()
                     }
                 }
             } catch (e: ServerException) {

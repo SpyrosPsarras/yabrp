@@ -12,9 +12,9 @@ import kotlin.math.roundToInt
 private const val STEP_S = 5.0
 
 enum class DemoKind(val label: String, val use: Double, val dongleUntil: Double) {
-    NORMAL("As planned", 1.0, 1.0),
-    MORE_USE("25% more use", 1.25, 1.0),
-    LOST_DONGLE("Dongle lost", 1.0, 0.15),
+    NORMAL("Planned", 1.0, 1.0),
+    MORE_USE("+25% use", 1.25, 1.0),
+    LOST_DONGLE("No dongle", 1.0, 0.15),
 }
 
 /** A car that drives a plan at the planned speed. Only for debug builds: no GPS, no dongle, no real car. */
