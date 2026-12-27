@@ -140,6 +140,23 @@ cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db serve
 ./gradlew :server:test --tests '*SimulatedDrives*' -i
 ```
 
+## A replan while the car drives
+
+`LiveDrive` asks, and the old plan with its turns stays until a new one fits. The rules are in `MovingCar.kt`.
+
+| Rule | Number |
+|---|---|
+| Ahead | the car keeps its road for 1.5 times the last answer + 17 seconds, 20 to 120 s, at its speed now. The first answer counts as 8 s. A car that stands plans from where it is |
+| A question to the driver | 45 s more, to think. Each question that ran out doubles that, up to 6 minutes, so that an open warning does not cost a call to the server every minute |
+| The server | keeps that part of the old road with its turns and asks for a road from there, in the driving direction (`ReplanRequest.aheadM`, `RoadAhead.kt`). It never keeps road past 300 m before the next stop or ferry |
+| Fits | the car is still at least 12 s and 150 m before the point where the two roads part, and the battery is within 3 points of the new plan. Off the road: within 60 m of the new one |
+| Does not fit | it asks once more by itself, now with the real answer time. After that the old plan stays and the app says so |
+| Accept, too late | the plan is not taken. yabrp plans again |
+
+**When the driver does nothing** the warning stays. yabrp looks for chargers of 40 kW or more within 3 km of the road ahead and names the last one that the car reaches with 3%, also on the car screen. The question comes back, with the voice and a new notification, 15 km before it, 5 km before it, and when no charger is in reach any more. Without a signal it uses the chargers of the alternatives.
+
+**The demo** drives on during a warning and a replan, at most 5x then. Only Pause stops it.
+
 ## The drive in the app
 
 `yabrp.android.drive` holds everything between Start drive and End.
@@ -158,7 +175,7 @@ cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db serve
 
 Without a Google key the button says Start drive, and the trip runs without turns. With a key it says Navigate, and trip and guidance start and end together.
 
-**Demo drive.** Debug builds have it below Start drive on the plan. It drives the plan 20 or 100 times faster, as planned, with 25% more use, or with a dongle that goes silent. It blocks the dongle and sends the server no samples. A replan does ask the server. It stops at each warning until you answer.
+**Demo drive.** Debug builds have it below Start drive on the plan. It drives the plan 20 or 100 times faster, as planned, with 25% more use, or with a dongle that goes silent. It blocks the dongle and sends the server no samples. A replan does ask the server. It drives on during a warning and a replan, at 5x at most, and only Pause stops it.
 
 **Pictures without a phone.** `PicturesTest` draws the app at each step of a demo drive into `android/build/pictures`.
 

@@ -83,6 +83,10 @@ class SimulatedCar(private val habits: Habits, private val real: Weather, privat
         else -> max(0.3, 1.0 - (t - 10) * 0.07)
     }
 
+    /** What leaves the battery now, as a dongle reads it. */
+    var kw = 0.0
+        private set
+
     private fun take(wattSeconds: Double) {
         percent = min(100.0, percent - wattSeconds / 3600 / (32_000 * habits.battery) * 100)
     }
@@ -100,6 +104,7 @@ class SimulatedCar(private val habits: Habits, private val real: Weather, privat
         val bumps = 0.004 * sin(utc / 19)
         val force = air + 243 * (if (real.rainMmPerHour > 0.1) 1.1 else 1.0) + 1615 * 9.81 * (slope + bumps)
         val watt = if (force > 0) force * v / 0.9 * habits.thirst else max(-40_000.0, force * v * 0.7)
+        kw = watt / 1000 + heatKw()
         take(watt + heatKw() * 1000)
         utc += 1
         return v
@@ -107,7 +112,7 @@ class SimulatedCar(private val habits: Habits, private val real: Weather, privat
 }
 
 /** What the car tells: battery % in whole steps and late, a shaky position, lost samples, and nonsense now and then. */
-class SimulatedSensors(private val random: Random, private val step: Double = 1.0) {
+class SimulatedSensors(private val random: Random, private val step: Double = 1.0, private val power: Boolean = false) {
     private val seen = ArrayDeque<Double>()
 
     /** Call it every 5 seconds. */
@@ -120,7 +125,7 @@ class SimulatedSensors(private val random: Random, private val step: Double = 1.
         fun shake() = (random.nextDouble() + random.nextDouble() - 1) * 15 / 111_195
         return LiveSample(
             car.utc, soc.coerceIn(0.0, 100.0), lat = place.lat + shake(), lon = place.lon + shake() / cos(place.lat * PI / 180),
-            isCharging = if (charging) 1 else 0,
+            isCharging = if (charging) 1 else 0, power = if (power && !charging) car.kw else null,
         )
     }
 }
