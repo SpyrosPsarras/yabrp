@@ -181,6 +181,15 @@ class DriveTextTest {
     }
 
     @Test
+    fun `the title of a question tells the minutes, and never a minus`() {
+        fun title(saved: Double) = questionTitle(state(DemoKind.NORMAL, 20.0).copy(offer = Offer(roadPlan(), emptyList(), emptyList(), saved, 1e6, 0.0, 0.0, null)))
+        assertEquals("Another charger, same time", title(0.45))
+        assertEquals("Another charger, same time", title(-0.45))
+        assertEquals("Save 1 min", title(0.7))
+        assertEquals("6 min longer", title(-5.8))
+    }
+
+    @Test
     fun `the minutes count to the next stop`() {
         val state = state(DemoKind.NORMAL, 52.0)
         // 100 km take 67 minutes.

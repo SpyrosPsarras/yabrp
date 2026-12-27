@@ -278,7 +278,8 @@ fun questionTitle(live: DriveState): String {
     return when {
         low != null -> headline(low) + (live.plan?.plan?.stops?.getOrNull(low.stopIndex ?: -1)?.let { (if (headline(low).startsWith("Not")) " for " else " at ") + it.name.substringBefore(',') } ?: "")
         offer == null -> ""
-        offer.savedMinutes >= 1 -> "Save ${duration(offer.savedMinutes)}"
+        offer.savedMinutes.roundToInt() == 0 -> "Another charger, same time"
+        offer.savedMinutes > 0 -> "Save ${duration(offer.savedMinutes)}"
         else -> "${duration(-offer.savedMinutes)} longer"
     }
 }

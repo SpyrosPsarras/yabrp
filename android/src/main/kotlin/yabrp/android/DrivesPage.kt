@@ -35,7 +35,7 @@ fun ColumnScope.Drives(state: AppState, open: (Int) -> Unit) {
         Text(kilometres(metres), color = c.text, style = Type.title)
         val used = all.sumOf { it.usedKwh }
         Text(
-            "${if (all.size == 1) "1 drive" else "${all.size} drives"}, ${"%.0f".format(Locale.ROOT, used)} kWh, on average ${"%.1f".format(Locale.ROOT, used / (metres / 100_000))} kWh/100 km",
+            "${if (all.size == 1) "1 drive" else "${all.size} drives"}, ${(if (used < 10) "%.1f" else "%.0f").format(Locale.ROOT, used)} kWh, on average ${"%.1f".format(Locale.ROOT, used / (metres / 100_000))} kWh/100 km",
             color = c.muted, style = Type.text,
         )
     }
