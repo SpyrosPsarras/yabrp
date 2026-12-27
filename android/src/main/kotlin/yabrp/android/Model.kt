@@ -42,6 +42,8 @@ data class Place(val label: String, val lat: Double? = null, val lon: Double? = 
 
 val HERE = Place("Current position")
 
+private const val CAR_BATTERY_MOVES = 5
+
 /** What a plan was made from. */
 data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?)
 
@@ -91,7 +93,13 @@ data class AppState(
     val trip get() = Trip(stops, battery, vehicle, preferences, leaveAt)
 
     /** The trip or a setting is not the one of the plan any more. */
-    val changed get() = plan != null && canPlan && planned != trip
+    val changed: Boolean get() {
+        if (plan == null || !canPlan) return false
+        val before = planned ?: return true
+        // The car tells a little less every few minutes. That alone is no other trip.
+        val sameBattery = !batteryTyped && kotlin.math.abs(before.battery - battery) < CAR_BATTERY_MOVES
+        return before != if (sameBattery) trip.copy(battery = before.battery) else trip
+    }
     /** The alternative on the screen, or null for the plan itself. */
     val alternative get() = plan?.plan?.alternatives?.getOrNull(shown - 1)
     val shownStops: List<PlanStop> get() = alternative?.stops ?: plan?.plan?.stops.orEmpty()

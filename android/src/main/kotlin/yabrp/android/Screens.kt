@@ -376,11 +376,12 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
         foot = {
             when {
                 state.busy != null -> Waiting(state, model)
+                here -> NavigateButton(state, true, model)
                 state.changed -> PlanButton(state, model, "Plan again")
                 problem(plan) != null -> WideButton("Change the trip") { model.back() }
                 // Start drive here would drive the best plan, not the one on the screen.
-                state.alternative != null && !here -> WideButton(if (state.alternative?.estimated == true) "Check and use this plan" else "Use this plan", main = true) { model.useAlternative(state.shown - 1) }
-                else -> NavigateButton(state, here, model)
+                state.alternative != null -> WideButton(if (state.alternative?.estimated == true) "Check and use this plan" else "Use this plan", main = true) { model.useAlternative(state.shown - 1) }
+                else -> NavigateButton(state, false, model)
             }
         },
     )

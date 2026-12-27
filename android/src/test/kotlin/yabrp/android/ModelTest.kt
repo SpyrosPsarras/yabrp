@@ -91,6 +91,21 @@ class ModelTest {
     }
 
     @Test
+    fun `the car moves the battery a little without asking for a new plan`() {
+        val model = ready()
+        model.setBattery(80)
+        model.plan()
+        model.waitFor { it.plan != null && it.busy == null }
+        model.useCarBattery()
+        for ((percent, changed) in listOf(79.6 to false, 77.0 to false, 74.0 to true, 81.0 to false)) {
+            model.carBattery(CarBattery(percent, live = true, atMs = 0))
+            assertEquals("$percent", changed, model.state.value.changed)
+        }
+        model.setBattery(79)
+        assertTrue("the user typed it, so it counts", model.state.value.changed)
+    }
+
+    @Test
     fun `a wrong token or address keeps the setup open and saves nothing`() {
         val model = model()
         model.connect(server.url, "bad")
