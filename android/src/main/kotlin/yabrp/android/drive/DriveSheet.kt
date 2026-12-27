@@ -137,6 +137,8 @@ private fun Trouble(live: DriveState) {
     val driving = LocalContext.current.driving
     val dongle by driving.dongle.state.collectAsState()
     live.message?.let { text -> Message(text) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
+    UrgencyLine(live)
+    if (live.demo) DemoPause()
     if (live.noGps) Note("No GPS signal. The numbers wait for the next position.")
     // At a charger and on a ferry the car is off, so silence is normal. Without a chosen dongle there is nothing to retry.
     val quiet = live.demo || live.atCharger || live.atPort || driving.dongle.chosen == null
@@ -241,10 +243,12 @@ private fun questionPage(live: DriveState): SheetPage {
                 next?.let { Text("Then ${it.name.substringBefore(',')} with ${percent(it.arrivalPercent ?: 0.0)}, ${arrival(offer)}", color = c.muted, style = Type.text) }
                 note?.let { Text("$it.", color = c.text, style = Type.small) }
             }
+            if (low) UrgencyLine(live)
             if (low && (offer != null || live.seeking)) live.slowerText()?.let { Slower("Or: ${it.replaceFirstChar(Char::lowercase)}") }
         },
         foot = {
             val driving = LocalContext.current.driving
+            if (live.demo) DemoPause()
             WideButton("Accept", Modifier.heightIn(56.dp), main = true, enabled = offer != null, tap = driving.live::accept)
             WideButton("Ignore", Modifier.heightIn(56.dp), tap = driving.live::ignore)
         },

@@ -542,6 +542,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     /** A low arrival is news from here on. */
     private fun limit(stop: PlanStop) = minimum(stop).let { max(it, min(it + LOW_MARGIN, (stop.arrivalPercent ?: 0.0) - LOW_BELOW_PLAN)) }
 
+    /** The battery % at a place ahead without charging. Below zero it is what is missing. */
+    fun percentAt(distanceM: Double) = (estimateWh() - road.between(along, max(along, distanceM)).wh(correction)) / fullWh * 100
+
     /** A stop counts as next until the car is well past it, because it charges there. */
     private fun nextStop() = (1..plan.stops.lastIndex).firstOrNull { stopM[it] > along - AT_STOP_M } ?: plan.stops.lastIndex
 

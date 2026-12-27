@@ -141,6 +141,7 @@ fun headline(notice: Notice): String {
 class Notifier(private val context: Context) {
     private var warned: Notice? = null
     private var told = false
+    private var level = 0
 
     fun show(state: DriveState, inFront: Boolean) {
         val notice = state.news
@@ -148,9 +149,13 @@ class Notifier(private val context: Context) {
             if (warned != null) NotificationManagerCompat.from(context).cancel(WARNING_ID)
             // Seen on the screen, so it is no news later.
             warned = notice
-        } else if (warned.let { it == null || it.kind != notice.kind || it.stopIndex != notice.stopIndex || it.sinceUtc != notice.sinceUtc }) {
+            level = state.urgency?.level ?: 0
+        } else if ((state.urgency?.level ?: 0) > level || warned.let { it == null || it.kind != notice.kind || it.stopIndex != notice.stopIndex || it.sinceUtc != notice.sinceUtc }) {
             warned = notice
-            post(WARNING_ID, if (notice.kind == NoticeKind.SURPLUS) NEWS else WARNINGS, headline(notice), notice.text)
+            // The same warning may alert again when it gets more urgent.
+            if ((state.urgency?.level ?: 0) > level) NotificationManagerCompat.from(context).cancel(WARNING_ID)
+            level = state.urgency?.level ?: 0
+            post(WARNING_ID, if (notice.kind == NoticeKind.SURPLUS) NEWS else WARNINGS, headline(notice), listOfNotNull(notice.text, state.urgency?.text).joinToString(" "))
         }
         if (!state.liveLost || inFront) {
             if (told) NotificationManagerCompat.from(context).cancel(LOST_ID)

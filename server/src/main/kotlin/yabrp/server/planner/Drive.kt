@@ -20,6 +20,8 @@ class Drive internal constructor(
     internal val heights: Heights,
     private val vehicle: VehicleProfile,
     private val preferences: Preferences,
+    /** With its turns, for a car that goes on while the server plans. */
+    internal val route: Route? = null,
 ) {
     private val consumption = Consumption(vehicle)
 

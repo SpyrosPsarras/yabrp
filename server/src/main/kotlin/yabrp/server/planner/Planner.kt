@@ -77,7 +77,15 @@ private val LOWER_STEPS = listOf(1.0, 2.0, 100.0)
 private val SOURCE_LIMIT = 10.seconds
 
 /** A plan for the rest of a trip. [road] is the road of the plan before, and the car has driven [distanceM] of it. */
-class Replan(val correction: Correction, val road: Drive?, val distanceM: Double = 0.0)
+class Replan(
+    val correction: Correction,
+    val road: Drive?,
+    val distanceM: Double = 0.0,
+    /** The car goes on, so the first metres stay those of [road]. */
+    val aheadM: Double = 0.0,
+    /** For a car beside [road]. */
+    val headingDeg: Double? = null,
+)
 
 /** [drive] is null when the plan has no checked road. */
 class Planned(val plan: Plan, val drive: Drive?)
@@ -97,6 +105,11 @@ class Planner(
         if (request.startBatteryPercent < minimum) {
             return notFound("Start battery ${percent(request.startBatteryPercent)} is below your minimum ${percent(minimum)}")
         }
+        val old = replan?.road?.route
+        if (replan != null && old != null && replan.aheadM > 0) {
+            val ahead = RoadAhead(routes, old, replan.distanceM, replan.aheadM).apply { here = request.stops.first().let { LatLon(it.lat, it.lon) } }
+            return Planner(ahead, elevations, weather, chargers).planned(request, vehicle, Replan(replan.correction, replan.road, replan.distanceM), onValid)
+        }
         return try {
             fastest(request, vehicle, replan, onValid)
         } catch (e: SourceException) {
@@ -110,7 +123,7 @@ class Planner(
     /** Plans the whole trip with and without a ferry, because a ferry also saves hours of charging. The slower one is an alternative. */
     private suspend fun fastest(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, onValid: (Planned) -> Unit): Planned = coroutineScope {
         val preferences = request.preferences
-        val options = RouteOptions(request.departure?.toJavaInstant(), preferences.avoidTolls, preferences.avoidHighways, preferences.avoidFerries)
+        val options = RouteOptions(request.departure?.toJavaInstant(), preferences.avoidTolls, preferences.avoidHighways, preferences.avoidFerries, headingDeg = replan?.headingDeg)
         val stops = request.stops.map { LatLon(it.lat, it.lon) }
         // Without a road source a driver goes on along the road of the running plan.
         val asked = if (replan?.road == null) routes.route(stops, options) else ask(replan) { routes.route(stops, options) }
@@ -531,7 +544,7 @@ class Planner(
             val route = asked?.let { parts -> Route(parts.flatMap { it.points }, parts.flatMap { it.legs }) }
                 ?: baseDrive.track.through(choice.nodes.map { it.position }, choice.nodes.map { it.index }, preferences)
             val track = cut(route, preferences)
-            checked = Drive(track, heights(track, baseDrive), vehicle, preferences).also { it.forecast = baseDrive.forecast }
+            checked = Drive(track, heights(track, baseDrive), vehicle, preferences, route).also { it.forecast = baseDrive.forecast }
             val road = track.road(consumption, checked.heights, correction, ::weatherAt)
             var from = 0
             choice.nodes.zipWithNext().forEachIndexed { i, pair ->

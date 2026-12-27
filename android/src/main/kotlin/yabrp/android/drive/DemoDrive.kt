@@ -4,6 +4,7 @@ import yabrp.shared.api.LiveSample
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.distanceM
+import yabrp.shared.geo.nearest
 import yabrp.shared.plan.Plan
 import kotlin.math.max
 import kotlin.math.min
@@ -33,6 +34,13 @@ class DemoDrive(plan: Plan, private val kind: DemoKind, startUtc: Double, privat
         val lineAt = profile.lineM.runningFold(0.0, Double::plus)
         val stopM = plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
         private val line = decodePolyline(plan.polyline)
+        fun along(here: LatLon): Double {
+            val spot = line.nearest(here)
+            val metres = lineM[spot.index] + (lineM.getOrElse(spot.index + 1) { lineM.last() } - lineM[spot.index]) * spot.part
+            val i = lineAt.binarySearch(metres).let { if (it >= 0) it else -it - 2 }.coerceIn(profile.lineM.indices)
+            return at[i] + (metres - lineAt[i]) / max(profile.lineM[i], 1) * profile.distanceM[i]
+        }
+
         private val lineM = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
 
         fun position(lineAt: Double): LatLon {
@@ -48,14 +56,16 @@ class DemoDrive(plan: Plan, private val kind: DemoKind, startUtc: Double, privat
 
     /** A replan. The car goes on from here with the battery it has. */
     fun follow(plan: Plan) {
+        // The new plan begins where it was asked for, and the car has gone on since then.
+        val here = if (this::road.isInitialized) here() else null
         road = Road(plan)
-        along = 0.0
+        along = here?.let(road::along) ?: 0.0
         next = 1
         chargeUntil = null
     }
 
     /** What the car says [stepS] seconds later. Null at the destination. */
-    fun next(): LiveSample? {
+    fun next(stepS: Double = this.stepS): LiveSample? {
         val road = road
         if (along >= road.at.last() || next > road.plan.stops.lastIndex) return null
         utc += stepS
@@ -87,10 +97,13 @@ class DemoDrive(plan: Plan, private val kind: DemoKind, startUtc: Double, privat
         return sample(speed * 3.6, battery = p.airWh[i] + p.rollWh[i] > 0)
     }
 
-    private fun sample(speed: Double, battery: Boolean): LiveSample {
+    private fun here(): LatLon {
         val i = road.at.binarySearch(along).let { if (it >= 0) it else -it - 2 }.coerceIn(road.profile.distanceM.indices)
-        val lineAt = road.lineAt[i] + (along - road.at[i]) / max(road.profile.distanceM[i], 1) * road.profile.lineM[i]
-        val here = road.position(lineAt)
+        return road.position(road.lineAt[i] + (along - road.at[i]) / max(road.profile.distanceM[i], 1) * road.profile.lineM[i])
+    }
+
+    private fun sample(speed: Double, battery: Boolean): LiveSample {
+        val here = here()
         return LiveSample(utc, if (battery && dongle) (percent * 10).roundToInt() / 10.0 else null, speed = speed, lat = here.lat, lon = here.lon, source = "demo")
     }
 }

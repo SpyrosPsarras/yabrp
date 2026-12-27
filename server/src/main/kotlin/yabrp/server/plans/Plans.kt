@@ -175,7 +175,7 @@ class Plans(
             val landing = trip.drive.landing(driven)
             val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
             val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
-            Triple(listOf(here) + listOfNotNull(request.via) + stopsAhead(old, driven, request) + old.trace.request.stops.last(), Replan(learned, trip.drive, driven), start)
+            Triple(listOf(here) + listOfNotNull(request.via) + stopsAhead(old, driven, request) + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg), start)
         }
         val wishes = old.trace.request.preferences
         val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + request.without))

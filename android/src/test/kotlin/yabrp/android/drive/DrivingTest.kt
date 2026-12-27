@@ -175,14 +175,22 @@ class DrivingTest {
     }
 
     @Test
-    fun `the demo waits at a warning until the driver answers`() {
+    fun `the demo drives on during a warning, slower, and only Pause stops it`() {
         demoUntil(DemoKind.MORE_USE) { it.notice?.kind == NoticeKind.LOW_ARRIVAL }
         val place = state.status!!.distanceM
         wait(10.0)
-        assertEquals(place, state.status!!.distanceM, 0.0)
+        val driven = state.status!!.distanceM - place
+        // 5x: 10 seconds are 50 seconds of a car at 90 km/h.
+        assertTrue("$driven", driven in 1_000.0..1_500.0)
+        driving.paused.value = true
+        wait(1.0)
+        val stopped = state.status!!.distanceM
+        wait(10.0)
+        assertEquals(stopped, state.status!!.distanceM, 0.0)
+        driving.paused.value = false
         driving.live.ignore()
-        wait(2.0)
-        assertTrue(state.status!!.distanceM > place)
+        wait(4.0)
+        assertTrue("fast again", state.status!!.distanceM - stopped > 4_000)
     }
 
     private fun shown() = notes.allNotifications.filter { it.channelId != "drive" }
@@ -259,7 +267,7 @@ class DrivingTest {
         wait(0.5)
         // The test host does not keep alerts, so this checks what goes to it.
         assertTrue(screen.question(state).title.toString(), Regex("Arrive with only \\d+% at Charger A").matches(screen.question(state).title.toString()))
-        val offer = Offer(roadPlan(chargerKm = 60, endKm = 120).copy(id = "p2"), listOf(state.plan!!.plan.stops[1].copy(name = "Charger B")), emptyList(), -12.0, 0.0, 0.0, NoticeKind.LOW_ARRIVAL)
+        val offer = Offer(roadPlan(chargerKm = 60, endKm = 120).copy(id = "p2"), listOf(state.plan!!.plan.stops[1].copy(name = "Charger B")), emptyList(), -12.0, untilM = 1e9, fromM = 0.0, sinceUtc = 0.0, NoticeKind.LOW_ARRIVAL)
         val alert = screen.question(state.copy(offer = offer))
         assertEquals("Add Charger B, 30 min", alert.subtitle.toString())
         val advice = screen.message(offlineAdvice(state.plan!!.plan, state.status!!))

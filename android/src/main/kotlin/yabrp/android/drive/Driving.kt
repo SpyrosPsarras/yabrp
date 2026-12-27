@@ -24,10 +24,10 @@ import yabrp.android.Sound
 import yabrp.android.obd.Dongle
 import yabrp.android.obd.DongleState
 import yabrp.shared.api.LiveSample
-import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.geo.LatLon
 import kotlin.math.max
+import kotlin.math.min
 
 val Context.driving get() = (applicationContext as App).driving
 
@@ -74,6 +74,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     private var oneMoreTry = OneMoreTry()
     private var demo: Job? = null
 
+    /** Only a tap stops the demo. */
+    val paused = MutableStateFlow(false)
+
     /** The plan of the user. A replan in a demo replaces it only until the demo ends. */
     private var beforeDemo: PlanResponse? = null
 
@@ -96,6 +99,11 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                 notifier.show(state, visible > 0)
                 val status = state.status
                 if (status != null && !status.batteryLive && !state.demo) app.model.carBattery(CarBattery(status.batteryPercent, live = false, atMs = System.currentTimeMillis()))
+            }
+        }
+        scope.launch {
+            live.state.map { it.urgency?.takeIf { now -> now.level > 0 } }.distinctUntilChanged { a, b -> a?.level == b?.level }.collect {
+                if (it != null && app.model.state.value.sound != Sound.OFF) voice.say(it.text)
             }
         }
         scope.launch {
@@ -170,6 +178,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     fun demo(response: PlanResponse, kind: DemoKind, times: Int) {
         if (!canDemo) return
         demo?.cancel()
+        paused.value = false
         gps.stop()
         dongle.blocked = true
         live.start(response, demo = true)
@@ -179,19 +188,20 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         demo = scope.launch {
             var plan = response
             // The turns need a car that moves in small steps.
-            val slow = times < 20
-            val car = DemoDrive(plan.plan, kind, utc(), if (slow) 1.0 else 5.0)
+            val car = DemoDrive(plan.plan, kind, utc())
             while (true) {
-                delay(if (slow) 1000L / times else TICK_MS)
+                val waits = live.state.value.run { replanning || seeking || rerouting || asks }
+                // A real car goes on too, but at 100x the answer would come 30 km too late.
+                val pace = if (waits) min(times, DEMO_ANSWER_TIMES) else times
+                delay(if (pace < 20) 1000L / pace else TICK_MS)
                 val state = live.state.value
                 val now = state.plan ?: return@launch
-                // It waits for the answer to a warning, or nobody could read it at this speed.
-                if (state.replanning || state.notice.let { it != null && it.kind != NoticeKind.SURPLUS }) continue
+                if (paused.value) continue
                 if (now.id != plan.id) {
                     plan = now
                     car.follow(plan.plan)
                 }
-                repeat(if (slow) 1 else max(1, (times * TICK_MS / 5_000).toInt())) { car.next()?.let(::add) }
+                repeat(if (pace < 20) 1 else max(1, (pace * TICK_MS / 5_000).toInt())) { car.next(if (pace < 20) 1.0 else 5.0)?.let(::add) }
             }
         }
     }

@@ -65,6 +65,12 @@ class DevSourcesTest {
     }
 
     @Test
+    fun `a car that drives starts in its direction`() {
+        runBlocking { OsrmRoutes(http(osrmReply())).route(listOf(oslo, trondheim), RouteOptions(headingDeg = -10.0)) }
+        assertTrue(requests.single().url.toString().contains("bearings=350,45;"), requests.single().url.toString())
+    }
+
+    @Test
     fun `the same route again comes from memory`() {
         val source = OsrmRoutes(http(osrmReply()))
 

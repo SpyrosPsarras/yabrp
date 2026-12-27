@@ -30,8 +30,12 @@ fun roadProfile(km: Int, airWh: Int = 40, heatWh: Int = 10) = EnergyProfile(
 
 private fun charger(name: String) = PlanCharger(name, name, "Net", VehiclePlug.CCS2, 50.0, "")
 
-/** Leaves with [start]%, charges to 80% at a charger after [chargerKm] and drives on to [endKm]. */
-fun roadPlan(chargerKm: Int = 100, endKm: Int = 180, start: Double = 90.0, others: List<Int> = emptyList(), ferry: IntRange? = null): PlanResponse {
+/** Where on the made-up road a place is. */
+fun kmOf(lat: Double) = (lat - 60) * KM_PER_DEGREE
+
+/** Starts at [fromKm] of the road. Leaves with [start]%, charges to 80% at a charger after [chargerKm] and drives on to [endKm]. */
+fun roadPlan(chargerKm: Int = 100, endKm: Int = 180, start: Double = 90.0, others: List<Int> = emptyList(), ferry: IntRange? = null, fromKm: Double = 0.0): PlanResponse {
+    fun at(km: Double) = yabrp.android.drive.at(km + fromKm)
     /** Percent for the road up to this km. On a ferry the car needs nothing. */
     fun used(km: Int) = (km - (ferry?.let { (minOf(km, it.last) - it.first).coerceAtLeast(0) } ?: 0)) * PERCENT_PER_KM
     fun stop(kind: StopKind, name: String, km: Int, from: Int, arrive: Double?, leave: Double?, minutes: Double = 0.0, least: Double? = null) = at(km.toDouble()).let {

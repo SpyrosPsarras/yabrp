@@ -177,8 +177,13 @@ data class ReplanRequest(
     val without: Set<String> = emptySet(),
     /** A new place to go to first. */
     val via: Stop? = null,
+    /** How far the car gets until the answer is there. So much of the old road stays, and the new one starts after it. */
+    val aheadM: Double = 0.0,
+    /** The driving direction, 0 is north. Only for a car that left the road of the plan. */
+    val headingDeg: Double? = null,
 ) {
     init {
+        require(aheadM in 0.0..50_000.0 && (headingDeg ?: 0.0) in -360.0..360.0) { "The way ahead is not valid" }
         require(lat in -90.0..90.0 && lon in -180.0..180.0) { "The position is not valid" }
         require(batteryPercent in 0.0..100.0) { "The battery must be 0 to 100%" }
     }

@@ -24,6 +24,7 @@ import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
 import yabrp.shared.geo.decodePolyline
 import java.time.Clock
+import kotlin.math.roundToInt
 
 /** Design 8.4 step 1. Tolls or traffic on polylines would bill Enterprise (F14). */
 private val fieldMask = listOf(
@@ -47,7 +48,7 @@ class GoogleRoutes(private val api: GoogleApi, private val clock: Clock = Clock.
         require(waypoints.size >= 2) { "A route needs an origin and a destination" }
         var departure = options.departure
         val parts = waypoints.windowed(MAX_WAYPOINTS, MAX_WAYPOINTS - 1, partialWindows = true).filter { it.size > 1 }.map { part ->
-            part(part, options.copy(departure = departure)).also { route ->
+            part(part, options.copy(departure = departure, headingDeg = options.headingDeg.takeIf { part.first() == waypoints.first() })).also { route ->
                 departure = departure?.plusSeconds(route.legs.sumOf { it.durationS }.toLong())
             }
         }
@@ -56,7 +57,7 @@ class GoogleRoutes(private val api: GoogleApi, private val clock: Clock = Clock.
 
     private suspend fun part(waypoints: List<LatLon>, options: RouteOptions): Route {
         val body = buildJsonObject {
-            put("origin", waypoint(waypoints.first()))
+            put("origin", waypoint(waypoints.first(), options.headingDeg))
             put("destination", waypoint(waypoints.last()))
             putJsonArray("intermediates") { waypoints.subList(1, waypoints.size - 1).forEach { add(waypoint(it)) } }
             put("travelMode", "DRIVE")
@@ -86,12 +87,13 @@ class GoogleRoutes(private val api: GoogleApi, private val clock: Clock = Clock.
         }
     }
 
-    private fun waypoint(point: LatLon) = buildJsonObject {
+    private fun waypoint(point: LatLon, headingDeg: Double? = null) = buildJsonObject {
         putJsonObject("location") {
             putJsonObject("latLng") {
                 put("latitude", point.lat)
                 put("longitude", point.lon)
             }
+            headingDeg?.let { put("heading", it.roundToInt().mod(360)) }
         }
     }
 

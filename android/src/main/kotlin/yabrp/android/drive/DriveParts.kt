@@ -136,6 +136,22 @@ fun DongleSettings() {
     WideButton(if (paired.isEmpty()) "No paired device. Look again" else "Look again") { paired = dongle.paired() }
 }
 
+/** Stops the demo and lets it go on. */
+@Composable
+fun DemoPause(modifier: Modifier = Modifier) {
+    val driving = LocalContext.current.driving
+    val paused by driving.paused.collectAsState()
+    WideButton(if (paused) "Go on" else "Pause the demo", modifier) { driving.paused.value = !paused }
+}
+
+/** How bad a low battery is, and the last charger in reach. */
+@Composable
+fun UrgencyLine(live: DriveState) {
+    val urgency = live.urgency ?: return
+    val c = LocalColours.current
+    Text(urgency.text, color = if (urgency.level > 0) c.bad else c.text, style = if (urgency.level > 1) Type.large else Type.strong)
+}
+
 /** Only in builds for tests: drives the plan without a car. */
 @Composable
 fun DemoButton(response: PlanResponse, modifier: Modifier) {
@@ -151,7 +167,7 @@ fun DemoButton(response: PlanResponse, modifier: Modifier) {
             Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(LocalColours.current.panel).verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp),
         ) {
             TopRow("Demo drive", null, { RoundButton(R.drawable.ic_close, "Close") { open = false } })
-            Note("Drives this plan at your desk, without the dongle or a car. It stops at each warning until you answer.")
+            Note("Drives this plan at your desk, without the dongle or a car. At a warning and while yabrp plans it drives on, at 5x at most, so that the answer comes in time. Only Pause stops it.")
             Segments("What happens", DemoKind.entries.map { it to it.label }, kind) { kind = it }
             Segments("Speed", listOf(1 to "1x, turns", 5 to "5x", 20 to "20x", 100 to "100x"), times) { times = it }
             WideButton("Start demo", main = true) { open = false; driving.demo(response, kind, times) }

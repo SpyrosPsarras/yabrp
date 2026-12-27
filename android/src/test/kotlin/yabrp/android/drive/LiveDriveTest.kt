@@ -22,6 +22,7 @@ import yabrp.shared.api.LiveSample
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.ReplanRequest
+import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanTotals
@@ -30,16 +31,21 @@ import java.util.concurrent.Executors
 class LiveDriveTest {
     private val json = Json { ignoreUnknownKeys = true }
     private var live: (LiveRequest) -> Pair<Int, String> = { 404 to """{"code":"NOT_FOUND","message":"x"}""" }
-    private var replan: () -> Pair<Int, String> = { 200 to json.encodeToString(newPlan) }
-    private val newPlan = roadPlan(chargerKm = 60, endKm = 120, start = 40.0).copy(id = "p2")
+    private var replan: (ReplanRequest) -> Pair<Int, String> = { 200 to json.encodeToString(newPlan(it)) }
+
+    /** What a server would plan from there. */
+    private fun newPlan(from: ReplanRequest, change: (yabrp.shared.plan.Plan) -> yabrp.shared.plan.Plan = { it }) =
+        roadPlan(chargerKm = 60, endKm = 120, start = from.batteryPercent, fromKm = kmOf(from.lat)).run { copy(id = "p2", plan = change(plan)) }
     private val server = TinyServer { asked ->
         when {
             "/live" in asked.line -> live(json.decodeFromString(asked.body))
-            "/replan" in asked.line -> replan()
+            "/replan" in asked.line -> replan(json.decodeFromString(asked.body))
             "/telemetry" in asked.line -> 200 to """{"accepted":1,"dropped":0}"""
-            else -> 200 to json.encodeToString(newPlan.copy(id = "p3"))
+            "/chargers" in asked.line -> 200 to chargers
+            else -> 200 to json.encodeToString(json.decodeFromString<PlanRequest>(asked.body).run { roadPlan(chargerKm = 60, endKm = 120, start = startBatteryPercent, fromKm = kmOf(stops.first().lat)).copy(id = "p3") })
         }
     }
+    private var chargers = "[]"
     private var url = server.url
     private val shown = mutableListOf<PlanResponse>()
 
@@ -132,7 +138,7 @@ class LiveDriveTest {
         demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
         drive.replan()
         waitFor { it.plan?.id == "p2" && !it.replanning }
-        val sent = json.decodeFromString<ReplanRequest>(server.asked.last().body)
+        val sent = json.decodeFromString<ReplanRequest>(server.asked.last { "/replan" in it.line }.body)
         assertTrue("${sent.correction}", sent.correction!!.driving > 1.1)
         assertEquals(60_000.0, sent.distanceM!!, 200.0)
         assertEquals(at(60.0).lat, sent.lat, 0.01)
@@ -186,12 +192,12 @@ class LiveDriveTest {
 
     @Test
     fun `when no plan works from here, it asks again further on`() {
-        replan = { 200 to json.encodeToString(newPlan.copy(plan = newPlan.plan.copy(status = PlanStatus.NOTFOUND, reason = "No charger in reach"))) }
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(status = PlanStatus.NOTFOUND, reason = "No charger in reach") }) }
         val car = demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
         waitFor { !it.seeking }
         assertTrue("the warning stays", state.asks)
         assertNull(state.offer)
-        replan = { 200 to json.encodeToString(newPlan) }
+        replan = { 200 to json.encodeToString(newPlan(it)) }
         car.driveTo(63.0)
         waitFor { it.offer != null }
     }
@@ -204,13 +210,13 @@ class LiveDriveTest {
             // Three in a row, because one that is so far off could be wrong.
             for (i in 0..2) drive.add(at(1.0 + i * 0.1).let { LiveSample(1_000.0 + i * 5, 95.0, lat = it.lat, lon = it.lon) })
         }
-        fun total(minutes: Double) = newPlan.copy(plan = newPlan.plan.copy(totals = PlanTotals(170_000.0, minutes, 0.0, minutes)))
-        replan = { 200 to json.encodeToString(total(200.0)) }
+        fun total(from: ReplanRequest, minutes: Double) = newPlan(from) { it.copy(totals = PlanTotals(170_000.0, minutes, 0.0, minutes)) }
+        replan = { 200 to json.encodeToString(total(it, 200.0)) }
         rich()
         assertEquals(NoticeKind.SURPLUS, state.status!!.notices.single().kind)
         waitFor { !it.seeking }
         assertFalse(state.asks)
-        replan = { 200 to json.encodeToString(total(100.0)) }
+        replan = { 200 to json.encodeToString(total(it, 100.0)) }
         rich()
         val offer = waitFor { it.offer != null }.offer!!
         assertEquals(42.0, offer.savedMinutes, 2.0)
@@ -219,6 +225,8 @@ class LiveDriveTest {
 
     @Test
     fun `off the road it follows a new one without a question`() {
+        val beside = encodePolyline(List(40) { at(20.0 + it, eastKm = 3.0) })
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = beside) }) }
         demo(roadPlan(), DemoKind.NORMAL, 20.0)
         for (i in 0..2) drive.add(at(21.0 + i, eastKm = 3.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon) })
         waitFor { it.plan?.id == "p2" }
@@ -232,7 +240,7 @@ class LiveDriveTest {
         drive.without("Charger A")
         val offer = waitFor { it.offer != null }.offer!!
         assertNull(offer.kind)
-        assertEquals(setOf("Charger A"), json.decodeFromString<ReplanRequest>(server.asked.last().body).without)
+        assertEquals(setOf("Charger A"), json.decodeFromString<ReplanRequest>(server.asked.last { "/replan" in it.line }.body).without)
         drive.ignore()
         assertNull(state.offer)
         assertEquals("p1", state.plan!!.id)
@@ -255,7 +263,7 @@ class LiveDriveTest {
 
     @Test
     fun `an estimate stays an estimate after a replan`() {
-        replan = { 200 to json.encodeToString(roadPlan(chargerKm = 60, endKm = 120, start = 89.0).copy(id = "p2")) }
+        replan = { 200 to json.encodeToString(newPlan(it)) }
         drive.start(roadPlan())
         for (i in 0..200) drive.add(at(i * 0.01).let { LiveSample(5_000.0 + i * 5, lat = it.lat, lon = it.lon) })
         drive.replan()
@@ -268,7 +276,7 @@ class LiveDriveTest {
     fun `a new plan tells only what the driver does not know yet`() {
         val plan = roadPlan().let { it.copy(plan = it.plan.copy(note = "No weather forecast")) }
         for ((note, said) in listOf("No weather forecast" to false, "You arrive at the first charger with 4%" to true)) {
-            replan = { 200 to json.encodeToString(newPlan.copy(plan = newPlan.plan.copy(note = note))) }
+            replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(note = note) }) }
             demo(plan, DemoKind.NORMAL, 10.0)
             drive.replan()
             waitFor { it.plan?.id == "p2" && !it.replanning }
@@ -278,7 +286,7 @@ class LiveDriveTest {
 
     @Test
     fun `a new plan that fails keeps the old one`() {
-        replan = { 200 to json.encodeToString(newPlan.copy(plan = newPlan.plan.copy(status = PlanStatus.NOTFOUND, reason = "No charger in reach"))) }
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(status = PlanStatus.NOTFOUND, reason = "No charger in reach") }) }
         demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
         drive.replan()
         waitFor { !it.replanning }

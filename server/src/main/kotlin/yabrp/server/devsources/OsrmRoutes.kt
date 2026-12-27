@@ -12,7 +12,7 @@ import yabrp.server.google.orFail
 import yabrp.server.planner.FerryGuess
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Pace
-import yabrp.server.planner.at
+import yabrp.server.planner.part
 import yabrp.server.planner.Route
 import yabrp.server.planner.RouteLeg
 import yabrp.server.planner.RouteOptions
@@ -21,12 +21,14 @@ import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
 import yabrp.shared.geo.decodePolyline
 import java.nio.file.Path
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val NAME = "The public OSRM test server"
 
 /** OSRM moves a place to the nearest road, however far that is. Beyond this it is not the place the user meant. */
 private const val MAX_SNAP_M = 5_000
+private const val WRONG_ROAD_M = 60.0
 
 /**
  * The server's profile drives at 80% of the speed limit (speed_reduction in its car.lua), 88 km/h on a 110 km/h motorway.
@@ -87,9 +89,9 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
         if (options.avoidTolls || options.avoidHighways) {
             throw SourceException(SOURCE_UNAVAILABLE, "$NAME cannot avoid tolls or motorways. Switch these options off")
         }
-        if (options.ferry != null) return withFerry(waypoints, options.ferry)
-        val road = ask(waypoints)
-        return if (options.avoidFerries) withoutFerries(waypoints, road) else road
+        if (options.ferry != null) return withFerry(waypoints, options.ferry, options.headingDeg)
+        val road = ask(waypoints, options.headingDeg)
+        return if (options.avoidFerries) withoutFerries(waypoints, road, options.headingDeg) else road
     }
 
     // shortcut: one ferry for the whole trip, so not out and back.
@@ -114,7 +116,7 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
     }
 
     /** The ferry goes into the leg where it saves the most road. */
-    private suspend fun withFerry(waypoints: List<LatLon>, name: String): Route {
+    private suspend fun withFerry(waypoints: List<LatLon>, name: String, heading: Double?): Route {
         val ways = ferries.filter { it.name == name }.flatMap { listOf(it, it.back()) }
         val (crossed, ferry) = waypoints.zipWithNext().flatMapIndexed { leg, (from, to) ->
             ways.map { Triple(leg, it, distanceM(from, it.from) + distanceM(it.to, to) - distanceM(from, to)) }
@@ -122,32 +124,45 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
         val sea = RouteStep(
             distanceM(ferry.from, ferry.to), ferry.seconds, listOf(ferry.from, ferry.to), ferry = true, name = ferry.name, boardingS = ferry.boarding * 60.0,
         )
-        val legs = via(waypoints, mapOf(crossed to listOf(ferry.from, ferry.to)))
+        val legs = via(waypoints, mapOf(crossed to listOf(ferry.from, ferry.to)), heading)
         return route(legs.map { parts -> if (parts.size == 1) parts.single() else leg(parts.first().steps + sea + parts.last().steps) })
     }
 
-    private suspend fun withoutFerries(waypoints: List<LatLon>, road: Route): Route {
+    private suspend fun withoutFerries(waypoints: List<LatLon>, road: Route, heading: Double?): Route {
         fun ferryOf(leg: RouteLeg) = leg.steps.find { it.ferry }
         val around = road.legs.withIndex().mapNotNull { (index, leg) ->
             val step = ferryOf(leg) ?: return@mapNotNull null
             index to listOfNotNull(ferries.find { ferry -> ferry.around != null && ferry.isAt(step.points.first()) && ferry.isAt(step.points.last()) }?.around)
         }.toMap()
         if (around.isEmpty()) return road
-        val legs = via(waypoints, around).map { parts -> leg(parts.flatMap { it.steps }) }
+        val legs = via(waypoints, around, heading).map { parts -> leg(parts.flatMap { it.steps }) }
         if (legs.any { ferryOf(it) != null }) throw SourceException(SOURCE_UNAVAILABLE, "$NAME knows no way without a ferry. Allow ferries")
         return route(legs)
     }
 
     /** The legs between the waypoints, each in parts when it has to pass other places. */
-    private suspend fun via(waypoints: List<LatLon>, places: Map<Int, List<LatLon>>): List<List<RouteLeg>> {
-        val legs = ask(waypoints.flatMapIndexed { index, point -> listOf(point) + places[index].orEmpty() }).legs.iterator()
+    private suspend fun via(waypoints: List<LatLon>, places: Map<Int, List<LatLon>>, heading: Double?): List<List<RouteLeg>> {
+        val legs = ask(waypoints.flatMapIndexed { index, point -> listOf(point) + places[index].orEmpty() }, heading).legs.iterator()
         return List(waypoints.size - 1) { index -> List(1 + places[index].orEmpty().size) { legs.next() } }
     }
 
-    private suspend fun ask(waypoints: List<LatLon>): Route {
+    /** With [heading], the car starts in that direction and not with a U-turn. */
+    private suspend fun ask(waypoints: List<LatLon>, heading: Double?): Route {
+        if (heading == null) return ask(waypoints, "")
+        val road = try {
+            ask(waypoints, "&bearings=${heading.roundToInt().mod(360)},45" + ";".repeat(waypoints.size - 1))
+        } catch (e: SourceException) {
+            if (e.code != "GOOGLE_NO_ROUTE") throw e
+            null
+        }
+        // It takes a far road when no near one goes that way.
+        return road?.takeIf { distanceM(it.points.first(), waypoints.first()) < WRONG_ROAD_M } ?: ask(waypoints, "")
+    }
+
+    private suspend fun ask(waypoints: List<LatLon>, direction: String): Route {
         val places = waypoints.joinToString(";") { "${it.lon},${it.lat}" }
         val reply = server.get(
-            "https://routing.openstreetmap.de/routed-car/route/v1/driving/$places?overview=false&steps=true&geometries=polyline&annotations=duration,distance",
+            "https://routing.openstreetmap.de/routed-car/route/v1/driving/$places?overview=false&steps=true&geometries=polyline&annotations=duration,distance$direction",
         )
         return orFail(NAME) { read(reply) }
     }
@@ -202,13 +217,6 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
             }
         }
         return Pace(ends.toDoubleArray(), times.toDoubleArray())
-    }
-
-    private fun Pace.part(from: Double, to: Double): Pace? {
-        if (metres.isEmpty() || to <= from) return null
-        val inside = metres.filter { it > from + 1 && it < to - 1 } + to
-        val start = if (from <= 0) 0.0 else at(from)
-        return Pace(inside.map { it - from }.toDoubleArray(), inside.map { at(it) - start }.toDoubleArray()).takeIf { it.seconds.last() > 0 }
     }
 
     private fun metres(part: JsonObject) = part.getValue("distance").jsonPrimitive.double

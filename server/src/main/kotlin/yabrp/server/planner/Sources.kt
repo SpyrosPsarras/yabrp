@@ -45,6 +45,8 @@ data class RouteOptions(
     val avoidFerries: Boolean = false,
     /** One of [RouteSource.ferries]. The route has to take it. */
     val ferry: String? = null,
+    /** The driving direction at the start, 0 is north. Null when the car stands. */
+    val headingDeg: Double? = null,
 )
 
 /** A ferry that could be on the way, with the whole trip as it would be with it. */

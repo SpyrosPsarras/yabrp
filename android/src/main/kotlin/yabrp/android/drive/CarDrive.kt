@@ -57,7 +57,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         lifecycleScope.launch { driving.turn.map { it?.run { turn to rounded(metres) } }.distinctUntilChanged().collect { invalidate() } }
         lifecycleScope.launch { driving.live.state.map { it.position }.distinctUntilChanged().collect(map::car) }
         lifecycleScope.launch { driving.live.state.distinctUntilChanged { a, b -> a.sceneKey() == b.sceneKey() }.collect { map.drive(it.takeIf { state -> state.running }) } }
-        lifecycleScope.launch { driving.live.state.map { state -> state.news?.run { Triple(kind, stopIndex, sinceUtc) } to state.offer?.response?.id }.distinctUntilChanged().collect { warn() } }
+        lifecycleScope.launch { driving.live.state.map { state -> Triple(state.news?.run { Triple(kind, stopIndex, sinceUtc) }, state.offer?.response?.id, state.urgency?.level) }.distinctUntilChanged().collect { warn() } }
         lifecycleScope.launch { driving.live.state.map { it.message }.distinctUntilChanged().collect { it?.let(::tell) } }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
@@ -148,6 +148,8 @@ private fun rounded(metres: Double) = (if (metres > 5_000) 1_000 else if (metres
 
 /** What would change, in one line. */
 fun questionText(state: DriveState): String {
+    // At the last charger nothing else counts.
+    state.urgency?.takeIf { it.level > 0 && state.offer == null }?.let { return it.text }
     val offer = state.offer ?: return if (state.seeking) "Looking for a charger" else state.slowerText() ?: "No other plan found"
     fun names(all: List<yabrp.shared.plan.PlanStop>) = all.joinToString(", ") { it.name.substringBefore(',') }
     return listOfNotNull(
