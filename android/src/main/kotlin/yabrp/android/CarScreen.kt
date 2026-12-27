@@ -66,7 +66,10 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import yabrp.android.drive.DriveScreen
+import yabrp.android.drive.DriveState
+import yabrp.android.drive.atCharger
 import yabrp.android.drive.carBatteryText
+import yabrp.android.drive.driveScene
 import yabrp.android.drive.driving
 import yabrp.android.drive.lanesBitmap
 import yabrp.android.drive.turnBitmap
@@ -293,6 +296,9 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     private var following = false
     private var car: Pair<Double, Double>? = null
 
+    /** The drive that the map shows, null for the plan. */
+    private var live: DriveState? = null
+
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
         container = surfaceContainer
         build()
@@ -368,12 +374,28 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     }
 
     fun draw() {
-        val plan = model.state.value.plan?.plan
-        val shown = scene(plan, numbers = true)
+        val shown = shown()
         sketch?.run { dark = carContext.isDarkMode; scene = shown; car = this@CarMap.car }
         keyless?.show(shown, carContext.isDarkMode)
         map?.show(carContext, shown, (container?.dpi ?: 160) / 160f, carContext.isDarkMode)
         camera()
+    }
+
+    private fun shown() = live?.let { driveScene(it, numbers = true) } ?: scene(model.state.value.plan?.plan, numbers = true)
+
+    private var asks = true
+
+    /** Whether the question is still on the screen of the car. */
+    fun asking(on: Boolean) {
+        asks = on
+        drive(live ?: return)
+    }
+
+    /** A question and the charging show the rest of the trip, and everything else follows the car. */
+    fun drive(state: DriveState?) {
+        live = state
+        if (state != null) following = !(state.asks && asks) && !state.atCharger
+        draw()
     }
 
     /** The car on the sketch. Google's map draws it by itself. */
@@ -390,11 +412,11 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     @SuppressLint("MissingPermission") // Guidance runs only with the permission.
     fun camera() {
-        keyless?.let { if (following && car != null) it.car(car, true) else it.fit(scene(model.state.value.plan?.plan).points) }
+        keyless?.let { if (following && car != null) it.car(car, true) else { it.car(car, false); it.fit(shown().points) } }
         val ready = map ?: return
         val size = container ?: return
         if (following) ready.followMyLocation(GoogleMap.CameraPerspective.TILTED)
-        else ready.fit(scene(model.state.value.plan?.plan).points, size.width, size.height, covered(), size.dpi / 160f)
+        else ready.fit(shown().points, size.width, size.height, covered(), size.dpi / 160f)
     }
 
     /** How much of each side the car covers with its list and buttons. */

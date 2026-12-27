@@ -16,13 +16,20 @@ const val MAX_PLACES = 5
 interface PlaceSearch {
     /** At most [MAX_PLACES] places, the best match first. */
     suspend fun search(text: String): List<Place>
+
+    /** What is at this position. Null when nothing has a name there. */
+    suspend fun at(position: LatLon): Place? = null
 }
 
 /** Google's addresses may only show in a list without a map (3.1). */
 class GoogleGeocoding(private val api: GoogleApi) : PlaceSearch {
-    override suspend fun search(text: String): List<Place> = api.call(Sku.GEOCODING, { key ->
+    override suspend fun search(text: String): List<Place> = ask("address", text)
+
+    override suspend fun at(position: LatLon) = ask("latlng", "${position.lat},${position.lon}").firstOrNull()
+
+    private suspend fun ask(name: String, value: String): List<Place> = api.call(Sku.GEOCODING, { key ->
         get("https://maps.googleapis.com/maps/api/geocode/json") {
-            parameter("address", text)
+            parameter(name, value)
             parameter("key", key)
         }
     }) { reply ->

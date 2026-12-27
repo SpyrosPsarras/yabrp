@@ -234,7 +234,7 @@ class DrivingTest {
         assertTrue("${info.title}", Regex("Demo\\. Battery \\d+%, live").matches(info.title.toString()))
         assertTrue("${info.text}", Regex("Arrive \\d+%, plan 43%").matches(info.text.toString()))
         assertEquals(listOf("Replan", "End"), template.actionStrip!!.actions.map { it.title.toString() })
-        assertEquals("Charger A", template.destinationTravelEstimate!!.tripText.toString())
+        assertTrue(Regex("\\d+% at Charger A").matches(template.destinationTravelEstimate!!.tripText.toString()))
     }
 
     @Test
@@ -252,25 +252,29 @@ class DrivingTest {
     }
 
     @Test
-    fun `the car warns with Replan and Ignore`() {
+    fun `the car asks and warns until the driver answers`() {
         val screen = car().second
         val controller = ScreenController(screen).moveToState(Lifecycle.State.STARTED)
         demoUntil(DemoKind.MORE_USE) { it.notice != null }
         wait(0.5)
         // The test host does not keep alerts, so this checks what goes to it.
-        val alert = screen.warning(state.notice!!)
-        assertTrue(alert.title.toString().startsWith("Arrive with only"))
-        assertTrue("Charger A" in alert.subtitle.toString())
+        assertTrue(screen.question(state).title.toString(), Regex("Arrive with only \\d+% at Charger A").matches(screen.question(state).title.toString()))
+        val offer = Offer(roadPlan(chargerKm = 60, endKm = 120).copy(id = "p2"), listOf(state.plan!!.plan.stops[1].copy(name = "Charger B")), emptyList(), -12.0, 0.0, 0.0, NoticeKind.LOW_ARRIVAL)
+        val alert = screen.question(state.copy(offer = offer))
+        assertEquals("Add Charger B, 30 min", alert.subtitle.toString())
         val advice = screen.message(offlineAdvice(state.plan!!.plan, state.status!!))
         assertEquals("No connection to your server, so no new plan", advice.title.toString())
-        assertTrue(advice.subtitle.toString(), "slower" in advice.subtitle.toString())
-        assertEquals(listOf("Replan", "Ignore"), alert.actions.map { it.title.toString() })
+        assertTrue(advice.subtitle.toString(), "Stay under" in advice.subtitle.toString())
+        assertEquals(listOf("Accept", "Ignore"), alert.actions.map { it.title.toString() })
         // The alert goes away after 10 seconds. The card keeps the warning until the driver answers.
         val template = screen.onGetTemplate() as NavigationTemplate
         assertTrue((template.navigationInfo as MessageInfo).title.toString().startsWith("Arrive with only"))
         assertEquals(listOf("Replan", "Ignore", "End"), template.actionStrip!!.actions.map { it.title.toString() })
         driving.live.ignore()
-        assertTrue(((screen.onGetTemplate() as NavigationTemplate).navigationInfo as MessageInfo).title.toString().startsWith("Demo. Battery"))
+        val after = (screen.onGetTemplate() as NavigationTemplate).navigationInfo as MessageInfo
+        assertTrue("the battery is still too low", after.title.toString().startsWith("Arrive with only"))
+        assertTrue(after.text.toString(), "Stay under" in after.text.toString())
+        assertEquals(listOf("Replan", "End"), (screen.onGetTemplate() as NavigationTemplate).actionStrip!!.actions.map { it.title.toString() })
         controller.moveToState(Lifecycle.State.DESTROYED)
     }
 }

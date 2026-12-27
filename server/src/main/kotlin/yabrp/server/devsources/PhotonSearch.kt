@@ -30,6 +30,11 @@ class PhotonSearch(http: HttpClient) : PlaceSearch {
         return orFail(NAME) { reply.getValue("features").jsonArray.map { place(it.jsonObject) } }
     }
 
+    override suspend fun at(position: LatLon): Place? {
+        val reply = server.get("https://photon.komoot.io/reverse?lat=${position.lat}&lon=${position.lon}")
+        return orFail(NAME) { reply.getValue("features").jsonArray.firstOrNull()?.let { place(it.jsonObject) } }?.takeIf { it.address.isNotEmpty() }
+    }
+
     private fun place(feature: JsonObject): Place {
         val properties = feature.getValue("properties").jsonObject
         fun text(vararg names: String) = names.mapNotNull { properties[it]?.jsonPrimitive?.contentOrNull }.joinToString(" ")

@@ -21,11 +21,14 @@ import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanStop
 import kotlin.math.ceil
+import kotlin.math.max
 
 /** A label on the map: an icon, and the battery or the minutes at a charger. */
 data class Pin(
     val lat: Double, val lon: Double, @DrawableRes val icon: Int, val text: String, val name: String,
     val charge: Boolean = false, val failed: Boolean = false, val chosen: Boolean = false,
+    /** The number of the plan that this label chooses, when it is not a stop of this one. */
+    val other: Int? = null,
 )
 
 /** A ferry, from port to port. */
@@ -37,12 +40,16 @@ data class Crossing(val from: Pair<Double, Double>, val to: Pair<Double, Double>
 /** What a map shows, the Google map and the sketch alike. */
 data class Scene(
     val pins: List<Pin> = emptyList(), val road: List<Pair<Double, Double>> = emptyList(), val failed: List<List<Pair<Double, Double>>> = emptyList(), val estimate: Boolean = false, val crossings: List<Crossing> = emptyList(),
+    /** The part of the road that the battery does not reach yet, in grey. */
+    val rest: List<Pair<Double, Double>> = emptyList(),
+    /** The roads of other plans. */
+    val others: List<List<Pair<Double, Double>>> = emptyList(),
 ) {
-    val points get() = road + pins.map { it.lat to it.lon }
+    val points get() = road + rest + pins.map { it.lat to it.lon }
 }
 
-/** [numbers] puts the number of the stop in front, because the list in a car has the same ones. */
-fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numbers: Boolean = false): Scene {
+/** With [others], the other plans have a pale label that chooses them. [numbers] puts the number of the stop in front, because the list in a car has the same ones. */
+fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numbers: Boolean = false, others: Boolean = false): Scene {
     val stops = other?.stops ?: plan?.stops.orEmpty()
     if (plan == null || stops.isEmpty()) return Scene()
     // An alternative with only other chargers has no road of its own.
@@ -52,7 +59,30 @@ fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numb
         Pin(stop.lat, stop.lon, stopIcon(stops, i), if (numbers) "${line.marker}  $text" else text, line.name, stop.charger != null, !stop.validStep, i == chosen)
     }
     val crossings = stops.flatMap { it.ferries }.map { Crossing(it.fromLat to it.fromLon, it.toLat to it.toLon, it.name ?: "Ferry") }
-    return Scene(pins, road, if (other != null) emptyList() else failedParts(road, stops), other != null && other.polyline == null, crossings)
+    val labels = if (!others) emptyList() else otherPlans(plan, other, pins)
+    return Scene(pins + labels.mapNotNull { it.first }, road, if (other != null) emptyList() else failedParts(road, stops), other != null && other.polyline == null, crossings, others = labels.mapNotNull { it.second })
+}
+
+/**
+ * A label for each plan that is not on the screen, at a charger or on the road, where it covers no other pin. With its road, when a source has checked it.
+ * Without such a place there is no label. The Alternatives page has every plan.
+ */
+private fun otherPlans(plan: Plan, shown: PlanAlternative?, pins: List<Pin>): List<Pair<Pin?, List<Pair<Double, Double>>?>> {
+    val now = (shown?.totals ?: plan.totals ?: return emptyList()).totalMinutes
+    val taken = pins.map { it.lat to it.lon }.toMutableList()
+    fun span(of: (Pair<Double, Double>) -> LatLon) = taken.maxOf { a -> taken.maxOf { b -> distanceM(of(a), of(b)) } }
+    val whole = max(span { LatLon(it.first, taken[0].second) }, span { LatLon(taken[0].first, it.second) })
+    // The map shows the whole trip. Above a half open sheet a pin is about a third of it wide and a seventh high.
+    fun free(at: Pair<Double, Double>) = taken.none { distanceM(LatLon(at.first, 0.0), LatLon(it.first, 0.0)) < whole / 7 && distanceM(LatLon(at.first, at.second), LatLon(at.first, it.second)) < whole / 3 }
+    return (listOf(null) + plan.alternatives).withIndex().filter { it.value !== shown }.mapNotNull { (i, other) ->
+        val stops = other?.stops ?: plan.stops
+        val totals = other?.totals ?: plan.totals!!
+        val own = if (other == null) plan.polyline.takeIf { shown?.polyline != null } else other.polyline
+        val road = own?.let(::decodePolyline)?.takeIf { it.size > 1 }
+        val place = (stops.filter { it.charger != null }.map { it.lat to it.lon } + road.orEmpty().let { r -> (1..3).mapNotNull { r.getOrNull(r.size * it / 4) } }).firstOrNull(::free)
+        val pin = place?.let { taken += it; Pin(it.first, it.second, R.drawable.ic_split, difference(totals.totalMinutes - now), "Another plan", other = i) }
+        if (pin == null && road == null) null else pin to road
+    }
 }
 
 @DrawableRes
@@ -86,7 +116,7 @@ fun drawPin(canvas: Canvas, context: Context, x: Float, y: Float, density: Float
         addRoundRect(box, 14 * density, 14 * density, Path.Direction.CW)
         moveTo(x - 6 * density, box.bottom - 1); lineTo(x, y); lineTo(x + 6 * density, box.bottom - 1); close()
     }
-    paint.color = (if (pin.chosen) c.accent else c.card).toArgb()
+    paint.color = (if (pin.chosen) c.accent else if (pin.other != null) c.accentSoft else c.card).toArgb()
     paint.setShadowLayer(4 * density, 0f, density, 0x66000000)
     canvas.drawPath(shape, paint)
     paint.clearShadowLayer()
@@ -97,9 +127,9 @@ fun drawPin(canvas: Canvas, context: Context, x: Float, y: Float, density: Float
         canvas.drawRoundRect(box, 14 * density, 14 * density, paint)
         paint.style = Paint.Style.FILL
     }
-    val text = (if (pin.chosen) c.onAccent else c.text).toArgb()
+    val text = (if (pin.chosen) c.onAccent else if (pin.other != null) c.onAccentSoft else c.text).toArgb()
     ContextCompat.getDrawable(context, pin.icon)?.mutate()?.run {
-        setTint(if (pin.charge && !pin.chosen) c.charge.toArgb() else text)
+        setTint(if (pin.chosen || pin.other != null) text else if (pin.failed) c.bad.toArgb() else if (pin.charge) c.charge.toArgb() else text)
         val left = (box.left + 10 * density).toInt()
         val top = (box.centerY() - icon / 2).toInt()
         setBounds(left, top, left + icon.toInt(), top + icon.toInt())
@@ -175,22 +205,24 @@ class RouteSketch(context: Context) : View(context) {
             lines.strokeWidth = wide * density
             drawPath(path, lines)
         }
-        draw(scene.road, c.panel.toArgb(), 10f)
+        scene.others.forEach { draw(it, c.muted.toArgb(), 5f) }
+        if (scene.rest.isNotEmpty()) { draw(scene.rest, c.routeEdge.toArgb(), 10f); draw(scene.rest, c.muted.toArgb(), 6f) }
+        draw(scene.road, c.routeEdge.toArgb(), 10f)
         if (scene.estimate) lines.pathEffect = DashPathEffect(floatArrayOf(1f, 11 * density), 0f)
-        draw(scene.road, c.accent.toArgb(), 6f)
+        draw(scene.road, c.route.toArgb(), 6f)
         lines.pathEffect = null
         scene.failed.forEach { draw(it, c.bad.toArgb(), 6f) }
         scene.crossings.forEach { sea ->
-            draw(listOf(sea.from, sea.to), c.panel.toArgb(), 10f)
+            draw(listOf(sea.from, sea.to), c.routeEdge.toArgb(), 8f)
             lines.pathEffect = DashPathEffect(floatArrayOf(1f, 9 * density), 0f)
-            draw(listOf(sea.from, sea.to), c.accent.toArgb(), 4f)
+            draw(listOf(sea.from, sea.to), c.route.toArgb(), 4f)
             lines.pathEffect = null
         }
         scene.crossings.forEach { sea -> drawPin(this, context, flat.x(sea.middle.second) + area.left, flat.y(sea.middle.first) + area.top, density * text, sea.pin, c) }
 
         // Start and end last, so a charger next to them does not hide them. The open stop is on top of all.
-        val last = scene.pins.lastIndex
-        boxes = scene.pins.withIndex().sortedBy { (i, pin) -> if (pin.chosen) 2 else if (i == 0 || i == last) 1 else 0 }
+        val last = scene.pins.indexOfLast { it.other == null }
+        boxes = scene.pins.withIndex().sortedBy { (i, pin) -> if (pin.other != null) -1 else if (pin.chosen) 2 else if (i == 0 || i == last) 1 else 0 }
             .map { (i, pin) -> i to drawPin(this, context, flat.x(pin.lon) + area.left, flat.y(pin.lat) + area.top, density * text, pin, c) }
         car?.let { (lat, lon) ->
             lines.style = Paint.Style.FILL

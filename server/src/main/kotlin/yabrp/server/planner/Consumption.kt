@@ -50,7 +50,7 @@ internal class Consumption(private val vehicle: VehicleProfile) {
         if (ferry) return Energy(0.0, 0.0, 0.0, 0.0)
         if (distanceM <= 0) return Energy(0.0, 0.0, 0.0, auxWh)
 
-        val headWind = weather.windMs * cos(Math.toRadians(weather.windFromDeg - headingDeg))
+        val headWind = weather.windMs * if (weather.windFromDeg.isNaN()) 1.0 else cos(Math.toRadians(weather.windFromDeg - headingDeg))
         val airSpeed = (distanceM / seconds + headWind) / REFERENCE_MS
         val density = (REFERENCE_TEMPERATURE_C + 273.15) / (weather.temperatureC + 273.15)
         // A tail wind faster than the car pushes it, so the sign has to survive the square.

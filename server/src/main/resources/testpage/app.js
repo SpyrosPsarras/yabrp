@@ -208,7 +208,7 @@ const vehiclePage = () => ({
       return row
     })),
     h('h2', {}, 'How you drive'),
-    card(slider('Speed, compared with traffic', kept.settings.speedPercent, { min: 70, max: 130 }, set('speedPercent')),
+    card(slider('Speed, 100% = the speed limit', kept.settings.speedPercent, { min: 70, max: 130 }, set('speedPercent')),
       slider('Maximum speed', kept.settings.maxSpeedKmh ?? 160, { min: 60, max: 160, step: 5, text: v => v === 160 ? 'No limit' : `${v} km/h` }, v => { kept.settings.maxSpeedKmh = v === 160 ? null : v })),
   ],
 })

@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import yabrp.shared.plan.Correction
 import yabrp.shared.plan.EnergyProfile
+import yabrp.shared.plan.Stop
 import yabrp.shared.plan.StopKind
 
 /** One reading of the car, with the names, units and signs of design 11.2. Nothing is required. */
@@ -92,7 +93,17 @@ data class LiveStatus(
     val notices: List<Notice>,
     /** Offer the driver a replan. */
     val replan: Boolean,
+    /** How far the battery lasts from here, down to the lowest that the driver allows, without charging. Null off the route. */
+    val reachM: Double? = null,
+    /** The battery at the destination without charging. Below zero it is what is missing. */
+    val endPercent: Double? = null,
+    /** How to get to the next stop with this battery. Null when there is no need for it, or no speed is slow enough. */
+    val slower: SlowerAdvice? = null,
 )
+
+/** With at most [maxKmh] the car gets to the next stop with [arrivalPercent]. */
+@Serializable
+data class SlowerAdvice(val maxKmh: Int, val arrivalPercent: Double)
 
 @Serializable
 data class StopForecast(
@@ -107,6 +118,8 @@ data class StopForecast(
     val minimumPercent: Double,
     /** The lowest battery % on the way from the stop before. */
     val lowestPercent: Double,
+    /** How far the battery would fall below empty. */
+    val missingPercent: Double = 0.0,
 )
 
 /** Battery points at the next arrival, compared with the plan. Below zero is worse than planned. They add up to the whole change. */
@@ -160,6 +173,10 @@ data class ReplanRequest(
     val profileVersion: Int = 0,
     /** Metres driven along the plan, from [LiveStatus.distanceM]. Helps when the road passes a place twice. */
     val distanceM: Double? = null,
+    /** Chargers that this trip does not want any more. */
+    val without: Set<String> = emptySet(),
+    /** A new place to go to first. */
+    val via: Stop? = null,
 ) {
     init {
         require(lat in -90.0..90.0 && lon in -180.0..180.0) { "The position is not valid" }

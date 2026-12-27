@@ -175,9 +175,10 @@ class Plans(
             val landing = trip.drive.landing(driven)
             val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
             val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
-            Triple(listOf(here) + stopsAhead(old, driven, request) + old.trace.request.stops.last(), Replan(learned, trip.drive, driven), start)
+            Triple(listOf(here) + listOfNotNull(request.via) + stopsAhead(old, driven, request) + old.trace.request.stops.last(), Replan(learned, trip.drive, driven), start)
         }
-        val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant())
+        val wishes = old.trace.request.preferences
+        val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + request.without))
         val response = create(plan, old.vehicle, replan, id)
         trip.lock.withLock {
             val status = trip.tracker.status()
@@ -200,6 +201,7 @@ class Plans(
             val (visit, at) = there
             // At a charger it may still have to charge.
             val charges = stop.chargeHere && request.batteryPercent < (visit.departurePercent ?: 0.0) - 5
+            if (visit.charger?.id in request.without) return@filter false
             at > drivenM + if (charges) -AT_STOP_M else AT_STOP_M
         }.map { it.first }
     }

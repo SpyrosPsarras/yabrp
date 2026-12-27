@@ -7,6 +7,7 @@ import yabrp.shared.api.LiveSample
 import yabrp.shared.api.LiveStatus
 import yabrp.shared.api.Notice
 import yabrp.shared.api.NoticeKind
+import yabrp.shared.api.SlowerAdvice
 import yabrp.shared.api.StopForecast
 import yabrp.shared.car.Lesson
 import yabrp.shared.geo.LatLon
@@ -92,6 +93,10 @@ private const val LOW_MARGIN = 3.0
 /** The planner uses the battery down to the minimum, so a low arrival is news only when the plan did not say it. */
 private const val LOW_BELOW_PLAN = 3.0
 private const val LOW_END = 2.0
+private val SLOWER_KMH = listOf(110, 100, 90, 80, 70, 60, 50)
+
+/** Nobody should plan to arrive with less. */
+private const val LAST_RESERVE = 3.0
 private const val SURPLUS_START = 8.0
 private const val SURPLUS_END = 5.0
 private const val SKIP_START = 5.0
@@ -508,6 +513,35 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         }
     }
 
+    /** How far the car gets before the battery is at the lowest the driver allows, without charging, and the battery at the destination. */
+    private fun reach(startWh: Double): Pair<Double, Double> {
+        var left = startWh
+        var at = along
+        var reach: Double? = null
+        val floor = wh(profile.floorPercent)
+        road.walk(along, stopM.last()) {
+            val used = it.wh(correction)
+            if (reach == null && left - used < floor) reach = at + it.metres * ((left - floor) / used).coerceIn(0.0, 1.0)
+            left = min(fullWh, left - used)
+            at += it.metres
+        }
+        return (reach ?: at) - along to left / fullWh * 100
+    }
+
+    /** The highest top speed that saves enough for the next stop. When none does, the one that at least gets there. */
+    private fun slower(arrival: Arrival, startWh: Double): SlowerAdvice? {
+        fun at(kmh: Int): Double {
+            var left = startWh
+            road.walk(along, stopM[arrival.index]) { left = min(fullWh, left - it.wh(correction, kmh / 3.6)) }
+            return left / fullWh * 100
+        }
+        val tried = SLOWER_KMH.map { SlowerAdvice(it, at(it)) }.filter { it.arrivalPercent > arrival.percent + 0.5 }
+        return tried.firstOrNull { it.arrivalPercent >= minimum(plan.stops[arrival.index]) } ?: tried.lastOrNull { it.arrivalPercent >= LAST_RESERVE }
+    }
+
+    /** A low arrival is news from here on. */
+    private fun limit(stop: PlanStop) = minimum(stop).let { max(it, min(it + LOW_MARGIN, (stop.arrivalPercent ?: 0.0) - LOW_BELOW_PLAN)) }
+
     /** A stop counts as next until the car is well past it, because it charges there. */
     private fun nextStop() = (1..plan.stops.lastIndex).firstOrNull { stopM[it] > along - AT_STOP_M } ?: plan.stops.lastIndex
 
@@ -525,6 +559,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         val live = age != null && age <= FRESH_S
         val now = estimateWh()
         val arrivals = if (off) emptyList() else arrivals(road, now, correction)
+        val reach = if (off) null else reach(now)
         return LiveStatus(
             utc = time,
             batteryPercent = if (live) soc!! else percent(now),
@@ -539,12 +574,15 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
                 val stop = plan.stops[it.index]
                 StopForecast(
                     it.index, stop.kind, stop.name, max(0.0, stopM[it.index] - along), max(0.0, it.percent), stop.arrivalPercent ?: 0.0,
-                    minimum(stop), max(0.0, it.lowest),
+                    minimum(stop), max(0.0, it.lowest), max(0.0, -it.percent),
                 )
             },
             why = if (off) null else why(now),
             notices = active.toList(),
             replan = active.any { it.kind != NoticeKind.SURPLUS },
+            reachM = reach?.first,
+            endPercent = reach?.second,
+            slower = arrivals.firstOrNull { stopM[it.index] > along + AT_STOP_M }?.takeIf { it.percent < limit(plan.stops[it.index]) }?.let { slower(it, now) },
         )
     }
 
@@ -582,7 +620,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         fun notice(kind: NoticeKind, percent: Double, plannedPercent: Double, minimum: Double, text: String) =
             Notice(kind, time, arrival.index, max(0.0, percent), plannedPercent, minimum, text = text)
 
-        val limit = max(minimum, min(minimum + LOW_MARGIN, plannedPercent - LOW_BELOW_PLAN))
+        val limit = limit(stop)
         val doubt = doubt(arrival)
         if (arrival.percent < limit + if (isOn(NoticeKind.LOW_ARRIVAL, arrival.index)) LOW_END else -doubt) {
             val than = if (arrival.percent < minimum) "below" else "close to"

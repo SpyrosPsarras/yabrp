@@ -17,6 +17,7 @@ import yabrp.shared.api.LiveSample
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.ReplanRequest
+import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.Preferences
@@ -58,7 +59,7 @@ class Guess(val share: Double, val corrected: Double, val plain: Double, val nai
 /** A warning about a low arrival: how far before the stop it came, and how long it stayed on. */
 class Warning(val kmBefore: Double, var kmOn: Double)
 
-class Outcome(val warnings: List<Warning>, val planned: Double, val guesses: List<Guess>, val real: Double, val notices: List<String>, val factors: List<Double>) {
+class Outcome(val legKm: Double, val warnings: List<Warning>, val planned: Double, val guesses: List<Guess>, val real: Double, val notices: List<String>, val factors: List<Double>) {
     fun error(share: Double, guess: (Guess) -> Double) = kotlin.math.abs(guess(guesses.first { it.share == share }) - real)
 }
 
@@ -80,7 +81,7 @@ class Simulator(private val world: World, private val trip: Trip) {
         val request = PlanRequest(
             listOf(trip.from, trip.to), trip.startPercent, "vw-e-golf-2019", clock().toKotlinInstant(),
             // High minimums, so that a thirsty car still arrives and the real arrival is a number.
-            Preferences(minArrivalChargerPercent = 30.0, minArrivalDestinationPercent = 30.0, maxChargePercent = 95.0),
+            Preferences(minArrivalChargerPercent = 30.0, minArrivalDestinationPercent = 30.0, maxChargePercent = 95.0, chargeStops = ChargeStops.FEWEST),
         )
         var made: PlanResponse = plans.create(request, eGolf())
         check(made.plan.status == PlanStatus.OK) { "${made.plan.status} ${made.plan.reason}" }
@@ -92,6 +93,7 @@ class Simulator(private val world: World, private val trip: Trip) {
         val factors = mutableListOf<Double>()
         val warnings = mutableListOf<Warning>()
         var warned = false
+        var legStop = 1
         var last: LiveReply? = null
         var at = 0.0
         var warnedAt = 0.0
@@ -109,7 +111,8 @@ class Simulator(private val world: World, private val trip: Trip) {
                 val name = notice.kind.name.lowercase() + if (notice.canSkip) " (can skip)" else ""
                 if (notices.lastOrNull() != name) notices += name
             }
-            val low = reply.status.notices.any { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }
+            // Just before a stop the warning can already be about the next leg.
+            val low = reply.status.notices.any { (it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY) && it.stopIndex == legStop }
             if (low && !warned) {
                 val stop = reply.status.notices.first { it.kind != NoticeKind.SURPLUS && it.stopIndex != null }.stopIndex
                 warnings += Warning(reply.status.stops.first { it.index == stop }.distanceM / 1000, 0.0)
@@ -144,12 +147,14 @@ class Simulator(private val world: World, private val trip: Trip) {
             legStart = car.percent
             if (record) warnings.clear()
             if (record) warned = false
+            legStop = stop
             while (at < to) {
                 val share = (at - from) / (to - from)
                 if (leaveAt != null && share >= leaveAt) return null
                 if (record && drive.gapAt != null && share >= drive.gapAt) {
                     val start = gapStart ?: car.utc.also { gapStart = it }
-                    silent = car.utc < start + drive.gapMinutes * 60
+                    // On a short leg it ends earlier, or there is nothing to see after it.
+                    silent = car.utc < start + drive.gapMinutes * 60 && share < 0.7
                 }
                 at += car.drive(drive.habits.drives?.invoke((at - from) / 1000, road.kmh(at)) ?: road.kmh(at), road.slope(at), road.heading(at))
                 tick(road.place(at.coerceAtMost(to)))
@@ -159,7 +164,7 @@ class Simulator(private val world: World, private val trip: Trip) {
                 }
             }
             at = to
-            return Outcome(warnings.toList(), made.plan.stops[stop].arrivalPercent!!, guesses, car.percent, notices, factors)
+            return Outcome((to - from) / 1000, warnings.toList(), made.plan.stops[stop].arrivalPercent!!, guesses, car.percent, notices, factors)
         }
 
         send()

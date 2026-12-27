@@ -11,15 +11,14 @@ import yabrp.shared.plan.BatteryPoint
 import yabrp.shared.plan.Correction
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
-import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.PlanTotals
 import yabrp.shared.plan.StopKind
-import yabrp.shared.plan.VehiclePlug
 import yabrp.shared.plan.VehicleProfile
+import java.time.Duration
 import java.time.Instant
 import kotlin.math.max
 import kotlin.math.min
@@ -190,6 +189,7 @@ class Planner(
         private val consumption = Consumption(vehicle)
         private val correction = replan?.correction ?: Correction.NONE
         private val stops = request.stops.map { LatLon(it.lat, it.lon) }
+        private val start = options.departure ?: Instant.now()
 
         private lateinit var base: Road
         private lateinit var baseDrive: Drive
@@ -226,7 +226,7 @@ class Planner(
             val cost = cost(visits)
         }
 
-        private fun cost(visits: List<Visit>) = visits.sumOf { it.driveSeconds + search.stopCost(it.node, it.chargeSeconds) }
+        private fun cost(visits: List<Visit>) = visits.sumOf { it.driveSeconds + it.waitSeconds + search.stopCost(it.node, it.chargeSeconds) }
 
         suspend fun plan(baseRoute: Route, onValid: (Planned) -> Boolean): Planned {
             val track = cut(baseRoute, preferences)
@@ -355,7 +355,8 @@ class Planner(
                 "a full battery at the start" to if (replan == null) request.copy(startBatteryPercent = 100.0) else request,
                 "a minimum arrival of ${percent(LOW_ARRIVAL_PERCENT)}" to request.copy(preferences = low),
                 "charging to 100%" to request.copy(preferences = preferences.copy(maxChargePercent = 100.0)),
-                "every charger power and plug" to request.copy(preferences = preferences.copy(minChargerKw = 0.0, plugs = emptySet())),
+                "every charger power, plug and size" to request.copy(preferences = preferences.copy(minChargerKw = 0.0, plugs = emptySet(), minPlugs = 1)),
+                "the chargers that you left out" to request.copy(preferences = preferences.copy(excludedChargers = emptySet())),
                 "a top speed of ${LOW_SPEED_KMH.roundToInt()} km/h" to
                     request.copy(preferences = preferences.copy(maxSpeedKmh = min(preferences.maxSpeedKmh ?: LOW_SPEED_KMH, LOW_SPEED_KMH))),
             ).filter { (_, other) -> other != request && Trip(other, vehicle, replan, options).arrives(this, route, near) }.map { it.first }
@@ -419,9 +420,25 @@ class Planner(
             return max(0.0, wh) * 3.6 / vehicle.dcKw / vehicle.chargeEfficiency
         }
 
+        /** The same with the time that the user wants to spend at the stops before that point. */
+        private fun standingS(track: Track, point: Int): Double {
+            var waits = 0.0
+            request.stops.drop(1).zip(track.legEnds).takeWhile { (_, end) -> end <= point }.forEach { (stop, end) ->
+                val arrive = track.seconds[end] + chargingS(track, end) + waits
+                val leave = stop.leaveAt?.let { Duration.between(start, it.toJavaInstant()).toMillis() / 1000.0 } ?: 0.0
+                waits += max(stop.stayMinutes?.times(60) ?: 0.0, leave - arrive).coerceAtLeast(0.0)
+            }
+            return chargingS(track, point) + waits
+        }
+
         private suspend fun loadWeather(track: Track) {
-            val start = options.departure ?: Instant.now()
-            val new = ask { weather.along(track, 0, start) { chargingS(track, it) } }
+            // On the road the real weather counts.
+            preferences.weather?.takeIf { replan == null }?.let { wish ->
+                weatherNote = "This plan uses the weather that you typed"
+                forecast = listOf(track.points.first() to Weather(wish.temperatureC, wish.headWindMs, Double.NaN, if (wish.rain) 1.0 else 0.0))
+                return
+            }
+            val new = ask { weather.along(track, 0, start) { standingS(track, it) } }
             val known = new ?: replan?.road?.forecast
             weatherIncluded = known != null
             weatherNote = when {
@@ -438,7 +455,8 @@ class Planner(
 
         /** Origin, then for each section its chargers in order and the stop that ends it. */
         private fun nodes(near: List<Charger>): List<Node> {
-            val wanted = near.mapNotNull { plug(it, preferences.minChargerKw, preferences.plugs) }
+            val wanted = near.filter { it.id !in preferences.excludedChargers }
+                .mapNotNull { vehicle.plug(it, preferences.minChargerKw, preferences.plugs) }.filter { (it.plugs ?: 1) >= preferences.minPlugs }
             val nodes = mutableListOf(Node(StopKind.ORIGIN, request.stops.first().label, stops.first(), 0))
             var from = 0
             base.legEnds.forEachIndexed { section, to ->
@@ -449,23 +467,15 @@ class Planner(
                 val here = if (!stop.chargeHere) null else near
                     .filter { distanceM(it.position, stops[number]) <= SAME_PLACE_M }
                     .sortedBy { distanceM(it.position, stops[number]) }
-                    .firstNotNullOfOrNull { plug(it, 0.0, emptySet()) }
-                nodes += Node(kind, stop.label, stops[number], to, here)
+                    .firstNotNullOfOrNull { vehicle.plug(it, 0.0, emptySet()) }
+                nodes += Node(
+                    kind, stop.label, stops[number], to, here, minArrival = stop.minArrivalPercent, chargeTo = stop.chargeToPercent, staySeconds = (stop.stayMinutes ?: 0.0) * 60,
+                    leaveSeconds = stop.leaveAt?.let { Duration.between(start, it.toJavaInstant()).toMillis() / 1000.0 } ?: 0.0,
+                )
                 from = to
             }
             return nodes
         }
-
-        /** The fastest way to charge there, or null when the car or the user rules it out. */
-        private fun plug(charger: Charger, minKw: Double, wanted: Set<VehiclePlug>): Plugged? = charger.connectors
-            .mapNotNull { connector ->
-                val plug = VehiclePlug.entries.find { it.name == connector.plug.name } ?: return@mapNotNull null
-                if (plug !in vehicle.plugs || wanted.isNotEmpty() && plug !in wanted) return@mapNotNull null
-                if (connector.powerKw <= 0 || connector.powerKw < minKw) return@mapNotNull null
-                plug to connector.powerKw
-            }
-            .maxByOrNull { (plug, kw) -> min(kw, if (plug == VehiclePlug.TYPE2) vehicle.acKw else vehicle.dcKw) }
-            ?.let { (plug, kw) -> Plugged(charger, plug, kw, Charging(vehicle, plug, kw)) }
 
         /** Not a place on a ferry, because the car cannot leave it there. */
         private fun nearestRoad(place: LatLon, from: Int, to: Int): Spot {
@@ -535,6 +545,7 @@ class Planner(
         /** Drives the choice on the best knowledge so far. */
         private fun drive(choice: Choice): List<Visit> {
             var battery = request.startBatteryPercent
+            var time = 0.0
             val visits = mutableListOf(Visit(choice.nodes.first(), null, battery, battery, 0.0, true))
             for (i in 1..choice.nodes.lastIndex) {
                 val node = choice.nodes[i]
@@ -544,6 +555,10 @@ class Planner(
                 val departure = max(arrival, choice.chargeTo[i] ?: arrival)
                 val seconds = if (choice.chargeTo[i] == null) 0.0 else node.plugged!!.charging.seconds(arrival, departure)
                 visits += Visit(node, leg, arrival, departure, seconds, search.passes(choice.nodes[i - 1], walk, node), leg.ferries(battery))
+                time += leg.seconds
+                val ready = time + if (node.plugged == null) 0.0 else seconds + preferences.stopOverheadMinutes * 60
+                visits.last().waitSeconds = node.leave(time, ready) - ready
+                time = ready + visits.last().waitSeconds
                 battery = departure
             }
             return visits
@@ -553,7 +568,7 @@ class Planner(
             val drive = visits.sumOf { it.driveSeconds } / 60
             val charge = visits.sumOf { it.chargeSeconds } / 60
             val overhead = visits.count { it.node.plugged != null } * preferences.stopOverheadMinutes
-            return PlanTotals(visits.sumOf { it.distanceM }, drive, charge, drive + charge + overhead)
+            return PlanTotals(visits.sumOf { it.distanceM }, drive, charge, drive + charge + overhead + visits.sumOf { it.waitSeconds } / 60, visits.sumOf { it.leg?.wh ?: 0.0 })
         }
 
         private fun result(
@@ -613,8 +628,8 @@ class Planner(
 
         private fun minimum(node: Node) = when (node.kind) {
             StopKind.ORIGIN -> null
-            StopKind.DESTINATION -> preferences.minArrivalDestinationPercent
-            else -> preferences.minArrivalChargerPercent
+            StopKind.DESTINATION -> node.minArrival ?: preferences.minArrivalDestinationPercent
+            else -> node.minArrival ?: preferences.minArrivalChargerPercent
         }
 
         private fun battery(visits: List<Visit>): List<BatteryPoint> {
@@ -639,10 +654,9 @@ class Planner(
                 arrivalPercent = visit.arrival.takeIf { node.kind != StopKind.ORIGIN },
                 departurePercent = visit.departure.takeIf { node.kind != StopKind.DESTINATION },
                 chargeMinutes = visit.chargeSeconds / 60,
+                waitMinutes = visit.waitSeconds / 60,
                 validStep = visit.valid,
-                charger = node.plugged?.let {
-                    PlanCharger(it.charger.id, it.charger.name, it.charger.network, it.plug, it.powerKw, it.charger.attribution)
-                },
+                charger = node.plugged?.forUser(),
                 minimumPercent = minimum(node),
                 ferries = visit.ferries,
             )
@@ -659,6 +673,8 @@ class Planner(
         val valid: Boolean,
         val ferries: List<PlanFerry> = emptyList(),
     ) {
+        /** At the stop, longer than the charging takes. */
+        var waitSeconds = 0.0
         val distanceM get() = leg?.distanceM ?: 0.0
         val driveSeconds get() = leg?.seconds ?: 0.0
     }

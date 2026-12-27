@@ -4,6 +4,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import yabrp.shared.api.ApiError
+import yabrp.shared.api.ChargerSearch
+import yabrp.shared.api.FoundCharger
+import yabrp.shared.api.Network
+import yabrp.shared.api.Position
 import yabrp.shared.api.LiveReply
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
@@ -29,6 +33,13 @@ class YabrpClient(private val server: String, private val token: String) {
     suspend fun status(): Status = call("status")
     suspend fun vehicles(): List<VehicleSummary> = call("vehicles/catalogue")
     suspend fun search(text: String): List<SearchResult> = call("destinations/search", json.encodeToString(SearchRequest(text)))
+
+    /** What is at this position. */
+    suspend fun at(position: Position): SearchResult = call("places/at", json.encodeToString(position))
+
+    /** The first search in a country can wait until the server has loaded its chargers. */
+    suspend fun chargers(search: ChargerSearch): List<FoundCharger> = call("chargers", json.encodeToString(search), timeoutMs = 60_000)
+    suspend fun networks(): List<Network> = call("networks")
 
     /** A plan can need several slow sources. */
     suspend fun plan(request: PlanRequest): PlanResponse = call("plans", json.encodeToString(request), timeoutMs = 180_000)

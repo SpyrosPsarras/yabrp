@@ -415,4 +415,68 @@ class ModelTest {
         model.showPlan(9)
         assertEquals(1, model.state.value.shown)
     }
+
+    @Test
+    fun `a wish makes a charger of the plan a stop of the trip, and without a wish it is free again`() {
+        plan = plan.copy(stops = TRIP.map { it.copy(chargeMinutes = 0.0) })
+        val model = ready()
+        model.plan()
+        model.waitFor { it.plan != null && it.busy == null }
+        val at = model.state.value.shownStops.indexOfFirst { it.charger != null && it.kind == yabrp.shared.plan.StopKind.CHARGER }
+        val before = model.state.value.stops
+        model.wish(at) { copy(chargeTo = 70) }
+        assertEquals(before.size + 1, model.state.value.stops.size)
+        assertEquals(70, model.state.value.stops[model.state.value.placeOf(at)!!]!!.wish.chargeTo)
+        assertTrue(model.state.value.changed)
+        model.wish(at) { copy(arrive = 20) }
+        assertEquals("the same stop, not another one", before.size + 1, model.state.value.stops.size)
+        model.plan()
+        model.waitFor()
+        val sent = request().stops.single { it.chargeHere }
+        assertEquals(70.0, sent.chargeToPercent)
+        assertEquals(20.0, sent.minArrivalPercent)
+        assertEquals("a restart keeps the wish", model.state.value.stops, model().state.value.stops)
+        model.wish(at) { StopWish() }
+        assertEquals(before, model.state.value.stops)
+    }
+
+    @Test
+    fun `an excluded charger stays out, and can come back`() {
+        val model = ready()
+        model.plan()
+        model.waitFor { it.plan != null && it.busy == null }
+        val charger = model.state.value.shownStops.firstNotNullOf { it.charger }
+        model.exclude(charger)
+        assertTrue(model.state.value.changed)
+        assertEquals(setOf(charger.id), model().state.value.preferences.excludedChargers)
+        assertEquals(setOf(charger.id), model().state.value.excluded.keys)
+        model.allow(charger.id)
+        assertEquals(emptySet<String>(), model().state.value.preferences.excludedChargers)
+    }
+
+    @Test
+    fun `places and trips are saved on the phone`() {
+        val model = ready()
+        val hut = Place("Hut, Norway", 61.0, 10.0)
+        model.savePlace("Home", hut)
+        model.saveTrip()
+        assertEquals(mapOf("Home" to hut), model().state.value.places)
+        assertEquals("Current position to Trondheim", model().state.value.trips.single().name)
+        model.forgetPlace("Home")
+        model.forgetTrip("Current position to Trondheim")
+        assertTrue(model().state.value.run { places.isEmpty() && trips.isEmpty() })
+    }
+
+    @Test
+    fun `a place from the map goes into the trip where the road passes it`() {
+        val model = ready()
+        model.plan()
+        model.waitFor { it.plan != null && it.busy == null }
+        model.openSpot(62.0, 10.5)
+        assertEquals(Screen.SPOT, model.state.value.screen)
+        model.useSpot(asStop = true)
+        assertEquals(3, model.state.value.stops.size)
+        assertEquals(62.0, model.state.value.stops[1]!!.lat!!, 0.0)
+        assertTrue(model.state.value.changed)
+    }
 }

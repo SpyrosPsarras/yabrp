@@ -36,9 +36,36 @@ data class Stop(
     val placeId: String? = null,
     /** The stop is a charger from yabrp's data, and the car charges there. */
     val chargeHere: Boolean = false,
+    /** The battery % to arrive with, at least. Null is the one of the [Preferences]. */
+    val minArrivalPercent: Double? = null,
+    /** Charge to exactly this. Null lets the planner choose. */
+    val chargeToPercent: Double? = null,
+    /** Not before this time. */
+    val leaveAt: Instant? = null,
+    /** At least this long, with the charging in it. */
+    val stayMinutes: Double? = null,
 ) {
     init {
         require(lat in -90.0..90.0 && lon in -180.0..180.0) { "The stop has no valid position" }
+        require((minArrivalPercent ?: 0.0) in 0.0..100.0 && (chargeToPercent ?: 0.0) in 0.0..100.0) { "The battery at a stop must be 0 to 100%" }
+        require((stayMinutes ?: 0.0) in 0.0..MAX_STAY_MINUTES) { "A stop can last at most two weeks" }
+    }
+
+    private companion object {
+        const val MAX_STAY_MINUTES = 14 * 24 * 60.0
+    }
+}
+
+/** The weather for the whole trip, as the user wants to try it. */
+@Serializable
+data class FixedWeather(
+    val temperatureC: Double,
+    /** Against the car. Below zero it pushes. */
+    val headWindMs: Double = 0.0,
+    val rain: Boolean = false,
+) {
+    init {
+        require(temperatureC in -50.0..60.0 && headWindMs in -40.0..40.0) { "The weather is out of range" }
     }
 }
 
@@ -53,6 +80,12 @@ data class Preferences(
     val plugs: Set<VehiclePlug> = emptySet(),
     val preferredNetworks: Set<String> = emptySet(),
     val avoidedNetworks: Set<String> = emptySet(),
+    /** Better than preferred: worth a short detour. */
+    val favoriteNetworks: Set<String> = emptySet(),
+    /** Chargers, by their ID, that no plan may use. */
+    val excludedChargers: Set<String> = emptySet(),
+    /** Stations with fewer plugs for the car do not count. One with an unknown number counts as 1. */
+    val minPlugs: Int = 1,
     val stopOverheadMinutes: Double = 5.0,
     /** 100 is the speed of the traffic. */
     val speedPercent: Double = 100.0,
@@ -60,12 +93,15 @@ data class Preferences(
     val avoidTolls: Boolean = false,
     val avoidHighways: Boolean = false,
     val avoidFerries: Boolean = false,
+    /** Null asks for the forecast. */
+    val weather: FixedWeather? = null,
 ) {
     init {
         require(minArrivalChargerPercent in 0.0..100.0 && minArrivalDestinationPercent in 0.0..100.0) { "A minimum arrival must be 0 to 100%" }
         require(maxChargePercent in minArrivalChargerPercent..100.0) { "The maximum charge must be between the minimum arrival and 100%" }
         require(stopOverheadMinutes >= 0 && minChargerKw >= 0) { "Overhead and charger power cannot be negative" }
         require(speedPercent in 10.0..200.0) { "The speed factor must be 10 to 200%" }
+        require(excludedChargers.size <= 500 && minPlugs in 1..100) { "Too many excluded chargers, or an impossible number of plugs" }
         require(maxSpeedKmh == null || maxSpeedKmh in 10.0..300.0) { "The maximum speed must be 10 to 300 km/h" }
     }
 }

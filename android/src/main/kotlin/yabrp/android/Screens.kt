@@ -13,9 +13,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -65,28 +65,36 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import yabrp.android.drive.BatteryPill
 import yabrp.android.drive.DemoButton
-import yabrp.android.drive.DriveButtons
 import yabrp.android.drive.DriveFacts
-import yabrp.android.drive.DrivePanel
 import yabrp.android.drive.DriveState
+import yabrp.android.drive.NextTurn
+import yabrp.android.drive.SpeedPill
 import yabrp.android.drive.StartBattery
 import yabrp.android.drive.TurnCard
 import yabrp.android.drive.askThenDrive
 import yabrp.android.drive.askThenPlan
-import yabrp.android.drive.driveTitle
+import yabrp.android.drive.atCharger
+import yabrp.android.drive.drivePage
+import yabrp.android.drive.driveScene
 import yabrp.android.drive.driving
+import yabrp.android.drive.sceneKey
+import yabrp.shared.api.SearchResult
+import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.distanceM
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.Stop
+import kotlin.math.roundToInt
 
 @Composable
 fun YabrpApp(model: Model) {
     val state by model.state.collectAsState()
     val drive by Guidance.state.collectAsState()
     val live by LocalContext.current.driving.live.state.collectAsState()
-    val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme() }
+    val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme(); Look.HOUR -> nightNow(state) }
     val activity = LocalActivity.current as ComponentActivity
     // The icons of the status bar must stand out from the app, not from the device setting.
     LaunchedEffect(dark) { SystemBarStyle.auto(Transparent, Transparent) { dark }.let { activity.enableEdgeToEdge(it, it) } }
@@ -97,6 +105,8 @@ fun YabrpApp(model: Model) {
         LaunchedEffect(live.running) {
             if (live.running) model.openNavigation() else if (state.screen == Screen.NAVIGATION) model.back()
         }
+        // The question about the battery comes first, whatever is open.
+        LaunchedEffect(live.running && live.notice != null && live.low != null) { if (live.running && live.notice != null && live.low != null) { pages.close(); model.openNavigation() } }
         Box(Modifier.fillMaxSize().background(LocalColours.current.panel)) {
             when (state.screen) {
                 Screen.SETUP -> SetupScreen(state, model)
@@ -112,32 +122,90 @@ fun YabrpApp(model: Model) {
 /** Every screen with the map. The map stays the same one, and only the sheet changes. */
 @Composable
 private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Model, pages: PageStack, modifier: Modifier) {
+    val app = LocalContext.current.applicationContext as App
     val page = when (state.screen) {
         Screen.FORM -> tripPage(state, model, pages)
-        Screen.SEARCH -> searchPage(state, model)
+        Screen.SEARCH -> searchPage(state, model) { place ->
+            if (!live.running) return@searchPage false
+            app.driving.live.goTo(Stop(place.lat ?: return@searchPage false, place.lon ?: return@searchPage false, place.label))
+            model.openNavigation()
+            true
+        }
+        Screen.ALTERNATIVES -> alternativesPage(state, model)
+        Screen.CHARGERS -> chargersPage(state, model) { found ->
+            if (live.running) { app.driving.live.goTo(Stop(found.lat, found.lon, found.charger.name, chargeHere = true)); model.openNavigation() } else model.take(found)
+        }
+        Screen.SPOT -> spotPage(state, model)
         Screen.PLAN -> planPage(state, drive, live, model, pages)
-        Screen.STOP -> stopPage(state, model)
-        Screen.NAVIGATION -> drivePage(state, drive, live, model)
+        Screen.STOP -> stopPage(state, live, model)
+        Screen.NAVIGATION -> drivePage(live, drive, state.sound, model)
         else -> homePage(state, model, pages)
     }
     var again by remember { mutableIntStateOf(0) }
-    val planned = state.screen == Screen.PLAN || state.screen == Screen.STOP || state.screen == Screen.NAVIGATION
-    val scene = remember(planned, state.screen == Screen.STOP, state.plan, state.shown, state.chosenStop, state.stops, state.screen == Screen.HOME, state.map) {
+    val planned = state.screen == Screen.PLAN || state.screen == Screen.ALTERNATIVES || state.screen == Screen.STOP
+    val drives = state.screen == Screen.NAVIGATION && live.running
+    val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, if (drives) live.sceneKey() else null) {
         when {
-            planned -> scene(state.plan?.plan, state.alternative, state.chosenStop.takeIf { state.screen == Screen.STOP }, numbers = state.map != MapKind.GOOGLE)
+            drives -> driveScene(live)
+            state.screen == Screen.CHARGERS -> Scene(finderPins(state), state.finder?.line?.takeIf { it.size > 1 }.orEmpty())
+            state.screen == Screen.SPOT -> Scene(listOfNotNull(state.spot?.let { Pin(it.lat!!, it.lon!!, R.drawable.ic_map_pin, "", it.label, chosen = true) }))
+            planned -> scene(state.plan?.plan, state.alternative, state.chosenStop.takeIf { state.screen == Screen.STOP }, others = state.screen != Screen.STOP)
             state.screen == Screen.HOME -> Scene()
             else -> Scene(places(state.stops))
         }
     }
+    var overview by rememberSaveable { mutableStateOf(false) }
+    val follow = drives && !overview && !live.asks && !live.atCharger
+    val turn by app.driving.turn.collectAsState()
     MapWithSheet(page, modifier, buttons = {
         if (state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_menu, "Settings") { pages.open(Page.SETTINGS) }
         if (scene.pins.isNotEmpty() && (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++ }
     }) { covered ->
         if (state.screen == Screen.NAVIGATION && drive.running) NavigationMap(state.plan?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
-        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { planned }, if (planned) model::openStop else null, state.map, follow = state.screen == Screen.NAVIGATION && live.running)
-        val turn by LocalContext.current.driving.turn.collectAsState()
-        if (state.screen == Screen.NAVIGATION) turn?.let { TurnCard(it, Modifier.padding(top = with(LocalDensity.current) { covered.top.toDp() } + 8.dp)) }
+        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { live.running || planned }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else null, state.map, follow, long = { lat, lon -> if (!live.running) model.openSpot(lat, lon) })
+        if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger }, covered, overview, state.sound, model) { overview = it }
     }
+}
+
+/** During a drive: the turn at the top, the battery and the speed below it, and the buttons above the sheet. */
+@Composable
+private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphics.Rect, overview: Boolean, sound: Sound, model: Model, show: (Boolean) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    val density = LocalDensity.current
+    fun side(pixels: Int) = with(density) { pixels.toDp() }
+    val google = Guidance.state.collectAsState().value.running
+    // With a panel at the left the turn takes the first part of the rest, like on a phone in portrait.
+    val wide = maxWidth - side(covered.left + covered.right)
+    Column(
+        Modifier.padding(start = side(covered.left) + 8.dp, top = side(covered.top) + 8.dp, end = side(covered.right) + 8.dp).width(minOf(wide - 16.dp, 480.dp)),
+        Arrangement.spacedBy(8.dp),
+    ) {
+        turn?.let { TurnCard(it, live.rerouting, Modifier) }
+        // Google draws its own card at the top.
+        if (!google) Between { BatteryPill(live); SpeedPill(live) }
+    }
+    Column(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = side(covered.bottom) + 12.dp), Arrangement.spacedBy(8.dp), Alignment.End) {
+        if (google) BatteryPill(live)
+        if (!live.asks) {
+            if (!google && !live.atCharger) MapButton(if (overview) R.drawable.ic_navigate else R.drawable.ic_route, if (overview) "Follow the car" else "Show the way that is left") { show(!overview) }
+            val icon = when (sound) { Sound.ON -> R.drawable.ic_volume_2; Sound.WARNINGS -> R.drawable.ic_volume_1; Sound.OFF -> R.drawable.ic_volume_x }
+            MapButton(icon, "Sound: ${sound.label}") { model.setSound(Sound.entries[(sound.ordinal + 2) % 3]) }
+        }
+    }
+}
+
+/** The chargers of a list. More than these hide each other. */
+private fun finderPins(state: AppState): List<Pin> {
+    val finder = state.finder ?: return emptyList()
+    val middle = finder.line.singleOrNull()?.let { (lat, lon) -> listOf(Pin(lat, lon, R.drawable.ic_map_pin, "", "Here", chosen = true)) }.orEmpty()
+    // Along a road the strongest one of each stretch, or all pins would stand in the cities.
+    return middle + finder.found.orEmpty().let { all -> if (finder.line.size == 1) all.take(25) else all.groupBy { (it.alongM * 12 / all.maxOf { last -> last.alongM + 1 }).toInt() }.values.map { some -> some.maxBy { it.charger.powerKw } } }
+        .map { Pin(it.lat, it.lon, R.drawable.ic_zap, "${it.charger.powerKw.roundToInt()}", it.charger.name, charge = true) }
+}
+
+/** Dark from sunset to sunrise at the start of the trip, or in the middle of Norway. */
+private fun nightNow(state: AppState): Boolean {
+    val place = state.stops.firstNotNullOfOrNull { it?.lat?.let { lat -> lat to it.lon!! } } ?: (60.0 to 10.0)
+    return sunHeight(place.first, place.second, System.currentTimeMillis()) < 0
 }
 
 private fun places(stops: List<Place?>) = stops.mapIndexedNotNull { i, place ->
@@ -191,6 +259,12 @@ private fun homePage(state: AppState, model: Model, pages: PageStack) = SheetPag
     summary = {
         Messages(state)
         if (state.error != null && state.status == null) WideButton("Check the server again", tap = model::refresh)
+        if (state.places.isNotEmpty() || state.trips.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            if (state.trips.isNotEmpty()) SignChip(R.drawable.ic_route, "Saved trips") { pages.open(Page.SAVED) }
+            state.places.forEach { (name, place) ->
+                SignChip(when (name) { "Home" -> R.drawable.ic_house; "Work" -> R.drawable.ic_briefcase; else -> R.drawable.ic_bookmark }, name) { model.openSearch(state.stops.lastIndex); model.pick(place) }
+            }
+        }
         CarCard(state, model, pages)
     },
     body = {
@@ -202,11 +276,17 @@ private fun homePage(state: AppState, model: Model, pages: PageStack) = SheetPag
     },
 )
 
+/** The straight distance, from the car or from the start of the trip. */
+private fun away(state: AppState, result: SearchResult): String? {
+    val from = state.stops.first()?.takeIf { state.searchFor > 0 }?.let { LatLon(it.lat ?: return null, it.lon ?: return null) } ?: return null
+    return kilometres(distanceM(from, LatLon(result.lat, result.lon)))
+}
+
 private val Place.short get() = label.substringBefore(',')
 
 // ---- Search
 
-private fun searchPage(state: AppState, model: Model): SheetPage {
+private fun searchPage(state: AppState, model: Model, instead: (Place) -> Boolean): SheetPage {
     val question = when (state.searchFor) { 0 -> "Where do you start?"; state.stops.lastIndex -> "Where to?"; else -> "Stop on the way" }
     return SheetPage(
         "search ${state.searchFor}", full = true,
@@ -237,14 +317,14 @@ private fun searchPage(state: AppState, model: Model): SheetPage {
             when {
                 state.busy != null -> Waiting(state, model)
                 results == null -> {
-                    ListBox((listOf(HERE) + state.recent).map { place ->
-                        { Item(if (place == HERE) R.drawable.ic_my_location else R.drawable.ic_history, place.label, end = null) { model.pick(place) } }
+                    ListBox((listOf(HERE) + state.places.values + state.recent).distinctBy { it.label }.map { place ->
+                        { Item(if (place == HERE) R.drawable.ic_my_location else if (place in state.places.values) R.drawable.ic_bookmark else R.drawable.ic_history, place.label, end = null) { if (!instead(place)) model.pick(place) } }
                     })
                     Note("You can also find the place in Google Maps, tap Share there and choose yabrp.")
                 }
                 results.isEmpty() -> Message("Nothing found for \"${state.searchText}\". Check the spelling, or add the city or country.")
                 else -> ListBox(results.map { result ->
-                    { Item(R.drawable.ic_map_pin, result.label.substringBefore(','), second = result.label.substringAfter(", ", "").ifEmpty { null }, end = null) { model.pick(result) } }
+                    { Item(R.drawable.ic_map_pin, result.label.substringBefore(','), second = listOfNotNull(result.label.substringAfter(", ", "").ifEmpty { null }, away(state, result)).joinToString(" · ").ifEmpty { null }, end = R.drawable.ic_info, more = "More about ${result.label.substringBefore(',')}" to { model.openSpot(result) }) { if (!instead(Place(result.label.substringBefore(','), result.lat, result.lon))) model.pick(result) } }
                 })
             }
         },
@@ -328,11 +408,11 @@ private fun TripList(state: AppState, model: Model, pages: PageStack) {
                     Alignment.Center,
                 ) { Sign(R.drawable.ic_grip_horizontal, c.muted) }
                 Row(Modifier.weight(1f).heightIn(48.dp).clickable(role = Role.Button) { model.openSearch(i) }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    Sign(placeIcon(i, last), c.muted)
+                    Sign(if (place?.charger != null) R.drawable.ic_zap else placeIcon(i, last), if (place?.charger != null) c.charge else c.muted)
                     Text(place?.label ?: if (i == 0) "Choose a start" else "Choose a place", color = if (place == null) c.muted else c.text, style = Type.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val name = when (i) { 0 -> "the start"; last -> "the destination"; else -> "stop $i" }
-                RoundButton(R.drawable.ic_ellipsis_vertical, "More for $name", color = androidx.compose.ui.graphics.Color.Transparent, dot = i == 0 && state.leaveAt != null) { pages.open(Page.PLACE, i) }
+                RoundButton(R.drawable.ic_ellipsis_vertical, "More for $name", color = androidx.compose.ui.graphics.Color.Transparent, dot = i == 0 && state.leaveAt != null || place?.wish?.empty == false) { pages.open(Page.PLACE, i) }
             }
         }
     }
@@ -364,13 +444,14 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
             Summary(state, model)
         },
         body = {
+            if (!here) PlanActions(state, model)
             val other = state.alternative
             (if (other == null || other.estimated) plan.note else other.note)?.let { Message("$it.") }
             if (other == null && plan.estimated) Message("An estimate. The road to the chargers was not checked.")
             if (other?.estimated == true) Message("An estimate. The dotted line is the road of the best plan.")
             val totals = other?.totals ?: plan.totals
             val times = totals?.let { schedule(state.shownStops, it, state.planStart) }
-            StopList(state.shownStops, times, state.planStart, model::openStop)
+            StopList(state.shownStops, times, state.planStart, { i -> state.placeOf(i)?.let { state.stops[it]?.wish?.empty == false } == true }, model::openStop)
             Heading("Battery along the way")
             BatteryChart(state)
             if (times != null) { Heading("All numbers"); Numbers(state.shownStops, times, state.planStart) }
@@ -402,22 +483,14 @@ private fun Summary(state: AppState, model: Model) {
     HorizontalPager(pager, pageSpacing = 12.dp) { i ->
         val other = plan.alternatives.getOrNull(i - 1)
         val stops = other?.stops ?: plan.stops
-        val ferries = stops.flatMap { it.ferries }
         CardBox {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text((if (other?.estimated == true) "~" else "") + duration(all[i].totalMinutes), color = c.text, style = Type.large)
                 Box(Modifier.weight(1f), Alignment.CenterEnd) {
-                    Badge(if (other != null) other.name ?: "Estimate" else if (plan.status == PlanStatus.OK) "Best plan" else "Does not work", bad = i == 0 && plan.status != PlanStatus.OK)
+                    Badge(if (other != null) tag(plan, other) ?: "Estimate" else if (plan.status == PlanStatus.OK) "Best plan" else "Does not work", bad = i == 0 && plan.status != PlanStatus.OK)
                 }
             }
-            FlowRow(Modifier.padding(top = 8.dp), Arrangement.spacedBy(14.dp), Arrangement.spacedBy(4.dp)) {
-                Fact(R.drawable.ic_car, duration(all[i].driveMinutes - ferries.sumOf { it.minutes }), "Driving")
-                if (ferries.isNotEmpty()) Fact(R.drawable.ic_ship, duration(ferries.sumOf { it.minutes }), "Ferry")
-                val charges = stops.count { it.charger != null }
-                if (charges > 0) Fact(R.drawable.ic_battery_charging, duration(all[i].chargeMinutes), "Charging")
-                Fact(R.drawable.ic_route, kilometres(all[i].distanceM - ferries.sumOf { it.distanceM }), "Distance")
-                Fact(R.drawable.ic_plug_zap, if (charges == 0) "No charge stop" else "$charges charge ${if (charges == 1) "stop" else "stops"}", null)
-            }
+            TotalFacts(stops, all[i])
         }
     }
     if (all.size > 1) Between {
@@ -430,7 +503,7 @@ private fun Summary(state: AppState, model: Model) {
 }
 
 @Composable
-private fun StopList(stops: List<PlanStop>, times: List<Pair<Long, Long>>?, start: Long, open: (Int) -> Unit) = Column {
+private fun StopList(stops: List<PlanStop>, times: List<Pair<Long, Long>>?, start: Long, edited: (Int) -> Boolean, open: (Int) -> Unit) = Column {
     val c = LocalColours.current
     stops.forEachIndexed { i, stop ->
         if (i > 0) Way(stop, times?.get(i - 1)?.second, start)
@@ -441,16 +514,20 @@ private fun StopList(stops: List<PlanStop>, times: List<Pair<Long, Long>>?, star
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Sign(stopIcon(stops, i))
                     Text(stop.name.substringBefore(',').ifBlank { "Unnamed place" }, Modifier.weight(1f), c.text, style = Type.strong)
+                    if (edited(i)) Dot()
                     Text(time, color = c.muted, style = Type.text)
                 }
                 Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     Sign(R.drawable.ic_battery_medium)
                     Text(level(stop.arrivalPercent ?: stop.departurePercent), color = c.text, style = Type.strong)
+                    if (stop.waitMinutes >= 1) Text("stay ${duration(stop.waitMinutes)}", color = c.muted, style = Type.text)
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Sign(R.drawable.ic_zap, c.charge)
-                    Text("${charger.powerKw.roundToInt()} kW", Modifier.weight(1f), c.charge, style = Type.strong)
+                    Text("${charger.powerKw.roundToInt()} kW", color = c.charge, style = Type.strong)
+                    Text(plugs(charger.plugs).orEmpty(), Modifier.weight(1f).padding(start = 8.dp), c.muted, style = Type.text)
+                    if (edited(i)) Dot()
                     Text(time, color = c.muted, style = Type.text)
                 }
                 Text(charger.network ?: stop.name.ifBlank { "Charger" }, Modifier.padding(top = 6.dp), c.text, style = Type.strong)
@@ -458,12 +535,16 @@ private fun StopList(stops: List<PlanStop>, times: List<Pair<Long, Long>>?, star
                 Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     Sign(R.drawable.ic_battery_charging)
                     Text("${level(stop.arrivalPercent)} to ${level(stop.departurePercent)}", color = c.text, style = Type.strong)
-                    Text(duration(stop.chargeMinutes), color = c.muted, style = Type.text)
+                    Text(duration(stop.chargeMinutes) + if (stop.waitMinutes >= 1) ", then wait ${duration(stop.waitMinutes)}" else "", color = c.muted, style = Type.text)
                 }
             }
         }
     }
 }
+
+/** This stop has a wish of the user. */
+@Composable
+private fun Dot() = Box(Modifier.size(8.dp).background(LocalColours.current.accent, CircleShape).semantics { contentDescription = "Changed by you" })
 
 /** The drive to a stop, with each ferry as a step of its own. */
 @Composable
@@ -549,9 +630,9 @@ private fun NavigateButton(state: AppState, here: Boolean, model: Model) {
 
 // ---- One stop
 
-private fun stopPage(state: AppState, model: Model): SheetPage {
+private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage {
     val stops = state.shownStops
-    val stop = stops.getOrNull(state.chosenStop) ?: return planPage(state, Drive(), DriveState(), model, PageStack())
+    val stop = stops.getOrNull(state.chosenStop) ?: return planPage(state, Drive(), live, model, PageStack())
     val charger = stop.charger
     val totals = state.alternative?.totals ?: state.plan?.plan?.totals
     val time = totals?.let { schedule(stops, it, state.planStart)[state.chosenStop] }
@@ -565,7 +646,7 @@ private fun stopPage(state: AppState, model: Model): SheetPage {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Sign(R.drawable.ic_zap, c.charge)
                     Text("${it.powerKw.roundToInt()} kW", color = c.charge, style = Type.strong)
-                    Text(plugName(it.plug), Modifier.padding(start = 6.dp), c.muted, style = Type.text)
+                    Text(listOfNotNull(plugName(it.plug), plugs(it.plugs)).joinToString(" · "), Modifier.padding(start = 6.dp), c.muted, style = Type.text)
                 }
             }
             if (!stop.validStep) Message("The battery does not reach this stop with enough left.", bad = true)
@@ -583,6 +664,22 @@ private fun stopPage(state: AppState, model: Model): SheetPage {
             }
         },
         body = {
+            val i = state.chosenStop
+            if (live.running) {
+                // Changing numbers is not for the road. Another charger is one tap, and then a question.
+                val driving = LocalContext.current.driving
+                if (charger != null && live.ahead.any { it.index == i }) WideButton("Use another charger", icon = R.drawable.ic_replace) { driving.live.without(charger.id); model.openNavigation() }
+                return@SheetPage
+            }
+            if (i in 1 until stops.lastIndex) {
+                val at = state.placeOf(i)
+                StopWishes(at?.let { state.stops[it]?.wish } ?: StopWish(), charger != null, stop, time?.second) { change -> model.wish(i, change) }
+                if (charger != null) ListBox(listOfNotNull(
+                    { Item(R.drawable.ic_replace, "Use another charger here") { model.openReplace(i) } },
+                    { Item(R.drawable.ic_ban, "Never use this charger", end = null) { model.exclude(charger) } },
+                    if (at != null) ({ Item(R.drawable.ic_trash_2, "Take it out of the trip", end = null) { model.removeStop(at); model.back() } }) else null,
+                ))
+            }
             charger?.network?.let { network ->
                 Heading("$network in your plans")
                 NetworkChoice(network, state, model)
@@ -592,14 +689,3 @@ private fun stopPage(state: AppState, model: Model): SheetPage {
         foot = if (state.busy == null && !state.changed) null else { { if (state.busy != null) Waiting(state, model) else PlanButton(state, model, "Plan again") } },
     )
 }
-
-// ---- Driving
-
-/** Google's guidance above, yabrp's battery below. Big buttons only, because the car moves (design 5.7). */
-private fun drivePage(state: AppState, drive: Drive, live: DriveState, model: Model) = SheetPage(
-    "drive", first = Stand.LOW,
-    head = { Text(drive.message ?: driveTitle(live), color = LocalColours.current.text, style = Type.title) },
-    summary = { DrivePanel(live) },
-    body = { StopList(state.plan?.plan?.stops.orEmpty(), null, state.planStart) { model.back() } },
-    foot = { DriveButtons(live, drive.arrived) { model.back() } },
-)

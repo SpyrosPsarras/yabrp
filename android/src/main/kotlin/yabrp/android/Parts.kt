@@ -72,11 +72,11 @@ fun MapButton(@DrawableRes icon: Int, label: String, tap: () -> Unit) =
     RoundButton(icon, label, Modifier.shadow(6.dp, CircleShape), LocalColours.current.card, tap = tap)
 
 @Composable
-fun WideButton(text: String, modifier: Modifier = Modifier, main: Boolean = false, enabled: Boolean = true, @DrawableRes icon: Int? = null, tap: () -> Unit) {
+fun WideButton(text: String, modifier: Modifier = Modifier, main: Boolean = false, danger: Boolean = false, enabled: Boolean = true, @DrawableRes icon: Int? = null, tap: () -> Unit) {
     val c = LocalColours.current
-    val color = when { !enabled -> c.muted; main -> c.onAccent; else -> c.text }
+    val color = when { !enabled -> c.muted; danger -> c.panel; main -> c.onAccent; else -> c.text }
     Row(
-        modifier.fillMaxWidth().heightIn(48.dp).clip(PILL).background(if (main && enabled) c.accent else c.control).clickable(enabled, role = Role.Button, onClick = tap).padding(16.dp, 8.dp),
+        modifier.fillMaxWidth().heightIn(48.dp).clip(PILL).background(if (danger) c.bad else if (main && enabled) c.accent else c.control).clickable(enabled, role = Role.Button, onClick = tap).padding(16.dp, 8.dp),
         Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
         icon?.let { Sign(it, color) }
@@ -106,7 +106,7 @@ fun ListBox(rows: List<@Composable () -> Unit>, modifier: Modifier = Modifier) =
 }
 
 @Composable
-fun Item(@DrawableRes icon: Int?, text: String, modifier: Modifier = Modifier, value: String = "", second: String? = null, @DrawableRes end: Int? = R.drawable.ic_chevron_right, tap: () -> Unit) {
+fun Item(@DrawableRes icon: Int?, text: String, modifier: Modifier = Modifier, value: String = "", second: String? = null, @DrawableRes end: Int? = R.drawable.ic_chevron_right, more: Pair<String, () -> Unit>? = null, tap: () -> Unit) {
     val c = LocalColours.current
     Row(modifier.fillMaxWidth().heightIn(48.dp).clickable(role = Role.Button, onClick = tap).padding(14.dp, 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         icon?.let { Sign(it, c.muted) }
@@ -115,7 +115,8 @@ fun Item(@DrawableRes icon: Int?, text: String, modifier: Modifier = Modifier, v
             second?.let { Text(it, color = c.muted, style = Type.small) }
         }
         if (value.isNotEmpty()) Text(value, color = c.muted, style = Type.text)
-        end?.let { Sign(it, c.muted) }
+        // With [more] the icon at the end is a button of its own.
+        if (more != null && end != null) RoundButton(end, more.first, color = Color.Transparent, tap = more.second) else end?.let { Sign(it, c.muted) }
     }
 }
 
@@ -167,6 +168,16 @@ fun Chip(text: String, on: Boolean = false, tap: () -> Unit) {
     val c = LocalColours.current
     Box(Modifier.heightIn(44.dp).clip(PILL).background(if (on) c.accent else c.control).selectable(on, role = Role.Button, onClick = tap).padding(horizontal = 14.dp), Alignment.Center) {
         Text(text, color = if (on) c.onAccent else c.text, style = Type.text)
+    }
+}
+
+/** A chip with an icon. It does something, or it is a choice that is [on]. */
+@Composable
+fun SignChip(@DrawableRes icon: Int, text: String, on: Boolean = false, tap: () -> Unit) {
+    val c = LocalColours.current
+    Row(Modifier.heightIn(44.dp).clip(PILL).background(if (on) c.accent else c.control).clickable(role = Role.Button, onClick = tap).padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Sign(icon, if (on) c.onAccent else c.text, 18.dp)
+        Text(text, color = if (on) c.onAccent else c.text, style = Type.text, maxLines = 1)
     }
 }
 

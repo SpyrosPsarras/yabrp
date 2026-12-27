@@ -18,6 +18,9 @@ interface KeylessMap {
     var onNote: (String?) -> Unit
     var onTap: ((Int) -> Unit)?
 
+    /** A long press on a place, with its latitude and longitude. */
+    var onLongPress: ((Double, Double) -> Unit)?
+
     fun show(scene: Scene, dark: Boolean)
 
     /** How much of each side something covers. */
