@@ -84,6 +84,8 @@ The conversion to the battery % of the dashboard is two numbers in `EGolf.kt`, `
 | Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan, or below the minimum itself. The arrival must be lower than that by its own doubt, which shrinks as the trip goes on. Ends 2 points above the limit |
 | Surplus | also needs its doubt on top. Starts 8 points above the plan at the next charge stop, ends below 5. Or when the trip works without that charger with 5 points to spare |
 | Off the route | two positions more than 1 km away. Ends within 500 m |
+| Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
+| Typed value | counts like the best value of the car and teaches at once, also at a stop. More than 10 points off, it only sets the battery |
 | Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
 
 The design warns below the minimum + 3 points. The planner uses the battery down to the minimum, so that rule alone would warn on most good plans from the first km.
@@ -124,6 +126,8 @@ cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db serve
 | `LiveService.kt` | The foreground service and the notifications |
 | `DrivePanel.kt`, `DriveParts.kt` | The phone |
 | `CarDrive.kt` | The car |
+| `Permissions.kt` | Asks for the location and the notifications, each with its reason |
+| `DongleTest.kt` | The page Dongle test in the settings of test builds |
 
 Without a Google key the button says Start drive, and the trip runs without turns. With a key it says Navigate, and trip and guidance start and end together.
 
