@@ -21,6 +21,7 @@ import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanStop
 import kotlin.math.ceil
+import kotlin.math.max
 
 /** A label on the map: an icon, and the battery or the minutes at a charger. */
 data class Pin(
@@ -59,21 +60,28 @@ fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numb
     }
     val crossings = stops.flatMap { it.ferries }.map { Crossing(it.fromLat to it.fromLon, it.toLat to it.toLon, it.name ?: "Ferry") }
     val labels = if (!others) emptyList() else otherPlans(plan, other, pins)
-    return Scene(pins + labels.map { it.first }, road, if (other != null) emptyList() else failedParts(road, stops), other != null && other.polyline == null, crossings, others = labels.mapNotNull { it.second })
+    return Scene(pins + labels.mapNotNull { it.first }, road, if (other != null) emptyList() else failedParts(road, stops), other != null && other.polyline == null, crossings, others = labels.mapNotNull { it.second })
 }
 
-/** A label for each plan that is not on the screen, at the charger or the road that only it has. With its road, when a source has checked it. */
-private fun otherPlans(plan: Plan, shown: PlanAlternative?, pins: List<Pin>): List<Pair<Pin, List<Pair<Double, Double>>?>> {
+/**
+ * A label for each plan that is not on the screen, at a charger or on the road, where it covers no other pin. With its road, when a source has checked it.
+ * Without such a place there is no label. The Alternatives page has every plan.
+ */
+private fun otherPlans(plan: Plan, shown: PlanAlternative?, pins: List<Pin>): List<Pair<Pin?, List<Pair<Double, Double>>?>> {
     val now = (shown?.totals ?: plan.totals ?: return emptyList()).totalMinutes
-    val taken = pins.map { it.lat to it.lon }.toMutableSet()
+    val taken = pins.map { it.lat to it.lon }.toMutableList()
+    fun span(of: (Pair<Double, Double>) -> LatLon) = taken.maxOf { a -> taken.maxOf { b -> distanceM(of(a), of(b)) } }
+    val whole = max(span { LatLon(it.first, taken[0].second) }, span { LatLon(taken[0].first, it.second) })
+    // The map shows the whole trip. Above a half open sheet a pin is about a third of it wide and a seventh high.
+    fun free(at: Pair<Double, Double>) = taken.none { distanceM(LatLon(at.first, 0.0), LatLon(it.first, 0.0)) < whole / 7 && distanceM(LatLon(at.first, at.second), LatLon(at.first, it.second)) < whole / 3 }
     return (listOf(null) + plan.alternatives).withIndex().filter { it.value !== shown }.mapNotNull { (i, other) ->
         val stops = other?.stops ?: plan.stops
         val totals = other?.totals ?: plan.totals!!
         val own = if (other == null) plan.polyline.takeIf { shown?.polyline != null } else other.polyline
         val road = own?.let(::decodePolyline)?.takeIf { it.size > 1 }
-        val place = stops.firstOrNull { it.charger != null && it.lat to it.lon !in taken }?.let { it.lat to it.lon } ?: road?.let { it[it.size / 2] } ?: return@mapNotNull null
-        taken += place
-        Pin(place.first, place.second, R.drawable.ic_split, difference(totals.totalMinutes - now), "Another plan", other = i) to road
+        val place = (stops.filter { it.charger != null }.map { it.lat to it.lon } + road.orEmpty().let { r -> (1..3).mapNotNull { r.getOrNull(r.size * it / 4) } }).firstOrNull(::free)
+        val pin = place?.let { taken += it; Pin(it.first, it.second, R.drawable.ic_split, difference(totals.totalMinutes - now), "Another plan", other = i) }
+        if (pin == null && road == null) null else pin to road
     }
 }
 

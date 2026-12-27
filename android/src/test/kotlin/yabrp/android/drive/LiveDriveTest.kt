@@ -1,8 +1,8 @@
 package yabrp.android.drive
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -25,6 +25,7 @@ import yabrp.shared.api.ReplanRequest
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanTotals
+import java.util.concurrent.Executors
 
 class LiveDriveTest {
     private val json = Json { ignoreUnknownKeys = true }
@@ -41,11 +42,17 @@ class LiveDriveTest {
     }
     private var url = server.url
     private val shown = mutableListOf<PlanResponse>()
-    private val drive = LiveDrive(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 5_000.0 }
+
+    /** Like the main thread of the app: an answer of the server never comes in the middle of a sample. */
+    private val one = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val drive = LiveDrive(CoroutineScope(SupervisorJob() + one), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 5_000.0 }
     private val state get() = drive.state.value
 
     @After
-    fun close() = server.close()
+    fun close() {
+        server.close()
+        one.close()
+    }
 
     private fun demo(plan: PlanResponse, kind: DemoKind, toKm: Double, each: () -> Unit = {}): DemoDrive {
         drive.start(plan, demo = true)
@@ -54,7 +61,8 @@ class LiveDriveTest {
 
     private fun DemoDrive.driveTo(km: Double, each: () -> Unit = {}) {
         while ((state.status?.distanceM ?: 0.0) < km * 1000) {
-            drive.add(next() ?: return)
+            val sample = next() ?: return
+            runBlocking(one) { drive.add(sample) }
             each()
         }
     }
@@ -172,6 +180,18 @@ class LiveDriveTest {
         assertTrue(state.asks)
         assertNull(state.offer)
         url = server.url
+        car.driveTo(63.0)
+        waitFor { it.offer != null }
+    }
+
+    @Test
+    fun `when no plan works from here, it asks again further on`() {
+        replan = { 200 to json.encodeToString(newPlan.copy(plan = newPlan.plan.copy(status = PlanStatus.NOTFOUND, reason = "No charger in reach"))) }
+        val car = demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        waitFor { !it.seeking }
+        assertTrue("the warning stays", state.asks)
+        assertNull(state.offer)
+        replan = { 200 to json.encodeToString(newPlan) }
         car.driveTo(63.0)
         waitFor { it.offer != null }
     }
@@ -304,7 +324,7 @@ class LiveDriveTest {
         for (i in 0..400) drive.add(at(i * 0.1).let { LiveSample(5_000.0 + i * 4, lat = it.lat, lon = it.lon) })
         assertEquals("estimate from the plan", facts(state).source)
         val before = state.status!!.stops.first().arrivalPercent
-        val typing = LiveDrive(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 6_610.0 }
+        val typing = LiveDrive(CoroutineScope(SupervisorJob() + one), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 6_610.0 }
         typing.start(roadPlan())
         for (i in 0..400) typing.add(at(i * 0.1).let { LiveSample(5_000.0 + i * 4, lat = it.lat, lon = it.lon) })
         typing.type(66)

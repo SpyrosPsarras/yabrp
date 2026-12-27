@@ -568,7 +568,7 @@ class Model(
     // ---- A place on the map
 
     fun openSpot(lat: Double, lon: Double) {
-        val place = Place("%.4f, %.4f".format(java.util.Locale.ROOT, lat, lon), lat, lon)
+        val place = Place("%.4f %.4f".format(java.util.Locale.ROOT, lat, lon), lat, lon)
         set { copy(screen = Screen.SPOT, spot = place, spotFrom = if (screen == Screen.SPOT) spotFrom else screen, error = null) }
         scope.launch {
             // Without a name the position stays.

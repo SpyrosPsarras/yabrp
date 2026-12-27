@@ -234,7 +234,7 @@ class DrivingTest {
         assertTrue("${info.title}", Regex("Demo\\. Battery \\d+%, live").matches(info.title.toString()))
         assertTrue("${info.text}", Regex("Arrive \\d+%, plan 43%").matches(info.text.toString()))
         assertEquals(listOf("Replan", "End"), template.actionStrip!!.actions.map { it.title.toString() })
-        assertEquals("Charger A", template.destinationTravelEstimate!!.tripText.toString())
+        assertTrue(Regex("\\d+% at Charger A").matches(template.destinationTravelEstimate!!.tripText.toString()))
     }
 
     @Test

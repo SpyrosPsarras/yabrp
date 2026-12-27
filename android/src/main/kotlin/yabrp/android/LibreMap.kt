@@ -8,9 +8,12 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.view.View
 import android.view.animation.LinearInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
 import androidx.compose.ui.graphics.toArgb
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
@@ -78,11 +81,17 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
 
     private val shown: MapView
 
+    /** The car while the camera follows it. It stands still on the screen, so it lies on top: the map draws a moved marker some frames after a moved camera. */
+    private val mark = ImageView(context).apply { visibility = View.GONE }
+
     init {
         MapLibre.getInstance(context)
         // Without a texture the map lies in a window of its own, which a car surface does not have.
         shown = MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true).logoEnabled(false).pixelRatio(density))
+        // Android would lay a pale film over the whole map when it has the focus of a keyboard.
+        if (Build.VERSION.SDK_INT >= 26) shown.defaultFocusHighlightEnabled = false
         shown.onCreate(null)
+        shown.addView(mark, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         shown.onStart()
         shown.onResume()
         shown.addOnDidFailLoadingMapListener { loading = false; onNote("The map did not load: $it") }
@@ -90,7 +99,9 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
         shown.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob -> if (r - l != or - ol || b - t != ob - ot) shown.post { fitted?.let(::fit) } }
         shown.getMapAsync { ready ->
             map = ready
-            ready.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) userAt = SystemClock.uptimeMillis() }
+            // It would lie on the clock of the phone, and the arrow of the car says the same.
+            ready.uiSettings.isCompassEnabled = false
+            ready.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) moved() }
             ready.addOnMapClickListener { place ->
                 val at = ready.projection.toScreenLocation(place)
                 val hit = ready.queryRenderedFeatures(PointF(at.x, at.y), "pins").firstOrNull()?.getNumberProperty("i")
@@ -117,7 +128,9 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
             if (this.dark != dark) return@setStyle style()
             val c = colours(dark)
             if (dark) style.addImage("shield", shield(), listOf(ImageStretches(6 * density, 18 * density)), listOf(ImageStretches(5 * density, 11 * density)), ImageContent(4 * density, 2 * density, 20 * density, 14 * density))
-            style.addImage("arrow", arrow(c))
+            val arrow = arrow(c)
+            style.addImage("arrow", arrow)
+            mark.setImageBitmap(arrow)
             for (name in listOf("others", "rest", "road", "failed", "sea", "car", "pins")) style.addSource(GeoJsonSource(name))
             fun line(id: String, source: String, color: Int, wide: Float) = LineLayer(id, source)
                 .withProperties(lineColor(color), lineWidth(wide), lineCap(Property.LINE_CAP_ROUND), lineJoin(Property.LINE_JOIN_ROUND))
@@ -160,8 +173,11 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
         drawCar()
     }
 
+    /** With the camera behind the car, or as a part of the map. */
     private fun drawCar() {
-        source("car")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(drawn?.let { (lat, lon) -> Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addNumberProperty("heading", drawnHeading) } })))
+        val leads = look()
+        mark.visibility = if (leads) View.VISIBLE else View.GONE
+        source("car")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(drawn?.takeUnless { leads }?.let { (lat, lon) -> Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addNumberProperty("heading", drawnHeading) } })))
     }
 
     /** The plate behind a road number. It stretches. */
@@ -192,7 +208,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
 
     override fun cover(sides: Rect) {
         this.sides = sides
-        look()
+        drawCar()
         // The credits stay in the free part.
         map?.uiSettings?.setAttributionMargins(sides.left + 12, 0, 0, sides.bottom + 12)
     }
@@ -217,7 +233,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
         val from = drawn
         if (position == null || from == null || before == null) {
             drawn = position
-            return drawCar().also { if (follow) look() }
+            return drawCar()
         }
         val metres = LatLon(before.first, before.second) to LatLon(position.first, position.second)
         val (east, north) = eastM(metres.first, metres.second) to northM(metres.first, metres.second)
@@ -229,8 +245,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
         if (began || hypot(east, north) > JUMP_M) {
             drawn = position
             drawnHeading = heading
-            drawCar()
-            return look()
+            return drawCar()
         }
         val turn = (heading - drawnHeading + 540).mod(360.0) - 180
         val start = drawnHeading
@@ -247,32 +262,40 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
                 // A turn is over sooner than the way, or the map would swing late.
                 drawnHeading = (start + turn * min(1.0, part * 1.5)).mod(360.0)
                 drawCar()
-                look()
             }
             start()
         }
     }
 
-    /** Puts the camera behind the car: the car low in the free part, the road ahead above it. */
-    private fun look() {
-        val (lat, lon) = drawn ?: return
+    /** Puts the camera behind the car: the car low in the free part, the road ahead above it. False when the camera is elsewhere. */
+    private fun look(): Boolean {
+        val (lat, lon) = drawn ?: return false
+        val map = map ?: return false
         // The driver moved the map. It stays there for a while.
-        if (!following || shown.height == 0 || SystemClock.uptimeMillis() - userAt < 8_000) return
+        if (!following || shown.height == 0 || userAt > 0 && SystemClock.uptimeMillis() - userAt < 8_000) return false
+        mark.translationX = (sides.left + shown.width - sides.right - mark.width) / 2f
+        mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) * CAR_AT.toFloat() - mark.height / 2f
         val top = sides.top + (shown.height - sides.top - sides.bottom) * (2 * CAR_AT - 1)
-        map?.moveCamera(
+        map.moveCamera(
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder().target(LatLng(lat, lon)).zoom(FOLLOW_ZOOM).tilt(50.0).bearing(drawnHeading).padding(sides.left.toDouble(), top, sides.right.toDouble(), sides.bottom.toDouble()).build(),
             ),
         )
+        return true
+    }
+
+    private fun moved() {
+        userAt = SystemClock.uptimeMillis()
+        drawCar()
     }
 
     override fun pan(dx: Float, dy: Float) {
-        userAt = SystemClock.uptimeMillis()
+        moved()
         map?.scrollBy(dx, dy)
     }
 
     override fun zoom(factor: Float, x: Float, y: Float) {
-        userAt = SystemClock.uptimeMillis()
+        moved()
         val by = ln(factor.toDouble()) / ln(2.0)
         map?.moveCamera(if (x >= 0 && y >= 0) CameraUpdateFactory.zoomBy(by, android.graphics.Point(x.toInt(), y.toInt())) else CameraUpdateFactory.zoomBy(by))
     }

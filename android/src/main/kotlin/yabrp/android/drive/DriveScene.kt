@@ -48,7 +48,7 @@ fun driveScene(state: DriveState, numbers: Boolean = false): Scene {
         val end = far.lastOrNull()?.takeIf { reach < total - 1_000 }?.let { Pin(it.first, it.second, R.drawable.ic_battery_medium, kilometres(reach), "The battery lasts to here", charge = true) }
         return Scene(listOfNotNull(here, end, destination), far, rest = road.part(status.distanceM + reach, Double.MAX_VALUE))
     }
-    return whole.copy(pins = pins, failed = if (low == null) whole.failed else listOf(left))
+    return whole.copy(pins = ahead, road = left, failed = if (low == null) emptyList() else listOf(left))
 }
 
 private fun PlanStop.pin(icon: Int, text: String, good: Boolean) = Pin(lat, lon, icon, text, name, charge = good, failed = !good)
@@ -68,8 +68,8 @@ fun DriveState.sceneKey(): List<Any?> {
     val still = atCharger
     return listOf(
         plan?.id, asks, low?.kind, low?.stopIndex, offer?.response?.id, passed, still, now?.stops?.lastOrNull()?.arrivalPercent?.toInt(), now?.offRoute,
-        // The red road starts at the car.
-        if (low != null) ((now?.distanceM ?: 0.0) / 500).toInt() else null, if (still) ((now?.reachM ?: 0.0) / 1_000).toInt() to now?.endPercent?.toInt() else null,
+        // The road starts at the car.
+        ((now?.distanceM ?: 0.0) / 500).toInt(), if (still) ((now?.reachM ?: 0.0) / 1_000).toInt() to now?.endPercent?.toInt() else null,
     )
 }
 

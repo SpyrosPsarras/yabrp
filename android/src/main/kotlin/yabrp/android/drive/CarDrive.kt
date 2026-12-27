@@ -6,6 +6,7 @@ import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.Alert
+import androidx.car.app.model.AlertCallback
 import androidx.car.app.model.CarColor
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.MessageInfo
@@ -31,10 +32,12 @@ import yabrp.android.duration
 import yabrp.android.estimate
 import yabrp.android.kilometres
 import yabrp.android.mapActions
+import yabrp.android.percent
+import kotlin.math.max
 
 private const val ALERT_MS = 10_000L
 
-/** A question needs a look at the map. It stays in the buttons above the map after that. */
+/** A question needs a look at the map. After that it stays in the buttons above the map, and the map follows the car again. */
 private const val QUESTION_MS = 25_000L
 
 /** The car writes in white on this card in both looks, so the ground is dark in both. */
@@ -75,12 +78,17 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val state = driving.live.state.value
         if (!state.asks) return carContext.getCarService(AppManager::class.java).dismissAlert(WARNING)
         // First the answer, and the question comes with it. Without an answer the driver hears of the battery anyway.
+        map.asking(true)
         show(question(state))
     }
 
     fun question(state: DriveState): Alert = Alert.Builder(WARNING, androidx.car.app.model.CarText.create(questionTitle(state)), QUESTION_MS).setSubtitle(androidx.car.app.model.CarText.create(questionText(state)))
         .apply { if (state.offer != null) addAction(button("Accept") { driving.live.accept() }) }
-        .addAction(button("Ignore") { driving.live.ignore() }).build()
+        .addAction(button("Ignore") { driving.live.ignore() })
+        .setCallback(object : AlertCallback {
+            override fun onCancel(reason: Int) = map.asking(false)
+            override fun onDismiss() = Unit
+        }).build()
 
     private fun tell(message: String) = show(message(message))
 
@@ -117,12 +125,14 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
             },
         )
         val ahead = state.ahead.firstOrNull()
+        // The car cuts this line off, so the number comes first.
+        val next = if (ahead != null && state.aboard == null) "${percent(max(0.0, ahead.arrivalPercent))} at ${car.next}" else car.next
         if (turn != null && !atStop) {
             // The card above has the turn, so everything goes here.
-            val text = "${car.next}. ${car.title}" + if (state.running) ". ${car.text}" else ""
+            val text = "$next. ${car.title}" + if (state.running) ". ${car.text}" else ""
             template.setDestinationTravelEstimate(estimate(turn.distanceToNextDestinationMeters, turn.timeToNextDestinationSeconds, text))
         } else if (ahead != null && !atStop && state.aboard == null) {
-            template.setDestinationTravelEstimate(estimate(facts(state).roadM.toInt(), (state.minutesToNext() * 60).toInt(), if (own != null) "${car.next}. ${car.title}. ${car.text}" else car.next))
+            template.setDestinationTravelEstimate(estimate(facts(state).roadM.toInt(), (state.minutesToNext() * 60).toInt(), if (own != null) "$next. ${car.title}. ${car.text}" else next))
         }
         return template.build()
     }

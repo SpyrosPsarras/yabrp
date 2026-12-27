@@ -89,6 +89,7 @@ fun MapWithSheet(page: SheetPage, modifier: Modifier = Modifier, buttons: @Compo
     val top = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density)
     val bottom = WindowInsets.navigationBars.union(WindowInsets.ime).getBottom(density)
     val whole = constraints.maxHeight
+    val corner = @Composable { Column(Modifier.align(Alignment.TopEnd).padding(top = with(density) { top.toDp() } + 12.dp, end = EDGE), Arrangement.spacedBy(8.dp), content = buttons) }
     if (maxWidth > 800.dp || maxWidth > maxHeight) {
         val edge = with(density) { EDGE.roundToPx() }
         val wide = minOf(420.dp, maxWidth * 0.5f)
@@ -96,13 +97,15 @@ fun MapWithSheet(page: SheetPage, modifier: Modifier = Modifier, buttons: @Compo
         key(page.key) {
             Panel(page, Modifier.padding(start = EDGE, top = with(density) { top.toDp() } + 8.dp, bottom = with(density) { bottom.toDp() } + 8.dp).width(wide), RoundedCornerShape(24.dp))
         }
+        corner()
     } else {
         var settled by remember { mutableIntStateOf(0) }
         // The map moves only when the sheet stands still, and at HIGH it stays as it was at MIDDLE.
         map(remember(settled, top) { Rect(0, top, 0, settled) })
+        // Under the sheet, or they would lie on its own buttons when it is high.
+        corner()
         key(page.key) { MovingSheet(page, whole - top - with(density) { 56.dp.roundToPx() }, whole, bottom) { settled = it } }
     }
-    Column(Modifier.align(Alignment.TopEnd).padding(top = with(density) { top.toDp() } + 12.dp, end = EDGE), Arrangement.spacedBy(8.dp), content = buttons)
 }
 
 @Composable

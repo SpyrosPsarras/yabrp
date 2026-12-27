@@ -61,6 +61,7 @@ import yabrp.android.Type
 import yabrp.android.WideButton
 import yabrp.android.clock
 import yabrp.android.duration
+import yabrp.android.fullName
 import yabrp.android.kilometres
 import yabrp.android.obd.DongleState
 import yabrp.android.percent
@@ -259,7 +260,7 @@ fun questionTitle(live: DriveState): String {
     val offer = live.offer
     val low = live.notice?.takeIf { offer == null || offer.lowBattery }
     return when {
-        low != null -> headline(low) + (live.plan?.plan?.stops?.getOrNull(low.stopIndex ?: -1)?.let { " at ${it.name.substringBefore(',')}" } ?: "")
+        low != null -> headline(low) + (live.plan?.plan?.stops?.getOrNull(low.stopIndex ?: -1)?.let { (if (headline(low).startsWith("Not")) " for " else " at ") + it.name.substringBefore(',') } ?: "")
         offer == null -> ""
         offer.savedMinutes >= 1 -> "Save ${duration(offer.savedMinutes)}"
         else -> "${duration(-offer.savedMinutes)} longer"
@@ -270,7 +271,6 @@ fun questionTitle(live: DriveState): String {
 @Composable
 private fun Change(added: List<PlanStop>, removed: List<PlanStop>) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     val c = LocalColours.current
-    fun name(stop: PlanStop) = listOfNotNull(stop.charger?.network, stop.name).distinct().joinToString(", ")
     @Composable fun line(icon: Int, color: Color, text: String, sign: String) = Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Sign(icon, color, 22.dp, sign)
         Text(text, color = c.text, style = Type.strong)
@@ -278,8 +278,8 @@ private fun Change(added: List<PlanStop>, removed: List<PlanStop>) = Column(vert
     // More than two of each do not fit into a glance.
     fun more(all: List<PlanStop>) = if (all.size > 2) " and ${all.size - 1} more" else ""
     fun few(all: List<PlanStop>) = if (all.size > 2) all.take(1) else all
-    few(added).forEach { line(R.drawable.ic_circle_plus, c.charge, "${name(it)}, ${duration(it.chargeMinutes)}${more(added)}", "New") }
-    few(removed).forEach { line(R.drawable.ic_circle_minus, c.bad, name(it) + more(removed), "No longer") }
+    few(added).forEach { line(R.drawable.ic_circle_plus, c.charge, "${fullName(it)}, ${duration(it.chargeMinutes)}${more(added)}", "New") }
+    few(removed).forEach { line(R.drawable.ic_circle_minus, c.bad, fullName(it) + more(removed), "No longer") }
     if (added.isEmpty() && removed.isEmpty()) Text("The same chargers, with other charging times", color = c.text, style = Type.strong)
 }
 
@@ -318,7 +318,7 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             val driving = LocalContext.current.driving
             val c = LocalColours.current
             CardBox {
-                Text(listOfNotNull(stop.charger?.network, stop.name).distinct().joinToString(", "), color = c.text, style = Type.strong)
+                Text(fullName(stop), color = c.text, style = Type.strong)
                 Text(listOfNotNull("${stop.charger?.powerKw?.roundToInt()} kW", yabrp.android.plugs(stop.charger?.plugs)).joinToString(", "), Modifier.padding(top = 4.dp, bottom = 10.dp), c.muted, style = Type.small)
                 WideButton(if (live.seeking) "Looking for a charger" else "Use another charger", icon = R.drawable.ic_replace, enabled = !live.seeking) { stop.charger?.let { driving.live.without(it.id) } }
             }

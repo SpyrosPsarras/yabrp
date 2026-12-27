@@ -319,6 +319,8 @@ class ScreensTest {
         until { (it.status?.distanceM ?: 0.0) > 5_000 }
         button("Show the way that is left").assertIsDisplayed()
         picture("25-drive")
+        fun sketches(view: android.view.View): List<RouteSketch> = if (view is RouteSketch) listOf(view) else (view as? android.view.ViewGroup)?.let { group -> (0 until group.childCount).flatMap { sketches(group.getChildAt(it)) } }.orEmpty()
+        assertTrue("The map does not know where the car is", sketches(app.activity.window.decorView).single().car != null)
         until { it.offer != null }
         text("Accept").assertIsDisplayed()
         picture("30-question")

@@ -383,10 +383,18 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     private fun shown() = live?.let { driveScene(it, numbers = true) } ?: scene(model.state.value.plan?.plan, numbers = true)
 
+    private var asks = true
+
+    /** Whether the question is still on the screen of the car. */
+    fun asking(on: Boolean) {
+        asks = on
+        drive(live ?: return)
+    }
+
     /** A question and the charging show the rest of the trip, and everything else follows the car. */
     fun drive(state: DriveState?) {
         live = state
-        if (state != null) following = !state.asks && !state.atCharger
+        if (state != null) following = !(state.asks && asks) && !state.atCharger
         draw()
     }
 

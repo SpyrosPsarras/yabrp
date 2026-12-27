@@ -162,7 +162,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
         if (scene.pins.isNotEmpty() && (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++ }
     }) { covered ->
         if (state.screen == Screen.NAVIGATION && drive.running) NavigationMap(state.plan?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
-        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { planned }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else null, state.map, follow, long = { lat, lon -> if (!live.running) model.openSpot(lat, lon) })
+        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { live.running || planned }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else null, state.map, follow, long = { lat, lon -> if (!live.running) model.openSpot(lat, lon) })
         if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger }, covered, overview, state.sound, model) { overview = it }
     }
 }
@@ -197,7 +197,8 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
 private fun finderPins(state: AppState): List<Pin> {
     val finder = state.finder ?: return emptyList()
     val middle = finder.line.singleOrNull()?.let { (lat, lon) -> listOf(Pin(lat, lon, R.drawable.ic_map_pin, "", "Here", chosen = true)) }.orEmpty()
-    return middle + finder.found.orEmpty().let { all -> if (finder.line.size == 1) all.take(25) else all.sortedByDescending { it.charger.powerKw }.take(40) }
+    // Along a road the strongest one of each stretch, or all pins would stand in the cities.
+    return middle + finder.found.orEmpty().let { all -> if (finder.line.size == 1) all.take(25) else all.groupBy { (it.alongM * 12 / all.maxOf { last -> last.alongM + 1 }).toInt() }.values.map { some -> some.maxBy { it.charger.powerKw } } }
         .map { Pin(it.lat, it.lon, R.drawable.ic_zap, "${it.charger.powerKw.roundToInt()}", it.charger.name, charge = true) }
 }
 
@@ -672,7 +673,7 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
             }
             if (i in 1 until stops.lastIndex) {
                 val at = state.placeOf(i)
-                StopWishes(at?.let { state.stops[it]?.wish } ?: StopWish(), charger != null, stop) { change -> model.wish(i, change) }
+                StopWishes(at?.let { state.stops[it]?.wish } ?: StopWish(), charger != null, stop, time?.second) { change -> model.wish(i, change) }
                 if (charger != null) ListBox(listOfNotNull(
                     { Item(R.drawable.ic_replace, "Use another charger here") { model.openReplace(i) } },
                     { Item(R.drawable.ic_ban, "Never use this charger", end = null) { model.exclude(charger) } },

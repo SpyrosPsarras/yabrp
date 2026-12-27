@@ -208,8 +208,13 @@ class LiveDrive(
         leave(status)
         val now = state.value
         val notice = now.notice
-        // The warning is over, so its offer is too.
-        now.offer?.let { if (it.kind != null && notice?.kind != it.kind) mutable.update { state -> state.copy(offer = null) } }
+        // The warning is over, so its offer is too. After a ferry the same warning comes back, and then it needs a new one.
+        now.offer?.let {
+            if (it.kind != null && notice?.kind != it.kind) {
+                asked.clear()
+                mutable.update { state -> state.copy(offer = null) }
+            }
+        }
         if (status.offRoute) return reroute()
         if (notice == null || now.seeking || now.replanning) return
         if (now.offer.let { it != null && status.distanceM > it.fromM + OLD_OFFER_M }) {
@@ -276,10 +281,11 @@ class LiveDrive(
                 if (problem != null && kind == null) message = "${problem.second} The old plan stays."
                 if (problem == null) offer(plan.plan, status, response, kind) else null
             } catch (e: ServerException) {
-                key?.let { asked[it] = time + AGAIN_S }
                 if (kind == null) message = if (e.code == "UNREACHABLE") "No connection to your server. The old plan stays." else e.message
                 null
             }
+            // No plan works from here. A few minutes later one may.
+            if (offer == null) key?.let { asked[it] = time + AGAIN_S }
             // The trip ended, or it has another plan now.
             if (state.value.plan !== plan) return@launch mutable.update { it.copy(seeking = false) }
             val good = offer != null && (kind != NoticeKind.SURPLUS || offer.savedMinutes >= WORTH_MINUTES)

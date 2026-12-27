@@ -130,7 +130,7 @@ private fun NotificationManagerCompat.notifyIfAllowed(id: Int, notification: Not
 fun headline(notice: Notice): String {
     val now = percent(notice.percent ?: 0.0)
     return when (notice.kind) {
-        NoticeKind.LOW_ARRIVAL -> "Arrive with only $now"
+        NoticeKind.LOW_ARRIVAL -> if (now == "0%") "Not enough battery" else "Arrive with only $now"
         NoticeKind.LOW_ON_THE_WAY -> "Down to $now on the way"
         NoticeKind.OFF_ROUTE -> "Off the planned road"
         NoticeKind.SURPLUS -> if (notice.canSkip) "You can skip a charge stop" else "More battery than planned"

@@ -69,7 +69,7 @@ fun planText(state: AppState): String {
     val times = schedule(stops, totals, state.planStart)
     val lines = stops.mapIndexed { i, stop ->
         val battery = if (stop.charger == null) percent(stop.arrivalPercent ?: stop.departurePercent ?: 0.0) else "${percent(stop.arrivalPercent ?: 0.0)} to ${percent(stop.departurePercent ?: 0.0)}, ${duration(stop.chargeMinutes)}"
-        "${clock(if (i == 0) times[i].second else times[i].first, state.planStart)}  ${listOfNotNull(stop.charger?.network, stop.name.substringBefore(',')).distinct().joinToString(", ")}  $battery"
+        "${clock(if (i == 0) times[i].second else times[i].first, state.planStart)}  ${fullName(stop)}  $battery"
     }
     fun at(stop: PlanStop) = "%.5f,%.5f".format(Locale.ROOT, stop.lat, stop.lon)
     val between = stops.drop(1).dropLast(1).joinToString("%7C", transform = ::at)
@@ -119,7 +119,7 @@ fun alternativesPage(state: AppState, model: Model): SheetPage {
                             if (n == 0) return@forEachIndexed
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Sign(stopIcon(stops, n), if (stop.charger != null) c.charge else c.text, 16.dp)
-                                Text(listOfNotNull(stop.charger?.network, stop.name.substringBefore(',')).distinct().joinToString(", "), Modifier.weight(1f), c.text, style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(fullName(stop), Modifier.weight(1f), c.text, style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (stop.charger == null) Text(percent((stop.arrivalPercent ?: 0.0).coerceAtLeast(0.0)), color = c.text, style = Type.small)
                                 Text(clock(times[n].first, state.planStart), color = c.muted, style = Type.small)
                             }
@@ -134,9 +134,9 @@ fun alternativesPage(state: AppState, model: Model): SheetPage {
 
 // ---- Wishes for one stop
 
-/** Battery on arrival, charging and time at one stop. [planned] is the stop as the planner has it, null before the first plan. */
+/** Battery on arrival, charging and time at one stop. [planned] is the stop as the planner has it, and [leaves] when it goes on from there. Both are null before the first plan. */
 @Composable
-fun StopWishes(wish: StopWish, charges: Boolean, planned: PlanStop?, change: (StopWish.() -> StopWish) -> Unit) {
+fun StopWishes(wish: StopWish, charges: Boolean, planned: PlanStop?, leaves: Long? = null, change: (StopWish.() -> StopWish) -> Unit) {
     val c = LocalColours.current
     Heading("Battery on arrival")
     CardBox {
@@ -154,7 +154,7 @@ fun StopWishes(wish: StopWish, charges: Boolean, planned: PlanStop?, change: (St
     }
     Heading("Leave")
     val context = LocalContext.current
-    val choose = { chooseTime(context, c.dark, wish.leaveAt) { time -> change { copy(leaveAt = time, stay = null) } } }
+    val choose = { chooseTime(context, c.dark, wish.leaveAt ?: leaves) { time -> change { copy(leaveAt = time, stay = null) } } }
     Segments("Leave", listOf(0 to "As planned", 1 to "Leave at", 2 to "Stay for"), if (wish.leaveAt != null) 1 else if (wish.stay != null) 2 else 0) {
         when (it) { 0 -> change { copy(leaveAt = null, stay = null) }; 1 -> choose(); else -> change { copy(leaveAt = null, stay = 45) } }
     }

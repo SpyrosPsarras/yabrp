@@ -272,6 +272,9 @@ fun difference(minutes: Double): String = minutes.roundToInt().let { if (it == 0
 
 fun kilowattHours(wh: Double) = "${(wh / 1000).roundToInt()} kWh"
 
+/** "Mer, Stange", but not "Recharge, Recharge Kvikne". */
+fun fullName(stop: PlanStop): String = stop.name.substringBefore(',').let { name -> stop.charger?.network?.takeIf { !name.startsWith(it, ignoreCase = true) }?.let { "$it, $name" } ?: name }
+
 fun plugs(count: Int?): String? = count?.let { if (it == 1) "1 plug" else "$it plugs" }
 
 fun mapNote(key: MapKey): String? = when (key) {
