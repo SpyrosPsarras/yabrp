@@ -89,7 +89,7 @@ class CarScreenTest {
     @Test
     fun `without a plan the car has places to go to`() {
         state(AppState(connected = true, vehicle = golf))
-        assertEquals("never an empty list", listOf("Chargers nearby", "Battery 80%"), titles(HomeScreen(car, map).onGetTemplate()))
+        assertEquals("never an empty list", listOf("Chargers nearby", "Battery 80%", "Add Home and Work"), titles(HomeScreen(car, map).onGetTemplate()))
         val home = Place("Storgata 1, Hamar", 60.79, 11.07)
         val recent = (1..9).map { Place("Town $it", 60.0 + it, 10.0) }
         state(AppState(connected = true, vehicle = golf, places = mapOf("Cabin" to home, "Work" to home, "Home" to home), recent = recent, plan = PlanResponse("p1", good())))

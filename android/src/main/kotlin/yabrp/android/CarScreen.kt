@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.maps.CameraUpdateFactory
@@ -69,6 +70,7 @@ import kotlinx.coroutines.launch
 import yabrp.android.drive.DriveScreen
 import yabrp.android.drive.DriveState
 import yabrp.android.drive.atCharger
+import yabrp.android.drive.driveGoal
 import yabrp.android.drive.driveScene
 import yabrp.android.drive.driving
 import yabrp.android.drive.lanesBitmap
@@ -250,15 +252,27 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
                     start = false
                     if (problem(state.plan.plan) == null) return@collect navigate(state.plan)
                 }
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) map.only(scene())
                 invalidate()
             }
         }
         lifecycleScope.launch { Guidance.state.map { it.message }.distinctUntilChanged().drop(1).collect { invalidate() } }
         lifecycleScope.launch { driving.live.state.map { it.message }.distinctUntilChanged().drop(1).collect { invalidate() } }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) = map.follow(false)
+            override fun onStart(owner: LifecycleOwner) {
+                map.only(scene())
+                map.follow(false)
+            }
+
+            override fun onStop(owner: LifecycleOwner) = map.only(null)
         })
     }
+
+    /** Also when a drive to somewhere else runs under this screen. */
+    private fun scene() = model.state.value.plan?.let { scene(it.plan, numbers = true) }
+
+    /** The running drive, when it is not the one of this plan. */
+    private fun other() = driving.live.state.value.takeIf { it.running && it.plan?.id != model.state.value.plan?.id }
 
     private fun header(title: String) = Header.Builder().setTitle(title).setStartHeaderAction(Action.BACK).build()
 
@@ -273,7 +287,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         val error = state.error
         // An old plan must not stand here as if it were the answer.
         if (error != null && (response == null || state.changed)) {
-            if (HERE in state.stops && !(carContext.applicationContext as App).mayLocate) return LocationScreen(carContext) { model.plan() }.onGetTemplate()
+            if (HERE in state.stops && !(carContext.applicationContext as App).mayLocate) return askLocation { model.plan() }
             return MessageTemplate.Builder(error).setHeader(header("No plan to $goal")).addAction(button("Try again") { model.plan() }).addAction(button("Back") { finish() }).build()
         }
         if (response == null || response.plan.stops.isEmpty()) {
@@ -282,7 +296,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         }
         val list = ListTemplate.Builder().setSingleList(rows(response)).setHeader(header(title(response.plan) ?: "yabrp"))
         // The phone or the battery changed the trip, so this plan is not the one to drive.
-        val main = if (state.changed && state.canPlan) button("Plan again") { model.plan() } else button(if (state.mapKey == MapKey.READY) "Navigate" else "Start drive") { navigate(response) }
+        val main = if (state.changed && state.canPlan) button("Plan again") { model.plan() } else button(if (other() != null) "Start this one" else if (state.mapKey == MapKey.READY) "Navigate" else "Start drive") { navigate(response) }
         return carContext.withMap(list, map, ActionStrip.Builder().addAction(main).build())
     }
 
@@ -297,7 +311,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
             val battery = plan.stops.first().departurePercent?.let { "Start with ${percent(it)}" } ?: "Your trip"
             rows += if (trouble != null) row("Cannot drive this plan", trouble).build()
                 else if (state.changed) row("The trip changed", "Battery ${state.battery}% now. Plan it again").build()
-                else row(battery, "Tap to change the battery", totals?.let { "${kilometres(it.distanceM)}, ${duration(it.totalMinutes)}" }).setOnClickListener { screenManager.push(BatteryScreen(carContext)) }.build()
+                else row(battery, other()?.let { "Starting ends the drive to ${driveGoal(it)}" } ?: "Tap to change the battery", totals?.let { "${kilometres(it.distanceM)}, ${duration(it.totalMinutes)}" }).setOnClickListener { screenManager.push(BatteryScreen(carContext)) }.build()
         }
         val limit = carContext.rowLimit()
         val room = limit - rows.size
@@ -434,7 +448,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         window = shown
         kind = model.state.value.map
         if (kind != MapKind.GOOGLE) {
-            val view = keylessMap(kind, shown.context, target.dpi / 160f)!!
+            val view = keylessMap(kind, shown.context, target.dpi / 160f, info = false)!!
             keyless = view
             view.onNote = { Log.i(TAG, "Car map: $it") }
             shown.setContentView(view.view)
@@ -503,7 +517,10 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         draw()
     }
 
-    private fun shown() = live?.let { driveScene(it, numbers = true) } ?: only ?: model.state.value.plan?.let { scene(it.plan, numbers = true) } ?: around ?: Scene()
+    private fun shown() = only ?: live?.let { driveScene(it, numbers = true) } ?: model.state.value.plan?.let { scene(it.plan, numbers = true) } ?: around ?: Scene()
+
+    /** With nothing to show, Europe and not the whole world. */
+    private fun places() = shown().points.ifEmpty { listOf(36.0 to -8.0, 70.0 to 28.0) }
 
     private var asks = true
 
@@ -534,7 +551,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     @SuppressLint("MissingPermission") // Guidance runs only with the permission.
     fun camera() {
-        keyless?.let { if (following && car != null) it.car(car, true) else { it.car(car, false); it.fit(shown().points) } }
+        keyless?.let { if (following && car != null) it.car(car, true) else { it.car(car, false); it.fit(places()) } }
         val ready = map ?: return
         val size = container ?: return
         if (following) ready.followMyLocation(GoogleMap.CameraPerspective.TILTED)

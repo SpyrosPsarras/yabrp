@@ -89,6 +89,7 @@ import yabrp.android.drive.asStop
 import yabrp.android.drive.askThenDrive
 import yabrp.android.drive.askThenPlan
 import yabrp.android.drive.atCharger
+import yabrp.android.drive.atPort
 import yabrp.android.drive.drivePage
 import yabrp.android.drive.driveScene
 import yabrp.android.drive.driving
@@ -192,7 +193,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }
             else -> null
         })
-        if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger }, covered, overview, state.sound, model) { overview = it }
+        if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort }, covered, overview, state.sound, model) { overview = it }
     }
 }
 

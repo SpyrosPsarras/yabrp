@@ -320,6 +320,16 @@ class DrivingTest {
     }
 
     @Test
+    fun `at the charger the charging comes first, and an open question under it`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { it.atCharger && it.status!!.batteryPercent > 50 }
+        assertTrue(carText(state).title, carText(state).title.startsWith("Charging, "))
+        val offer = Offer(roadPlan(chargerKm = 60, endKm = 120).copy(id = "p2"), emptyList(), emptyList(), -12.0, untilM = 1e9, fromM = 0.0, sinceUtc = 0.0, null)
+        val asked = carText(state.copy(offer = offer))
+        assertTrue(asked.title, asked.title.startsWith("Charging, "))
+        assertEquals("12 min longer. Charge longer at the same chargers", asked.text)
+    }
+
+    @Test
     fun `the card says why there are no numbers yet, and when the trip is over`() {
         val waiting = DriveState(roadPlan())
         assertEquals("Waiting for GPS", carText(waiting).title)

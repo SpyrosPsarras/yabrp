@@ -113,13 +113,13 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val yielded = driving.yielded.value
         val actions = ActionStrip.Builder()
         if (arrived) Unit
-        else if (atStop) actions.addAction(button("Continue") { driving.goOn() })
+        else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn() })
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
         if (state.asks) actions.addAction(button("Ignore") { driving.live.ignore() })
         if (yielded) actions.addAction(button("Give turns") { driving.takeTurns() })
         actions.addAction(button(if (arrived) "Done" else "End") { driving.end() })
-        val own = driving.turn.value?.takeIf { it.turn != null && !atStop }
+        val own = driving.turn.value?.takeIf { it.turn != null && !atStop && !(state.running && state.atPort) }
         val template = NavigationTemplate.Builder().setBackgroundColor(CARD_GROUND).setActionStrip(actions.build()).setMapActionStrip(mapActions(carContext, map))
         val facts = MessageInfo.Builder(car.title).apply { if (car.text.isNotEmpty()) setText(car.text) }.build()
         template.setNavigationInfo(
@@ -188,7 +188,15 @@ fun carText(state: DriveState): CarText {
     if (state.arrived) return CarText("You have arrived", "${facts.next}, battery ${facts.battery}", facts.next)
     if (state.status.offRoute && !state.asks) return CarText("Off the road of the plan", if (state.rerouting) "Looking for a new road" else "Drive back to it, or tap Replan. $battery", facts.next)
     if (state.noGps && !state.asks) return CarText("No GPS signal", "The numbers wait for the next position. $battery", facts.next)
-    val title = if (state.asks) questionTitle(state) else if (charging) "Charging, ${facts.battery}, about ${duration(state.chargeMinutesLeft())} left" else state.low?.let(::headline) ?: battery
+    if (state.atPort && !state.asks) {
+        val name = listOf(state.ferries.first().first, state.aboard).firstNotNullOfOrNull { it?.name }.orEmpty()
+        return if (state.aboard != null) CarText("On the ferry $name".trim(), "The battery stays at ${facts.battery}. ${facts.then.orEmpty()}", facts.next)
+        else CarText("Wait for the ferry $name".trim(), "Check when it leaves. The battery stays at ${facts.battery} on board", facts.next)
+    }
+    val left = "Charging, ${facts.battery}, about ${duration(state.chargeMinutesLeft().takeIf { charging } ?: 0.0)} left"
+    // The car stands and charges, so that comes first, and the question is about what comes after.
+    if (charging && state.asks) return CarText(left, "${questionTitle(state)}. ${questionText(state)}", facts.next)
+    val title = if (state.asks) questionTitle(state) else if (charging) left else state.low?.let(::headline) ?: battery
     val ferry = facts.then?.takeIf { it.startsWith(FERRY_FIRST) }
     val text = listOfNotNull(if (state.asks) questionText(state) else null, if (state.news == null) arrival else battery, state.slowerText()?.takeIf { state.low != null }, ferry ?: reason.takeIf { state.low == null }, charging.takeIf { it }?.let { reachText(state) }).filter { it != "" }.joinToString(". ")
     return CarText(title, text, facts.next)

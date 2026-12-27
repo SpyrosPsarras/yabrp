@@ -32,7 +32,7 @@ data class Pin(
 )
 
 /** A ferry, from port to port. */
-data class Crossing(val from: Pair<Double, Double>, val to: Pair<Double, Double>, val name: String) {
+data class Crossing(val from: Pair<Double, Double>, val to: Pair<Double, Double>, val name: String, /** The way over the sea, as the road has it. */ val line: List<Pair<Double, Double>> = listOf(from, to)) {
     val middle get() = (from.first + to.first) / 2 to (from.second + to.second) / 2
     val pin get() = Pin(middle.first, middle.second, R.drawable.ic_ship, "", name)
 }
@@ -58,7 +58,17 @@ fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numb
         val text = if (stop.charger != null) duration(stop.chargeMinutes) else percent((stop.arrivalPercent ?: stop.departurePercent ?: 0.0).coerceAtLeast(0.0))
         Pin(stop.lat, stop.lon, stopIcon(stops, i), if (numbers) "${line.marker}  $text" else text, line.name, stop.charger != null, !stop.validStep, i == chosen)
     }
-    val crossings = stops.flatMap { it.ferries }.map { Crossing(it.fromLat to it.fromLon, it.toLat to it.toLon, it.name ?: "Ferry") }
+    val drawn = road.zipWithNext { a, b -> distanceM(LatLon(a.first, a.second), LatLon(b.first, b.second)) }.sum() / stops.sumOf { it.distanceM }.coerceAtLeast(1.0)
+    var passed = 0.0
+    val crossings = stops.flatMap { stop ->
+        val before = passed
+        passed += stop.distanceM
+        stop.ferries.map {
+            val sea = if (other?.estimated == true) emptyList() else road.part((before + it.afterM) * drawn, (before + it.afterM + it.distanceM) * drawn)
+            val ports = listOf(it.fromLat to it.fromLon, it.toLat to it.toLon)
+            Crossing(ports[0], ports[1], it.name ?: "Ferry", sea.takeIf { line -> line.size > 1 } ?: ports)
+        }
+    }
     val labels = if (!others) emptyList() else otherPlans(plan, other, pins)
     return Scene(pins + labels.mapNotNull { it.first }, road, if (other != null) emptyList() else failedParts(road, stops), other != null && other.polyline == null, crossings, others = labels.mapNotNull { it.second })
 }
