@@ -9,8 +9,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private const val STEP_S = 5.0
-
 enum class DemoKind(val label: String, val use: Double, val dongleUntil: Double) {
     NORMAL("Planned", 1.0, 1.0),
     MORE_USE("+25% use", 1.25, 1.0),
@@ -18,7 +16,7 @@ enum class DemoKind(val label: String, val use: Double, val dongleUntil: Double)
 }
 
 /** A car that drives a plan at the planned speed. Only for debug builds: no GPS, no dongle, no real car. */
-class DemoDrive(plan: Plan, private val kind: DemoKind, startUtc: Double) {
+class DemoDrive(plan: Plan, private val kind: DemoKind, startUtc: Double, private val stepS: Double = 5.0) {
     var utc = startUtc
         private set
     var percent = plan.battery.first().percent
@@ -56,15 +54,15 @@ class DemoDrive(plan: Plan, private val kind: DemoKind, startUtc: Double) {
         chargeUntil = null
     }
 
-    /** What the car says 5 seconds later. Null at the destination. */
+    /** What the car says [stepS] seconds later. Null at the destination. */
     fun next(): LiveSample? {
         val road = road
         if (along >= road.at.last() || next > road.plan.stops.lastIndex) return null
-        utc += STEP_S
+        utc += stepS
         val target = chargeUntil
         if (target != null) {
             val stop = road.plan.stops[next]
-            percent = min(target, percent + max(1.0, target - (stop.arrivalPercent ?: 0.0)) / (stop.chargeMinutes * 60) * STEP_S)
+            percent = min(target, percent + max(1.0, target - (stop.arrivalPercent ?: 0.0)) / (stop.chargeMinutes * 60) * stepS)
             if (percent >= target) {
                 chargeUntil = null
                 next++
@@ -75,7 +73,7 @@ class DemoDrive(plan: Plan, private val kind: DemoKind, startUtc: Double) {
         val i = road.at.binarySearch(along).let { if (it >= 0) it else -it - 2 }.coerceIn(road.profile.distanceM.indices)
         val length = max(road.profile.distanceM[i], 1)
         val speed = length / max(road.profile.seconds[i], 1).toDouble()
-        val to = min(along + speed * STEP_S, road.stopM[next])
+        val to = min(along + speed * stepS, road.stopM[next])
         val p = road.profile
         val wh = (to - along) / length * (p.airWh[i] + p.rollWh[i] + p.hillWh[i] + p.heatWh[i])
         percent = (percent - (if (wh > 0) wh * kind.use else wh) / p.batteryWh * 100).coerceIn(0.0, 100.0)

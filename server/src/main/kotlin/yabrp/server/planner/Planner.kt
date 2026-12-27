@@ -588,6 +588,7 @@ class Planner(
                     weatherNote,
                     if (roadsDown) "The road service does not answer. The roads to the chargers are a guess, drawn as straight lines" else null,
                 ).joinToString(". ").ifEmpty { null },
+                turns = if (estimated) emptyList() else turns(route, visits.drop(1).map { it.node.name }),
             )
             return Planned(plan, drive)
         }

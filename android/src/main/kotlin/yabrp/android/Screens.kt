@@ -73,6 +73,7 @@ import yabrp.android.drive.DriveFacts
 import yabrp.android.drive.DrivePanel
 import yabrp.android.drive.DriveState
 import yabrp.android.drive.StartBattery
+import yabrp.android.drive.TurnCard
 import yabrp.android.drive.askThenDrive
 import yabrp.android.drive.askThenPlan
 import yabrp.android.drive.driveTitle
@@ -121,19 +122,21 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     }
     var again by remember { mutableIntStateOf(0) }
     val planned = state.screen == Screen.PLAN || state.screen == Screen.STOP || state.screen == Screen.NAVIGATION
-    val scene = remember(planned, state.screen == Screen.STOP, state.plan, state.shown, state.chosenStop, state.stops, state.screen == Screen.HOME) {
+    val scene = remember(planned, state.screen == Screen.STOP, state.plan, state.shown, state.chosenStop, state.stops, state.screen == Screen.HOME, state.map) {
         when {
-            planned -> scene(state.plan?.plan, state.alternative, state.chosenStop.takeIf { state.screen == Screen.STOP })
+            planned -> scene(state.plan?.plan, state.alternative, state.chosenStop.takeIf { state.screen == Screen.STOP }, numbers = state.map != MapKind.GOOGLE)
             state.screen == Screen.HOME -> Scene()
             else -> Scene(places(state.stops))
         }
     }
     MapWithSheet(page, modifier, buttons = {
         if (state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_menu, "Settings") { pages.open(Page.SETTINGS) }
-        if (scene.pins.isNotEmpty() && state.mapKey == MapKey.READY && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++ }
+        if (scene.pins.isNotEmpty() && (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++ }
     }) { covered ->
         if (state.screen == Screen.NAVIGATION && drive.running) NavigationMap(state.plan?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
-        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { planned }, if (planned) model::openStop else null)
+        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { planned }, if (planned) model::openStop else null, state.map, follow = state.screen == Screen.NAVIGATION && live.running)
+        val turn by LocalContext.current.driving.turn.collectAsState()
+        if (state.screen == Screen.NAVIGATION) turn?.let { TurnCard(it, Modifier.padding(top = with(LocalDensity.current) { covered.top.toDp() } + 8.dp)) }
     }
 }
 
@@ -541,7 +544,7 @@ private fun NavigateButton(state: AppState, here: Boolean, model: Model) {
         }
         if (!here) DemoButton(response, Modifier.weight(1f))
     }
-    if (!here && blocked != null) Note("Without turns. They need a Google key.")
+    if (!here && blocked != null && response.plan.turns.isEmpty()) Note("Without turns. They need a Google key.")
 }
 
 // ---- One stop

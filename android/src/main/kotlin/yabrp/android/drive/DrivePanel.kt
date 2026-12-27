@@ -1,13 +1,16 @@
 package yabrp.android.drive
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,11 +19,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -141,4 +147,22 @@ private fun CorrectBattery(now: Int) {
             WideButton("Cancel") { typed = null }
         }
     }
+}
+
+/** PROTOTYPE. The next turn, at the top of the map. */
+@Composable
+fun TurnCard(next: NextTurn, modifier: Modifier) = Column(modifier.padding(horizontal = 12.dp).fillMaxWidth().background(LocalColours.current.accentSoft, RoundedCornerShape(24.dp)).padding(16.dp, 12.dp)) {
+    val c = LocalColours.current
+    val turn = next.turn
+    val ink = c.onAccentSoft.toArgb()
+    if (turn == null) return@Column Text("Off the route. Drive back, or tap Replan.", color = c.onAccentSoft, style = Type.large)
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Image(remember(turn, ink) { turnBitmap(turn, 160, ink).asImageBitmap() }, null, Modifier.size(56.dp))
+        Column(Modifier.weight(1f)) {
+            Text(if (next.metres >= 1000) "%.1f km".format(java.util.Locale.ROOT, next.metres / 1000) else "${(next.metres / 10).toInt() * 10} m", color = c.onAccentSoft, style = Type.title.copy(fontSize = 28.sp, lineHeight = 32.sp))
+            Text(turn.text, color = c.onAccentSoft, style = Type.large)
+        }
+    }
+    if (turn.lanes.size > 1) Image(remember(turn, ink) { lanesBitmap(turn.lanes, 96, ink).asImageBitmap() }, "Lanes", Modifier.padding(top = 6.dp).height(34.dp))
+    next.then?.let { Text("Then: ${it.text}", Modifier.padding(top = 4.dp), c.onAccentSoft, style = Type.text) }
 }

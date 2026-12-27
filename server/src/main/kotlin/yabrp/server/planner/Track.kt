@@ -4,6 +4,7 @@ import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.nearest
 import yabrp.shared.plan.Correction
 import yabrp.shared.plan.Preferences
+import yabrp.shared.plan.Turn
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -153,4 +154,15 @@ private fun spread(line: List<LatLon>, pieces: Int): List<LatLon> {
         while (i < lengths.lastIndex && passed + lengths[i] < target) passed += lengths[i++]
         if (it == pieces - 1 || lengths[i] == 0.0) line.last() else between(line[i], line[i + 1], min(1.0, max(0.0, target - passed) / lengths[i]))
     }
+}
+
+/** The turns with their place on the drawn line, and an arrival at the end of each leg. Empty when the source tells no turns. */
+internal fun turns(route: Route, names: List<String>): List<Turn> {
+    var passed = 0.0
+    val turns = route.legs.flatMapIndexed { i, leg ->
+        leg.steps.mapNotNull { step ->
+            step.turn?.copy(lineM = passed).also { passed += step.points.zipWithNext(::distanceM).sum() }
+        } + Turn(passed, "Arrive at ${names.getOrNull(i) ?: "the stop"}", "arrive")
+    }
+    return if (turns.all { it.type == "arrive" }) emptyList() else turns
 }

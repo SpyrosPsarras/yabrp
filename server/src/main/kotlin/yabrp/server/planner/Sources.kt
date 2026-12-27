@@ -1,5 +1,6 @@
 package yabrp.server.planner
 
+import yabrp.shared.plan.Turn
 import java.time.Instant
 
 typealias LatLon = yabrp.shared.geo.LatLon
@@ -15,6 +16,8 @@ data class RouteStep(
     val name: String? = null,
     /** The part of the time before a ferry leaves, when the source knows it. */
     val boardingS: Double = 0.0,
+    /** What the driver does at the start of the step. Its place on the line comes later. */
+    val turn: Turn? = null,
 )
 
 /** The road between two waypoints. [durationS] includes traffic when the source knows it. */

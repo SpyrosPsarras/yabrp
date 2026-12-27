@@ -153,7 +153,7 @@ fun DemoButton(response: PlanResponse, modifier: Modifier) {
             TopRow("Demo drive", null, { RoundButton(R.drawable.ic_close, "Close") { open = false } })
             Note("Drives this plan at your desk, without the dongle or a car. It stops at each warning until you answer.")
             Segments("What happens", DemoKind.entries.map { it to it.label }, kind) { kind = it }
-            Segments("Speed", listOf(20 to "20x speed", 100 to "100x speed"), times) { times = it }
+            Segments("Speed", listOf(1 to "1x, turns", 5 to "5x", 20 to "20x", 100 to "100x"), times) { times = it }
             WideButton("Start demo", main = true) { open = false; driving.demo(response, kind, times) }
         }
     }

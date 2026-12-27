@@ -28,7 +28,25 @@ data class Plan(
     val correction: Correction = Correction.NONE,
     /** Something the driver must know, for example what the plan had to guess. */
     val note: String? = null,
+    /** Where to turn, when the route source may tell. Google's may not (design F12). */
+    val turns: List<Turn> = emptyList(),
 )
+
+/** A turn at [lineM] metres along the drawn line of the plan. */
+@Serializable
+data class Turn(
+    val lineM: Double,
+    /** A whole sentence for the voice, without a full stop. */
+    val text: String,
+    /** OSRM's words: "turn", "roundabout", "arrive", and "slight left", "straight". */
+    val type: String,
+    val modifier: String? = null,
+    val exit: Int? = null,
+    val lanes: List<TurnLane> = emptyList(),
+)
+
+@Serializable
+data class TurnLane(val directions: List<String>, val good: Boolean)
 
 @Serializable
 enum class PlanStatus {

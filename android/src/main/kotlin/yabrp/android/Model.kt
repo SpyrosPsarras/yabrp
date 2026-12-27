@@ -49,6 +49,7 @@ data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleS
 
 data class AppState(
     val look: Look = Look.DARK,
+    val map: MapKind = MapKind.GOOGLE,
     val screen: Screen = Screen.SETUP,
     val server: String = "",
     val connected: Boolean = false,
@@ -127,7 +128,7 @@ class Model(
     private val expand: (String) -> List<String>,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK))
+    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK, map = MapKind.entries.find { it.name == store["map"] } ?: MapKind.GOOGLE))
     val state: StateFlow<AppState> = mutable
     private var job: Job? = null
     private var waitingShare: String? = null
@@ -218,6 +219,11 @@ class Model(
     fun setLook(look: Look) {
         store["look"] = look.name
         set { copy(look = look) }
+    }
+
+    fun setMap(map: MapKind) {
+        store["map"] = map.name
+        set { copy(map = map) }
     }
 
     fun openSetup() = set { copy(screen = Screen.SETUP, error = null, notice = null) }

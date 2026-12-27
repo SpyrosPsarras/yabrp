@@ -9,6 +9,7 @@ import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -21,8 +22,10 @@ import yabrp.android.Guidance
 import yabrp.android.MapKey
 import yabrp.android.obd.Dongle
 import yabrp.android.obd.DongleState
+import yabrp.shared.api.LiveSample
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.geo.LatLon
 import kotlin.math.max
 
 val Context.driving get() = (applicationContext as App).driving
@@ -34,10 +37,29 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     val dongle = Dongle.of(app)
     val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan)
     private val gps = Gps(app) { sample ->
-        live.add(sample)
+        add(sample)
         if (oneMoreTry.now(dongle.state.value, sample)) dongle.retry()
     }
     private val notifier = Notifier(app)
+
+    /** PROTOTYPE. Turns without Google. Null when Google guides, or the plan has no turns. */
+    val turn = MutableStateFlow<NextTurn?>(null)
+    private var guide: TurnGuide? = null
+    private val voice by lazy { Voice(app) }
+
+    private fun guide(response: PlanResponse) {
+        guide = TurnGuide(response.plan).takeIf { it.hasTurns && app.model.state.value.mapKey != MapKey.READY }
+        if (guide == null) turn.value = null else voice
+    }
+
+    private fun add(sample: LiveSample) {
+        live.add(sample)
+        val (lat, lon) = (sample.lat ?: return) to (sample.lon ?: return)
+        val (next, words) = guide?.at(LatLon(lat, lon), sample.utc ?: utc()) ?: return
+        turn.value = next
+        words?.let(voice::say)
+    }
+
     private var oneMoreTry = OneMoreTry()
     private var demo: Job? = null
 
@@ -119,6 +141,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         demo?.cancel()
         dongle.blocked = false
         live.start(response)
+        guide(response)
         oneMoreTry = OneMoreTry()
         if (live.state.value.running) {
             gps.start()
@@ -135,12 +158,15 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         dongle.blocked = true
         live.start(response, demo = true)
         if (!live.state.value.running) return cleanUp()
+        guide(response)
         beforeDemo = beforeDemo ?: app.model.state.value.plan
         demo = scope.launch {
             var plan = response
-            val car = DemoDrive(plan.plan, kind, utc())
+            // The turns need a car that moves in small steps.
+            val slow = times < 20
+            val car = DemoDrive(plan.plan, kind, utc(), if (slow) 1.0 else 5.0)
             while (true) {
-                delay(TICK_MS)
+                delay(if (slow) 1000L / times else TICK_MS)
                 val state = live.state.value
                 val now = state.plan ?: return@launch
                 // It waits for the answer to a warning, or nobody could read it at this speed.
@@ -149,7 +175,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                     plan = now
                     car.follow(plan.plan)
                 }
-                repeat(max(1, (times * TICK_MS / 5_000).toInt())) { car.next()?.let(live::add) }
+                repeat(if (slow) 1 else max(1, (times * TICK_MS / 5_000).toInt())) { car.next()?.let(::add) }
             }
         }
     }
@@ -170,12 +196,16 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         demo = null
         gps.stop()
         dongle.blocked = false
+        if (guide != null) voice.stop()
+        guide = null
+        turn.value = null
         beforeDemo?.let(app.model::replace)
         beforeDemo = null
     }
 
     private fun newPlan(response: PlanResponse) {
         app.model.replace(response)
+        guide(response)
         if (Guidance.state.value.running) Guidance.start(app, response, activity = null)
     }
 
