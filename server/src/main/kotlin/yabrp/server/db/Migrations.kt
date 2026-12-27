@@ -8,6 +8,7 @@ val migrationFiles = listOf(
     "0004_google_usage.sql",
     "0005_charger_import.sql",
     "0006_car_settings.sql",
+    "0007_charger_age.sql",
 )
 
 private fun bundledMigrations() = migrationFiles.map { name ->

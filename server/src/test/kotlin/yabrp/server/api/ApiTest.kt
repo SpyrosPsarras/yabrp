@@ -131,6 +131,48 @@ class ApiTest {
         assertEquals(404, post("/places/at", """{"lat":60.0,"lon":11.0}""").status.value)
     }
 
+    private fun chargerSearch(line: String) = """{"vehicleId":"vw-e-golf-2019","line":${Json.encodeToString(line)},"withinM":50000}"""
+
+    @Test
+    fun `a line that is none is the mistake of the caller`() = server {
+        val far = yabrp.shared.geo.encodePolyline(listOf(LatLon(60.5, 11.07), LatLon(95.0, 11.07)))
+        for (line in listOf("", "_p~iF", "_p~iF~ps|U_", "~~~~~~~~~~~~~~~~", "\u00e5\u00e5", far)) {
+            val reply = post("/chargers", chargerSearch(line))
+            assertEquals(400, reply.status.value, line)
+            assertEquals("BAD_REQUEST", reply.read<ApiError>().code)
+        }
+    }
+
+    @Test
+    fun `a line that says the same place again and again costs nothing, and too many places are refused`() {
+        val lines = mutableListOf<List<LatLon>>()
+        val counting = object : yabrp.server.planner.ChargerSource {
+            override suspend fun near(line: List<LatLon>, distanceM: Double) = emptyList<Charger>().also { lines += line }
+        }
+        testApplication {
+            application { module(database, fake, externalSources(database, fake), chargers = counting) }
+            // 49,000 times the same point.
+            assertEquals(200, post("/chargers", chargerSearch("_p~iF~ps|U" + "??".repeat(49_000))).status.value)
+            assertEquals(1, lines.single().size)
+            // There and back over 100 m, 33,000 times.
+            assertEquals(400, post("/chargers", chargerSearch("_p~iF~ps|U" + "cD?bD?".repeat(16_000))).status.value)
+            assertEquals(1, lines.size)
+        }
+    }
+
+    @Test
+    fun `a search for chargers that takes too long ends`() {
+        val slow = object : yabrp.server.planner.ChargerSource {
+            override suspend fun near(line: List<LatLon>, distanceM: Double): List<Charger> = kotlinx.coroutines.awaitCancellation()
+        }
+        testApplication {
+            application { module(database, fake, externalSources(database, fake), timeLimit = 100.milliseconds, chargers = slow) }
+            val reply = post("/chargers", chargerSearch("_p~iF~ps|U"))
+            assertEquals(502, reply.status.value)
+            assertContains(reply.read<ApiError>().message, "too long")
+        }
+    }
+
     @Test
     fun `the road before there is a plan`() = server {
         val road = post("/road", """{"places":[{"lat":60.0,"lon":11.0},{"lat":60.5,"lon":11.0},{"lat":61.0,"lon":11.0}]}""").read<yabrp.shared.api.RoadReply>()
@@ -399,7 +441,7 @@ class ApiTest {
         } finally {
             System.setOut(out)
         }
-        val lines = output.toString().lines().filter { id in it }
+        val lines = output.toString().lines().filter { id in it }.map { it.substringAfter(' ') } // without the time, which can look like a position
         assertNotEquals(0, lines.size, output.toString())
         assertTrue(lines.any { "ok" in it })
         for (place in listOf("59.9", "10.75", "61.1", "Oslo", "Lillehammer")) assertFalse(place in lines.joinToString().replace(id, ""), lines.toString())

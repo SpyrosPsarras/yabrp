@@ -103,6 +103,17 @@ class TerrainTilesTest {
     }
 
     @Test
+    fun `the credit names every provider that the tiles ask for`() {
+        val credit = source().credit
+        val providers = listOf(
+            "Mapzen", "ArcticDEM", "1043681, 1559691, and 1542736", "© Commonwealth of Australia (Geoscience Australia) 2017", "© offene Daten Österreichs",
+            "Open Government Licence - Canada", "EU-DEM", "ETOPO1", "INEGI, Continental relief, 2016", "Land Information New Zealand", "© Kartverket",
+            "© Environment Agency", "3DEP", "GMTED2010", "SRTM",
+        )
+        assertEquals(emptyList(), providers.filter { it !in credit })
+    }
+
+    @Test
     fun `a damaged file is loaded again`() {
         val good = heights(source(), oslo)
         dir.listDirectoryEntries().single().writeText("half a file")

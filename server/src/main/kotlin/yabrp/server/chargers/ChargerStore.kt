@@ -1,6 +1,7 @@
 package yabrp.server.chargers
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import yabrp.server.db.Database
 import yabrp.server.planner.Charger
@@ -22,8 +23,11 @@ private const val PIECE_M = 10_000.0
 
 /** Chargers in SQLite. A country has the chargers of one source, so sources cannot list the same charger twice. */
 class ChargerStore(private val database: Database) : ChargerSource {
-    /** Replaces all chargers of [country], or changes nothing when it throws. Blocks the thread. */
-    fun replace(country: String, chargers: List<Charger>) {
+    /**
+     * Replaces all chargers of [country], or changes nothing when it throws. [asOf] is when the source gave them, which can be long
+     * before now. Blocks the thread.
+     */
+    fun replace(country: String, chargers: List<Charger>, asOf: Instant = Instant.now()) {
         require(chargers.any { it.connectors.isNotEmpty() }) { "No charger with a known plug and power" }
         database.transaction { db ->
             db.prepareStatement("DELETE FROM charger WHERE country = ?").use {
@@ -38,20 +42,21 @@ class ChargerStore(private val database: Database) : ChargerSource {
                 }
             }
             insert(db, country, chargers)
-            db.prepareStatement("INSERT OR REPLACE INTO charger_import VALUES (?, ?)").use {
+            db.prepareStatement("INSERT OR REPLACE INTO charger_import (country, imported, checked) VALUES (?, ?, ?)").use {
                 it.setString(1, country)
-                it.setLong(2, Instant.now().epochSecond)
+                it.setLong(2, asOf.epochSecond)
+                it.setLong(3, Instant.now().epochSecond)
                 it.executeUpdate()
             }
         }
     }
 
-    /** How many stations a plan can use, and when the last import was. */
+    /** How many stations a plan can use, and how old the data of the oldest country is. */
     suspend fun summary(): Pair<Int, Instant?> = withContext(Dispatchers.IO) {
-        database.transaction { db ->
+        database.read { db ->
             db.createStatement().use { query ->
                 query.executeQuery(
-                    "SELECT (SELECT count(DISTINCT charger_row) FROM charger_connector), (SELECT max(imported) FROM charger_import)",
+                    "SELECT (SELECT count(DISTINCT charger_row) FROM charger_connector), (SELECT min(imported) FROM charger_import)",
                 ).use {
                     it.next()
                     val imported = it.getLong(2).takeUnless { _ -> it.wasNull() }
@@ -61,11 +66,11 @@ class ChargerStore(private val database: Database) : ChargerSource {
         }
     }
 
-    /** The countries that have chargers, each with the time of its last import. */
+    /** The countries that have chargers, each with the time when yabrp last asked its source. */
     suspend fun countries(): Map<String, Instant> = withContext(Dispatchers.IO) {
-        database.transaction { db ->
+        database.read { db ->
             db.createStatement().use { query ->
-                query.executeQuery("SELECT country, imported FROM charger_import").use {
+                query.executeQuery("SELECT country, checked FROM charger_import").use {
                     buildMap { while (it.next()) put(it.getString(1), Instant.ofEpochSecond(it.getLong(2))) }
                 }
             }
@@ -74,7 +79,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
 
     /** The networks with the most stations first. */
     suspend fun networks(): List<Network> = withContext(Dispatchers.IO) {
-        database.transaction { db ->
+        database.read { db ->
             db.createStatement().use { query ->
                 query.executeQuery("SELECT network, count(*) FROM charger WHERE network IS NOT NULL AND network != '' GROUP BY network COLLATE NOCASE ORDER BY 2 DESC, 1 LIMIT 300").use {
                     buildList { while (it.next()) add(Network(it.getString(1), it.getInt(2))) }
@@ -111,12 +116,12 @@ class ChargerStore(private val database: Database) : ChargerSource {
 
     /** Leaves out stations without a known plug and power, because nobody can plan a stop there. */
     override suspend fun near(line: List<LatLon>, distanceM: Double): List<Charger> = withContext(Dispatchers.IO) {
-        database.transaction { db ->
-            read(db, rowsNear(db, line, distanceM))
+        database.read { db ->
+            read(db, rowsNear(db, line, distanceM, ::ensureActive))
         }
     }
 
-    private fun rowsNear(db: Connection, line: List<LatLon>, distanceM: Double): Set<Long> {
+    private fun rowsNear(db: Connection, line: List<LatLon>, distanceM: Double, check: () -> Unit): Set<Long> {
         val rows = linkedSetOf<Long>()
         val inBox = """
             SELECT row_id, lat, lon FROM charger_position JOIN charger USING (row_id)
@@ -135,6 +140,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
                 query.setDouble(4, piece.maxOf { it.lon } + margin)
                 query.executeQuery().use {
                     while (it.next()) {
+                        check()
                         val row = it.getLong(1)
                         if (row !in rows && distance(LatLon(it.getDouble(2), it.getDouble(3)), piece) <= distanceM) {
                             rows += row

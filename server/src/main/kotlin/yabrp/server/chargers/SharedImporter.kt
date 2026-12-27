@@ -11,6 +11,8 @@ import kotlinx.io.readByteArray
 import yabrp.server.planner.Charger
 import java.io.IOException
 import java.nio.file.Path
+import java.time.Duration
+import java.time.Instant
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.moveTo
@@ -22,6 +24,8 @@ private const val MAX_LIST_BYTES = 1_000_000
 /** A yabrp data server: the shared one or your own. It asks for whole countries, so the server never learns a position. */
 class SharedImporter(private val client: HttpClient, address: String, private val cacheDir: Path) : ChargerImporter {
     private val url = address.trimEnd('/')
+    override var asOf: Instant? = null
+        private set
 
     override suspend fun chargers(country: String): List<Charger> = withContext(Dispatchers.IO) {
         val list = fileJson.decodeFromString<CountryList>(get("countries.json", MAX_LIST_BYTES).decodeToString())
@@ -29,6 +33,9 @@ class SharedImporter(private val client: HttpClient, address: String, private va
         val entry = checkNotNull(list.countries.find { it.country == country }) {
             "$url has no chargers for $country. It has ${list.countries.joinToString { it.country }}"
         }
+        val time = runCatching { Instant.parse(entry.imported) }.getOrNull()
+        // An hour, because the clocks of two servers differ.
+        check(time != null && time < Instant.now() + Duration.ofHours(1)) { "$url names an impossible time for $country" }
         check(entry.size <= MAX_FILE_BYTES) { "The file for $country is too large" }
 
         val cache = cacheDir.resolve("shared-$country.json.gz")
@@ -44,6 +51,7 @@ class SharedImporter(private val client: HttpClient, address: String, private va
             // Moved into place, so that a stopped import leaves no half file.
             cacheDir.resolve("shared-$country.tmp").apply { writeBytes(bytes) }.moveTo(cache, overwrite = true)
         }
+        asOf = time
         chargers
     }
 

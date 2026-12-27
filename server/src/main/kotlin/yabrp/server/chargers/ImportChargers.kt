@@ -139,7 +139,7 @@ private val turns = ConcurrentHashMap<Class<*>, Mutex>()
 private suspend fun import(country: String, importer: ChargerImporter, store: ChargerStore): String {
     val chargers = importer.chargers(country)
     check(chargers.isNotEmpty()) { "The source has no chargers for $country" }
-    withContext(Dispatchers.IO) { store.replace(country, chargers) }
+    withContext(Dispatchers.IO) { store.replace(country, chargers, importer.asOf ?: Instant.now()) }
     return "$country: ${chargers.size} stations, ${chargers.count { it.connectors.isNotEmpty() }} with a known plug and power"
 }
 
@@ -149,6 +149,9 @@ interface ChargerImporter {
      * a wrong charge time. A station that has only such connectors comes with an empty list.
      */
     suspend fun chargers(country: String): List<Charger>
+
+    /** After [chargers], when the source itself got them. Null when they are of now. */
+    val asOf: Instant? get() = null
 }
 
 /**
