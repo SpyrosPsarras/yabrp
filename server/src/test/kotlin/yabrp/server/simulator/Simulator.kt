@@ -30,7 +30,7 @@ import kotlin.time.toKotlinInstant
 /** The roads, hills and chargers a simulated drive uses. */
 class World(val routes: RouteSource, val elevation: ElevationSource, val chargers: ChargerSource)
 
-class Trip(val from: Stop, val to: Stop, val startPercent: Double)
+class Trip(val from: Stop, val to: Stop, val startPercent: Double, val minimum: Double = 30.0)
 
 /** One simulated drive. The table is about the leg to the stop [leg], 1 is the first after the start. */
 data class Drive(
@@ -64,7 +64,7 @@ class Outcome(val legKm: Double, val warnings: List<Warning>, val planned: Doubl
 }
 
 /** Drives a plan through the same code as the server's API, in fast time. */
-class Simulator(private val world: World, private val trip: Trip) {
+class Simulator(private val world: World, private val trip: Trip, private val shares: List<Double> = listOf(0.25, 0.5, 0.75, 0.95)) {
     suspend fun run(drive: Drive, seed: Int): Outcome {
         val random = Random(seed)
         var forecast = drive.forecast
@@ -81,7 +81,7 @@ class Simulator(private val world: World, private val trip: Trip) {
         val request = PlanRequest(
             listOf(trip.from, trip.to), trip.startPercent, "vw-e-golf-2019", clock().toKotlinInstant(),
             // High minimums, so that a thirsty car still arrives and the real arrival is a number.
-            Preferences(minArrivalChargerPercent = 30.0, minArrivalDestinationPercent = 30.0, maxChargePercent = 95.0, chargeStops = ChargeStops.FEWEST),
+            Preferences(minArrivalChargerPercent = trip.minimum, minArrivalDestinationPercent = trip.minimum, maxChargePercent = 95.0, chargeStops = ChargeStops.FEWEST),
         )
         var made: PlanResponse = plans.create(request, eGolf())
         check(made.plan.status == PlanStatus.OK) { "${made.plan.status} ${made.plan.reason}" }
@@ -134,7 +134,7 @@ class Simulator(private val world: World, private val trip: Trip) {
             val restPlanned = road.modelPercent(status.distanceM, road.stopsM[stop])
             val usedPlanned = road.modelPercent(road.stopsM[stop - 1], status.distanceM)
             val start = legStart
-            val corrected = status.stops.first { it.index == stop }.arrivalPercent
+            val corrected = status.stops.first { it.index == stop }.let { it.arrivalPercent - it.missingPercent }
             val ratio = if (usedPlanned > 0.5) (start - status.batteryPercent) / usedPlanned else 1.0
             return Guess(share, corrected, status.batteryPercent - restPlanned, status.batteryPercent - ratio * restPlanned, status.correction.driving)
         }
@@ -142,7 +142,7 @@ class Simulator(private val world: World, private val trip: Trip) {
         suspend fun leg(stop: Int, record: Boolean, leaveAt: Double? = null): Outcome? {
             val from = road.stopsM[stop - 1]
             val to = road.stopsM[stop]
-            val shares = ArrayDeque(if (record) listOf(0.25, 0.5, 0.75, 0.95) else emptyList())
+            val shares = ArrayDeque(if (record) this.shares else emptyList())
             val guesses = mutableListOf<Guess>()
             legStart = car.percent
             if (record) warnings.clear()

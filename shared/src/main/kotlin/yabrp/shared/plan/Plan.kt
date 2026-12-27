@@ -30,9 +30,15 @@ data class Plan(
     val referenceWhPerKm: Double? = null,
     /** Something the driver must know, for example what the plan had to guess. */
     val note: String? = null,
+    /** Null when a lower top speed does not make the trip clearly faster. */
+    val slower: SpeedTip? = null,
     /** Where to turn, when the route source may tell. Google's may not (design F12). */
     val turns: List<Turn> = emptyList(),
 )
+
+/** With [maxSpeedKmh] as the maximum speed of the preferences the whole trip is faster, because the car charges less. */
+@Serializable
+data class SpeedTip(val maxSpeedKmh: Int, val savedMinutes: Double, val totalMinutes: Double, val chargeStops: Int)
 
 /** A turn at [lineM] metres along the drawn line of the plan. */
 @Serializable

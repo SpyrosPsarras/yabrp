@@ -16,6 +16,7 @@ import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.PlanTotals
+import yabrp.shared.plan.SpeedTip
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehicleProfile
 import java.time.Duration
@@ -30,6 +31,9 @@ import kotlin.time.toJavaInstant
 private const val CORRIDOR_M = 5000.0
 internal const val DETOUR_FACTOR = 1.4
 internal const val DETOUR_MS = 50 / 3.6
+
+private const val ONE_PLACE_M = 50.0
+private const val SAME_ENDS = "Start and destination are the same place. Choose another destination"
 
 /** A charger this close to a stop is the one the user means. */
 private const val SAME_PLACE_M = 100.0
@@ -55,6 +59,10 @@ private const val WITHOUT_FERRY = "Without ferry"
 /** An alternative this much longer than the guess for the other way helps nobody. */
 private const val WITHOUT_FERRY_AT_MOST = 1.6
 private const val WITH_FERRY_AT_MOST = 1.15
+/** A lower top speed is worth a line when it saves this much. */
+private const val TIP_MINUTES = 5.0
+private val TIP_KMH = listOf(120, 110, 100, 90)
+private val TIP_TIME = 15.seconds
 private val ALTERNATIVES_TIME = 2.seconds
 
 /** A leg this much longer than its guess has a charger on the wrong side of the motorway or far from an exit. */
@@ -105,6 +113,7 @@ class Planner(
         if (request.startBatteryPercent < minimum) {
             return notFound("Start battery ${percent(request.startBatteryPercent)} is below your minimum ${percent(minimum)}")
         }
+        nowhere(request, replan != null)?.let { return notFound(it) }
         val old = replan?.road?.route
         if (replan != null && old != null && replan.aheadM > 0) {
             val ahead = RoadAhead(routes, old, replan.distanceM, replan.aheadM).apply { here = request.stops.first().let { LatLon(it.lat, it.lon) } }
@@ -115,6 +124,17 @@ class Planner(
         } catch (e: SourceException) {
             Planned(Plan(PlanStatus.ERROR, code = e.code, reason = e.message), null)
         }
+    }
+
+    /** What is wrong with a trip that has two places in a row that are one. A car that replans at a charger may still charge there. */
+    private fun nowhere(request: PlanRequest, driving: Boolean): String? {
+        val stops = request.stops
+        val i = (1..stops.lastIndex).firstOrNull { i ->
+            !(driving && stops[i].chargeHere) && distanceM(LatLon(stops[i - 1].lat, stops[i - 1].lon), LatLon(stops[i].lat, stops[i].lon)) < ONE_PLACE_M
+        } ?: return null
+        if (stops.size == 2) return if (driving) "You are at the destination" else SAME_ENDS
+        fun name(at: Int) = stops[at].label.ifBlank { when (at) { 0 -> "The start"; stops.lastIndex -> "the destination"; else -> "stop $at" } }
+        return "${name(i - 1).replaceFirstChar(Char::uppercase)} and ${name(i)} are the same place. Remove one of them"
     }
 
     /** Another way than the one of the route source, with or without a ferry. */
@@ -128,6 +148,8 @@ class Planner(
         // Without a road source a driver goes on along the road of the running plan.
         val asked = if (replan?.road == null) routes.route(stops, options) else ask(replan) { routes.route(stops, options) }
         val route = asked ?: replan!!.road!!.track.rest(stops, replan.distanceM, preferences)
+        // Two places can have the same point on the road.
+        if (route.legs.sumOf { it.distanceM } < 1) return@coroutineScope notFound(SAME_ENDS)
         val other = if (preferences.avoidFerries || asked == null) null else otherWay(stops, route, options, vehicle, replan)
 
         var best: Planned? = null
@@ -139,22 +161,24 @@ class Planner(
             }
             planned.minutes < best!!.minutes * FAR_BEHIND
         }
+        val otherTrip = other?.let { Trip(request, vehicle, replan, it.options) }
         val second = other?.let {
             async {
                 try {
-                    Trip(request, vehicle, replan, it.options).plan(it.route, ::valid)
+                    otherTrip!!.plan(it.route, ::valid)
                 } catch (_: SourceException) {
                     null
                 }
             }
         }
-        val first = Trip(request, vehicle, replan, options, roadsDown = asked == null).plan(route, ::valid)
+        val trip = Trip(request, vehicle, replan, options, roadsDown = asked == null)
+        val first = trip.plan(route, ::valid)
         val rest = second?.await()
         when {
-            rest?.plan?.status != PlanStatus.OK -> first
-            first.plan.status != PlanStatus.OK -> rest
-            first.minutes <= rest.minutes -> first.with(rest, other.name)
-            else -> rest.with(first, if (first.plan.stops.any { it.ferries.isNotEmpty() }) "With a ferry" else WITHOUT_FERRY)
+            rest?.plan?.status != PlanStatus.OK -> trip.withTip(first, route)
+            first.plan.status != PlanStatus.OK -> otherTrip!!.withTip(rest, other.route)
+            first.minutes <= rest.minutes -> trip.withTip(first.with(rest, other.name), route)
+            else -> otherTrip!!.withTip(rest, other.route).with(first, if (first.plan.stops.any { it.ferries.isNotEmpty() }) "With a ferry" else WITHOUT_FERRY)
         }
     }
 
@@ -197,6 +221,8 @@ class Planner(
         private val replan: Replan?,
         private val options: RouteOptions,
         roadsDown: Boolean = false,
+        /** The same trip at another speed. Its heights, weather and chargers count here too, and it needs no alternatives. */
+        private val like: Trip? = null,
     ) {
         private val preferences = request.preferences
         private val consumption = Consumption(vehicle)
@@ -209,7 +235,8 @@ class Planner(
         private lateinit var checked: Drive
 
         /** What the elevation source said, so that a retry of verify does not ask again. */
-        private val asked = mutableMapOf<LatLon, Double>()
+        private val asked: MutableMap<LatLon, Double> = like?.asked?.toMutableMap() ?: mutableMapOf()
+        private lateinit var near: List<Charger>
         private lateinit var forecast: List<Pair<LatLon, Weather>>
         private var weatherIncluded = false
 
@@ -247,7 +274,7 @@ class Planner(
             baseDrive = Drive(track, heights(track, replan?.road), vehicle, preferences).also { if (weatherIncluded) it.forecast = forecast }
             base = track.road(consumption, baseDrive.heights, correction, ::weatherAt)
 
-            val near = chargers.near(baseRoute.points, CORRIDOR_M)
+            near = like?.near ?: chargers.near(baseRoute.points, CORRIDOR_M)
             credits = (listOfNotNull(routes.credit, elevations.credit, if (weatherIncluded) weather.credit else Climate.CREDIT) + near.map { it.attribution }).distinct()
             nodes = nodes(near)
             nodes.filter { it.kind != StopKind.CHARGER }.zip(request.stops)
@@ -318,7 +345,7 @@ class Planner(
                     chosen, ALTERNATIVES, TimeSource.Monotonic.markNow() + ALTERNATIVES_TIME, careful, { cost(drive(it)) >= least },
                 ) { slow || !it.slow }
                 // On a long trip all guesses can look too good. Then the careful ones stay near the checked plan.
-                val others = others(careful = 0).ifEmpty { others(careful = 1) }
+                val others = if (like != null) emptyList() else others(careful = 0).ifEmpty { others(careful = 1) }
                 bestSoFar?.let { return result(PlanStatus.OK, null, it.visits, it.route, estimated = false, others, note, it.drive) }
                 val failing = real.indexOfFirst { !it.valid }
                 val from = real.take(failing).sumOf { it.distanceM }
@@ -382,11 +409,41 @@ class Planner(
 
         /** Whether the search finds a way with the road, heights and weather of [other]. */
         private suspend fun arrives(other: Trip, route: Route, near: List<Charger>): Boolean {
+            return guess(other, route, near) != null
+        }
+
+        /** The minutes of the best plan by the estimates alone, or null when there is none. */
+        private suspend fun guess(other: Trip, route: Route, near: List<Charger>): Double? {
             forecast = other.forecast
             base = cut(route, preferences).road(consumption, other.baseDrive.heights, correction, ::weatherAt)
             nodes = nodes(near)
             search = search()
-            return best().gap == null
+            val found = best()
+            return if (found.gap != null) null else totals(drive(found.choice)).totalMinutes
+        }
+
+        /**
+         * Adds a lower top speed that makes the whole trip clearly faster. The estimates choose it, which costs no call, and only a
+         * promising one is checked on the real road.
+         */
+        suspend fun withTip(planned: Planned, route: Route): Planned {
+            val totals = planned.plan.totals
+            if (replan != null || planned.plan.status != PlanStatus.OK || planned.plan.estimated || totals == null || totals.chargeMinutes < TIP_MINUTES) return planned
+            val tip = withTimeoutOrNull(TIP_TIME) {
+                try {
+                    val top = baseDrive.track.run { points.indices.drop(1).maxOf { (along[it] - along[it - 1]) / (moving[it] - moving[it - 1]).coerceAtLeast(0.1) } * 3.6 }
+                    fun at(kmh: Int) = Trip(request.copy(preferences = preferences.copy(maxSpeedKmh = kmh.toDouble())), vehicle, null, options, like = this@Trip)
+                    val now = Trip(request, vehicle, null, options, like = this@Trip).guess(this@Trip, route, near)
+                    val (kmh, minutes) = TIP_KMH.filter { it < top - 5 }.mapNotNull { kmh -> at(kmh).guess(this@Trip, route, near)?.let { kmh to it } }.minByOrNull { it.second } ?: return@withTimeoutOrNull null
+                    if (now == null || now - minutes < TIP_MINUTES) return@withTimeoutOrNull null
+                    val real = at(kmh).plan(route) { false }.plan
+                    val saved = totals.totalMinutes - (real.totals?.totalMinutes ?: 1e9)
+                    if (real.status != PlanStatus.OK || saved < TIP_MINUTES) null else SpeedTip(kmh, saved, real.totals!!.totalMinutes, real.stops.count { it.chargeMinutes > 0 })
+                } catch (_: SourceException) {
+                    null
+                }
+            }
+            return if (tip == null) planned else Planned(planned.plan.copy(slower = tip), planned.drive)
         }
 
         /**
@@ -445,6 +502,12 @@ class Planner(
         }
 
         private suspend fun loadWeather(track: Track) {
+            if (like != null) {
+                forecast = like.forecast
+                weatherIncluded = like.weatherIncluded
+                weatherNote = like.weatherNote
+                return
+            }
             // On the road the real weather counts.
             preferences.weather?.takeIf { replan == null }?.let { wish ->
                 weatherNote = "This plan uses the weather that you typed"

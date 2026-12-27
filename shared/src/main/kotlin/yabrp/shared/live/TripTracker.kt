@@ -28,16 +28,16 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** The battery % and the model are compared once in this much road. */
-private const val LEARN_EVERY_M = 2_000.0
+private const val LEARN_EVERY_M = 700.0
 
 /**
  * The battery % of the car is right to about this many points. Rounding is 0.3 of it. The rest is delay: 30 seconds late on a
  * climb is almost a point, and it stays for many km.
  */
-private const val BATTERY_NOISE = 1.0
+private const val BATTERY_NOISE = 1.4
 
-/** The same error stays in the next values, so 2 km more are not a new look at the battery. Each comparison counts with this doubt. */
-private const val COMPARE_NOISE = 1.5
+/** The same error stays in the next values, so a bit more road is not a new look at the battery. Each comparison counts with this doubt. */
+private const val COMPARE_NOISE = 2.0
 
 /** Before the trip, two out of three cars are within this share of the model. */
 private const val DRIVING_SPREAD = 0.15
@@ -49,11 +49,13 @@ private const val DRIFT_PER_20_KM = 0.03
 private const val HILL_NOISE = 0.1
 internal const val MIN_DRIVING = 0.7
 internal const val MAX_DRIVING = 1.6
-private const val MIN_SPEED = 0.8
+
+/** Many drive 80 where 110 is allowed. */
+private const val MIN_SPEED = 0.65
 private const val MAX_SPEED = 1.25
 
 /** Slower than this share of the plan is a traffic jam, not the driver. */
-private const val JAM_SPEED = 0.5
+private const val JAM_SPEED = 0.65
 private const val SMOOTH_M = 20_000.0
 
 /** The speed of the plan counts as much as this much air drag: 20 km at 90 km/h. A slow road through a town has little of it. */
@@ -76,6 +78,9 @@ private const val SURE = 3
 
 /** The driver reads the dashboard right. A typed value this far from the estimate means that the estimate was wrong, not the car. */
 private const val TYPED_POINTS = 10.0
+
+/** Typed values are far apart, so each one is a new look at the battery. */
+private const val TYPED_NOISE = 1.0
 
 private const val OFF_ROUTE_M = 1_000.0
 private const val BACK_ON_ROUTE_M = 500.0
@@ -132,7 +137,7 @@ data class LiveStep(
 /**
  * Follows a trip and corrects the rest of it. Design 11.4. It knows nothing about a network, so the phone runs the same code.
  *
- * It keeps two numbers and how sure it is of each: the battery, and a factor on the energy for driving. After each 2 km it moves
+ * It keeps two numbers and how sure it is of each: the battery, and a factor on the energy for driving. After each 700 m it moves
  * the battery by what the model gives exactly that road, at the real speed and with the hills, and compares the result with the car.
  * The difference moves both numbers, each by its share of the doubt (a Kalman filter). Early in a trip a difference is most
  * likely rounding of the battery %, later it is the consumption.
@@ -319,7 +324,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         book.add(value, along - markM, part.drivingWh(speed), part.hillWh, part.heatWh / speed, time)
         advance()
         val before = battery
-        correct(battery)
+        correct(battery, TYPED_NOISE)
         relevel = false
         guessed = false
         chargeFrom = null
@@ -395,8 +400,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     }
 
     /** The difference between the car and the [expected] energy moves the battery and the factor, each by its share of the doubt. */
-    private fun correct(expected: Double) {
-        val doubt = batteryVar + wh(COMPARE_NOISE).pow(2)
+    private fun correct(expected: Double, noise: Double = COMPARE_NOISE) {
+        val doubt = batteryVar + wh(noise).pow(2)
         val difference = wh(soc!!) - expected
         val batteryShare = batteryVar / doubt
         val drivingShare = bothVar / doubt
