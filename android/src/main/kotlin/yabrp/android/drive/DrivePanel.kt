@@ -58,7 +58,7 @@ fun DrivePanel(state: DriveState) = Column(Modifier.fillMaxWidth(), Arrangement.
     DriveFacts(state)
     if (state.noGps) Note("No GPS signal. The numbers wait for the next position.")
     // At a charger and on a ferry the car is off, so silence is normal. Without a chosen dongle there is nothing to retry.
-    val quiet = state.demo || state.atCharger || state.aboard != null || driving.dongle.chosen == null
+    val quiet = state.demo || state.atCharger || state.atPort || driving.dongle.chosen == null
     if (!quiet && dongle == DongleState.Checking) Note("Asking the car for the battery")
     (dongle as? DongleState.Stopped)?.takeIf { !quiet }?.let { stopped ->
         Message(stopped.reason.text) { WideButton("Retry") { driving.dongle.retry() } }

@@ -17,11 +17,15 @@ private const val EXPLAINED_M = 20_000.0
 /** The checked road of a plan with its heights and speeds, kept in memory while the car drives it (design 8.5). */
 class Drive internal constructor(
     internal val track: Track,
-    internal val heights: DoubleArray,
+    internal val heights: Heights,
     private val vehicle: VehicleProfile,
     private val preferences: Preferences,
 ) {
     private val consumption = Consumption(vehicle)
+
+    /** The newest weather along the road. Null when no source gave one. */
+    @Volatile
+    internal var forecast: List<Pair<LatLon, Weather>>? = null
 
     /** The point where each piece ends. A piece never crosses a stop. */
     private val ends = buildList {
@@ -36,6 +40,13 @@ class Drive internal constructor(
         }
     }
 
+    /** For a car on board: the port it gets to, and the seconds until then. */
+    fun landing(distanceM: Double): Pair<LatLon, Double>? {
+        val ferry = track.ferries.find { distanceM > track.along[it.from] + 200 && distanceM < track.along[it.to] - 50 } ?: return null
+        val here = track.along.indexOfFirst { it >= distanceM }
+        return track.points[ferry.to] to track.seconds[ferry.to] - track.seconds[here]
+    }
+
     internal fun profile(weather: (LatLon) -> Weather): EnergyProfile {
         val energy = List(track.points.size - 1) { track.energy(it, consumption, heights, weather) }
         return EnergyProfile(
@@ -48,7 +59,7 @@ class Drive internal constructor(
             rollWh = pieces { energy[it].rollWh },
             hillWh = pieces { energy[it].hillWh },
             heatWh = pieces { energy[it].heatWh },
-            heightM = (listOf(0) + ends).map { heights[it].roundToInt() },
+            heightM = (listOf(0) + ends).map { heights.metres[it].roundToInt() },
         )
     }
 
@@ -68,8 +79,9 @@ class Drive internal constructor(
     /** The [old] profile with a new forecast for the road ahead of a car that is at [atM] now. */
     suspend fun refresh(source: WeatherSource, old: EnergyProfile, atM: Double, now: Instant): EnergyProfile {
         val here = track.along.indexOfFirst { it >= atM }.let { if (it == -1) track.points.lastIndex else it }
-        val forecast = source.along(track, here, now)
-        val new = profile(forecast::near)
+        val ahead = source.along(track, here, now)
+        forecast = ahead
+        val new = profile(ahead::near)
         val keep = ends.count { track.along[it] < atM - EXPLAINED_M }
         fun merge(list: (EnergyProfile) -> List<Int>) = list(old).take(keep) + list(new).drop(keep)
         return new.copy(airWh = merge { it.airWh }, rollWh = merge { it.rollWh }, hillWh = merge { it.hillWh }, heatWh = merge { it.heatWh })

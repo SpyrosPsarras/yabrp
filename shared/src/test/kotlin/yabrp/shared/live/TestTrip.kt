@@ -21,14 +21,14 @@ const val PLAN_KMH = 90.0
 /** A made-up straight road to the north. */
 fun at(km: Double, eastKm: Double = 0.0) = LatLon(60 + km / KM_PER_DEGREE, 10 + eastKm / KM_PER_DEGREE * 2)
 
-/** Per km: 80 Wh air, 50 Wh rolling, 20 Wh heating, and 5 Wh for each metre up, of which 3 come back on the way down. */
-fun profile(km: Int, airWh: Double = 80.0, heatWh: Double = 20.0, heightM: (Double) -> Double = { 0.0 }) = EnergyProfile(
+/** The plan drives at 45 km/h for the first [townKm] and at 90 after it. Per km: 80 Wh air, 50 Wh rolling, 20 Wh heating, and 5 Wh for each metre up, of which 3 come back on the way down. */
+fun profile(km: Int, townKm: Int = 0, airWh: Double = 80.0, heatWh: Double = 20.0, heightM: (Double) -> Double = { 0.0 }) = EnergyProfile(
     batteryWh = BATTERY_WH,
     floorPercent = 10.0,
     distanceM = List(km * 2) { 500 },
     lineM = List(km * 2) { 500 },
-    seconds = List(km * 2) { (1800 / PLAN_KMH).roundToInt() },
-    airWh = List(km * 2) { (airWh / 2).roundToInt() },
+    seconds = List(km * 2) { (1800 / PLAN_KMH).roundToInt() * if (it < townKm * 2) 2 else 1 },
+    airWh = List(km * 2) { (airWh / 2 / if (it < townKm * 2) 4 else 1).roundToInt() },
     rollWh = List(km * 2) { 25 },
     hillWh = List(km * 2) { hillWh(heightM(it / 2.0 + 0.5) - heightM(it / 2.0)).roundToInt() },
     heatWh = List(km * 2) { (heatWh / 2).roundToInt() },
@@ -38,8 +38,8 @@ fun profile(km: Int, airWh: Double = 80.0, heatWh: Double = 20.0, heightM: (Doub
 private fun hillWh(climb: Double) = if (climb > 0) climb * 5 else climb * 3
 
 /** Leaves with 90%, charges to 80% at a charger after [chargerKm], and goes on to [endKm]. */
-fun plan(chargerKm: Int = 100, endKm: Int = 180, chargerMinimum: Double = 10.0, start: Double = 90.0, heightM: (Double) -> Double = { 0.0 }): Plan {
-    val profile = profile(endKm, heightM = heightM)
+fun plan(chargerKm: Int = 100, endKm: Int = 180, chargerMinimum: Double = 10.0, start: Double = 90.0, townKm: Int = 0, heightM: (Double) -> Double = { 0.0 }): Plan {
+    val profile = profile(endKm, townKm, heightM = heightM)
     val battery = mutableListOf(BatteryPoint(0.0, start))
     var percent = start
     fun drive(from: Int, to: Int) {
@@ -58,19 +58,22 @@ fun plan(chargerKm: Int = 100, endKm: Int = 180, chargerMinimum: Double = 10.0, 
     return Plan(PlanStatus.OK, stops = listOf(origin, charger, end), polyline = encodePolyline(List(endKm + 1) { at(it.toDouble()) }), battery = battery, profile = profile)
 }
 
-/** The road of [plan], but from km 40 to km 60 the car is on a ferry and needs nothing. */
-fun ferryPlan(): Plan {
-    val plan = plan()
-    val road = plan.profile!!
-    fun List<Int>.still() = mapIndexed { i, wh -> if (i in 80 until 120) 0 else wh }
-    val profile = road.copy(airWh = road.airWh.still(), rollWh = road.rollWh.still(), hillWh = road.hillWh.still(), heatWh = road.heatWh.still())
-    val saved = 20 * 150 / BATTERY_WH * 100
-    // The charger is at km 100 and fills up to 80%, so the part after it stays the same.
-    val battery = plan.battery.map { if (it.distanceM > 100_000) it else it.copy(percent = it.percent + saved * ((it.distanceM - 40_000) / 20_000).coerceIn(0.0, 1.0)) }
-    val (from, to) = at(40.0) to at(60.0)
-    val ferry = PlanFerry("Here–There", 40.0, 10.0, 20_000.0, 40_000.0, 26.7, 71.25, from.lat, from.lon, to.lat, to.lon)
-    val charger = plan.stops[1].let { it.copy(ferries = listOf(ferry), arrivalPercent = it.arrivalPercent!! + saved) }
-    return plan.copy(stops = listOf(plan.stops[0], charger, plan.stops[2]), profile = profile, battery = battery)
+/** The same trip with a ferry between these km, at 20 km/h. */
+fun ferryPlan(fromKm: Int = 40, toKm: Int = 60, start: Double = 90.0): Plan {
+    val road = plan(start = start)
+    fun List<Int>.sea(value: Int) = mapIndexed { i, it -> if (i in fromKm * 2 until toKm * 2) value else it }
+    val profile = road.profile!!.let { it.copy(seconds = it.seconds.sea(90), airWh = it.airWh.sea(0), rollWh = it.rollWh.sea(0), hillWh = it.hillWh.sea(0), heatWh = it.heatWh.sea(0)) }
+    val points = (toKm - fromKm) * 150 / 320.0
+    val sea = (toKm - fromKm) * 1000.0
+    val port = at(fromKm.toDouble())
+    val other = at(toKm.toDouble())
+    val ferry = PlanFerry("A - B", sea / 1000 * 3, 0.0, sea, fromKm * 1000.0, fromKm / PLAN_KMH * 60, 0.0, port.lat, port.lon, other.lat, other.lon)
+    val battery = road.battery.map { point ->
+        val passed = ((point.distanceM / 1000 - fromKm) / (toKm - fromKm)).coerceIn(0.0, 1.0)
+        if (point.distanceM <= 100_000) point.copy(percent = point.percent + points * passed) else point
+    }
+    val charger = road.stops[1].let { it.copy(arrivalPercent = it.arrivalPercent!! + points, ferries = listOf(ferry)) }
+    return road.copy(profile = profile, battery = battery, stops = listOf(road.stops[0], charger, road.stops[2]))
 }
 
 /** Drives along the plan, with its own battery, and tells the tracker what the car sees. */
@@ -88,7 +91,7 @@ class TestCar(val tracker: TripTracker, private val profile: EnergyProfile, var 
         while (km < toKm - 1e-9) {
             val i = (km * 2 + 1e-6).toInt().coerceAtMost(profile.distanceM.lastIndex)
             val part = minOf(kmh * 5 / 3600, toKm - km) * 2
-            val speed = kmh / PLAN_KMH
+            val speed = kmh * profile.seconds[i] / 1800
             val seconds = part * 1800 / kmh
             percent -= (part * (driving * (profile.rollWh[i] + profile.airWh[i] * speed * speed) + profile.hillWh[i]) + heatKw * seconds / 3.6) / BATTERY_WH * 100
             km += part / 2

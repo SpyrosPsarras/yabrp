@@ -14,6 +14,7 @@ import yabrp.server.plans.Plans
 import yabrp.shared.api.LiveReply
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
+import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.plan.PlanRequest
@@ -44,6 +45,8 @@ data class Drive(
     val gapMinutes: Double = 40.0,
     /** Points more than planned at the charger before the leg. */
     val extraCharge: Double = 0.0,
+    /** The driver charges for as long as the plan says, not to its battery %. */
+    val chargeByTime: Boolean = false,
     /** Share of the first leg where the driver takes another road, and then taps replan. */
     val leaveAt: Double? = null,
     val batteryStep: Double = 1.0,
@@ -52,7 +55,10 @@ data class Drive(
 /** Arrival % at the end of the leg, as three methods see it on the way. */
 class Guess(val share: Double, val corrected: Double, val plain: Double, val naive: Double, val factor: Double)
 
-class Outcome(val planned: Double, val guesses: List<Guess>, val real: Double, val notices: List<String>, val factors: List<Double>) {
+/** A warning about a low arrival: how far before the stop it came, and how long it stayed on. */
+class Warning(val kmBefore: Double, var kmOn: Double)
+
+class Outcome(val warnings: List<Warning>, val planned: Double, val guesses: List<Guess>, val real: Double, val notices: List<String>, val factors: List<Double>) {
     fun error(share: Double, guess: (Guess) -> Double) = kotlin.math.abs(guess(guesses.first { it.share == share }) - real)
 }
 
@@ -84,8 +90,11 @@ class Simulator(private val world: World, private val trip: Trip) {
         val waiting = mutableListOf<LiveSample>()
         val notices = mutableListOf<String>()
         val factors = mutableListOf<Double>()
+        val warnings = mutableListOf<Warning>()
+        var warned = false
         var last: LiveReply? = null
         var at = 0.0
+        var warnedAt = 0.0
         var silent = false
         var legStart = car.percent
         var gapStart: Double? = null
@@ -100,6 +109,14 @@ class Simulator(private val world: World, private val trip: Trip) {
                 val name = notice.kind.name.lowercase() + if (notice.canSkip) " (can skip)" else ""
                 if (notices.lastOrNull() != name) notices += name
             }
+            val low = reply.status.notices.any { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }
+            if (low && !warned) {
+                val stop = reply.status.notices.first { it.kind != NoticeKind.SURPLUS && it.stopIndex != null }.stopIndex
+                warnings += Warning(reply.status.stops.first { it.index == stop }.distanceM / 1000, 0.0)
+                warnedAt = at
+            }
+            if (low) warnings.last().kmOn = (at - warnedAt) / 1000
+            warned = low
             if (reply.ended.isNotEmpty() && reply.status.notices.isEmpty()) notices += "ended"
         }
 
@@ -125,6 +142,8 @@ class Simulator(private val world: World, private val trip: Trip) {
             val shares = ArrayDeque(if (record) listOf(0.25, 0.5, 0.75, 0.95) else emptyList())
             val guesses = mutableListOf<Guess>()
             legStart = car.percent
+            if (record) warnings.clear()
+            if (record) warned = false
             while (at < to) {
                 val share = (at - from) / (to - from)
                 if (leaveAt != null && share >= leaveAt) return null
@@ -132,7 +151,7 @@ class Simulator(private val world: World, private val trip: Trip) {
                     val start = gapStart ?: car.utc.also { gapStart = it }
                     silent = car.utc < start + drive.gapMinutes * 60
                 }
-                at += car.drive(road.kmh(at), road.slope(at), road.heading(at))
+                at += car.drive(drive.habits.drives?.invoke((at - from) / 1000, road.kmh(at)) ?: road.kmh(at), road.slope(at), road.heading(at))
                 tick(road.place(at.coerceAtMost(to)))
                 if (shares.isNotEmpty() && share >= shares.first()) {
                     send()
@@ -140,7 +159,7 @@ class Simulator(private val world: World, private val trip: Trip) {
                 }
             }
             at = to
-            return Outcome(made.plan.stops[stop].arrivalPercent!!, guesses, car.percent, notices, factors)
+            return Outcome(warnings.toList(), made.plan.stops[stop].arrivalPercent!!, guesses, car.percent, notices, factors)
         }
 
         send()
@@ -168,7 +187,8 @@ class Simulator(private val world: World, private val trip: Trip) {
         for (stop in 1 until drive.leg) {
             leg(stop, record = false)
             val target = made.plan.stops[stop].departurePercent!! + if (stop == drive.leg - 1) drive.extraCharge else 0.0
-            while (car.percent < target.coerceAtMost(98.0)) {
+            val until = car.utc + made.plan.stops[stop].chargeMinutes * 60
+            while (if (drive.chargeByTime) car.utc < until && car.percent < 98 else car.percent < target.coerceAtMost(98.0)) {
                 car.stand(1, chargeKw = 38.0)
                 tick(road.place(at), charging = true)
             }

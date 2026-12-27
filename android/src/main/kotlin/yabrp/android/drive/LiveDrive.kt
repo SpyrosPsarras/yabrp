@@ -126,9 +126,9 @@ class LiveDrive(
                 status = status,
                 reason = status.why?.let { why -> reason(why, forecast) },
                 // On a ferry nobody can do anything about it. It comes back after the port.
-                notice = (open.firstOrNull { notice -> notice.kind != NoticeKind.SURPLUS } ?: open.firstOrNull()).takeIf { _ -> it.copy(status = status).aboard == null },
+                notice = (open.firstOrNull { notice -> notice.kind != NoticeKind.SURPLUS } ?: open.firstOrNull()).takeIf { _ -> it.copy(status = status).atPort.not() },
                 // The dongle is silent at a charger, because yabrp does not ask a car that charges, and on a ferry the car is off.
-                liveLost = (status.batteryAgeS ?: 0) > LIVE_LOST_S && it.copy(status = status).run { !atCharger && aboard == null },
+                liveLost = (status.batteryAgeS ?: 0) > LIVE_LOST_S && it.copy(status = status).run { !atCharger && !atPort },
                 arrived = arrivedAt != null,
             )
         }
@@ -148,7 +148,7 @@ class LiveDrive(
     fun tick(utc: Double) {
         if (!state.value.running) return
         if (arrivedAt.let { it != null && utc - it > END_AFTER_ARRIVAL_S }) return stop()
-        if (!state.value.demo) mutable.update { it.copy(noGps = utc - fixTime > NO_GPS_S && it.aboard == null) }
+        if (!state.value.demo) mutable.update { it.copy(noGps = utc - fixTime > NO_GPS_S && !it.atPort) }
     }
 
     fun replan() {

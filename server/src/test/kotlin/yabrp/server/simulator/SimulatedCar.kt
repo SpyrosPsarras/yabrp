@@ -23,6 +23,10 @@ data class Habits(
     /** Multiplies the energy the motor takes, on climbs too. The plan's own idea only multiplies air and rolling. */
     val thirst: Double = 1.0,
     val speed: Double = 1.0,
+    /** The speed that depends on the place: km from the start and the speed of the plan give the real km/h. */
+    val drives: ((Double, Double) -> Double)? = null,
+    /** The real battery, compared with the profile. */
+    val battery: Double = 1.0,
     /** kW on top of the normal heating. */
     val extraHeatKw: Double = 0.0,
 )
@@ -80,7 +84,7 @@ class SimulatedCar(private val habits: Habits, private val real: Weather, privat
     }
 
     private fun take(wattSeconds: Double) {
-        percent = min(100.0, percent - wattSeconds / 3600 / 32_000 * 100)
+        percent = min(100.0, percent - wattSeconds / 3600 / (32_000 * habits.battery) * 100)
     }
 
     fun stand(seconds: Int, chargeKw: Double = 0.0) {

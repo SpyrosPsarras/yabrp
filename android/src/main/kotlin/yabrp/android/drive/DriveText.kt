@@ -55,8 +55,11 @@ private val DriveState.ferries: List<Pair<PlanFerry, Double>> get() {
     return stop.ferries.map { it to it.afterM - driven }.filter { (ferry, toPort) -> toPort + ferry.distanceM > 100 }
 }
 
-/** The ferry that the car waits for or is on. */
-val DriveState.aboard: PlanFerry? get() = ferries.firstOrNull()?.takeIf { (_, toPort) -> toPort < AT_STOP_M }?.first
+/** The ferry that the car is on. */
+val DriveState.aboard: PlanFerry? get() = ferries.firstOrNull()?.first?.takeIf { status?.onFerry == true }
+
+/** On the ferry, or in the queue for it. Below deck there is no GPS, so for the phone the car can still be in the queue. */
+val DriveState.atPort get() = status?.onFerry == true || ferries.firstOrNull()?.let { (_, toPort) -> toPort < AT_STOP_M } == true
 
 val DriveState.atCharger get() = status?.stops?.firstOrNull()?.let { it.distanceM < AT_STOP_M && chargesAt(it) } == true
 
@@ -93,7 +96,7 @@ fun facts(state: DriveState): Facts {
         return Facts(icon, battery, batterySource(status), stop.name, "", 0.0, "Charge to ${percent(target ?: 0.0)} here", "about ${duration(stop.chargeMinutes)}", after?.let { "Then: ${it.name}, ${kilometres(it.distanceM)}" }, true)
     }
     val charger = ahead.drop(1).firstOrNull { state.chargesAt(it) }
-    val sea = seas.firstOrNull()?.let { (ferry, toPort) -> "$FERRY_FIRST ${ferry.name.orEmpty()}, in ${kilometres(toPort)}".replace(" ,", ",") }
+    val sea = seas.firstOrNull()?.let { (ferry, toPort) -> if (state.atPort) "Wait for the ferry ${ferry.name.orEmpty()}. The battery stays the same on board" else "$FERRY_FIRST ${ferry.name.orEmpty()}, in ${kilometres(toPort)}".replace(" ,", ",") }
     val then = when {
         sea != null -> sea
         target != null -> "Then charge to ${percent(target)}, ${duration(stop.chargeMinutes)}"

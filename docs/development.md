@@ -75,21 +75,31 @@ The conversion to the battery % of the dashboard is two numbers in `EGolf.kt`, `
 | Rule | Number |
 |---|---|
 | Compares the car with the model | every 2 km |
-| Trust | a Kalman filter: battery values are right to 1 point, a car to 15% of the model. About 15 to 40% trust after 10 km, 50 to 80% after 20 km, 90% after 40 km |
+| Trust | a Kalman filter: a battery value is right to 1 point, one comparison to 1.5, a car to 15% of the model. So early evidence moves the arrival little |
 | Forgets old road | the consumption may drift 3% per 20 km |
 | Limits of the driving factor | 0.7 to 1.6 |
-| Speed | the average of the last 20 km against the plan, 0.8 to 1.25. Below half of the planned speed is a jam and does not count |
+| Speed | the mean against the plan, 0.8 to 1.25, weighed by the planned air drag, so a street says less than a motorway. The planned speed counts like 20 km at 90 km/h and fades over 20 km. Below half of the planned speed is a jam and does not count |
 | Nothing learned | while charging, after 2 minutes within 100 m, off the route, in a gap over 5 minutes that is much longer than the drive |
 | Wrong battery value | 5 points or more from the estimate. Three in a row that agree count as true |
-| Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan. Ends 2 points higher |
-| Surplus | starts 8 points above the plan at the next charge stop, ends below 5. Or when the trip works without that charger with 5 points to spare |
+| Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan, or below the minimum itself. The arrival must be lower than that by its own doubt, which shrinks as the trip goes on. Ends 2 points above the limit |
+| Surplus | also needs its doubt on top. Starts 8 points above the plan at the next charge stop, ends below 5. Or when the trip works without that charger with 5 points to spare |
 | Off the route | two positions more than 1 km away. Ends within 500 m |
+| Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
 
 The design warns below the minimum + 3 points. The planner uses the battery down to the minimum, so that rule alone would warn on most good plans from the first km.
 
 New weather comes with a `live` call when the last forecast is 30 minutes old, and with every replan. The tracker then checks the last 20 km against the new forecast. If the new forecast has the head wind that the car already felt, the factor goes down, or the wind would count twice.
 
-A replan makes a new base route, which costs one Routes call more than design 8.5 says. Heights of the old road are used again. A car that is low on battery may go down to 3% to its first charger, if nothing else is in reach. The plan then has a `note`.
+A replan uses the heights of the old road again. A car that is low on battery may go down to 3% to its first charger, if nothing else is in reach. The plan then has a `note`.
+
+When a source fails, the plan uses what is known, and its `note` says what is missing. A replan waits at most 10 seconds for each source.
+
+| Missing | Instead |
+|---|---|
+| Heights | those of the running plan, then 7 m of climb for each km without a height. For the e-Golf that is 34 Wh per km. On 9 trips from Norway, 95% of the stretches of 50 to 150 km need less for hills. A short road up a mountain can need more. Without a forecast too, it is 5 m, because careful weather and careful hills on the same day are less likely than one of them |
+| Roads, for a replan | the road of the running plan, and straight lines to the chargers, 1.4 times as long at 50 km/h. The plan is `estimated` |
+| Roads to the chargers, for a first plan | the same straight lines. Without any road there is no plan |
+| Weather, for a replan | the forecast of the running plan, then careful weather as for a first plan |
 
 `GET /api/v1/plans/{id}/trace` lists every correction, warning, forecast and replan under `live`. The log has the same without names of places.
 

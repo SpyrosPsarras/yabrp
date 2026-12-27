@@ -21,6 +21,11 @@ import yabrp.server.planner.Charger
 import yabrp.server.planner.Connector
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Plug
+import yabrp.server.planner.Route
+import yabrp.server.planner.RouteLeg
+import yabrp.server.planner.RouteOptions
+import yabrp.server.planner.RouteSource
+import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
 import yabrp.server.planner.Weather
 import yabrp.server.planner.WeatherSource
@@ -32,6 +37,7 @@ import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.TelemetryReply
 import yabrp.shared.geo.decodePolyline
+import yabrp.shared.geo.distanceM
 import yabrp.shared.live.StepKind
 import yabrp.shared.plan.PlanStatus
 import java.io.ByteArrayOutputStream
@@ -65,13 +71,13 @@ class LiveApiTest {
         }
     }
 
-    private fun server(test: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
+    private fun server(routes: RouteSource? = null, test: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
         val connectors = listOf(Connector(Plug.CCS2, 50.0, 2))
         val chargers = (0..12).flatMap { north -> (0..8).map { east -> LatLon(59.9 + north * 0.1, 10.5 + east * 0.1) } }
             .mapIndexed { i, place -> Charger("test:$i", "Hamar $i", place, null, connectors, "test", "Test chargers", null) }
         ChargerStore(database).replace("NO", chargers)
         val world = externalSources(database, fake)
-        application { module(database, fake, ExternalSources(world.routes, world.elevation, weather, world.places), clock = { now }) }
+        application { module(database, fake, ExternalSources(routes ?: world.routes, world.elevation, weather, world.places), clock = { now }) }
         test()
     }
 
@@ -202,6 +208,48 @@ class LiveApiTest {
         assertEquals(PlanStatus.OK, rest.plan.status, rest.plan.reason)
         assertTrue("Lunch" in rest.plan.stops.map { it.name })
         assertFalse(live(rest.id, sample(away, 87)).read<LiveReply>().status.offRoute)
+    }
+
+    @Test
+    fun `on board, a replan starts at the other port when the ship gets there`() {
+        val withFerry = object : RouteSource {
+            override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
+                val legs = waypoints.zipWithNext { a, b ->
+                    fun place(lat: Double) = LatLon(lat, a.lon + (b.lon - a.lon) * (lat - a.lat) / (b.lat - a.lat))
+                    val cuts = (listOf(a.lat, b.lat) + listOf(60.1, 60.4).filter { it > a.lat && it < b.lat }).sorted()
+                    val steps = cuts.zipWithNext { from, to ->
+                        val metres = distanceM(place(from), place(to))
+                        val sea = from >= 60.1 && to <= 60.4
+                        RouteStep(metres, if (sea) 7200.0 * (to - from) / 0.3 else metres / 25, listOf(place(from), place(to)), sea, if (sea) "A - B" else null)
+                    }
+                    steps.sumOf { it.staticDurationS }.let { RouteLeg(steps.sumOf { step -> step.distanceM }, it, it, steps) }
+                }
+                return Route(waypoints, legs)
+            }
+        }
+        server(withFerry) {
+            val made = plan()
+            assertEquals("A - B", made.plan.stops.flatMap { it.ferries }.single().name)
+            val port = made.plan.stops.flatMap { it.ferries }.single()
+            fun ship(part: Double) = LatLon(port.fromLat + (port.toLat - port.fromLat) * part, port.fromLon + (port.toLon - port.fromLon) * part)
+            live(made.id, sample(ship(0.0), 80))
+            now = now.plusSeconds(3600)
+            // Half way, and 5 km beside the straight line.
+            val here = ship(0.5).let { it.copy(lon = it.lon + 0.09) }
+            val status = live(made.id, sample(here, 80)).read<LiveReply>().status
+            assertTrue(status.onFerry && !status.offRoute && !status.replan, "$status")
+
+            val rest = post("/plans/${made.id}/replan", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":80}""").read<PlanResponse>()
+            assertEquals(PlanStatus.OK, rest.plan.status, rest.plan.reason)
+            assertEquals(60.4, rest.plan.stops.first().lat, 0.001)
+            assertEquals(emptyList(), rest.plan.stops.flatMap { it.ferries })
+            assertTrue("Lunch" in rest.plan.stops.map { it.name })
+            val request = client.get("/api/v1/plans/${rest.id}/trace").read<PlanTrace>().request
+            assertEquals(now.epochSecond + 3600.0, request.departure!!.epochSeconds.toDouble(), 300.0)
+            // Still at sea, and the new plan is quiet.
+            now = now.plusSeconds(60)
+            assertFalse(live(rest.id, sample(here, 80), sample(here, 80)).read<LiveReply>().status.replan)
+        }
     }
 
     @Test

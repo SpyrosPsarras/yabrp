@@ -81,6 +81,8 @@ data class LiveStatus(
     /** Metres driven along the planned road. */
     val distanceM: Double,
     val offRoute: Boolean,
+    /** On board nothing is learned and nothing is warned. */
+    val onFerry: Boolean = false,
     val correction: Correction,
     /** The stops ahead and the destination. Empty off the route. */
     val stops: List<StopForecast>,

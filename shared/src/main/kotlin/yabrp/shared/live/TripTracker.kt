@@ -34,6 +34,9 @@ private const val LEARN_EVERY_M = 2_000.0
  */
 private const val BATTERY_NOISE = 1.0
 
+/** The same error stays in the next values, so 2 km more are not a new look at the battery. Each comparison counts with this doubt. */
+private const val COMPARE_NOISE = 1.5
+
 /** Before the trip, two out of three cars are within this share of the model. */
 private const val DRIVING_SPREAD = 0.15
 
@@ -51,6 +54,12 @@ private const val MAX_SPEED = 1.25
 private const val JAM_SPEED = 0.5
 private const val SMOOTH_M = 20_000.0
 
+/** The speed of the plan counts as much as this much air drag: 20 km at 90 km/h. A slow road through a town has little of it. */
+private const val SPEED_PRIOR_WH = 1_400.0
+
+/** Two out of three drivers are within this share of the planned speed. */
+private const val SPEED_SPREAD = 0.1
+
 /** Less movement than this in 2 minutes is standing. */
 private const val STILL_M = 100.0
 private const val STILL_S = 120.0
@@ -67,8 +76,12 @@ private const val OFF_ROUTE_M = 1_000.0
 private const val BACK_ON_ROUTE_M = 500.0
 private const val AT_STOP_M = 500.0
 
-/** The queue for a ferry is within this distance of the port. */
-private const val AT_PORT_M = 500.0
+/** On a ship the battery stands still. Who has used more than this since the last road of the plan is driving somewhere else. */
+private const val STEADY_POINTS = 2.0
+
+/** The car is on board from this far behind the port. */
+private const val ON_BOARD_M = 200.0
+private const val LANDED_M = 50.0
 
 private const val LOW_MARGIN = 3.0
 
@@ -124,20 +137,29 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private val lineM = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus).toDoubleArray()
     private val stopM = plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
 
-    private class Sea(val from: LatLon, val to: LatLon, val startM: Double, val endM: Double)
-
-    private val seas = plan.stops.flatMapIndexed { i, stop ->
-        stop.ferries.map { (stopM[i] - stop.distanceM + it.afterM).let { start -> Sea(LatLon(it.fromLat, it.fromLon), LatLon(it.toLat, it.toLon), start, start + it.distanceM) } }
-    }
-
-    /** The ferry that the car waits for or is on. */
-    private val sea get() = seas.find { along >= it.startM - AT_PORT_M && along < it.endM - STILL_M }
-
     private var time = 0.0
     private var along = 0.0
     private var fixTime: Double? = null
     private var farFixes = 0
     private var off = false
+
+    /** Where the plan is on a ferry, in metres along the road. */
+    private val crossings = plan.stops.flatMapIndexed { i, stop ->
+        stop.ferries.map { ferry -> (stopM[i - 1] + ferry.afterM).let { it..it + ferry.distanceM } }
+    }
+    private val ferries = plan.stops.flatMap { it.ferries }
+
+    /** Whether a ship between the ports can be here. Without a battery value only this tells a ship from a car that drove away. */
+    private fun atSea(crossing: Int, position: LatLon): Boolean {
+        val ferry = ferries[crossing]
+        val (from, to) = LatLon(ferry.fromLat, ferry.fromLon) to LatLon(ferry.toLat, ferry.toLon)
+        return distanceM(from, position) + distanceM(position, to) < 1.5 * distanceM(from, to) + 2 * OFF_ROUTE_M
+    }
+    private var aboard = false
+    private var onRoad = false
+
+    /** The battery % at the last place on the road of the plan, or at the start. */
+    private var roadSoc: Double? = null
     private var stillM = 0.0
     private var stillSince = 0.0
     private var standing = false
@@ -148,6 +170,11 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     private var driving = start.driving
     private var speed = start.speed
+
+    // The mean of the real speed against the plan, weighed by the air drag of the plan, because that is what the speed changes.
+    private var speedWeight = SPEED_PRIOR_WH
+    private var speedSum = SPEED_PRIOR_WH * start.speed
+    private var speedPrior = SPEED_PRIOR_WH
 
     // What is certain about the battery, in Wh, at the last comparison, and how the errors of both numbers go together.
     private var battery = plan.battery.first().percent / 100 * fullWh
@@ -165,7 +192,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     /** The battery at the start of a charge that the car says nothing about. */
     private var chargeFrom: Double? = null
 
-    /** The battery after such a charge is a guess, so the next value of the car counts as it is. */
+    /** The battery is a guess after a time in which the car was silent, so the next value of the car counts as it is. */
     private var guessed = false
 
     private val active = mutableListOf<Notice>()
@@ -199,10 +226,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         val good = battery != null && believe(battery)
         if (!standing) chargeFrom = null
         when {
-            // The wait for a ferry says nothing about the car.
-            (standing || off || relevel || guessed || seas.any { markM < it.endM && along > it.startM }) && good -> level()
-            !off && utc - socTime > FRESH_S && (standing || sea != null) -> if (!chargeUnseen()) pause()
-            !standing && !off && !relevel && good && along - markM >= LEARN_EVERY_M -> learn()
+            (standing || off || aboard || relevel || guessed) && good -> level()
+            !off && utc - socTime > FRESH_S && (standing || aboard) -> if (!chargeUnseen()) pause()
+            !standing && !off && !aboard && !relevel && good && along - markM >= LEARN_EVERY_M -> learn()
         }
         watch()
         return true
@@ -213,28 +239,34 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         val seconds = if (before == null) 0.0 else time - before
         // Near the last place first, because a road can pass a place twice.
         val here = road.lineAt(along)
+        val sea = crossings.find { along >= it.start - OFF_ROUTE_M && along < it.endInclusive }
+        val steady = (soc ?: 0.0) >= (roadSoc ?: soc ?: 0.0) - STEADY_POINTS
         val around = line.nearest(position, indexAt(here - 300), min(indexAt(here + 300 + 60 * seconds) + 1, line.lastIndex))
         val anywhere = line.nearest(position)
-        val spot = if (around.distanceM <= anywhere.distanceM + 50) around else anywhere
-        // A ship does not sail along the drawn line.
-        val aboard = sea?.takeIf { !off && distanceM(it.from, position) + distanceM(position, it.to) < 1.5 * distanceM(it.from, it.to) + 2 * OFF_ROUTE_M }
-        if (aboard != null && spot.distanceM > OFF_ROUTE_M) {
-            farFixes = 0
-            fixTime = time
-            return
-        }
+        // A ship can pass near a later road of the plan.
+        val spot = if (sea != null && steady || around.distanceM <= anywhere.distanceM + 50) around else anywhere
+        val at = road.distanceAt(lineM[spot.index] + (lineM.getOrElse(spot.index + 1) { lineM.last() } - lineM[spot.index]) * spot.part)
         if (spot.distanceM > if (off) BACK_ON_ROUTE_M else OFF_ROUTE_M) {
-            if (++farFixes >= 2 && !off) {
-                pause()
+            if (steady && !off && (if (sea != null) atSea(crossings.indexOf(sea), position) else !onRoad)) {
+                // Ships do not sail along the straight line of the plan. And a plan made on board starts at the other port.
+                if (sea != null) along = max(along, min(at, sea.endInclusive - ON_BOARD_M))
+                aboard = sea != null
+                relevel = true
+                return
+            }
+            if (++farFixes >= 2) {
+                if (!off) pause()
                 off = true
+                aboard = false
             }
             return
         }
         farFixes = 0
-        val at = road.distanceAt(lineM[spot.index] + (lineM.getOrElse(spot.index + 1) { lineM.last() } - lineM[spot.index]) * spot.part)
+        onRoad = true
         val jumped = at < along - 1000 || at > along + 1300 + 60 * seconds
         if (before == null || off || jumped) relevel = true
         off = false
+        if (aboard || crossings.any { along < it.endInclusive && at > it.start + ON_BOARD_M }) relevel = true
         if (seconds > GAP_S) {
             gapSinceMark = true
             val drive = road.between(along, max(at, along)).seconds / speed
@@ -243,6 +275,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         // GPS swings a few metres back and forth.
         if (at > along || jumped) along = at
         if (along < markM) markM = along
+        aboard = crossings.any { along > it.start + ON_BOARD_M && along < it.endInclusive - LANDED_M }
+        if (!aboard) roadSoc = soc
         fixTime = time
         if (abs(along - stillM) > STILL_M) {
             stillM = along
@@ -256,12 +290,13 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         if (guessed) {
             odd.clear()
             soc = value
+            if (roadSoc == null) roadSoc = value
             socTime = time
             return true
         }
         // While it stands or left the road, the model says nothing about the battery.
-        val expected = if (standing || off) soc ?: percent(battery) else percent(estimateWh())
-        val drive = if (standing || off) 0.0 else road.between(markM, along).drivingWh(speed)
+        val expected = if (standing || off || aboard) soc ?: percent(battery) else percent(estimateWh())
+        val drive = if (standing || off || aboard) 0.0 else road.between(markM, along).drivingWh(speed)
         val doubt = percent(sqrt(max(0.0, batteryVar - 2 * drive * bothVar + drive * drive * drivingVar)))
         if (abs(value - expected) > max(JUMP_POINTS, 4 * doubt)) {
             odd += value
@@ -274,6 +309,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         }
         odd.clear()
         soc = value
+        if (roadSoc == null) roadSoc = value
         socTime = time
         return true
     }
@@ -289,7 +325,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         relevel = false
         guessed = false
         chargeFrom = null
-        if (!levelShown) step(StepKind.LEVEL, if (off) "off the route" else if (standing) "standing or charging" else "start, gap or jump")
+        if (!levelShown) step(StepKind.LEVEL, if (off) "off the route" else if (aboard) "on the ferry" else if (standing) "standing or charging" else "start, gap or jump")
         levelShown = true
     }
 
@@ -332,7 +368,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         batteryVar += -2 * driven * bothVar + driven * driven * drivingVar + (HILL_NOISE * part.hillWh).pow(2)
         bothVar -= driven * drivingVar
         drivingVar = min(drivingVar + DRIFT_PER_20_KM.pow(2) * metres / SMOOTH_M, DRIVING_SPREAD.pow(2))
-        val doubt = batteryVar + wh(BATTERY_NOISE).pow(2)
+        val doubt = batteryVar + wh(COMPARE_NOISE).pow(2)
         val difference = wh(soc!!) - expected
         val batteryShare = batteryVar / doubt
         val drivingShare = bothVar / doubt
@@ -343,7 +379,14 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         bothVar *= 1 - batteryShare
         batteryVar *= 1 - batteryShare
 
-        if (!gapSinceMark && realSpeed > JAM_SPEED) speed = (speed + (1 - exp(-metres / SMOOTH_M)) * (realSpeed - speed)).coerceIn(MIN_SPEED, MAX_SPEED)
+        if (!gapSinceMark && realSpeed > JAM_SPEED) {
+            val keep = exp(-metres / SMOOTH_M)
+            speedWeight = speedWeight * keep + part.airWh
+            // Twice the planned speed on a street says that the plan was wrong about the street, not that the driver is that fast.
+            speedSum = speedSum * keep + part.airWh * realSpeed.coerceIn(MIN_SPEED, MAX_SPEED)
+            speedPrior *= keep
+            speed = (speedSum / speedWeight).coerceIn(MIN_SPEED, MAX_SPEED)
+        }
         markM = along
         markTime = time
         gapSinceMark = false
@@ -367,6 +410,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     /** The battery now, also between two values of the car. */
     private fun estimateWh(): Double {
+        // Off the route the plan knows nothing of the road. Everywhere else the model goes on, also when the car never said a value.
         return if (off) battery else rolling()
     }
 
@@ -377,6 +421,15 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     }
 
     private class Arrival(val index: Int, val percent: Double, val lowest: Double)
+
+    /** How far the arrival at the next stop may be off, in points: two out of three times it is less. */
+    private fun doubt(arrival: Arrival): Double {
+        val part = road.between(along, stopM[arrival.index])
+        val drive = part.drivingWh(speed) + if (standing || relevel) 0.0 else road.between(markM, along).drivingWh(speed)
+        val battery = batteryVar - 2 * drive * bothVar + drive * drive * drivingVar
+        val fast = 2 * driving * part.airWh * SPEED_SPREAD * speedPrior / speedWeight
+        return max(0.0, battery + fast * fast).let(::sqrt) / fullWh * 100
+    }
 
     /** The battery at each stop ahead. It charges as planned, except at the stop [without]. */
     private fun arrivals(road: EnergyRoad, startWh: Double, correction: Correction, without: Int = -1): List<Arrival> {
@@ -421,6 +474,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
             expectedPercent = expected(along),
             distanceM = along,
             offRoute = off,
+            onFerry = aboard,
             correction = correction,
             stops = arrivals.map {
                 val stop = plan.stops[it.index]
@@ -452,8 +506,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     /** Starts and ends the warnings. Each one needs more to end than to start, so it does not flap. */
     private fun watch() {
-        // On board nobody can do anything, and the ship moves the car.
-        if (!off && sea != null) return
+        if (aboard) return
         if (off) return set(listOf(Notice(NoticeKind.OFF_ROUTE, time, text = "You left the planned road. Replan?")))
         val arrivals = arrivals(road, estimateWh(), correction)
         // At a stop the battery is what it is. The question is the next one.
@@ -470,14 +523,15 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         fun notice(kind: NoticeKind, percent: Double, plannedPercent: Double, minimum: Double, text: String) =
             Notice(kind, time, arrival.index, max(0.0, percent), plannedPercent, minimum, text = text)
 
-        val limit = min(minimum + LOW_MARGIN, plannedPercent - LOW_BELOW_PLAN)
-        if (arrival.percent < limit + if (isOn(NoticeKind.LOW_ARRIVAL, arrival.index)) LOW_END else 0.0) {
+        val limit = max(minimum, min(minimum + LOW_MARGIN, plannedPercent - LOW_BELOW_PLAN))
+        val doubt = doubt(arrival)
+        if (arrival.percent < limit + if (isOn(NoticeKind.LOW_ARRIVAL, arrival.index)) LOW_END else -doubt) {
             val than = if (arrival.percent < minimum) "below" else "close to"
             return notice(NoticeKind.LOW_ARRIVAL, arrival.percent, plannedPercent, minimum, "Arrive ${stop.name} at ${text(max(0.0, arrival.percent))}, $than your ${text(minimum)}. Replan?")
         }
         val plannedLowest = plan.battery.filter { it.distanceM > along && it.distanceM <= stopM[arrival.index] }.minOfOrNull { it.percent } ?: plannedPercent
         val floor = min(profile.floorPercent, plannedLowest - LOW_BELOW_PLAN)
-        if (arrival.lowest < floor + if (isOn(NoticeKind.LOW_ON_THE_WAY, arrival.index)) LOW_END else 0.0) {
+        if (arrival.lowest < floor + if (isOn(NoticeKind.LOW_ON_THE_WAY, arrival.index)) LOW_END else -doubt) {
             return notice(
                 NoticeKind.LOW_ON_THE_WAY, arrival.lowest, plannedLowest, profile.floorPercent,
                 "Down to ${text(max(0.0, arrival.lowest))} on the way to ${stop.name}, below your ${text(profile.floorPercent)}. Replan?",
@@ -490,8 +544,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         val stop = plan.stops[arrival.index]
         val more = arrival.percent - (stop.arrivalPercent ?: 0.0)
         val on = isOn(NoticeKind.SURPLUS, arrival.index)
-        val canSkip = stop.kind == StopKind.CHARGER && canSkip(arrival.index, if (on) SKIP_END else SKIP_START)
-        if (!canSkip && more < if (on) SURPLUS_END else SURPLUS_START) return null
+        val canSkip = stop.kind == StopKind.CHARGER && canSkip(arrival.index, if (on) SKIP_END else SKIP_START + doubt(arrival))
+        if (!canSkip && more < if (on) SURPLUS_END else SURPLUS_START + doubt(arrival)) return null
         val text = "Arrive ${stop.name} at ${text(arrival.percent)}, planned ${text(stop.arrivalPercent ?: 0.0)}. " +
             if (canSkip) "You can skip this stop" else "You can charge less there"
         return Notice(NoticeKind.SURPLUS, time, arrival.index, arrival.percent, stop.arrivalPercent, minimum(stop), canSkip, text)

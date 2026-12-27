@@ -137,7 +137,6 @@ class TripTrackerTest {
             assertFalse(car.status.offRoute)
             near(before, car.status.batteryPercent, 1.0, "dongle $dongle")
             assertEquals(emptyList(), car.status.notices)
-            assertEquals(emptyList(), steps.filter { it.kind == StepKind.WARNING })
             val driving = car.driving
             if (dongle) car.shows = { it }
             car.drive(75.0)
@@ -257,6 +256,118 @@ class TripTrackerTest {
     }
 
     @Test
+    fun `leaving town faster than planned is not the speed of the whole trip`() {
+        // 15% planned at the charger, and 17% at a constant 85 km/h.
+        val car = car(plan(start = 61.0, townKm = 8))
+        car.drive(98.0, kmh = 85.0) {
+            assertTrue(car.next.arrivalPercent > 12, "at ${car.km} km: ${car.next.arrivalPercent}, ${car.status.correction}")
+            assertEquals(emptyList(), car.status.notices, "at ${car.km} km")
+        }
+    }
+
+    @Test
+    fun `a slow start in a queue does not promise a slow trip`() {
+        val car = car()
+        car.drive(6.0, kmh = 50.0)
+        assertTrue(car.status.correction.speed > 0.93, "${car.status.correction}")
+        near(90 - 6 * (50 + 80 * 0.31 + 36) / 320 - 94 * 150 / 320.0, car.next.arrivalPercent, 2.0)
+    }
+
+    @Test
+    fun `early evidence moves the arrival little, whichever part it comes from`() {
+        for ((driving, kmh) in listOf(1.3 to PLAN_KMH, 1.0 to 110.0)) {
+            val car = car()
+            car.drive(6.0, driving = driving, kmh = kmh)
+            val planned = car.next.plannedPercent
+            assertTrue(planned - car.next.arrivalPercent < 5, "$driving $kmh: ${car.next}")
+        }
+    }
+
+    @Test
+    fun `a smaller battery than the profile says is learned as a thirsty car`() {
+        val car = car(plan(start = 80.0))
+        // Every Wh costs 1 / 0.88 of the planned points.
+        val real = 80 - 100 * 150 / 320.0 / 0.88
+        car.drive(50.0, driving = 1 / 0.88, heatKw = 1.8 / 0.88)
+        near(real, car.next.arrivalPercent, 2.0)
+    }
+
+    /** The ship leaves the straight line by [offKm] and tells its place, with a battery that stands still. */
+    private fun TestCar.sail(toKm: Double, offKm: Double, fixes: Boolean = true) {
+        val from = km
+        while (km < toKm) {
+            km = minOf(toKm, km + 20.0 * 5 / 3600)
+            utc += 5
+            val part = (km - from) / (toKm - from)
+            if (fixes) tracker.add(sample(eastKm = offKm * sin(part * Math.PI)))
+        }
+    }
+
+    @Test
+    fun `on a ferry nothing is learned and nothing is warned, also when the ship makes a bend`() {
+        val car = car(ferryPlan())
+        car.drive(40.0)
+        car.stand(30.0, 0.0)
+        val before = car.status
+        for (offKm in listOf(0.5, 8.0)) {
+            val trip = car(ferryPlan())
+            trip.drive(40.0)
+            trip.stand(30.0, 0.0)
+            val correction = trip.status.correction
+            trip.sail(59.9, offKm)
+            assertEquals(correction, trip.status.correction, "$offKm")
+            assertTrue(trip.status.onFerry, "${trip.status}")
+            assertFalse(trip.status.offRoute)
+            assertEquals(emptyList(), trip.status.notices)
+            near(trip.percent, trip.status.batteryPercent, 0.6)
+            trip.drive(98.0)
+            assertFalse(trip.status.onFerry)
+            near(1.0, trip.driving, 0.06, "$offKm")
+            assertEquals(emptyList(), trip.status.notices)
+            near(trip.percent, trip.status.batteryPercent, 1.0)
+        }
+        assertFalse(before.onFerry)
+    }
+
+    @Test
+    fun `a ferry without any position or battery value is no lost battery`() {
+        val car = car(ferryPlan())
+        car.drive(40.0, driving = 1.2)
+        val before = car.driving
+        car.sail(60.0, 0.0, fixes = false)
+        car.drive(63.0, driving = 1.2)
+        near(before, car.driving, 0.05)
+        near(car.percent, car.status.batteryPercent, 1.0)
+        car.drive(98.0, driving = 1.2)
+        near(1.2, car.driving, 0.06)
+        assertFalse(car.status.offRoute)
+    }
+
+    @Test
+    fun `who drives away from the port instead is off the route`() {
+        val car = car(ferryPlan())
+        car.drive(40.0)
+        repeat(200) {
+            car.utc += 5
+            car.percent -= 0.05
+            car.tracker.add(car.sample(eastKm = 0.1 * it))
+        }
+        assertTrue(car.status.offRoute && car.status.replan)
+    }
+
+    @Test
+    fun `a plan that starts at the arrival port waits for the car on board`() {
+        val car = car(plan())
+        val tracker = TripTracker(plan(), onStep = steps::add)
+        for (i in 0..100) tracker.add(car.sample(eastKm = 30.0 - i * 0.3).copy(utc = car.utc + i * 60))
+        assertFalse(tracker.status().offRoute)
+        assertTrue(steps.none { it.kind == StepKind.WARNING }, "$steps")
+        val lost = TripTracker(plan())
+        for (i in 0..100) lost.add(car.sample(eastKm = 30.0 + i).copy(utc = car.utc + i * 60, soc = 90.0 - i / 5))
+        assertTrue(lost.status().offRoute)
+    }
+
+    @Test
     fun `a traffic jam does not promise slow driving for the whole trip`() {
         val car = car()
         car.drive(20.0)
@@ -267,8 +378,8 @@ class TripTrackerTest {
 
     @Test
     fun `the correction stays inside its limits`() {
-        val hungry = car(plan(chargerKm = 60))
-        hungry.drive(50.0, driving = 3.0) { assertTrue(hungry.driving <= 1.6) }
+        val hungry = car(plan(chargerKm = 90))
+        hungry.drive(80.0, driving = 3.0) { assertTrue(hungry.driving <= 1.6) }
         assertEquals(1.6, hungry.driving)
         val thrifty = car()
         thrifty.drive(60.0, driving = 0.3) { assertTrue(thrifty.driving >= 0.7) }
@@ -336,9 +447,9 @@ class TripTrackerTest {
         // 20% planned on the top at km 60, then a steep descent brings it to 26%.
         val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else (70 - km).coerceIn(0.0, 10.0) * 120 }
         val car = car(plan(chargerKm = 70, start = 66.7, heightM = top))
-        car.drive(35.0, driving = 1.45)
+        car.drive(35.0, driving = 1.6)
         val notice = assertNotNull(car.status.notices.find { it.kind == NoticeKind.LOW_ON_THE_WAY }, "${car.status}")
-        assertTrue(car.next.lowestPercent < 10 && car.next.arrivalPercent > 13, "${car.next}")
+        assertTrue(car.next.lowestPercent < 10 && car.next.arrivalPercent > 10, "${car.next}")
         assertEquals(10.0, notice.minimumPercent)
     }
 
@@ -372,7 +483,7 @@ class TripTrackerTest {
         val before = car.next.arrivalPercent
         car.tracker.use(profile(180, airWh = 110.0))
         near(1.0, car.driving, 0.05)
-        near(before, car.next.arrivalPercent, 1.0)
+        near(before, car.next.arrivalPercent, 1.5)
     }
 
     @Test

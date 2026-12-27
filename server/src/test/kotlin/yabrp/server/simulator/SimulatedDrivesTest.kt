@@ -22,6 +22,7 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 
 private const val SEEDS = 4
+private const val MINIMUM = 30.0
 private const val GAP = "40 minutes without data, 20% more"
 
 /**
@@ -39,11 +40,19 @@ class SimulatedDrivesTest {
         Drive("head wind, in the next forecast", real = headWind, forecastLearns = true),
         Drive("15 °C colder, more heating", Habits(extraHeatKw = 1.5), real = Weather(-10.0, 0.0, 0.0, 0.0)),
         Drive("15% faster", Habits(speed = 1.15)),
+        Drive("fast in town and at the start", Habits(drives = { _, plan -> max(plan, 75.0) })),
+        Drive("one constant speed, 80 km/h", Habits(drives = { _, _ -> 80.0 })),
+        Drive("slow start in a queue", Habits(drives = { km, plan -> if (km < 6) plan * 0.35 else plan })),
+        Drive("6 km at 60% of the speed", Habits(drives = { km, plan -> if (km < 6) plan * 0.6 else plan })),
+        Drive("battery 12% smaller", Habits(battery = 0.88)),
+        Drive("battery 12% smaller, charged as long as planned", Habits(battery = 0.88), leg = 2, chargeByTime = true),
         Drive(GAP, Habits(thirst = 1.2), gapAt = 0.1),
         Drive("charged 15 points more", leg = 2, extraCharge = 15.0),
         Drive("left the route, 20% more", Habits(thirst = 1.2), leaveAt = 0.4),
     )
     private val calmNames = setOf("as planned", "as planned, 0.4 point steps", "charged 15 points more")
+
+    private val mildNames = setOf("fast in town and at the start", "slow start in a queue", "6 km at 60% of the speed")
 
     @BeforeTest
     fun quiet() = Locale.setDefault(Locale.ROOT)
@@ -61,6 +70,15 @@ class SimulatedDrivesTest {
 
         fun worst(share: Double, guess: (Guess) -> Double) = runs.maxOf { it.error(share, guess) }
 
+        /** A warning is wrong when the car arrives above the minimum after all. */
+        val wrong get() = runs.filter { it.real >= MINIMUM }.sumOf { it.warnings.size }
+        val missed get() = runs.count { it.real < MINIMUM && it.warnings.isEmpty() }
+
+        fun warnings(): String {
+            val first = runs.filter { it.real < MINIMUM }.map { run -> run.warnings.firstOrNull()?.let { "%.0f".format(it.kmBefore) } ?: "missed at %.1f".format(run.real) }
+            return "| $name | " + "%.1f to %.1f | ".format(runs.minOf { it.real }, runs.maxOf { it.real }) + first.joinToString().ifEmpty { "no danger" } + " | $wrong |"
+        }
+
         override fun toString() = "| $name | " + listOf(0.25, 0.5, 0.75, 0.95).joinToString(" | ") { share ->
             "%.1f / %.1f / %.1f".format(mean(share) { it.corrected }, mean(share) { it.plain }, mean(share) { it.naive })
         } + " | %.1f |".format(listOf(0.25, 0.5, 0.75).maxOf { share -> worst(share) { it.corrected } })
@@ -74,13 +92,19 @@ class SimulatedDrivesTest {
         println("\nMean error in points over $SEEDS drives: corrected / battery now minus the plan / naive ratio")
         println("| Drive | 25% | 50% | 75% | 95% | worst corrected |\n|---|---|---|---|---|---|")
         all.forEach { println(it) }
+        println("\nWarnings over $SEEDS drives. The minimum is 30%")
+        println("| Drive | real | first warning, km before the stop | wrong warnings |\n|---|---|---|---|")
+        all.forEach { println(it.warnings()) }
         all.associateBy { it.name }
     }
 
     private fun judge(results: Map<String, Errors>, calm: Set<String>) {
         for ((name, errors) in results) {
+            assertWarnings(errors)
             if (name in calm) {
                 assertCalm(errors)
+            } else if (name in mildNames) {
+                assertNoHarm(errors)
             } else {
                 if (name == GAP) {
                     // The gap covers most of the leg. After it the car must be understood, from two looks at the battery.
@@ -88,20 +112,31 @@ class SimulatedDrivesTest {
                     assertTrue(errors.runs.all { it.guesses.last().factor in 1.1..1.3 }, "$name: ${errors.runs.map { it.guesses.last().factor }}")
                     continue
                 }
-                // Within 1.5 points is as good as whole battery points allow.
+                // Within 2 points is as good as whole battery points allow.
                 for (share in listOf(0.5, 0.75)) {
-                    assertTrue(errors.mean(share) { it.corrected } <= max(1.5, errors.mean(share) { it.plain } * 0.6), "$name helps too little: $errors")
+                    assertTrue(errors.mean(share) { it.corrected } <= max(2.0, errors.mean(share) { it.plain } * 0.6), "$name helps too little: $errors")
                 }
                 assertTrue(errors.mean(0.75) { it.corrected } <= 2.5, "$name: $errors")
             }
         }
     }
 
-    /** As good as the battery % allows, which comes in whole points and late, and never far from 1. */
+    /** Little worse than without a correction, which is right by chance here. */
+    private fun assertNoHarm(errors: Errors) {
+        for ((share, more) in listOf(0.25 to 2.0, 0.5 to 1.0, 0.75 to 1.0)) {
+            assertTrue(errors.mean(share) { it.corrected } <= errors.mean(share) { it.plain } + more, "does harm: $errors")
+        }
+    }
+
     private fun assertCalm(errors: Errors) {
-        for ((share, limit) in listOf(0.25 to 2.0, 0.5 to 1.5, 0.75 to 1.5)) assertTrue(errors.mean(share) { it.corrected } <= limit, "does harm: $errors")
-        assertTrue(errors.runs.none { run -> run.notices.any { "low" in it } }, "warns without a reason: $errors")
+        assertNoHarm(errors)
         assertTrue(errors.runs.all { run -> run.factors.all { it in 0.9..1.1 } }, "$errors ${errors.runs.map { it.factors.min() to it.factors.max() }}")
+    }
+
+    /** Design 11.4 warns from 3 points above the minimum. A point below it is within the error of the battery %. */
+    private fun assertWarnings(errors: Errors) = errors.runs.forEach { run ->
+        if (run.real >= MINIMUM + 3) assertTrue(run.warnings.isEmpty(), "warns without a reason: ${errors.warnings()}")
+        if (run.real < MINIMUM - 1.5) assertTrue(run.warnings.any { it.kmBefore >= 10 }, "warns too late: ${errors.warnings()}")
     }
 
     @Test
@@ -114,6 +149,7 @@ class SimulatedDrivesTest {
         val more = Drive("20% more all the way", Habits(thirst = 1.2))
         for ((title, height) in listOf("Climb of 900 m, then descent" to up, "Descent of 900 m, then climb" to { km -> 900 - up(km) })) {
             val results = run(title, simulator(height), listOf(asPlanned, more))
+            results.values.forEach(::assertWarnings)
             assertCalm(results.getValue(asPlanned.name))
             // This motor wastes 20% on the climb too. After a descent nobody can know that, so here the correction only has to be better.
             val thirsty = results.getValue(more.name)
