@@ -70,12 +70,12 @@ const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 // ---- Server
 
 let asking = null
-async function api(path, body, signal) {
+async function api(path, body, signal, method = body ? 'POST' : 'GET') {
   const headers = { ...(body && { 'Content-Type': 'application/json' }), ...(token && { Authorization: 'Bearer ' + token }) }
   let reply, json
   const used = token
   try {
-    reply = await fetch('/api/v1' + path, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body), signal })
+    reply = await fetch('/api/v1' + path, { method, headers, body: body && JSON.stringify(body), signal })
     json = await reply.json()
   } catch (error) {
     if (error.name === 'AbortError') throw error
@@ -83,7 +83,7 @@ async function api(path, body, signal) {
   }
   if (reply.status === 401) {
     if (used === token) await (asking ??= askToken(!!used).finally(() => { asking = null }))
-    return api(path, body, signal)
+    return api(path, body, signal, method)
   }
   if (!reply.ok) throw new Error(`${json.message} (${json.code})`)
   return json
@@ -105,8 +105,94 @@ async function connect() {
   try {
     [server, cars] = await Promise.all([api('/status'), api('/vehicles/catalogue')])
     if (!cars.some(car => car.id === kept.car)) kept.car = cars[0]?.id
+    await loadNumbers()
   } catch (error) { problem = { title: 'No connection', text: error.message, again: connect } }
   render()
+}
+
+// ---- Consumption and battery of the car. The phone app has the same, through the server, and the newest numbers win.
+
+let numbers = { automatic: true, changedMs: 0 }
+const facts = () => cars.find(car => car.id === kept.car)?.facts
+/** The values for a plan, as CarSettings.values() in the shared code. */
+const carValues = () => ({
+  referenceWhPerKm: (numbers.automatic ? numbers.learned?.referenceWhPerKm : numbers.referenceWhPerKm) ?? null,
+  usableKwh: numbers.usableKwh ?? (numbers.automatic ? numbers.learned?.usableKwh : null) ?? null,
+})
+async function loadNumbers() {
+  if (facts()) numbers = await api(`/vehicles/${kept.car}/settings`).catch(() => numbers)
+}
+let saving = 0
+function setNumbers(change, redraw = true) {
+  numbers = { ...numbers, ...change, changedMs: Math.max(Date.now(), numbers.changedMs + 1) }
+  clearTimeout(saving)
+  // A slider changes many times until the finger stops.
+  saving = setTimeout(async () => {
+    const newest = await api(`/vehicles/${kept.car}/settings`, numbers, undefined, 'PUT').catch(() => numbers)
+    if (newest.changedMs > numbers.changedMs) { numbers = newest; drawDialog() }
+  }, 400)
+  if (redraw) drawDialog()
+}
+/** Without measured power the drives know only battery points, so what they taught moves with the size. As CarSettings.battery(). */
+function setBattery(kwh, redraw) {
+  const before = carValues().usableKwh ?? facts().usableKwh, { learned } = numbers
+  const after = kwh ?? (numbers.automatic ? learned?.usableKwh : null) ?? facts().usableKwh
+  const share = learned ? Math.min(1, Math.max(0, 1 - (learned.spread / 0.15) ** 2)) : 0
+  const moved = learned && !learned.metered ? { learned: { ...learned, referenceWhPerKm: learned.referenceWhPerKm * (1 + share * (after / before - 1)), before: null } } : {}
+  setNumbers({ usableKwh: kwh, ...moved }, redraw)
+}
+const consumption = wh => `${+(wh / 10).toFixed(1)} kWh/100 km`
+/** 15.5 and 155 mean the same. No car needs more than 60 kWh/100 km or less than 60 Wh/km. */
+const readConsumption = text => { const n = parseFloat(text.replace(',', '.')); return n < 60 ? n * 10 : n }
+
+function numbersCards() {
+  const car = facts()
+  if (!car) return []
+  const reference = carValues().referenceWhPerKm ?? car.referenceWhPerKm, size = carValues().usableKwh ?? car.usableKwh, { learned } = numbers
+  const day = ms => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })
+  const story = !learned ? 'This is the number of the profile. The drives with the app move it a little towards what your car needed, by at most 5% each.'
+    : `${learned.drives ? `Learned from ${Math.round(learned.km)} km in ${count(learned.drives, 'drive')}, since ${day(learned.sinceMs)}` : `From what your car showed on ${day(learned.sinceMs)}`}. The profile says ${consumption(car.referenceWhPerKm)}.`
+  return [
+    h('h2', {}, 'Consumption'),
+    card(segments('Consumption', [[true, 'Automatic'], [false, 'Manual']], numbers.automatic, automatic => setNumbers({ automatic, ...(!automatic && { referenceWhPerKm: numbers.referenceWhPerKm ?? reference }) })),
+      h('p', { class: 'title', style: 'margin: 12px 0 4px' }, consumption(reference), h('span', { class: 'muted small' }, `  ${Math.round(reference)} Wh/km`)),
+      h('p', { class: 'note' }, 'What the car needs at a steady 110 km/h, on a flat road on a mild day. yabrp works out every other speed, hill and weather from it.'),
+      numbers.automatic
+        ? [h('p', { class: 'small' }, story), learned && button('secondary', 'reset the consumption', () => setNumbers({ learned: null }), 'Reset')]
+        : [slider('Your number', Math.round(reference), { min: Math.ceil(car.referenceWhPerKm * 0.6), max: Math.floor(car.referenceWhPerKm * 1.7), text: consumption }, value => setNumbers({ referenceWhPerKm: value }, false)),
+          button('secondary', 'back to the default consumption', () => setNumbers({ referenceWhPerKm: car.referenceWhPerKm }), `Back to ${consumption(car.referenceWhPerKm)}`)],
+      h('p', { style: 'height: 8px' }), button('secondary', 'what your car shows', () => openDialog(shownPage), 'What your car shows')),
+    h('h2', {}, 'Battery'),
+    card(slider('Usable', size, { min: car.usableKwh / 2, max: car.grossKwh, step: 0.1, text: v => `${+v.toFixed(1)} kWh` }, value => setBattery(value, false)),
+      h('p', { class: 'note' }, `The profile says ${car.usableKwh} kWh. Without a dongle the drives teach only the consumption, because a smaller battery and a thirstier car look the same.`),
+      numbers.usableKwh != null && button('secondary', 'back to the default battery', () => setBattery(null, true), 'Back to the default')),
+  ]
+}
+
+const shownPage = () => {
+  const field = (label, unit, needed) => h('input', { class: 'box', inputmode: 'decimal', placeholder: `${label}, ${unit}`, 'aria-label': label, required: !!needed })
+  const average = field('Average, for example 15.5 or 155', 'kWh/100 km or Wh/km', true), speed = field('Average speed', 'km/h'), km = field('Over how many km', 'km'), degrees = field('Usual outside temperature', '°C')
+  const number = input => input.value.trim() ? parseFloat(input.value.replace(',', '.')) : null
+  const answer = h('div', { role: 'status' })
+  const ask = async event => {
+    event.preventDefault()
+    try {
+      const reply = await api(`/vehicles/${kept.car}/shown`, { whPerKm: readConsumption(average.value), averageKmh: number(speed), overKm: number(km), temperatureC: number(degrees) })
+      const use = () => {
+        const now = Date.now()
+        setNumbers(numbers.automatic
+          ? { learned: { referenceWhPerKm: reply.adviceWhPerKm, spread: Math.min(0.15, reply.doubtWhPerKm / reply.referenceWhPerKm), km: number(km) ?? 0, drives: 0, sinceMs: now, lastMs: now } }
+          : { referenceWhPerKm: reply.adviceWhPerKm }, false)
+        openDialog(vehiclePage)
+      }
+      answer.replaceChildren(h('p', { class: 'small', style: 'margin: 12px 0' }, reply.text), ...(reply.differs ? [button('primary', 'use this number', use, `Use ${consumption(reply.adviceWhPerKm)}`)] : []))
+    } catch (error) { answer.replaceChildren(h('p', { class: 'small', style: 'margin: 12px 0' }, error.message)) }
+  }
+  return {
+    title: 'What your car shows', side: true, content: [
+      h('p', { class: 'note' }, 'The long-term average on the display of your car. It is over all your roads, so yabrp works out what it means at 110 km/h. You can leave out what you do not know.'),
+      h('form', { onsubmit: ask }, ...[average, speed, km, degrees].flatMap(input => [input, h('p', { style: 'height: 8px' })]), h('button', { class: 'primary' }, 'Work it out')), answer],
+  }
 }
 
 // ---- Settings that the user can see change
@@ -129,7 +215,7 @@ function request() {
   return {
     stops: kept.trip.map(({ label, lat, lon, placeId }) => ({ label, lat, lon, placeId })),
     startBatteryPercent: kept.battery, vehicleId: kept.car,
-    departure: leaveAt ? new Date(leaveAt).toISOString() : null, preferences: kept.settings,
+    departure: leaveAt ? new Date(leaveAt).toISOString() : null, preferences: kept.settings, car: carValues(),
   }
 }
 const changed = () => result && kept.trip.every(Boolean) && JSON.stringify(request()) !== result.asked
@@ -203,10 +289,11 @@ const vehiclePage = () => ({
   title: 'Vehicle', side: true, content: [
     h('h2', {}, 'Your car'),
     h('div', { class: 'list' }, cars.map(car => {
-      const row = button('item', car.id, () => { kept.car = car.id; keep(); drawDialog() }, icon('car'), h('span', { class: 'grow' }, car.name), car.id === kept.car && icon('check'))
+      const row = button('item', car.id, async () => { kept.car = car.id; keep(); numbers = { automatic: true, changedMs: 0 }; await loadNumbers(); drawDialog() }, icon('car'), h('span', { class: 'grow' }, car.name), car.id === kept.car && icon('check'))
       row.setAttribute('aria-pressed', car.id === kept.car)
       return row
     })),
+    ...numbersCards(),
     h('h2', {}, 'How you drive'),
     card(slider('Speed, 100% = the speed limit', kept.settings.speedPercent, { min: 70, max: 130 }, set('speedPercent')),
       slider('Maximum speed', kept.settings.maxSpeedKmh ?? 160, { min: 60, max: 160, step: 5, text: v => v === 160 ? 'No limit' : `${v} km/h` }, v => { kept.settings.maxSpeedKmh = v === 160 ? null : v })),

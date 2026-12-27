@@ -36,7 +36,7 @@ private fun utc() = System.currentTimeMillis() / 1000.0
 /** Joins the parts of a drive: GPS, dongle, trip, guidance, service and notifications. For the phone and the car. Main thread only. */
 class Driving(private val app: App, private val scope: CoroutineScope) {
     val dongle = Dongle.of(app)
-    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan)
+    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { preferences to car.values() } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) })
     private val gps = Gps(app) { sample ->
         add(sample)
         if (oneMoreTry.now(dongle.state.value, sample)) dongle.retry()

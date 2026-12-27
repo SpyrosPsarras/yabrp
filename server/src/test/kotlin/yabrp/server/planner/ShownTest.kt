@@ -36,8 +36,15 @@ class ShownTest {
     @Test
     fun `with speed, distance and temperature it is surer and can say that the car differs`() {
         val reply = shown(ShownAverage(190.0, 800.0, 70.0, 15.0), car)
-        assertTrue(reply.differs && reply.referenceWhPerKm > 225 && reply.doubtWhPerKm < 26, "$reply")
+        assertTrue(reply.differs && reply.referenceWhPerKm > 225 && reply.doubtWhPerKm < 35, "$reply")
+        assertTrue(reply.adviceWhPerKm > 200 && reply.adviceWhPerKm < reply.referenceWhPerKm - 5, "$reply")
         assertTrue(shown(ShownAverage(190.0, 60.0, 70.0, 15.0), car).doubtWhPerKm > reply.doubtWhPerKm)
+    }
+
+    @Test
+    fun `a slow average is unsure, so it never makes an absurd number`() {
+        assertFalse(shown(ShownAverage(155.0, 3000.0, 60.0, 18.0), car).differs)
+        assertTrue(shown(ShownAverage(155.0, 3000.0, 45.0, 18.0), car).adviceWhPerKm < 215)
     }
 
     @Test

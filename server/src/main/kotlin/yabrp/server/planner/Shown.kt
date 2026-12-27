@@ -20,6 +20,15 @@ private const val NO_SPEED = 0.12
 private const val NO_TEMPERATURE = 0.05
 private const val SHORT = 0.1
 
+/** A slow average has stops, traffic and short cold trips in it, and the model knows none of them. */
+private val SLOW = listOf(30.0 to 0.3, 60.0 to 0.12, 90.0 to 0.0)
+
+/** Two out of three cars are within this share of their profile. */
+private const val PROFILE = 0.15
+
+/** An average is a reason to change the number only when it is this many doubts away. */
+private const val CLEAR = 1.5
+
 /**
  * The mean of the squared speed over the road, compared with the square of the average speed. Air drag follows the first one. A single
  * long trip has 1.05 to 1.4 (332 roads of cached plans), a mix of town and motorway up to 1.7. The display adds up both kinds, so this
@@ -43,17 +52,19 @@ internal fun shown(average: ShownAverage, vehicle: VehicleProfile): ShownReply {
     val found = ((reference - still) * (average.whPerKm - heat) / drive + still).coerceIn(limits)
 
     var doubt = ALWAYS
-    if (average.averageKmh == null) doubt = hypot(doubt, NO_SPEED)
+    doubt = hypot(doubt, if (average.averageKmh == null) NO_SPEED else interpolate(SLOW, kmh, { it.first }, { it.second }))
     if (average.temperatureC == null) doubt = hypot(doubt, NO_TEMPERATURE)
     doubt = hypot(doubt, SHORT * (100 / (average.overKm ?: 100.0).coerceAtLeast(10.0)).pow(0.5))
-    val differs = abs(found / reference - 1) > doubt
+    val differs = abs(found / reference - 1) > CLEAR * doubt
+    // Between the profile and the display, each by its doubt.
+    val advice = reference + (found - reference) * PROFILE.pow(2) / (PROFILE.pow(2) + doubt.pow(2))
 
     val missing = listOfNotNull("average speed".takeIf { average.averageKmh == null }, "outside temperature".takeIf { average.temperatureC == null }, "distance".takeIf { average.overKm == null })
     val text = "On ${if (average.averageKmh == null) "a normal mixed drive" else "such a drive"} yabrp expects ${kwh(drive + heat)} from this car, and yours shows ${kwh(average.whPerKm)}. " +
         "That fits to ${kwh(found)} at 110 km/h, give or take ${kwh(found * doubt)}. " +
-        (if (differs) "So your car differs from the ${kwh(reference)} of the profile." else "The ${kwh(reference)} of the profile fits as well, so there is no reason to change it.") +
+        (if (differs) "So your car differs from the ${kwh(reference)} of the profile. yabrp suggests ${kwh(advice)}, between the two." else "The ${kwh(reference)} of the profile fits as well, so there is no reason to change it.") +
         if (missing.isEmpty() || differs) "" else " It gets surer with the ${missing.joinToString(" and the ")}."
-    return ShownReply(found, found * doubt, drive + heat, differs, text)
+    return ShownReply(found, found * doubt, drive + heat, differs, advice, text)
 }
 
 private fun kwh(whPerKm: Double) = "${(whPerKm.roundToInt() / 10.0)}".removeSuffix(".0") + " kWh/100 km"

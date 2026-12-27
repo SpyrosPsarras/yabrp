@@ -66,6 +66,23 @@ A debug build has the page Dongle test in the settings. It connects, sends one c
 
 The conversion to the battery % of the dashboard is two numbers in `EGolf.kt`, `DASHBOARD_FACTOR` and `DASHBOARD_OFFSET`.
 
+## Consumption and battery of the car
+
+A plan counts with the profile of the car, or with the user's own numbers in `PlanRequest.car`: the consumption at a steady 110 km/h and the usable battery. `CarSettings` in `yabrp.shared.car` holds them with what the drives taught. The app and the web page share them through `GET` and `PUT /api/v1/vehicles/{id}/settings`, and the newest wins.
+
+After a real drive the app compares the whole drive with its plan, at the real speed, with the hills and the heating.
+
+| Rule | Number |
+|---|---|
+| A drive counts | from 20 km and 10 battery points, with a real forecast and a checked road. Never a demo |
+| One drive | 8% doubt for wind nobody forecast, load and tyres, more with much heating or hills. It moves the number by its share of the doubt, at most 5% |
+| Limits | 0.7 to 1.5 times the profile for learning, 0.6 to 1.7 for a number of the user |
+| Never surer than | 4%, so that it follows winter tyres |
+| Battery size | only from drives with the power of the dongle and at least 20 points, at most 3% a drive. Without power a small battery looks like a thirsty car, and the consumption takes it all |
+| Manual | the number of the user stays. A trip still corrects itself |
+
+`POST /api/v1/vehicles/{id}/shown` works out the number from the average on the display. A slow average has stops and short cold trips in it, which the model does not know, so it is unsure. The answer suggests a change only when it is 1.5 doubts away, and then a number between the two. 155 Wh/km without a speed gives 203 with a doubt of 37, so the 190 stays.
+
 ## Speed
 
 100% in the setting Speed is the speed limit, and the energy counts with it on every piece of road.

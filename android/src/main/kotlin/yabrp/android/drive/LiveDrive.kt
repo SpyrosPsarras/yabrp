@@ -14,11 +14,14 @@ import yabrp.shared.api.Notice
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.ReplanRequest
+import yabrp.shared.car.CarValues
+import yabrp.shared.car.Lesson
 import yabrp.shared.geo.LatLon
 import yabrp.shared.live.TripTracker
 import yabrp.shared.plan.EnergyProfile
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
@@ -118,6 +121,10 @@ class LiveDrive(
     private val vehicleId: () -> String?,
     /** A replan made a new plan. */
     private val onPlan: (PlanResponse) -> Unit,
+    /** For a plan from here when the server has forgotten the old one. */
+    private val wishes: () -> Pair<Preferences, CarValues> = { Preferences() to CarValues() },
+    /** What a real drive taught about the car, with the consumption and the battery in kWh that its plans had. */
+    private val onLesson: (Lesson, Double, Double) -> Unit = { _, _, _ -> },
     private val now: () -> Double = { System.currentTimeMillis() / 1000.0 },
 ) {
     private val mutable = MutableStateFlow(DriveState())
@@ -139,7 +146,27 @@ class LiveDrive(
     private var fixTime = 0.0
     private var arrivedAt: Double? = null
 
+    /** What the plans before the last replan taught. */
+    private var lesson = Lesson()
+
+    /** Only from a real car on a checked road with a forecast. Otherwise nobody knows whether it was the car or the wind. */
+    private fun keepLesson() {
+        val now = state.value
+        val plan = now.plan?.plan ?: return
+        if (!now.demo && plan.weatherIncluded && !plan.estimated) tracker?.let { lesson += it.lesson() }
+    }
+
+    private fun teach() {
+        keepLesson()
+        val plan = state.value.plan?.plan
+        val reference = plan?.referenceWhPerKm
+        val battery = plan?.profile?.batteryWh
+        if (reference != null && battery != null && lesson.metres > 0) onLesson(lesson, reference, battery / 1000)
+        lesson = Lesson()
+    }
+
     fun start(response: PlanResponse, demo: Boolean = false) {
+        teach()
         if (response.plan.profile == null || response.plan.status != PlanStatus.OK) {
             mutable.value = DriveState(message = "yabrp has no road for this plan, so it cannot follow it. Plan the trip again.")
             return
@@ -166,6 +193,7 @@ class LiveDrive(
     fun refuse(reason: String) = mutable.update { if (it.running) it else DriveState(message = reason) }
 
     fun stop() {
+        teach()
         tracker = null
         mutable.value = DriveState()
     }
@@ -329,6 +357,7 @@ class LiveDrive(
         val old = state.value
         val status = old.status ?: return
         val here = old.position ?: return
+        keepLesson()
         follow(response)
         mutable.update { DriveState(response, it.demo, position = it.position, typed = it.typed, speedKmh = it.speedKmh, replanning = it.replanning, rerouting = it.rerouting) }
         // The plan starts at this battery %. Only a value of the car may count as live.
@@ -387,7 +416,7 @@ class LiveDrive(
         val vehicle = vehicleId()
         if (e.code !in FORGOTTEN || vehicle == null) throw e
         val rest = old.plan.stops.withIndex().filter { (i, stop) -> stop.charger == null && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
-        client().plan(PlanRequest(listOf(Stop(here.lat, here.lon, "Your position")) + rest.map { (_, stop) -> Stop(stop.lat, stop.lon, stop.name) }, status.batteryPercent, vehicle))
+        client().plan(PlanRequest(listOf(Stop(here.lat, here.lon, "Your position")) + rest.map { (_, stop) -> Stop(stop.lat, stop.lon, stop.name) }, status.batteryPercent, vehicle, preferences = wishes().first, car = wishes().second))
     }
 
     /** Sends what waits. Call it every 30 seconds, and when a trip ends. */

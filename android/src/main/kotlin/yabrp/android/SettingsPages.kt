@@ -134,6 +134,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.VEHICLE -> {
             Heading("Your car")
             Cars(state, model)
+            CarNumbers(state, model)
             DongleSettings()
             Heading("How you drive")
             CardBox {
@@ -307,7 +308,7 @@ private fun Cars(state: AppState, model: Model) {
         Note(state.busy ?: "There is no car to choose from. Check the connection to your server.")
         if (state.busy == null) WideButton("Try again", tap = model::loadCars)
     } else ListBox(state.vehicles.map { car ->
-        { Item(R.drawable.ic_car, car.name, Modifier.semantics { selected = car == state.vehicle }, end = R.drawable.ic_check.takeIf { car == state.vehicle }) { model.chooseCar(car) } }
+        { Item(R.drawable.ic_car, car.name, Modifier.semantics { selected = car.id == state.vehicle?.id }, end = R.drawable.ic_check.takeIf { car.id == state.vehicle?.id }) { model.chooseCar(car) } }
     })
 }
 

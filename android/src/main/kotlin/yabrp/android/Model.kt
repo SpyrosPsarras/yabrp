@@ -22,6 +22,9 @@ import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.nearest
 import yabrp.shared.plan.PlanCharger
+import yabrp.shared.car.CarSettings
+import yabrp.shared.car.CarValues
+import yabrp.shared.car.Lesson
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
@@ -95,7 +98,7 @@ val HERE = Place("Current position")
 private const val CAR_BATTERY_MOVES = 5
 
 /** What a plan was made from. */
-data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?)
+data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?, val car: CarValues = CarValues())
 
 data class AppState(
     val look: Look = Look.DARK,
@@ -112,6 +115,8 @@ data class AppState(
     val mapKey: MapKey = MapKey.NONE,
     val vehicles: List<VehicleSummary> = emptyList(),
     val vehicle: VehicleSummary? = null,
+    /** The consumption and battery of [vehicle], as the user set them or the drives taught them. */
+    val car: CarSettings = CarSettings(),
     /** From, stops, to. Null is not chosen yet. */
     val stops: List<Place?> = listOf(HERE, null),
     val battery: Int = 80,
@@ -158,7 +163,7 @@ data class AppState(
     val known: List<Network> = emptyList(),
 ) {
     val canPlan get() = vehicle != null && null !in stops
-    val trip get() = Trip(stops, battery, vehicle, preferences, leaveAt)
+    val trip get() = Trip(stops, battery, vehicle, preferences, leaveAt, car.values())
 
     /** The trip or a setting is not the one of the plan any more. */
     val changed: Boolean get() {
@@ -223,11 +228,49 @@ class Model(
         if (saved != null && now() - saved.atMs > KEEP_MS) store["plan"] = null
         val plan = saved?.response?.takeIf { store["plan"] != null }
         val state = AppState(
-            screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle,
+            screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle),
             preferences = read<Preferences>("preferences") ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
             places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
         return if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }
+    }
+
+    private fun savedCar(vehicle: VehicleSummary?) = vehicle?.let { read<CarSettings>("car ${it.id}") } ?: CarSettings()
+
+    /** Every change of the consumption or the battery. [change] gets the settings with the time of now in them. */
+    fun changeCar(change: CarSettings.() -> CarSettings) {
+        val vehicle = state.value.vehicle ?: return
+        val old = state.value.car
+        val new = old.copy(changedMs = maxOf(now(), old.changedMs + 1)).change()
+        if (new.copy(changedMs = old.changedMs) == old) return
+        write("car ${vehicle.id}", new)
+        set { copy(car = new) }
+        syncCar()
+    }
+
+    /** After a real drive, with the numbers that its plan had. */
+    fun learn(lesson: Lesson, reference: Double, batteryKwh: Double) {
+        val facts = state.value.vehicle?.facts ?: return
+        changeCar { learn(lesson, facts, reference, batteryKwh, changedMs) }
+    }
+
+    /** The phone and the web page have the same numbers, and the newest win. Without a server the phone goes on with its own. */
+    private fun syncCar() {
+        val vehicle = state.value.vehicle ?: return
+        scope.launch {
+            try {
+                val facts = vehicle.facts ?: client().vehicles().find { it.id == vehicle.id }?.also { found ->
+                    write("vehicle", found)
+                    set { if (this.vehicle?.id == found.id) copy(vehicle = found) else this }
+                }?.facts
+                if (facts == null) return@launch
+                val newest = client().carSettings(vehicle.id, state.value.car)
+                set { if (this.vehicle?.id == vehicle.id && newest.changedMs > car.changedMs) copy(car = newest) else this }
+                write("car ${vehicle.id}", state.value.car)
+            } catch (_: ServerException) {
+                // The next start tries again.
+            }
+        }
     }
 
     private fun recent() = read<List<SavedPlace>>("recent").orEmpty().filter { now() - it.atMs <= KEEP_MS }
@@ -265,6 +308,7 @@ class Model(
                 val status = client().status()
                 store["key"] = status.androidKey
                 set { copy(status = status, mapKey = useKey(status.androidKey), error = null) }
+                syncCar()
             } catch (e: ServerException) {
                 set { copy(error = e.message) }
             }
@@ -321,7 +365,8 @@ class Model(
     fun chooseCar(vehicle: VehicleSummary) {
         store["vehicle"] = json.encodeToString(vehicle)
         // In the settings, the user stays where they are.
-        set { copy(screen = if (screen == Screen.CAR) Screen.HOME else screen, vehicle = vehicle, error = null) }
+        set { copy(screen = if (screen == Screen.CAR) Screen.HOME else screen, vehicle = vehicle, car = savedCar(vehicle), error = null) }
+        syncCar()
         waitingShare?.let { waitingShare = null; share(it) }
     }
 
@@ -420,7 +465,7 @@ class Model(
                     wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(),
                 )
             }
-            show(now, client().plan(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.preferences)))
+            show(now, client().plan(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.preferences, now.car.values())))
         }
     }
 
@@ -443,7 +488,7 @@ class Model(
                     )
                 },
                 stops.first().departurePercent ?: now.battery.toDouble(),
-                vehicle.id, departure(now), now.preferences.run { if (dry) copy(avoidFerries = true) else this },
+                vehicle.id, departure(now), now.preferences.run { if (dry) copy(avoidFerries = true) else this }, now.car.values(),
             )
             val response = client().plan(request)
             val problem = problem(response.plan)

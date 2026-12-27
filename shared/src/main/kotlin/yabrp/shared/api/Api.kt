@@ -78,6 +78,8 @@ data class ShownReply(
     val profileWhPerKm: Double,
     /** False when the number of the profile fits as well, so the average is no reason to change it. */
     val differs: Boolean,
+    /** The number to use when it differs: between the profile and [referenceWhPerKm]. */
+    val adviceWhPerKm: Double,
     /** For the user. */
     val text: String,
 )
