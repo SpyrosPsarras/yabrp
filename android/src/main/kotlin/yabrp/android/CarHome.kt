@@ -57,6 +57,9 @@ fun CarContext.withMap(list: ListTemplate.Builder, map: CarMap, actions: ActionS
     return template.build()
 }
 
+/** A car lets nobody go deeper than five steps, and closes the app after that. So the last pages of a long list are only on the phone. */
+val Screen.mayGoDeeper get() = screenManager.stackSize < 4
+
 /** One line in a list of the car, and what a tap does. */
 class CarRow(val title: String, val text: String?, val icon: Int, val tap: () -> Unit)
 
@@ -123,7 +126,7 @@ private fun carList(car: CarContext, rows: List<CarRow>) = ListTemplate.Builder(
 class PlacesScreen(carContext: CarContext, private val map: CarMap, private val all: List<CarRow>) : Screen(carContext) {
     override fun onGetTemplate(): Template {
         val limit = carContext.rowLimit()
-        val shown = if (all.size <= limit) all else all.take(limit - 1) + CarRow("More", null, R.drawable.ic_ellipsis_vertical) { screenManager.push(PlacesScreen(carContext, map, all.drop(limit - 1))) }
+        val shown = if (all.size <= limit || !mayGoDeeper) all.take(limit) else all.take(limit - 1) + CarRow("More", null, R.drawable.ic_ellipsis_vertical) { screenManager.push(PlacesScreen(carContext, map, all.drop(limit - 1))) }
         return carContext.withMap(carList(carContext, shown).setHeader(Header.Builder().setTitle("Places and trips").setStartHeaderAction(Action.BACK).build()), map, null)
     }
 }

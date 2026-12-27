@@ -322,8 +322,9 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
             rows += row("${line.marker}  ${line.name}", *carLines(stop).toTypedArray()).setImage(carIcon(carContext, stopIcon(plan.stops, first + i), color), Row.IMAGE_TYPE_ICON).build()
         }
         if (shown.size < left.size) {
-            rows += Row.Builder().setTitle("${left.size - shown.size} more stops").setBrowsable(true)
-                .setOnClickListener { screenManager.push(PlanScreen(carContext, map, first + shown.size)) }.build()
+            val more = "${left.size - shown.size} more stops"
+            rows += if (!mayGoDeeper) row(more, "They come up during the drive").build()
+                else Row.Builder().setTitle(more).setBrowsable(true).setOnClickListener { screenManager.push(PlanScreen(carContext, map, first + shown.size)) }.build()
         }
         return ItemList.Builder().apply { rows.forEach(::addItem) }.build()
     }

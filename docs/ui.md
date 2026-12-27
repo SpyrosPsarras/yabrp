@@ -118,6 +118,10 @@ Pulled up, the sheet has the stops, the battery with - and +, Add stop, Share, S
 
 ABRP's was seen only in pictures of CarPlay, which shares its code with Android Auto. It has a list at the left (car, Home, Work, bookmarks, search), the map beside it, and Find chargers above. On the way: turn card, arrival time, battery now and on arrival in one small box, free plugs of the next charger, alternatives as labels on the map, End trip.
 
+**Before a drive** the first page is "Where to?": the plan of today, Home and Work, chargers nearby, the battery, saved trips and the last places, and a search. A tap plans the way from here and shows it with Start drive, so the phone can stay in the pocket. A plan that the phone makes opens by itself. A charger nearby may be planned with less battery than usual.
+
+**Every state says what to do**, in the card or on a page of its own: no server yet, no car chosen, location not allowed or switched off, planning, no plan and why, the trip changed, waiting for GPS, off the road, wait for the ferry, on board, charging, arrived, another app gives the turns. A page that sends the driver to the phone says to look at it only when parked.
+
 Ours follows design 5.6 and Android's templates. The order is that of the phone: summary, stops with arrival battery and charge time, one main button. During the drive the battery on arrival comes first in the bottom line, because the car cuts off the end. Same words, icons and colours. The car decides between dark and light, and may replace a colour that is hard to read. We can set the stop icons, the ground of the turn card and the button colours. The rest belongs to Google's templates.
 
 ## Colours

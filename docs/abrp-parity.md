@@ -91,7 +91,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 |---|---|---|---|---|---|---|---|
 | 54 | Live battery from a dongle | account | help | Have for the e-Golf 2019 | Test in the car | | car |
 | 55 | Learns the use of this car | free with live data | help | Built by the live thread: learns from drive to drive | Test in the car | | car |
-| 56 | Android Auto: map with driving panel, battery now and on arrival, free plugs, alternatives, Home, Work, chargers | Premium | pic (CarPlay, which shares its code) | Plan, stops, turns, battery and warnings | Quick places and chargers | M | key, car |
+| 56 | Android Auto: map with driving panel, battery now and on arrival, free plugs, alternatives, Home, Work, chargers | Premium | pic (CarPlay, which shares its code) | Plan, turns, battery, warnings, and a first page with Home, Work, saved trips, last places, search and chargers nearby. A trip starts without the phone | Free plugs, alternatives on the way | M | data, car |
 | 57 | Settings: use, maximum speed, speed compared with the limit, plugs, **battery wear** | free | app | Have. Wear is the usable battery in kWh | | | |
 | 58 | Several configurations: winter, trailer, roof box | Premium | pic, help | Have, as what is on the car: roof box, trailer or own, with extra consumption and a top speed. Each device has its own list | | | |
 | 59 | Over 1,400 cars, with picture and colour | free | app | One car | More cars. No open source has measured curves | L | data |
@@ -139,7 +139,7 @@ All seen in the app:
 
 Every other row above is done.
 
-- **No new data, still open:** #56 quick places on the car screen, #63 sharing between users, other roads in #8, #69 languages and miles, and the small rests in #1, #4, #12, #13, #14, #17, #27, #33, #37, #38, #47 and #67.
+- **No new data, still open:** #63 sharing between users, other roads in #8, #69 languages and miles, and the small rests in #1, #4, #12, #13, #14, #17, #27, #33, #37, #38, #47 and #67.
 - **New data:** #44 free plugs first, because every ABRP user looks for the green "5/6". Then #45, #31, #18, #48, #52, #59.
 - **A real car:** #22, #25, #54, #55.
 
