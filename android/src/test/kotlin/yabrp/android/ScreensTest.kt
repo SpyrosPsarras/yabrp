@@ -299,7 +299,7 @@ class ScreensTest {
         tap("Demo")
         text("Start demo").assertIsDisplayed()
         text("+25% use").performClick()
-        text("100x speed").performClick()
+        text("100x").performClick()
         text("Start demo").performClick()
         until { (it.status?.distanceM ?: 0.0) > 5_000 }
         text("On the way").assertIsDisplayed()

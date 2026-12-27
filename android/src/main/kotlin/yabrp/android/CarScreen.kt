@@ -9,6 +9,10 @@ import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.util.Log
+import android.view.Gravity
+import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.car.app.AppManager
 import androidx.car.app.CarAppService
 import androidx.car.app.CarContext
@@ -64,8 +68,11 @@ import kotlinx.coroutines.launch
 import yabrp.android.drive.DriveScreen
 import yabrp.android.drive.carBatteryText
 import yabrp.android.drive.driving
+import yabrp.android.drive.lanesBitmap
+import yabrp.android.drive.turnBitmap
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.geo.LatLon
+import yabrp.shared.plan.Turn
 
 class CarService : CarAppService() {
     override fun createHostValidator(): HostValidator =
@@ -100,7 +107,7 @@ class CarSession : Session(), DefaultLifecycleObserver {
             override fun onAutoDriveEnabled() = Guidance.simulate()
         })
         lifecycleScope.launch { combine(Guidance.state, carContext.driving.live.state.map { it.running }.distinctUntilChanged(), ::Pair).collect { (turns, live) -> sync(turns, live) } }
-        lifecycleScope.launch { carContext.model.state.map { it.plan to it.mapKey }.distinctUntilChanged().collect { map.refresh() } }
+        lifecycleScope.launch { carContext.model.state.map { Triple(it.plan, it.mapKey, it.map) }.distinctUntilChanged().collect { map.refresh() } }
         return PlanScreen(carContext, map)
     }
 
@@ -143,7 +150,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
     private val model = carContext.model
 
     init {
-        lifecycleScope.launch { model.state.map { it.plan to it.mapKey }.distinctUntilChanged().drop(1).collect { invalidate() } }
+        lifecycleScope.launch { model.state.map { Triple(it.plan, it.mapKey, it.map) }.distinctUntilChanged().drop(1).collect { invalidate() } }
         lifecycleScope.launch { Guidance.state.map { it.message }.distinctUntilChanged().drop(1).collect { invalidate() } }
         lifecycleScope.launch { carContext.driving.live.state.map { it.message }.distinctUntilChanged().drop(1).collect { invalidate() } }
         lifecycleScope.launch { model.state.map { it.carBattery?.percent?.roundToInt() }.distinctUntilChanged().drop(1).collect { invalidate() } }
@@ -167,7 +174,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         // Older hosts cannot show a map beside a list.
         if (carContext.carAppApiLevel < 7) return list.setActionStrip(actions).build()
         val template = MapWithContentTemplate.Builder().setContentTemplate(list.build()).setActionStrip(actions)
-        if (state.mapKey == MapKey.READY) template.setMapController(MapController.Builder().setMapActionStrip(mapActions(carContext, map)).build())
+        if (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) template.setMapController(MapController.Builder().setMapActionStrip(mapActions(carContext, map)).build())
         return template.build()
     }
 
@@ -243,6 +250,19 @@ fun carStep(info: StepInfo): Step {
     return step.build()
 }
 
+/** PROTOTYPE. A turn of the road server, for the car. */
+fun carStep(turn: Turn): Step {
+    fun icon(picture: android.graphics.Bitmap) = CarIcon.Builder(IconCompat.createWithBitmap(picture)).build()
+    val step = Step.Builder(turn.text).setManeuver(Maneuver.Builder(Maneuver.TYPE_UNKNOWN).setIcon(icon(turnBitmap(turn, 128, android.graphics.Color.WHITE))).build())
+    if (turn.lanes.size > 1) {
+        turn.lanes.forEach { lane ->
+            step.addLane(Lane.Builder().apply { lane.directions.ifEmpty { listOf("straight") }.forEach { addDirection(LaneDirection.create(LaneDirection.SHAPE_UNKNOWN, lane.good)) } }.build())
+        }
+        step.setLanesImage(icon(lanesBitmap(turn.lanes, 74, android.graphics.Color.WHITE)))
+    }
+    return step.build()
+}
+
 fun distance(metres: Int?): Distance {
     val m = (metres ?: 0).coerceAtLeast(0)
     return if (m < 1000) Distance.create((m / 10 * 10).toDouble(), Distance.UNIT_METERS) else Distance.create(m / 1000.0, Distance.UNIT_KILOMETERS_P1)
@@ -263,7 +283,13 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     private var google: NavigationViewForAuto? = null
     private var map: GoogleMap? = null
     private var sketch: RouteSketch? = null
+    private var keyless: KeylessMap? = null
+    private var kind = MapKind.GOOGLE
+    private var credit: TextView? = null
     private var free: Rect? = null
+
+    /** What stays free also while the car shows its buttons. */
+    private var stable: Rect? = null
     private var following = false
     private var car: Pair<Double, Double>? = null
 
@@ -273,7 +299,10 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     }
 
     /** The plan or the key changed. */
-    fun refresh() = if ((model.state.value.mapKey == MapKey.READY) == (google != null)) draw() else build()
+    fun refresh() {
+        val state = model.state.value
+        if (kind == state.map && (kind != MapKind.GOOGLE || (state.mapKey == MapKey.READY) == (google != null))) draw() else build()
+    }
 
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
         container = null
@@ -290,7 +319,20 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         display = screen
         val shown = Presentation(carContext, screen.display)
         window = shown
-        if (model.state.value.mapKey == MapKey.READY) {
+        kind = model.state.value.map
+        if (kind != MapKind.GOOGLE) {
+            val view = keylessMap(kind, shown.context, target.dpi / 160f)!!
+            keyless = view
+            view.onNote = { Log.i(TAG, "Car map: $it") }
+            shown.setContentView(view.view)
+            if (kind == MapKind.OSM) {
+                val text = TextView(shown.context).apply { this.text = OSM_CREDIT; textSize = 11f; setTextColor(0xFFFFFFFF.toInt()); setBackgroundColor(0x99000000.toInt()); setPadding(6, 2, 6, 2) }
+                credit = text
+                shown.addContentView(text, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END))
+            }
+            pad()
+            draw()
+        } else if (model.state.value.mapKey == MapKey.READY) {
             val view = NavigationViewForAuto(carContext)
             google = view
             view.onCreate(null)
@@ -314,6 +356,9 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     fun tearDown() {
         map = null
         sketch = null
+        keyless?.close()
+        keyless = null
+        credit = null
         google?.run { onPause(); onStop(); onDestroy() }
         google = null
         window?.dismiss()
@@ -326,6 +371,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         val plan = model.state.value.plan?.plan
         val shown = scene(plan, numbers = true)
         sketch?.run { dark = carContext.isDarkMode; scene = shown; car = this@CarMap.car }
+        keyless?.show(shown, carContext.isDarkMode)
         map?.show(carContext, shown, (container?.dpi ?: 160) / 160f, carContext.isDarkMode)
         camera()
     }
@@ -334,6 +380,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     fun car(position: LatLon?) {
         car = position?.let { it.lat to it.lon }
         sketch?.car = car
+        keyless?.car(car, following)
     }
 
     fun follow(on: Boolean) {
@@ -343,6 +390,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     @SuppressLint("MissingPermission") // Guidance runs only with the permission.
     fun camera() {
+        keyless?.let { if (following && car != null) it.car(car, true) else it.fit(scene(model.state.value.plan?.plan).points) }
         val ready = map ?: return
         val size = container ?: return
         if (following) ready.followMyLocation(GoogleMap.CameraPerspective.TILTED)
@@ -350,7 +398,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     }
 
     /** How much of each side the car covers with its list and buttons. */
-    private fun covered(): Rect {
+    private fun covered(free: Rect? = this.free): Rect {
         val area = free?.takeIf { !it.isEmpty } ?: return Rect()
         val size = container ?: return Rect()
         return Rect(area.left, area.top, (size.width - area.right).coerceAtLeast(0), (size.height - area.bottom).coerceAtLeast(0))
@@ -359,21 +407,41 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     private fun pad() {
         val sides = covered()
         sketch?.covered = sides
+        keyless?.cover(covered(stable ?: free))
+        credit?.translationX = -sides.right.toFloat()
+        credit?.translationY = -sides.bottom.toFloat()
         map?.setPadding(sides.left, sides.top, sides.right, sides.bottom)
+    }
+
+    override fun onStableAreaChanged(stableArea: Rect) {
+        // The page of Google would change its layout each time the car's buttons come and go.
+        if (stable == stableArea) return
+        stable = stableArea
+        pad()
+        if (keyless != null) camera()
     }
 
     override fun onVisibleAreaChanged(visibleArea: Rect) {
         free = visibleArea
         pad()
-        camera()
+        if (keyless == null) camera()
+    }
+
+    /** Only the page of Google asks something. */
+    override fun onClick(x: Float, y: Float) {
+        Log.i(TAG, "Car tap")
+        keyless?.tap(x, y)
     }
 
     override fun onScroll(distanceX: Float, distanceY: Float) {
+        Log.d(TAG, "Car pan")
+        keyless?.pan(-distanceX, -distanceY)
         map?.moveCamera(CameraUpdateFactory.scrollBy(distanceX, distanceY))
     }
 
     override fun onScale(focusX: Float, focusY: Float, scaleFactor: Float) {
         if (scaleFactor <= 0f) return
+        keyless?.zoom(scaleFactor, focusX, focusY)
         val by = ln(scaleFactor) / ln(2f)
         map?.moveCamera(if (focusX >= 0 && focusY >= 0) CameraUpdateFactory.zoomBy(by, Point(focusX.toInt(), focusY.toInt())) else CameraUpdateFactory.zoomBy(by))
     }

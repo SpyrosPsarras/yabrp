@@ -56,6 +56,9 @@ server/src/main/resources/borders.txt, simplified. Public domain.
 4. Mean temperatures from the NCEP/NCAR Reanalysis, provided by NOAA PSL, Boulder,
 Colorado, USA, https://psl.noaa.gov, in server/src/main/resources/climate.txt, rounded.
 
+5. The Android app contains MapLibre Native, https://github.com/maplibre/maplibre-native, BSD 2-Clause licence. Its maps come
+from OpenFreeMap, https://openfreemap.org, with data © OpenStreetMap contributors (ODbL) in the schema of OpenMapTiles.
+
 Add the copyright notice and licence of any copied code, table or data set here,
 in the same commit that adds it. Section 16 of the design lists which sources
 may be copied and which may not.

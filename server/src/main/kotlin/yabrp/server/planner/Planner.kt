@@ -532,6 +532,7 @@ class Planner(
                 profile = drive?.profile(::weatherAt),
                 correction = correction,
                 note = listOfNotNull(if (emergency && status == PlanStatus.OK) lowNote(visits[1]) else null, ferryNote(visits), note, weatherNote).joinToString(". ").ifEmpty { null },
+                turns = if (estimated) emptyList() else turns(route, visits.drop(1).map { it.node.name }),
             )
             return Planned(plan, drive)
         }

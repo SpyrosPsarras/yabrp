@@ -175,6 +175,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.LOOK -> {
             Segments("Appearance", Look.entries.map { it to it.label }, state.look, model::setLook)
             Note("Device follows the dark or light setting of your phone.")
+            Segments("Map", MapKind.entries.map { it to it.label }, state.map, model::setMap)
+            Note("Google key is the official map. Google website and OpenStreetMap are a test and need no key.")
         }
 
         Page.ABOUT -> {

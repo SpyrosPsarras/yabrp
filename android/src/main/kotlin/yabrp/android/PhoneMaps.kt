@@ -12,10 +12,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -34,7 +36,8 @@ import yabrp.shared.plan.Plan
 
 /** The whole trip, or the open stop, in the part of the map that [covered] leaves free. [again] goes up when the user asks to see the whole trip. */
 @Composable
-fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?) {
+fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, kind: MapKind = MapKind.GOOGLE, follow: Boolean = false) {
+    if (kind != MapKind.GOOGLE) return KeylessTripMap(kind, scene, covered, again, modifier, car, tap, follow)
     // Google shows an empty map for a key that it refuses, without telling the app.
     var silent by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -57,6 +60,38 @@ fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modi
                 .background(LocalColours.current.panel, RoundedCornerShape(12.dp)).padding(10.dp, 5.dp),
             LocalColours.current.muted, style = Type.tiny, maxLines = if (key == MapKey.NONE) 1 else 4, overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/** PROTOTYPE. The maps that need no key. */
+@Composable
+private fun KeylessTripMap(kind: MapKind, scene: Scene, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, follow: Boolean) = key(kind) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val dark = LocalColours.current.dark
+    var note by remember { mutableStateOf<String?>(null) }
+    val map = remember { keylessMap(kind, context, density.density)!! }
+    DisposableEffect(map) {
+        map.onNote = { note = it }
+        onDispose { map.close() }
+    }
+    LaunchedEffect(map, scene, dark) { map.show(scene, dark) }
+    LaunchedEffect(map, covered) { map.cover(covered) }
+    LaunchedEffect(map, tap) { map.onTap = tap }
+    LaunchedEffect(map, car, follow) { map.car(car, follow) }
+    LaunchedEffect(map, scene, covered, again, follow) {
+        val open = scene.pins.filter { it.chosen }.map { it.lat to it.lon }
+        if (!follow) map.fit(open.ifEmpty { scene.points })
+    }
+    Box(modifier) {
+        AndroidView({ map.view }, Modifier.fillMaxSize())
+        val credit = if (kind == MapKind.OSM) OSM_CREDIT else null
+        (note ?: credit)?.let {
+            Text(
+                it, Modifier.align(Alignment.BottomCenter).padding(12.dp).padding(start = with(density) { covered.left.toDp() }, bottom = with(density) { covered.bottom.toDp() }).background(LocalColours.current.panel, RoundedCornerShape(12.dp)).padding(10.dp, 5.dp),
+                LocalColours.current.muted, style = Type.tiny,
+            )
+        }
     }
 }
 

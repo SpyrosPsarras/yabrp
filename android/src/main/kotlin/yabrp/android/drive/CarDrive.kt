@@ -47,6 +47,8 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
             combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning) } } }
                 .distinctUntilChanged().collect { invalidate() }
         }
+        // shortcut: a new screen for each 10 m near a turn. A real car counts them, so that needs a look.
+        lifecycleScope.launch { driving.turn.map { it?.run { turn to rounded(metres) } }.distinctUntilChanged().collect { invalidate() } }
         lifecycleScope.launch { driving.live.state.map { it.position }.distinctUntilChanged().collect(map::car) }
         lifecycleScope.launch { driving.live.state.map { it.notice?.run { Triple(kind, stopIndex, sinceUtc) } }.distinctUntilChanged().collect { warn() } }
         lifecycleScope.launch { driving.live.state.map { it.message }.distinctUntilChanged().collect { it?.let(::tell) } }
@@ -92,10 +94,12 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
         if (state.notice != null) actions.addAction(button(if (state.notice.kind == NoticeKind.SURPLUS) "OK" else "Ignore") { driving.live.ignore() })
         actions.addAction(button("End") { driving.end() })
+        val own = driving.turn.value?.takeIf { it.turn != null && !atStop }
         val template = NavigationTemplate.Builder().setBackgroundColor(CARD_GROUND).setActionStrip(actions.build()).setMapActionStrip(mapActions(carContext, map))
         val facts = MessageInfo.Builder(car.title).apply { if (car.text.isNotEmpty()) setText(car.text) }.build()
         template.setNavigationInfo(
             when {
+                own != null -> RoutingInfo.Builder().setCurrentStep(carStep(own.turn!!), distance(rounded(own.metres))).apply { own.then?.let { setNextStep(carStep(it)) } }.build()
                 atStop || !turns.running && state.running -> facts
                 turns.message != null -> MessageInfo.Builder(turns.message).build()
                 step == null || turn.navState == NavState.REROUTING -> RoutingInfo.Builder().setLoading(true).build()
@@ -108,7 +112,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
             val text = "${car.next}. ${car.title}" + if (state.running) ". ${car.text}" else ""
             template.setDestinationTravelEstimate(estimate(turn.distanceToNextDestinationMeters, turn.timeToNextDestinationSeconds, text))
         } else if (ahead != null && !atStop && state.aboard == null) {
-            template.setDestinationTravelEstimate(estimate(facts(state).roadM.toInt(), secondsTo(state), car.next))
+            template.setDestinationTravelEstimate(estimate(facts(state).roadM.toInt(), secondsTo(state), if (own != null) "${car.next}. ${car.title}. ${car.text}" else car.next))
         }
         return template.build()
     }
@@ -118,6 +122,9 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         const val MESSAGE = 2
     }
 }
+
+/** Fewer changes far from the turn. */
+private fun rounded(metres: Double) = (if (metres > 5_000) 1_000 else if (metres > 1_000) 100 else 10).let { (metres / it).toInt() * it }
 
 class CarText(val title: String, val text: String, val next: String)
 

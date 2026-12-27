@@ -129,6 +129,18 @@ YABRP_TEST_SERVER=http://127.0.0.1:8099 ./gradlew :android:testDebugUnitTest --t
 
 yabrp does not ask a car that charges, so the dongle is silent at a charger. `TripTracker` then counts the charge at the speed of the plan. After charging, Continue asks the dongle again.
 
+## Maps and turns without a Google key (prototype)
+
+Settings, Appearance, Map chooses the map: the official one with a key, Google's public website, or OpenStreetMap. `KeylessMap` is what the phone and the car need from the last two.
+
+| File | Holds |
+|---|---|
+| `LibreMap.kt` | MapLibre with the free maps of OpenFreeMap. The Vulkan build, because the OpenGL one shows no labels on our emulator |
+| `WebMap.kt`, `assets/webmap.js` | Google's website in a WebView. The script reads where the map pictures are and draws the route above them. The app moves the map only by touch, because each load brings back Google's "open the app?" page. The user answers Google's questions, never the app |
+| `OsrmTurns.kt` (server), `drive/Turns.kt` | The turns of the road server, in words, with lanes, and Android's voice. No new route after leaving the road |
+
+`yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
+
 ## Where things are set
 
 | What | Where |

@@ -170,7 +170,7 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
         val steps = leg.getValue("steps").jsonArray.map { it.jsonObject }.filter { metres(it) > 0 }.map { step ->
             val ferry = step.getValue("mode").jsonPrimitive.content == "ferry"
             val line = decodePolyline(step.getValue("geometry").jsonPrimitive.content)
-            RouteStep(metres(step), step.getValue("duration").jsonPrimitive.double * if (ferry) 1.0 else TIME_FACTOR, line, ferry, step["name"]?.jsonPrimitive?.content?.takeIf { ferry && it.isNotEmpty() })
+            RouteStep(metres(step), step.getValue("duration").jsonPrimitive.double * if (ferry) 1.0 else TIME_FACTOR, line, ferry, step["name"]?.jsonPrimitive?.content?.takeIf { ferry && it.isNotEmpty() }, turn = turn(step))
         }
         val seconds = steps.sumOf { it.staticDurationS }
         return RouteLeg(metres(leg), seconds, seconds, steps)

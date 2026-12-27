@@ -68,6 +68,7 @@ dependencies {
     releaseImplementation(libs.car.app.projected)
     "carTestImplementation"(libs.car.app.automotive)
     implementation(libs.navigation.sdk)
+    implementation(libs.maplibre)
     coreLibraryDesugaring(libs.desugar)
 
     testImplementation(libs.junit4)
