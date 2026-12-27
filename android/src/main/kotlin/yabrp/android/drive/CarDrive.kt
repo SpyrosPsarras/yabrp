@@ -127,7 +127,7 @@ fun carText(state: DriveState): CarText {
     val source = when {
         state.aboard != null -> "on board"
         state.status == null -> "waiting for GPS"
-        state.status.batteryLive -> "live"
+        state.status.batteryLive -> if (state.typed) "typed" else "live"
         else -> "estimate"
     }
     val battery = (if (state.demo) "Demo. " else "") + "Battery ${facts.battery}, $source"

@@ -72,6 +72,9 @@ private const val FRESH_S = 120.0
 private const val JUMP_POINTS = 5.0
 private const val SURE = 3
 
+/** The driver reads the dashboard right. A typed value this far from the estimate means that the estimate was wrong, not the car. */
+private const val TYPED_POINTS = 10.0
+
 private const val OFF_ROUTE_M = 1_000.0
 private const val BACK_ON_ROUTE_M = 500.0
 private const val AT_STOP_M = 500.0
@@ -223,9 +226,11 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         time = utc
         if (position != null) move(position)
         standing = utc - stillSince >= STILL_S || sample.isParked == 1 || sample.isCharging == 1
-        val good = battery != null && believe(battery)
+        val typed = battery != null && sample.source == "manual"
+        val good = battery != null && !typed && believe(battery)
         if (!standing) chargeFrom = null
         when {
+            typed -> typed(battery)
             (standing || off || aboard || relevel || guessed) && good -> level()
             !off && utc - socTime > FRESH_S && (standing || aboard) -> if (!chargeUnseen()) pause()
             !standing && !off && !aboard && !relevel && good && along - markM >= LEARN_EVERY_M -> learn()
@@ -247,7 +252,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         val spot = if (sea != null && steady || around.distanceM <= anywhere.distanceM + 50) around else anywhere
         val at = road.distanceAt(lineM[spot.index] + (lineM.getOrElse(spot.index + 1) { lineM.last() } - lineM[spot.index]) * spot.part)
         if (spot.distanceM > if (off) BACK_ON_ROUTE_M else OFF_ROUTE_M) {
-            if (steady && !off && (if (sea != null) atSea(crossings.indexOf(sea), position) else !onRoad)) {
+            if (steady && !off && (if (sea != null) atSea(crossings.indexOf(sea), position) else !onRoad && soc != null)) {
                 // Ships do not sail along the straight line of the plan. And a plan made on board starts at the other port.
                 if (sea != null) along = max(along, min(at, sea.endInclusive - ON_BOARD_M))
                 aboard = sea != null
@@ -286,6 +291,28 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     private fun indexAt(line: Double) = lineM.binarySearch(line).let { if (it >= 0) it else max(-it - 2, 0) }
 
+    /** How far the estimate may be off after this much driving, in points. */
+    private fun doubtNow(drive: Double) = percent(sqrt(max(0.0, batteryVar - 2 * drive * bothVar + drive * drive * drivingVar)))
+
+    /** The driver typed what the dashboard shows. It is right, and there are few of them, so each one teaches, also at a stop. */
+    private fun typed(value: Double) {
+        val far = abs(value - percent(estimateWh())) > max(TYPED_POINTS, 4 * doubtNow(road.between(markM, along).drivingWh(speed)))
+        val unknownRoad = relevel && soc != null
+        soc = value
+        socTime = time
+        roadSoc = roadSoc ?: value
+        odd.clear()
+        if (off || aboard || far || unknownRoad) return level()
+        advance()
+        val before = battery
+        correct(battery)
+        relevel = false
+        guessed = false
+        chargeFrom = null
+        levelShown = false
+        step(StepKind.CORRECTION, "typed ${text(value)}, estimate ${text(percent(before))}")
+    }
+
     private fun believe(value: Double): Boolean {
         if (guessed) {
             odd.clear()
@@ -296,8 +323,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         }
         // While it stands or left the road, the model says nothing about the battery.
         val expected = if (standing || off || aboard) soc ?: percent(battery) else percent(estimateWh())
-        val drive = if (standing || off || aboard) 0.0 else road.between(markM, along).drivingWh(speed)
-        val doubt = percent(sqrt(max(0.0, batteryVar - 2 * drive * bothVar + drive * drive * drivingVar)))
+        val doubt = doubtNow(if (standing || off || aboard) 0.0 else road.between(markM, along).drivingWh(speed))
         if (abs(value - expected) > max(JUMP_POINTS, 4 * doubt)) {
             odd += value
             val last = odd.takeLast(SURE)
@@ -331,10 +357,38 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     /** The car stands still or is on a ferry, and is silent: it is switched off, so it needs nothing until it drives again. */
     private fun pause() {
-        battery = rolling()
+        advance()
+        guessed = true
+    }
+
+    /** Moves the last comparison to here, by the model alone. */
+    private fun advance() {
+        val part = road.between(markM, along)
+        val now = rolling()
+        predict(part.drivingWh(speed), part.hillWh, along - markM)
+        battery = now
         markM = along
         markTime = time
-        guessed = true
+    }
+
+    /** How the errors grow on a part of the road. */
+    private fun predict(driven: Double, hillWh: Double, metres: Double) {
+        batteryVar += -2 * driven * bothVar + driven * driven * drivingVar + (HILL_NOISE * hillWh).pow(2)
+        bothVar -= driven * drivingVar
+        drivingVar = min(drivingVar + DRIFT_PER_20_KM.pow(2) * metres / SMOOTH_M, DRIVING_SPREAD.pow(2))
+    }
+
+    /** The difference between the car and the [expected] energy moves the battery and the factor, each by its share of the doubt. */
+    private fun correct(expected: Double) {
+        val doubt = batteryVar + wh(COMPARE_NOISE).pow(2)
+        val difference = wh(soc!!) - expected
+        val batteryShare = batteryVar / doubt
+        val drivingShare = bothVar / doubt
+        battery = min(fullWh, expected + batteryShare * difference)
+        driving = (driving + drivingShare * difference).coerceIn(MIN_DRIVING, MAX_DRIVING)
+        drivingVar -= drivingShare * bothVar
+        bothVar *= 1 - batteryShare
+        batteryVar *= 1 - batteryShare
     }
 
     /** The car stands at a charger and is silent: yabrp does not ask a car that charges. It charges as fast as the plan says. False away from a charger. */
@@ -365,19 +419,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         // On a ferry nothing moves the car, and in a full battery regeneration is lost.
         if (driven <= 0 || expected > fullWh) return level()
 
-        batteryVar += -2 * driven * bothVar + driven * driven * drivingVar + (HILL_NOISE * part.hillWh).pow(2)
-        bothVar -= driven * drivingVar
-        drivingVar = min(drivingVar + DRIFT_PER_20_KM.pow(2) * metres / SMOOTH_M, DRIVING_SPREAD.pow(2))
-        val doubt = batteryVar + wh(COMPARE_NOISE).pow(2)
-        val difference = wh(soc!!) - expected
-        val batteryShare = batteryVar / doubt
-        val drivingShare = bothVar / doubt
         val before = battery
-        battery = min(fullWh, expected + batteryShare * difference)
-        driving = (driving + drivingShare * difference).coerceIn(MIN_DRIVING, MAX_DRIVING)
-        drivingVar -= drivingShare * bothVar
-        bothVar *= 1 - batteryShare
-        batteryVar *= 1 - batteryShare
+        predict(driven, part.hillWh, metres)
+        correct(expected)
 
         if (!gapSinceMark && realSpeed > JAM_SPEED) {
             val keep = exp(-metres / SMOOTH_M)
@@ -416,7 +460,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     private fun rolling(): Double {
         val part = road.between(markM, along)
-        val heating = if (part.seconds > 0) part.heatWh * (time - markTime) / part.seconds else 0.0
+        // Much longer than the drive takes means that the car stood somewhere, switched off.
+        val running = min(time - markTime, part.seconds * 1.5 + GAP_S)
+        val heating = if (part.seconds > 0) part.heatWh * running / part.seconds else 0.0
         return min(fullWh, battery - driving * part.drivingWh(speed) - part.hillWh - heating)
     }
 

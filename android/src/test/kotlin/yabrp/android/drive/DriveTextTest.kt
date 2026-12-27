@@ -84,7 +84,7 @@ class DriveTextTest {
 
     @Test
     fun `on board the battery stays, and the next stop comes after the port`() {
-        for (km in listOf(39.8, 50.0, 59.0)) {
+        for (km in listOf(40.5, 50.0, 59.0)) {
             val state = ferry(km)
             val facts = facts(state)
             assertEquals("$km", "Here–There", facts.next)
@@ -94,6 +94,8 @@ class DriveTextTest {
             assertEquals("Ferry", driveTitle(state))
             assertEquals("After the port: Charger A, 40 km, arrive 53%", carText(state).text)
         }
+        assertEquals("Wait for the ferry Here–There. The battery stays the same on board", facts(ferry(39.8)).then)
+        assertTrue(ferry(39.8).atPort)
         assertEquals("Charger A", facts(ferry(62.0)).next)
         assertEquals("Then charge to 80%, 30 min", facts(ferry(62.0)).then)
     }

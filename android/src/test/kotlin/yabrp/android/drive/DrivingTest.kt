@@ -90,6 +90,29 @@ class DrivingTest {
     }
 
     @Test
+    fun `an approximate location is too little for a drive`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        driving.begin(roadPlan(), activity = null)
+        assertFalse(state.running)
+        assertTrue("precise" in state.message!!)
+    }
+
+    @Test
+    fun `location switched off on the phone is said at once`() {
+        allow()
+        gps.setLocationEnabled(false)
+        driving.begin(roadPlan(), activity = null)
+        assertFalse(state.running)
+        assertTrue("switched off" in state.message!!)
+    }
+
+    @Test
+    fun `there is one icon in the app list`() {
+        val icons = app.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName), 0)
+        assertEquals(listOf("yabrp.android.MainActivity"), icons.map { it.activityInfo.name })
+    }
+
+    @Test
     fun `a drive without a Google key follows GPS and keeps yabrp alive`() {
         allow()
         driving.begin(roadPlan(), activity = null)

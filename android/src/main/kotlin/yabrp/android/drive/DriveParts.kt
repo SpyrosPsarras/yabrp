@@ -41,6 +41,7 @@ import yabrp.android.Heading
 import yabrp.android.Item
 import yabrp.android.ListBox
 import yabrp.android.LocalColours
+import yabrp.android.Message
 import yabrp.android.Model
 import yabrp.android.Note
 import yabrp.android.R
@@ -92,13 +93,16 @@ fun StartBattery(state: AppState, model: Model) {
 @Composable
 fun DongleSettings() {
     val c = LocalColours.current
-    val dongle = LocalContext.current.driving.dongle
+    val context = LocalContext.current
+    val dongle = context.driving.dongle
+    var refused by remember { mutableStateOf(false) }
     val state by dongle.state.collectAsState()
     var allowed by remember { mutableStateOf(dongle.mayConnect) }
     var chosen by remember { mutableStateOf(dongle.chosen) }
     var paired by remember { mutableStateOf(dongle.paired()) }
     val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
         allowed = dongle.mayConnect
+        refused = !allowed
         paired = dongle.paired()
     }
     Heading("Dongle in the car")
@@ -123,7 +127,11 @@ fun DongleSettings() {
         // Vgate's guide: vLinker MC-Android is the Classic side, vLinker MC-IOS the Low Energy side.
         if (allowed) Note("Pair it in Android's Bluetooth settings first: \"vLinker MC-Android\" or \"vLinker MC\", code 1234.")
     }
-    if (!allowed) return WideButton("Allow Bluetooth") { ask.launch(Dongle.PERMISSIONS) }
+    if (!allowed) {
+        if (refused) Message("Without Bluetooth yabrp cannot read the dongle. Everything else works. To change it, open the settings of yabrp, then Permissions, Nearby devices.") { WideButton("Open settings", tap = context::openSettings) }
+        else Note("Android calls the permission \"Nearby devices\". yabrp uses it only for the dongle that you choose.")
+        return WideButton("Allow Bluetooth") { ask.launch(Dongle.PERMISSIONS) }
+    }
     if (paired.isNotEmpty()) ListBox(paired.map { device -> { Item(null, device.name, end = null) { dongle.choose(device); chosen = device.name; dongle.retry() } } })
     WideButton(if (paired.isEmpty()) "No paired device. Look again" else "Look again") { paired = dongle.paired() }
 }

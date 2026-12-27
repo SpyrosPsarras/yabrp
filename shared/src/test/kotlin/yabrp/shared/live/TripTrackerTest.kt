@@ -113,6 +113,43 @@ class TripTrackerTest {
         assertFalse(car.status.batteryLive)
     }
 
+    /** The driver reads the dashboard and types it. */
+    private fun TestCar.type(value: Double = Math.round(percent).toDouble()) = tracker.add(LiveSample(utc, value, source = "manual"))
+
+    @Test
+    fun `typed values teach the consumption, also at a stop and without any dongle`() {
+        for (stops in listOf(false, true)) {
+            val car = car()
+            car.shows = { null }
+            var i = 0
+            for (km in listOf(20.0, 40.0, 60.0)) {
+                car.drive(km, driving = 1.3)
+                if (stops) car.stand(minutes = 4.0, kw = 0.0)
+                car.type()
+                near(car.percent, car.status.batteryPercent, 0.6, "typed ${i++}")
+                assertTrue(car.status.batteryLive)
+            }
+            near(1.3, car.driving, 0.12, "stops $stops")
+            val arrival = car.percent - 40 * (1.3 * 130 + 20) / 320
+            near(arrival, car.status.stops.first().arrivalPercent, 2.5, "stops $stops")
+            car.drive(80.0, driving = 1.3)
+            assertFalse(car.status.batteryLive)
+            near(car.percent, car.status.batteryPercent, 1.5, "stops $stops")
+        }
+    }
+
+    @Test
+    fun `a typed value far from the estimate counts at once and teaches nothing`() {
+        val car = car()
+        car.shows = { null }
+        car.drive(5.0)
+        car.type(60.0)
+        near(60.0, car.status.batteryPercent, 0.01)
+        near(1.0, car.driving, 0.001)
+        car.drive(25.0)
+        near(60 - 20 * 150 / 320.0, car.status.batteryPercent, 0.5)
+    }
+
     /** From km 40 to km 60 the road is a ferry. The car is off on board, and the ship leaves the drawn line. */
     private fun sail(car: TestCar, eastKm: Double, minutes: Int) {
         repeat(minutes * 12) {

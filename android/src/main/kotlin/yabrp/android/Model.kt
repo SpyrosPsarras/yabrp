@@ -185,9 +185,19 @@ class Model(
     }
 
     fun connect(address: String, token: String) = work("Connecting") {
-        val url = serverUrl(address)
+        val urls = serverUrls(address)
+        val (url, status) = try {
+            urls.first().let { it to YabrpClient(it, token.trim()).status() }
+        } catch (e: ServerException) {
+            // A refused token means that the server is there.
+            if (urls.size == 1 || e.code != "UNREACHABLE" && e.code != "NOT_YABRP") throw e
+            try {
+                urls.last().let { it to YabrpClient(it, token.trim()).status() }
+            } catch (_: ServerException) {
+                throw e
+            }
+        }
         val client = YabrpClient(url, token.trim())
-        val status = client.status()
         val vehicles = client.vehicles()
         val vehicle = read<VehicleSummary>("vehicle")?.takeIf { it in vehicles }
         store["server"] = url

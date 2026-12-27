@@ -18,6 +18,13 @@ private fun isPrivate(host: String): Boolean {
     return a == 10 || a == 127 || a == 192 && b == 168 || a == 172 && b in 16..31
 }
 
+/** What to try for the typed address, in this order. At home most people leave out the port, and yabrp's own is 8080. */
+fun serverUrls(text: String): List<String> {
+    val url = serverUrl(text)
+    val uri = URI(url)
+    return if (uri.port == -1 && uri.scheme == "http" && uri.path.isNullOrEmpty()) listOf("$url:8080", url) else listOf(url)
+}
+
 /** The typed address as a base URL without a slash at the end. Plain http is only for the home network. */
 fun serverUrl(text: String): String {
     val typed = text.trim()

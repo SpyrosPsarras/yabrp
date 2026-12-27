@@ -57,11 +57,13 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import yabrp.android.drive.DongleSettings
+import yabrp.android.drive.DongleTest
+import yabrp.android.drive.driving
 import yabrp.shared.plan.ChargeStops
 
 /** Pages above the map. OPTIONS and PLACE come from the bottom, the others fill the screen. */
 enum class Page(val title: String) {
-    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), ABOUT("About and data"),
+    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), ABOUT("About and data"), DONGLE_TEST("Dongle test"),
 }
 
 /** The open pages, so that Back goes to the page before. */
@@ -115,6 +117,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
                 { Item(R.drawable.ic_route, "Routing") { pages.open(Page.ROUTING) } },
             ))
             ListBox(listOf({ Item(R.drawable.ic_monitor, "Appearance", value = state.look.label) { pages.open(Page.LOOK) } }))
+            if (LocalContext.current.driving.canDemo) ListBox(listOf({ Item(R.drawable.ic_plug_zap, "Dongle test") { pages.open(Page.DONGLE_TEST) } }))
             ListBox(listOf(
                 { Item(R.drawable.ic_server, "Server", value = state.server.substringAfter("://")) { pages.close(); model.openSetup() } },
                 { Item(R.drawable.ic_info, "About and data") { pages.open(Page.ABOUT) } },
@@ -171,6 +174,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Ferries(state, model)
             if (state.canAvoid) { Heading("Avoid on route"); Avoid(state, model) }
         }
+
+        Page.DONGLE_TEST -> DongleTest()
 
         Page.LOOK -> {
             Segments("Appearance", Look.entries.map { it to it.label }, state.look, model::setLook)
@@ -310,7 +315,7 @@ fun SetupScreen(state: AppState, model: Model) {
         model.connect(server, token)
     }
     FirstPage(if (state.connected) "Server" else "Welcome to yabrp", if (state.connected) ({ model.back() }) else null) {
-        Text("yabrp plans trips on your own yabrp server. Type its address and token.", color = LocalColours.current.text, style = Type.text)
+        Text("yabrp plans trips on your own yabrp server. Type its address, and its token if it has one.", color = LocalColours.current.text, style = Type.text)
         state.error?.let { Message(it, bad = true) }
         state.notice?.let { Message(it) }
         OutlinedTextField(

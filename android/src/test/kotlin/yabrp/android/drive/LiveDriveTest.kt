@@ -198,6 +198,26 @@ class LiveDriveTest {
         assertTrue("position" in state.message!!)
     }
 
+    @Test
+    fun `a battery typed by the driver is shown as typed, and corrects the arrival`() {
+        drive.start(roadPlan())
+        for (i in 0..400) drive.add(at(i * 0.1).let { LiveSample(5_000.0 + i * 4, lat = it.lat, lon = it.lon) })
+        assertEquals("estimate from the plan", facts(state).source)
+        val before = state.status!!.stops.first().arrivalPercent
+        val typing = LiveDrive(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 6_610.0 }
+        typing.start(roadPlan())
+        for (i in 0..400) typing.add(at(i * 0.1).let { LiveSample(5_000.0 + i * 4, lat = it.lat, lon = it.lon) })
+        typing.type(66)
+        val now = typing.state.value
+        assertEquals("typed by you", facts(now).source)
+        assertEquals("66%", facts(now).battery)
+        assertTrue(now.status!!.stops.first().arrivalPercent < before - 4)
+        assertEquals("the car needs more than planned", now.reason?.let { if ("needs more" in it || "used more" in it) "the car needs more than planned" else it })
+        for (i in 401..600) typing.add(at(i * 0.1).let { LiveSample(5_000.0 + i * 4, lat = it.lat, lon = it.lon) })
+        assertTrue(facts(typing.state.value).source, facts(typing.state.value).source.startsWith("estimate, typed by you"))
+        assertFalse(typing.state.value.liveLost)
+    }
+
     // Lost data
 
     @Test

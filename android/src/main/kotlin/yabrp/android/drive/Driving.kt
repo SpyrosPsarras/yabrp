@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
+import android.location.LocationManager
+import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -111,7 +113,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     /** The driver tapped Navigate or Start drive. Google's terms need an [activity]. */
     fun begin(response: PlanResponse, activity: Activity?) {
-        if (!app.mayLocate) return live.refuse("Allow the location for yabrp on the phone, then tap again.")
+        if (!app.mayFollow) return live.refuse("Allow the precise location for yabrp on the phone, then tap again.")
+        val location = app.getSystemService(LocationManager::class.java)
+        if (!LocationManagerCompat.isLocationEnabled(location)) return live.refuse("Location is switched off on this phone. Switch it on, then tap again.")
         demo?.cancel()
         dongle.blocked = false
         live.start(response)

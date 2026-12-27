@@ -1,0 +1,114 @@
+package yabrp.android.drive
+
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import yabrp.android.App
+import yabrp.android.LocalColours
+import yabrp.android.Type
+import yabrp.android.WideButton
+
+private fun Context.has(permission: String) = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+/** Android 12 and later let the user give only an approximate position, which is up to 3 km off. That is too far to follow a road. */
+val Context.mayFollow get() = has(Manifest.permission.ACCESS_FINE_LOCATION)
+
+private const val ASKED = "asked for notifications"
+private val Context.asked get() = getSharedPreferences("drive", Context.MODE_PRIVATE)
+
+/** The question about notifications comes once. Without them a drive works, only the warnings outside yabrp are missing. */
+private val Context.wantsNotifications
+    get() = Build.VERSION.SDK_INT >= 33 && !has(Manifest.permission.POST_NOTIFICATIONS) && !asked.getBoolean(ASKED, false)
+
+private enum class Ask { NOTHING, LOCATION, REFUSED, NOTIFICATIONS }
+
+/** Asks for what a drive needs, one thing after the other and each with its reason, and then calls [begin]. Call the result on a tap. */
+@Composable
+fun askThenDrive(begin: () -> Unit): () -> Unit {
+    val context = LocalContext.current
+    var ask by rememberSaveable { mutableStateOf(Ask.NOTHING) }
+    fun next() {
+        ask = if (context.wantsNotifications) Ask.NOTIFICATIONS else Ask.NOTHING
+        if (ask == Ask.NOTHING) begin()
+    }
+    val location = rememberLauncherForActivityResult(RequestMultiplePermissions()) { if (context.mayFollow) next() else ask = Ask.REFUSED }
+    val notifications = rememberLauncherForActivityResult(RequestMultiplePermissions()) { begin() }
+    when (ask) {
+        Ask.NOTHING -> Unit
+        Ask.LOCATION -> Reason(
+            "Your location", "yabrp follows the car along the road of your plan, to compare the battery with it. It does that only while a drive runs. In the next question choose Precise.",
+            "Continue", { ask = Ask.NOTHING; location.launch(App.LOCATION) }, "Not now", { ask = Ask.NOTHING },
+        )
+        Ask.REFUSED -> Reason(
+            "No drive without the precise location", "Without it yabrp does not know where on the road you are. You can still make plans. To change it, open the settings of yabrp, then Permissions, Location, and switch on precise location.",
+            "Open settings", { ask = Ask.NOTHING; context.openSettings() }, "Not now", { ask = Ask.NOTHING },
+        )
+        Ask.NOTIFICATIONS -> {
+            val done = { ask = Ask.NOTHING; context.asked.edit { putBoolean(ASKED, true) } }
+            Reason(
+                "Warnings while another app is open", "During a drive yabrp shows your battery in a notification, and warns you when the next charger gets too far. Nothing else.",
+                "Continue", { done(); notifications.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) }, "Without warnings", { done(); begin() },
+            )
+        }
+    }
+    return { if (context.mayFollow) next() else ask = Ask.LOCATION }
+}
+
+/** Asks for the position as the start of a plan, with the reason. [then] runs in any case, and says what is wrong without a position. */
+@Composable
+fun askThenPlan(then: () -> Unit): () -> Unit {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val location = rememberLauncherForActivityResult(RequestMultiplePermissions()) { then() }
+    if (open) Reason(
+        "Your location", "Your trip starts at your current position, so yabrp has to read it once. You can also search for the start.",
+        "Continue", { open = false; location.launch(App.LOCATION) }, "Not now", { open = false },
+    )
+    return { open = true }
+}
+
+fun Context.openSettings() = try {
+    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+} catch (_: ActivityNotFoundException) {
+    // A device without that page. The text says where to look.
+}
+
+@Composable
+private fun Reason(title: String, text: String, yes: String, onYes: () -> Unit, no: String, onNo: () -> Unit) = Dialog(onNo) {
+    val c = LocalColours.current
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.panel).verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(12.dp),
+    ) {
+        Text(title, color = c.text, style = Type.title)
+        Text(text, color = c.text, style = Type.text)
+        WideButton(yes, main = true, tap = onYes)
+        WideButton(no, tap = onNo)
+    }
+}

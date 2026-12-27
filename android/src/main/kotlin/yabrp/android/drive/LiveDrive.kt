@@ -44,6 +44,8 @@ data class DriveState(
     /** The car has said nothing for 10 minutes, but did before. */
     val liveLost: Boolean = false,
     val arrived: Boolean = false,
+    /** The last battery value came from the driver, not from the car. */
+    val typed: Boolean = false,
 ) {
     val running get() = plan != null
 }
@@ -108,6 +110,7 @@ class LiveDrive(
         val tracker = tracker ?: return
         if (!tracker.add(sample)) return
         time = sample.utc ?: time
+        if (sample.soc != null) mutable.update { it.copy(typed = sample.source == "manual") }
         val (lat, lon) = sample.lat to sample.lon
         if (lat != null && lon != null) {
             fixTime = time
@@ -128,7 +131,7 @@ class LiveDrive(
                 // On a ferry nobody can do anything about it. It comes back after the port.
                 notice = (open.firstOrNull { notice -> notice.kind != NoticeKind.SURPLUS } ?: open.firstOrNull()).takeIf { _ -> it.copy(status = status).atPort.not() },
                 // The dongle is silent at a charger, because yabrp does not ask a car that charges, and on a ferry the car is off.
-                liveLost = (status.batteryAgeS ?: 0) > LIVE_LOST_S && it.copy(status = status).run { !atCharger && !atPort },
+                liveLost = (status.batteryAgeS ?: 0) > LIVE_LOST_S && it.copy(status = status).run { !atCharger && !atPort && !typed },
                 arrived = arrivedAt != null,
             )
         }
@@ -140,6 +143,12 @@ class LiveDrive(
     fun ignore() {
         state.value.notice?.let { ignored += it.key }
         refresh()
+    }
+
+    /** The driver read the battery on the dashboard. */
+    fun type(percent: Int) {
+        val state = state.value
+        add(LiveSample(if (state.demo) time else now(), percent.toDouble(), lat = state.position?.lat, lon = state.position?.lon, source = "manual"))
     }
 
     fun clearMessage() = mutable.update { it.copy(message = null) }
@@ -168,9 +177,9 @@ class LiveDrive(
                     problem != null -> "${problem.second} The old plan stays."
                     else -> {
                         follow(response)
-                        mutable.update { DriveState(response, it.demo, position = it.position, replanning = true) }
+                        mutable.update { DriveState(response, it.demo, position = it.position, replanning = true, typed = it.typed) }
                         // The plan starts at this battery %. Only a value of the car may count as live.
-                        tracker?.add(LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon))
+                        tracker?.add(LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon, source = if (old.typed) "manual" else null))
                         refresh()
                         onPlan(response)
                         "New plan. " + nextStop(response.plan) + response.plan.note?.takeIf { it != plan.plan.note }?.let { " $it." }.orEmpty()

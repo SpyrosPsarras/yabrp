@@ -35,6 +35,14 @@ class ServerAddressTest {
     }
 
     @Test
+    fun `without a port it tries 8080 first at home`() {
+        for (typed in listOf("192.168.1.10", "http://192.168.1.10", " HTTP://192.168.1.10/ ")) assertEquals(typed, listOf("http://192.168.1.10:8080", "http://192.168.1.10"), serverUrls(typed))
+        for (typed in listOf("192.168.1.10:8080", "http://192.168.1.10:8080", "http://192.168.1.10:8080/")) assertEquals(typed, listOf("http://192.168.1.10:8080"), serverUrls(typed))
+        assertEquals(listOf("https://yabrp.example.net"), serverUrls("yabrp.example.net"))
+        assertEquals("a path belongs to a proxy, which has its own port", listOf("http://10.0.0.2/yabrp"), serverUrls("10.0.0.2/yabrp"))
+    }
+
+    @Test
     fun `https works everywhere and keeps a path`() {
         assertEquals("https://example.com/yabrp", serverUrl("HTTPS://example.com/yabrp/"))
     }

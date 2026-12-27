@@ -63,11 +63,12 @@ val DriveState.atPort get() = status?.onFerry == true || ferries.firstOrNull()?.
 
 val DriveState.atCharger get() = status?.stops?.firstOrNull()?.let { it.distanceM < AT_STOP_M && chargesAt(it) } == true
 
-fun batterySource(status: LiveStatus?): String {
+fun batterySource(status: LiveStatus?, typed: Boolean = false): String {
     val age = status?.batteryAgeS
     return when {
         status == null -> "Waiting for GPS"
-        status.batteryLive -> "live from the car"
+        status.batteryLive -> if (typed) "typed by you" else "live from the car"
+        age != null && typed -> "estimate, typed by you ${duration(age / 60.0)} ago"
         age != null -> "estimate, last value from the car ${duration(age / 60.0)} ago"
         else -> "estimate from the plan"
     }
@@ -81,7 +82,7 @@ fun facts(state: DriveState): Facts {
     val stop = plan.stops[ahead.firstOrNull()?.index ?: 1]
     val target = stop.departurePercent?.takeIf { stop.chargeMinutes > 0 }
     val planned = percent(stop.arrivalPercent ?: 0.0)
-    if (status?.offRoute == true) return Facts(R.drawable.ic_route, battery, batterySource(status), "Off the planned road", "", 0.0, "", "", null, false)
+    if (status?.offRoute == true) return Facts(R.drawable.ic_route, battery, batterySource(status, state.typed), "Off the planned road", "", 0.0, "", "", null, false)
     val icon = if (stop.charger != null) R.drawable.ic_zap else if (stop.kind == StopKind.DESTINATION) R.drawable.ic_flag else R.drawable.ic_map_pin
     val seas = state.ferries
     // The sea is not a road to drive.
@@ -90,10 +91,10 @@ fun facts(state: DriveState): Facts {
     state.aboard?.let { ferry ->
         return Facts(R.drawable.ic_ship, battery, "stays the same on board", ferry.name ?: "Ferry", "", road, "", "", "After the port: ${stop.name}, ${kilometres(road)}, $arrive", false)
     }
-    if (state.arrived) return Facts(icon, battery, batterySource(status), stop.name, "", 0.0, "You have arrived", "planned with $planned", null, false)
+    if (state.arrived) return Facts(icon, battery, batterySource(status, state.typed), stop.name, "", 0.0, "You have arrived", "planned with $planned", null, false)
     if (state.atCharger) {
         val after = ahead.getOrNull(1)
-        return Facts(icon, battery, batterySource(status), stop.name, "", 0.0, "Charge to ${percent(target ?: 0.0)} here", "about ${duration(stop.chargeMinutes)}", after?.let { "Then: ${it.name}, ${kilometres(it.distanceM)}" }, true)
+        return Facts(icon, battery, batterySource(status, state.typed), stop.name, "", 0.0, "Charge to ${percent(target ?: 0.0)} here", "about ${duration(stop.chargeMinutes)}", after?.let { "Then: ${it.name}, ${kilometres(it.distanceM)}" }, true)
     }
     val charger = ahead.drop(1).firstOrNull { state.chargesAt(it) }
     val sea = seas.firstOrNull()?.let { (ferry, toPort) -> if (state.atPort) "Wait for the ferry ${ferry.name.orEmpty()}. The battery stays the same on board" else "$FERRY_FIRST ${ferry.name.orEmpty()}, in ${kilometres(toPort)}".replace(" ,", ",") }
@@ -105,7 +106,7 @@ fun facts(state: DriveState): Facts {
     }
     val forecast = ahead.firstOrNull()
     return Facts(
-        icon, battery, batterySource(status), stop.name, kilometres(road), road,
+        icon, battery, batterySource(status, state.typed), stop.name, kilometres(road), road,
         "Arrive ${percent(forecast?.arrivalPercent ?: stop.arrivalPercent ?: 0.0)}", "plan $planned", then, false,
     )
 }

@@ -82,6 +82,15 @@ class ModelTest {
     }
 
     @Test
+    fun `the address works without http and without the port`() {
+        // The small server of this test has a port of its own, so here only http is missing.
+        val model = model()
+        model.connect(server.url.removePrefix("http://"), "good")
+        assertEquals(Screen.CAR, model.waitFor().screen)
+        assertEquals(server.url, saved["server"])
+    }
+
+    @Test
     fun `a wrong token or address keeps the setup open and saves nothing`() {
         val model = model()
         model.connect(server.url, "bad")

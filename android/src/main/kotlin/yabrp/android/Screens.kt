@@ -1,15 +1,11 @@
 package yabrp.android
 
-import android.Manifest
 import android.graphics.Color.TRANSPARENT as Transparent
-import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -77,6 +73,8 @@ import yabrp.android.drive.DriveFacts
 import yabrp.android.drive.DrivePanel
 import yabrp.android.drive.DriveState
 import yabrp.android.drive.StartBattery
+import yabrp.android.drive.askThenDrive
+import yabrp.android.drive.askThenPlan
 import yabrp.android.drive.driveTitle
 import yabrp.android.drive.driving
 import yabrp.shared.plan.PlanStatus
@@ -288,12 +286,12 @@ private fun tripPage(state: AppState, model: Model, pages: PageStack) = SheetPag
 private fun PlanButton(state: AppState, model: Model, text: String) {
     val app = LocalContext.current.applicationContext as App
     // The model says what is wrong when the user refuses.
-    val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { model.plan() }
+    val ask = askThenPlan(model::plan)
     WideButton(text, main = true) {
         val missing = state.stops.indexOf(null)
         when {
             missing >= 0 -> model.openSearch(missing)
-            HERE in state.stops && !app.mayLocate -> ask.launch(App.LOCATION)
+            HERE in state.stops && !app.mayLocate -> ask()
             else -> model.plan()
         }
     }
@@ -534,12 +532,11 @@ private fun NavigateButton(state: AppState, here: Boolean, model: Model) {
     val response = state.plan ?: return
     val activity = LocalActivity.current!!
     val app = activity.applicationContext as App
-    val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { app.driving.begin(response, activity) }
+    val ask = askThenDrive { app.driving.begin(response, activity) }
     val blocked = navigateBlocked(state.mapKey, response.plan)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         WideButton(if (here) "Back to the drive" else if (blocked == null) "Navigate" else "Start drive", Modifier.weight(1.4f), main = true, icon = R.drawable.ic_navigate) {
-            val wanted = App.LOCATION + if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.POST_NOTIFICATIONS) else emptyArray()
-            if (here) model.openNavigation() else ask.launch(wanted)
+            if (here) model.openNavigation() else ask()
         }
         if (!here) DemoButton(response, Modifier.weight(1f))
     }

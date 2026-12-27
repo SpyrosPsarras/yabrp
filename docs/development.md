@@ -59,7 +59,7 @@ The free servers have limits. The road server takes one request a second. The we
 
 `yabrp.android.obd` reads an e-Golf 2019 through a Vgate vLinker MC+. `DongleReader` holds the safety rules of design 11.7. Nothing else may send a request to the car.
 
-A debug build has a second icon, "yabrp dongle test". It connects, sends one check or reads one round, and gives text to copy. That text is a recording. To make it a test:
+A debug build has the page Dongle test in the settings. It connects, sends one check or reads one round, and gives text to copy. That text is a recording. To make it a test:
 
 1. Save it as a file in `android/src/test/resources/obd/`. It has no position, address or vehicle number. The lines with `#` are notes, and one of them is the odometer. Remove it if the car should stay unknown.
 2. Play it with `ReplayDongle`, as in `RecordingTest`.
