@@ -15,6 +15,7 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.RoutingContext
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
@@ -30,6 +31,8 @@ import yabrp.server.chargers.ChargerStore
 import yabrp.server.google.MAX_PLACES
 import yabrp.server.google.PlaceSearch
 import yabrp.server.planner.SourceException
+import yabrp.server.planner.shown
+import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.NoLiveTrip
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
@@ -39,16 +42,22 @@ import yabrp.shared.api.LiveSample
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
+import yabrp.shared.api.ShownAverage
 import yabrp.shared.api.Status
 import yabrp.shared.api.VehicleSummary
+import yabrp.shared.car.CarSettings
+import yabrp.shared.car.CarValues
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.VehicleProfile
+import yabrp.shared.plan.facts
+import yabrp.shared.plan.with
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 
 private const val MAX_BODY_BYTES = 100_000L
 private const val MAX_SEARCH_TEXT = 200
+private const val MAX_AHEAD_MS = 86_400_000L
 
 private class RequestException(val status: HttpStatusCode, val error: ApiError) : Exception(error.message)
 
@@ -61,6 +70,8 @@ private val catalogue = listOf("vw-e-golf-2019").map { id ->
     val file = checkNotNull(VehicleProfile::class.java.classLoader.getResource("vehicles/$id.json")) { "The car $id is missing" }
     Json.decodeFromString<VehicleProfile>(file.readText())
 }
+
+private fun RoutingContext.car() = catalogue.find { it.id == call.parameters["id"] } ?: throw notFound("This car")
 
 /** Every failed request answers with an [ApiError], and never with the inside of the server. */
 fun Application.installErrorReplies() {
@@ -83,7 +94,7 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, sourcesName: String, androidKey: String?, token: String?) =
+fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, sourcesName: String, androidKey: String?, token: String?) =
     route("/api/v1") {
         if (token != null) {
             val wanted = "Bearer $token".toByteArray()
@@ -103,7 +114,24 @@ fun Route.apiRoutes(plans: Plans, telemetry: Telemetry, places: PlaceSearch, cha
             val age = imported?.let { Duration.between(it, Instant.now()).seconds.coerceAtLeast(0) }
             call.respond(Status(VERSION, sourcesName, count, age, androidKey))
         }
-        get("/vehicles/catalogue") { call.respond(catalogue.map { VehicleSummary(it.id, it.name) }) }
+        get("/vehicles/catalogue") { call.respond(catalogue.map { VehicleSummary(it.id, it.name, it.facts) }) }
+        get("/vehicles/{id}/settings") { call.respond(cars.get(car().id)) }
+        put("/vehicles/{id}/settings") {
+            val car = car()
+            val settings = decode<CarSettings>(json())
+            for (values in listOf(CarValues(settings.referenceWhPerKm, settings.usableKwh), settings.values())) car.facts.problem(values)?.let { throw badRequest(it) }
+            // A clock that is far ahead must not lock everybody out.
+            if (settings.changedMs > System.currentTimeMillis() + MAX_AHEAD_MS) throw badRequest("The clock of this device is wrong")
+            call.respond(cars.put(car.id, settings))
+        }
+        post("/vehicles/{id}/shown") {
+            val average = read<ShownAverage>()
+            if (average.whPerKm !in 50.0..500.0) throw badRequest("The average must be 5 to 50 kWh/100 km")
+            if ((average.averageKmh ?: 60.0) !in 5.0..150.0) throw badRequest("The average speed must be 5 to 150 km/h")
+            if ((average.temperatureC ?: 0.0) !in -50.0..60.0) throw badRequest("The temperature must be -50 to 60 °C")
+            if ((average.overKm ?: 1.0) !in 1.0..1_000_000.0) throw badRequest("The distance must be 1 to 1,000,000 km")
+            call.respond(shown(average, car()))
+        }
         post("/destinations/search") {
             val text = read<SearchRequest>().text.trim()
             if (text.isEmpty() || text.length > MAX_SEARCH_TEXT) throw badRequest("The search text must have 1 to $MAX_SEARCH_TEXT characters")
@@ -112,7 +140,8 @@ fun Route.apiRoutes(plans: Plans, telemetry: Telemetry, places: PlaceSearch, cha
         post("/plans") {
             val request = read<PlanRequest>()
             val vehicle = catalogue.find { it.id == request.vehicleId } ?: throw badRequest("The server does not know this car")
-            call.respond(plans.create(request, vehicle))
+            vehicle.facts.problem(request.car)?.let { throw badRequest(it) }
+            call.respond(plans.create(request, vehicle.with(request.car)))
         }
         get("/plans/{id}") { call.respond(plans.find(call.parameters["id"]!!) ?: throw notFound("This plan")) }
         get("/plans/{id}/trace") { call.respond(plans.trace(call.parameters["id"]!!) ?: throw notFound("This plan")) }

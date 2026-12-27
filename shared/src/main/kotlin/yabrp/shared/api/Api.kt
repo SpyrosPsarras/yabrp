@@ -1,6 +1,7 @@
 package yabrp.shared.api
 
 import kotlinx.serialization.Serializable
+import yabrp.shared.car.CarFacts
 import yabrp.shared.plan.Plan
 
 /** A saved plan. The ID also finds its trace. */
@@ -14,7 +15,35 @@ data class SearchRequest(val text: String)
 data class SearchResult(val label: String, val lat: Double, val lon: Double, val placeId: String? = null)
 
 @Serializable
-data class VehicleSummary(val id: String, val name: String)
+data class VehicleSummary(
+    val id: String,
+    val name: String,
+    /** The numbers of the profile, for the settings of the car. Null from an old server. */
+    val facts: CarFacts? = null,
+)
+
+/** What the display of the car shows as its average, with everything that takes energy in it. */
+@Serializable
+data class ShownAverage(
+    val whPerKm: Double,
+    val overKm: Double? = null,
+    val averageKmh: Double? = null,
+    val temperatureC: Double? = null,
+)
+
+@Serializable
+data class ShownReply(
+    /** The consumption at 110 km/h that fits to the average. */
+    val referenceWhPerKm: Double,
+    /** Two out of three times it is within this many Wh/km. */
+    val doubtWhPerKm: Double,
+    /** What the profile of the car shows on the same drive. */
+    val profileWhPerKm: Double,
+    /** False when the number of the profile fits as well, so the average is no reason to change it. */
+    val differs: Boolean,
+    /** For the user. */
+    val text: String,
+)
 
 /** Every request that fails answers with this. [code] is one of design 8.6, or BAD_REQUEST, NOT_FOUND, UNAUTHORIZED. */
 @Serializable

@@ -2,6 +2,8 @@ package yabrp.shared.plan
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import yabrp.shared.car.CarFacts
+import yabrp.shared.car.CarValues
 
 /** What the planner knows about a car. Design 8.2 and 8.3. */
 @Serializable
@@ -33,6 +35,15 @@ data class VehicleProfile(
     val chargeEfficiency: Double,
     /** Where each number comes from, by field name. */
     val origins: Map<String, ValueOrigin> = emptyMap(),
+)
+
+val VehicleProfile.facts get() = CarFacts(referenceWhPerKm, usableKwh * healthPercent / 100, grossKwh)
+
+/** This car with the user's own numbers. */
+fun VehicleProfile.with(values: CarValues) = copy(
+    referenceWhPerKm = values.referenceWhPerKm ?: referenceWhPerKm,
+    usableKwh = values.usableKwh ?: usableKwh,
+    healthPercent = if (values.usableKwh != null) 100.0 else healthPercent,
 )
 
 @Serializable

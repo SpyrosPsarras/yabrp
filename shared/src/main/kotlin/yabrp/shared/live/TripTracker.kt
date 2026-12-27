@@ -8,6 +8,7 @@ import yabrp.shared.api.LiveStatus
 import yabrp.shared.api.Notice
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.StopForecast
+import yabrp.shared.car.Lesson
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.distanceM
@@ -198,6 +199,11 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     /** The battery is a guess after a time in which the car was silent, so the next value of the car counts as it is. */
     private var guessed = false
 
+    private val book = LessonBook(fullWh)
+
+    /** What this drive says about the car. Not for a demo. */
+    fun lesson(): Lesson = book.lesson
+
     private val active = mutableListOf<Notice>()
     private val ended = mutableListOf<Notice>()
 
@@ -224,6 +230,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
             stillSince = utc
         }
         time = utc
+        book.power(sample, utc)
         if (position != null) move(position)
         standing = utc - stillSince >= STILL_S || sample.isParked == 1 || sample.isCharging == 1
         val typed = battery != null && sample.source == "manual"
@@ -303,6 +310,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         roadSoc = roadSoc ?: value
         odd.clear()
         if (off || aboard || far || unknownRoad) return level()
+        val part = road.between(markM, along)
+        book.add(value, along - markM, part.drivingWh(speed), part.hillWh, part.heatWh / speed, time)
         advance()
         val before = battery
         correct(battery)
@@ -342,6 +351,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     /** Takes the battery % of the car as it is. */
     private fun level() {
+        book.begin(soc!!, time)
         battery = wh(soc!!)
         batteryVar = wh(BATTERY_NOISE).pow(2)
         bothVar = 0.0
@@ -357,6 +367,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     /** The car stands still or is on a ferry, and is silent: it is switched off, so it needs nothing until it drives again. */
     private fun pause() {
+        book.close()
         advance()
         guessed = true
     }
@@ -395,6 +406,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private fun chargeUnseen(): Boolean {
         val i = stopM.indices.firstOrNull { standing && plan.stops[it].chargeMinutes > 0 && abs(stopM[it] - along) <= AT_STOP_M } ?: return false
         val stop = plan.stops[i]
+        book.close()
         val from = chargeFrom ?: rolling().also { chargeFrom = it }
         val full = max(from, wh(stop.departurePercent ?: 0.0))
         val perSecond = max(0.0, wh((stop.departurePercent ?: 0.0) - (stop.arrivalPercent ?: 0.0))) / (stop.chargeMinutes * 60)
@@ -420,6 +432,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         if (driven <= 0 || expected > fullWh) return level()
 
         val before = battery
+        book.add(soc!!, metres, driven, part.hillWh, heating, time)
         predict(driven, part.hillWh, metres)
         correct(expected)
 

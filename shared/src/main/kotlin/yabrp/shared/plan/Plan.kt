@@ -26,6 +26,8 @@ data class Plan(
     val profile: EnergyProfile? = null,
     /** What an earlier part of the trip taught. It is in the battery % of this plan, not in [profile]. */
     val correction: Correction = Correction.NONE,
+    /** The consumption at 110 km/h that this plan counts with: the user's number or that of the profile. Null from an old server. */
+    val referenceWhPerKm: Double? = null,
     /** Something the driver must know, for example what the plan had to guess. */
     val note: String? = null,
     /** Where to turn, when the route source may tell. Google's may not (design F12). */

@@ -580,6 +580,7 @@ class Planner(
                 sources = credits,
                 profile = drive?.profile(::weatherAt),
                 correction = correction,
+                referenceWhPerKm = vehicle.referenceWhPerKm,
                 note = listOfNotNull(
                     visits[1].takeIf { firstMinimum != null && status == PlanStatus.OK && it.arrival < minimum(it.node)!! }?.let(::lowNote),
                     ferryNote(visits),

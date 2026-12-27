@@ -28,6 +28,7 @@ import yabrp.server.db.migrate
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.externalSources
 import yabrp.server.planner.ChargerSource
+import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
 import yabrp.shared.Health
@@ -89,7 +90,7 @@ fun Application.module(
     val telemetry = Telemetry(clock)
     routing {
         get("/healthz") { call.respond(Health("ok")) }
-        apiRoutes(plans, telemetry, sources.places, ChargerStore(database), sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"), env.token())
+        apiRoutes(plans, CarSettingsStore(database), telemetry, sources.places, ChargerStore(database), sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"), env.token())
 
         if (named != null) staticResources("/", "testpage")
 

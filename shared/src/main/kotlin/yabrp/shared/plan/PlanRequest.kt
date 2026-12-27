@@ -2,6 +2,7 @@ package yabrp.shared.plan
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import yabrp.shared.car.CarValues
 import kotlin.time.Instant
 
 /** The stops are origin, up to 25 user stops in the user's order, destination. */
@@ -13,6 +14,8 @@ data class PlanRequest(
     /** Null means now. */
     val departure: Instant? = null,
     val preferences: Preferences = Preferences(),
+    /** The user's own numbers for the car. Empty means the profile of [vehicleId]. */
+    val car: CarValues = CarValues(),
 ) {
     init {
         require(stops.size in 2..MAX_USER_STOPS + 2) { "A plan needs an origin, a destination and at most $MAX_USER_STOPS stops between them" }

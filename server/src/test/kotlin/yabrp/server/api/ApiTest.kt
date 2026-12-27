@@ -41,6 +41,7 @@ import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.api.VehicleSummary
+import yabrp.shared.car.CarFacts
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.PlanStatus
 import java.io.ByteArrayOutputStream
@@ -264,7 +265,7 @@ class ApiTest {
         // Only stations that a plan can use.
         assertEquals(1, status.chargers)
         assertTrue(status.chargerAgeS!! in 0..60)
-        assertEquals(listOf(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019")), client.get("/api/v1/vehicles/catalogue").read())
+        assertEquals(listOf(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", CarFacts(190.0, 32.0, 35.8))), client.get("/api/v1/vehicles/catalogue").read())
     }
 
     @Test
