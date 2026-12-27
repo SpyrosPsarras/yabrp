@@ -44,7 +44,7 @@ class LiveService : Service() {
     override fun onCreate() {
         running = this
         scope.launch {
-            combine(driving.live.state, driving.dongle.sample) { state, sample -> ongoingText(state, sample?.soc) }.distinctUntilChanged()
+            combine(driving.live.state, driving.dongle.sample, driving.turn) { state, sample, turn -> ongoingText(state, sample?.soc) to turn?.run { this.turn to noted(metres) } }.distinctUntilChanged()
                 .collect { if (types != 0) NotificationManagerCompat.from(this@LiveService).notifyIfAllowed(ID, ongoing(this@LiveService)) }
         }
     }
@@ -94,10 +94,29 @@ class LiveService : Service() {
             val stop = PendingIntent.getService(context, 0, Intent(context, LiveService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
             return NotificationCompat.Builder(context, ONGOING).setSmallIcon(R.drawable.ic_navigate).setContentTitle(title).setContentText(text)
                 .setContentIntent(openPhone(context)).setOngoing(true).setSilent(true).setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-                .addAction(0, if (state.running) "End drive" else "Stop", stop).apply { ongoingPart(state)?.let { setProgress(100, it, false) } }.build()
+                .addAction(0, if (state.running) "End drive" else "Stop", stop).apply { ongoingPart(state)?.let { setProgress(100, it, false) } }
+                .apply { context.driving.turn.value?.let { turn -> turnFor(context, this, turn) } }.build()
         }
     }
 }
+
+/** Few changes, because Android drops notifications that change many times a second. */
+private fun noted(metres: Double) = (if (metres > 5_000) 1_000 else if (metres > 1_000) 100 else 50).let { (metres / it).toInt() * it }
+
+/** The next turn for the car, at the edge of its screen while another app is in front, and as a banner shortly before the turn (Google's rule NF-3). */
+private fun turnFor(context: Context, builder: NotificationCompat.Builder, next: NextTurn) {
+    val turn = next.turn ?: return
+    val far = noted(next.metres)
+    val near = far <= NEAR_TURN_M
+    builder.setCategory(NotificationCompat.CATEGORY_NAVIGATION).extend(
+        CarAppExtender.Builder().setContentTitle(if (far >= 1_000) "%.1f km".format(java.util.Locale.ROOT, far / 1000.0) else "$far m").setContentText(turn.text)
+            .setLargeIcon(turnBitmap(turn, 128, android.graphics.Color.WHITE)).setSmallIcon(R.drawable.ic_navigate)
+            .setImportance(if (near) NotificationManagerCompat.IMPORTANCE_HIGH else NotificationManagerCompat.IMPORTANCE_LOW)
+            .setContentIntent(CarPendingIntent.getCarApp(context, LiveService.ID, Intent(Intent.ACTION_VIEW).setClassName(context, CarService::class.java.name), PendingIntent.FLAG_UPDATE_CURRENT)).build(),
+    )
+}
+
+private const val NEAR_TURN_M = 300
 
 /** How much of the trip is done, and at a charger how full the battery is, in percent. */
 fun ongoingPart(state: DriveState): Int? {

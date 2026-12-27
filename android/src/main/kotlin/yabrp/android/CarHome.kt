@@ -1,0 +1,240 @@
+package yabrp.android
+
+import android.Manifest
+import androidx.car.app.CarContext
+import androidx.car.app.CarToast
+import androidx.car.app.Screen
+import androidx.car.app.constraints.ConstraintManager
+import androidx.car.app.model.Action
+import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.CarIcon
+import androidx.car.app.model.Header
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.MessageTemplate
+import androidx.car.app.model.ParkedOnlyOnClickListener
+import androidx.car.app.model.Row
+import androidx.car.app.model.SearchTemplate
+import androidx.car.app.model.Template
+import androidx.car.app.navigation.model.MapController
+import androidx.car.app.navigation.model.MapWithContentTemplate
+import androidx.core.graphics.drawable.IconCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import yabrp.shared.api.ChargerSearch
+import yabrp.shared.api.FoundCharger
+import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.encodePolyline
+import kotlin.math.roundToInt
+
+/** Google's rule VI-1 for everything that sends the driver to the phone. */
+const val LOOK_LATER = "Look at your phone only when you are parked."
+
+private const val NEAR_M = 30_000.0
+private const val FAST_KW = 50.0
+
+fun row(title: String, vararg texts: String?): Row.Builder = Row.Builder().setTitle(title.ifBlank { "yabrp" }).also { row -> texts.filterNotNull().filter { it.isNotBlank() }.take(2).forEach { row.addText(it) } }
+
+private fun Row.Builder.icon(car: CarContext, icon: Int) = setImage(CarIcon.Builder(IconCompat.createWithResource(car, icon)).build(), Row.IMAGE_TYPE_ICON)
+
+fun CarContext.rowLimit() = getCarService(ConstraintManager::class.java).getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+
+/** A list, beside the map where the car can do that. */
+fun CarContext.withMap(list: ListTemplate.Builder, map: CarMap, actions: ActionStrip?): Template {
+    // Older hosts cannot show a map beside a list.
+    if (carAppApiLevel < 7) return list.apply { actions?.let(::setActionStrip) }.build()
+    val template = MapWithContentTemplate.Builder().setContentTemplate(list.build())
+    actions?.let(template::setActionStrip)
+    val state = model.state.value
+    if (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) template.setMapController(MapController.Builder().setMapActionStrip(mapActions(this, map)).build())
+    return template.build()
+}
+
+/** One line in a list of the car, and what a tap does. */
+class CarRow(val title: String, val text: String?, val icon: Int, val tap: () -> Unit)
+
+/** Where a trip starts in the car: the plan of the phone, Home and Work, chargers near the car, saved trips and the last places. */
+class HomeScreen(carContext: CarContext, private val map: CarMap) : Screen(carContext) {
+    private val model = carContext.model
+
+    init {
+        lifecycleScope.launch { model.state.map { listOf(it.connected, it.vehicle, it.plan?.id, it.places, it.trips, it.recent, it.battery) }.distinctUntilChanged().drop(1).collect { invalidate() } }
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) = map.follow(false)
+        })
+    }
+
+    override fun onGetTemplate(): Template {
+        val state = model.state.value
+        if (!state.connected || state.vehicle == null) {
+            val text = if (state.connected) "Choose your car in yabrp on your phone first." else "yabrp needs your yabrp server. Open yabrp on your phone and type its address."
+            return MessageTemplate.Builder("$text $LOOK_LATER").setHeader(Header.Builder().setTitle("Set up yabrp").setStartHeaderAction(Action.APP_ICON).build())
+                .addAction(button("Check again") { invalidate() }).build()
+        }
+        val limit = carContext.rowLimit()
+        val all = rows(state)
+        val shown = if (all.size <= limit) all else all.take(limit - 1) + CarRow("More places and trips", null, R.drawable.ic_ellipsis_vertical) { screenManager.push(PlacesScreen(carContext, map, all.drop(limit - 1))) }
+        val actions = ActionStrip.Builder().addAction(
+            Action.Builder().setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_search)).build()).setOnClickListener { screenManager.push(SearchScreen(carContext, map)) }.build(),
+        ).build()
+        return carContext.withMap(carList(carContext, shown).setHeader(Header.Builder().setTitle("Where to?").setStartHeaderAction(Action.APP_ICON).build()), map, actions)
+    }
+
+    private fun rows(state: AppState): List<CarRow> = buildList {
+        val plan = state.plan?.plan
+        if (plan != null && plan.stops.isNotEmpty()) add(
+            CarRow(title(plan) ?: "Your plan", problem(plan)?.first ?: plan.totals?.let { "Planned: ${duration(it.totalMinutes)}, ${kilometres(it.distanceM)}" }, R.drawable.ic_route) { screenManager.push(PlanScreen(carContext, map)) },
+        )
+        for ((name, icon) in listOf("Home" to R.drawable.ic_house, "Work" to R.drawable.ic_briefcase)) state.places[name]?.let { place -> add(go(place, name, icon)) }
+        add(CarRow("Chargers nearby", "The closest fast chargers", R.drawable.ic_zap) { screenManager.push(ChargersScreen(carContext, map)) })
+        add(CarRow("Battery ${state.battery}%", if (state.batteryTyped || state.carBattery == null) "Set by you. Tap to change it" else "Tap to change it", R.drawable.ic_battery_medium) { screenManager.push(BatteryScreen(carContext)) })
+        state.trips.forEach { trip -> add(CarRow(trip.name, "Saved trip", R.drawable.ic_bookmark) { model.planTrip(trip.stops); screenManager.push(PlanScreen(carContext, map)) }) }
+        state.places.filterKeys { it != "Home" && it != "Work" }.forEach { (name, place) -> add(go(place, name, R.drawable.ic_bookmark)) }
+        state.recent.filter { it.lat != null && it !in state.places.values }.forEach { add(go(it, it.label.substringBefore(','), R.drawable.ic_history)) }
+    }
+
+    private fun go(place: Place, name: String, icon: Int) = CarRow(name, place.label.takeIf { it != name }, icon) { goTo(place, map) }
+}
+
+/** Plans the way there from here, and shows it. */
+fun Screen.goTo(place: Place, map: CarMap, start: Boolean = false) {
+    carContext.model.planTo(place)
+    screenManager.push(PlanScreen(carContext, map, start = start))
+}
+
+private fun carList(car: CarContext, rows: List<CarRow>) = ListTemplate.Builder().setSingleList(
+    ItemList.Builder().apply { rows.forEach { addItem(row(it.title, it.text).icon(car, it.icon).setOnClickListener(it.tap).build()) } }.build(),
+)
+
+/** What did not fit on the first screen. */
+class PlacesScreen(carContext: CarContext, private val map: CarMap, private val all: List<CarRow>) : Screen(carContext) {
+    override fun onGetTemplate(): Template {
+        val limit = carContext.rowLimit()
+        val shown = if (all.size <= limit) all else all.take(limit - 1) + CarRow("More", null, R.drawable.ic_ellipsis_vertical) { screenManager.push(PlacesScreen(carContext, map, all.drop(limit - 1))) }
+        return carContext.withMap(carList(carContext, shown).setHeader(Header.Builder().setTitle("Places and trips").setStartHeaderAction(Action.BACK).build()), map, null)
+    }
+}
+
+/** The battery at the start. The titles stay the same, so a tap counts as a refresh and not as another screen. */
+class BatteryScreen(carContext: CarContext) : Screen(carContext) {
+    override fun onGetTemplate(): Template {
+        val now = carContext.model.state.value.battery
+        fun step(by: Int) = row(if (by > 0) "$by% more" else "${-by}% less").setOnClickListener { carContext.model.setBattery(now + by); invalidate() }.build()
+        val rows = listOf(row("Battery when you leave", "$now%").build(), step(5), step(-5), step(1), step(-1)).take(carContext.rowLimit())
+        return ListTemplate.Builder().setSingleList(ItemList.Builder().apply { rows.forEach(::addItem) }.build())
+            .setHeader(Header.Builder().setTitle("Battery").setStartHeaderAction(Action.BACK).build()).build()
+    }
+}
+
+/** A search by voice or by the keyboard of the car, which the car locks while driving. */
+class SearchScreen(carContext: CarContext, private val map: CarMap, private var words: String = "", private val pick: (Screen, Place) -> Unit = { screen, place -> screen.goTo(place, map) }) : Screen(carContext) {
+    private var found: List<Place>? = null
+    private var problem: String? = null
+    private var busy = false
+
+    init { if (words.isNotBlank()) look() }
+
+    private fun look() {
+        if (words.isBlank()) return
+        val asked = words
+        busy = true
+        problem = null
+        lifecycleScope.launch {
+            val all = try {
+                carContext.model.client().search(asked).map { Place(it.label, it.lat, it.lon, it.placeId) }
+            } catch (e: ServerException) {
+                problem = e.message
+                null
+            }
+            if (asked != words) return@launch
+            found = all
+            busy = false
+            invalidate()
+        }
+        invalidate()
+    }
+
+    override fun onGetTemplate(): Template {
+        val template = SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
+            override fun onSearchSubmitted(searchText: String) { words = searchText.trim(); look() }
+        }).setHeaderAction(Action.BACK).setShowKeyboardByDefault(words.isBlank()).setSearchHint("A city, address or place").setInitialSearchText(words)
+        if (busy) return template.setLoading(true).build()
+        val rows = found.orEmpty().take(carContext.rowLimit()).map { place ->
+            row(place.label.substringBefore(','), place.label.substringAfter(", ", "")).setOnClickListener { pick(this, place) }.build()
+        }
+        val list = ItemList.Builder().apply { rows.forEach(::addItem) }
+        list.setNoItemsMessage(problem ?: if (found == null) "Say or type where you want to go." else "Nothing found for \"$words\". Try it with the city.")
+        return template.setItemList(list.build()).build()
+    }
+}
+
+/** The closest chargers for this car. A tap plans the way there, also when the battery is below the usual minimum. */
+class ChargersScreen(carContext: CarContext, private val map: CarMap) : Screen(carContext) {
+    private var found: List<FoundCharger>? = null
+    private var problem: String? = null
+
+    init {
+        look()
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) = map.only(scene())
+            override fun onStop(owner: LifecycleOwner) = map.only(null)
+        })
+    }
+
+    private fun scene() = found?.let { all -> Scene(all.map { Pin(it.lat, it.lon, R.drawable.ic_zap, "${it.charger.powerKw.roundToInt()}", it.charger.name, charge = true) }) }
+
+    private fun look() {
+        problem = null
+        lifecycleScope.launch {
+            try {
+                val model = carContext.model
+                val (lat, lon) = model.here() ?: throw ServerException("NO_POSITION", "yabrp does not know where the car is. Drive on for a moment, or allow the location for yabrp on the phone. $LOOK_LATER")
+                val line = encodePolyline(listOf(LatLon(lat, lon)))
+                suspend fun near(kw: Double) = model.client().chargers(ChargerSearch(model.state.value.vehicle!!.id, line, NEAR_M, kw)).sortedBy { it.besideM }
+                found = near(FAST_KW).ifEmpty { near(0.0) }.take(carContext.rowLimit())
+                map.only(scene())
+            } catch (e: ServerException) {
+                problem = e.message
+            }
+            invalidate()
+        }
+    }
+
+    override fun onGetTemplate(): Template {
+        val header = Header.Builder().setTitle("Chargers nearby").setStartHeaderAction(Action.BACK).build()
+        problem?.let { return MessageTemplate.Builder(it).setHeader(header).addAction(button("Try again") { look(); found = null; invalidate() }).build() }
+        val all = found ?: return carContext.withMap(ListTemplate.Builder().setLoading(true).setHeader(header), map, null)
+        if (all.isEmpty()) return MessageTemplate.Builder("No charger for your car within ${kilometres(NEAR_M)}.").setHeader(header).addAction(button("Back") { finish() }).build()
+        return carContext.withMap(carList(carContext, all.map { one ->
+            CarRow(one.charger.name, listOfNotNull("${one.charger.powerKw.roundToInt()} kW", plugs(one.charger.plugs), "${kilometres(one.besideM)} away").joinToString(" · "), R.drawable.ic_zap) {
+                goTo(Place(one.charger.name, one.lat, one.lon, charger = one.charger), map)
+            }
+        }).setHeader(header), map, null)
+    }
+}
+
+/** Something that the driver has to read. */
+class NoteScreen(carContext: CarContext, private val text: String, private val title: String = "yabrp") : Screen(carContext) {
+    override fun onGetTemplate(): Template = MessageTemplate.Builder(text)
+        .setHeader(Header.Builder().setTitle(title).setStartHeaderAction(Action.BACK).build())
+        .addAction(button("OK") { finish() }).build()
+}
+
+/** Android asks on the phone, so the car only lets a parked driver tap this. */
+class LocationScreen(carContext: CarContext, private val then: () -> Unit) : Screen(carContext) {
+    override fun onGetTemplate(): Template = MessageTemplate.Builder("yabrp needs your precise location, to follow the road and the battery during a drive. Your phone will ask you. $LOOK_LATER")
+        .setHeader(Header.Builder().setTitle("Your location").setStartHeaderAction(Action.BACK).build())
+        .addAction(
+            Action.Builder().setTitle("Ask on the phone").setOnClickListener(ParkedOnlyOnClickListener.create {
+                carContext.requestPermissions(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) { granted, _ ->
+                    if (Manifest.permission.ACCESS_FINE_LOCATION in granted) { finish(); then() }
+                    else CarToast.makeText(carContext, "Without the precise location there is no drive.", CarToast.LENGTH_LONG).show()
+                }
+            }).build(),
+        ).build()
+}

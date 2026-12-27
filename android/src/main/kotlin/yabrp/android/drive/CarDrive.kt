@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.libraries.mapsplatform.turnbyturn.model.NavState
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import yabrp.android.CarMap
@@ -50,7 +51,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
     init {
         lifecycleScope.launch {
             // The car counts how often a screen changes, so it changes only when the text does.
-            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning) } } }
+            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning, state.rerouting, state.arrived) } } }
                 .distinctUntilChanged().collect { invalidate() }
         }
         // shortcut: a new screen for each 10 m near a turn. A real car counts them, so that needs a look.
@@ -59,6 +60,8 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         lifecycleScope.launch { driving.live.state.distinctUntilChanged { a, b -> a.sceneKey() == b.sceneKey() }.collect { map.drive(it.takeIf { state -> state.running }) } }
         lifecycleScope.launch { driving.live.state.map { state -> Triple(state.news?.run { Triple(kind, stopIndex, sinceUtc) }, state.offer?.response?.id, state.urgency?.level) }.distinctUntilChanged().collect { warn() } }
         lifecycleScope.launch { driving.live.state.map { it.message }.distinctUntilChanged().collect { it?.let(::tell) } }
+        lifecycleScope.launch { driving.trouble.collect { it?.let(::tell) } }
+        lifecycleScope.launch { driving.yielded.drop(1).collect { invalidate() } }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 map.follow(true)
@@ -105,19 +108,24 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val turn = turns.turn
         val step = turn?.currentStep
         val car = if (state.running) carText(state) else turns.lines.let { (battery, next) -> CarText(battery, next, next.removePrefix("Next: ")) }
-        val atStop = turns.arrived || state.running && state.atCharger
+        val arrived = state.running && state.arrived
+        val atStop = turns.arrived || arrived || state.running && state.atCharger
+        val yielded = driving.yielded.value
         val actions = ActionStrip.Builder()
-        if (atStop) actions.addAction(button("Continue") { driving.goOn() })
+        if (arrived) Unit
+        else if (atStop) actions.addAction(button("Continue") { driving.goOn() })
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
         if (state.asks) actions.addAction(button("Ignore") { driving.live.ignore() })
-        actions.addAction(button("End") { driving.end() })
+        if (yielded) actions.addAction(button("Give turns") { driving.takeTurns() })
+        actions.addAction(button(if (arrived) "Done" else "End") { driving.end() })
         val own = driving.turn.value?.takeIf { it.turn != null && !atStop }
         val template = NavigationTemplate.Builder().setBackgroundColor(CARD_GROUND).setActionStrip(actions.build()).setMapActionStrip(mapActions(carContext, map))
         val facts = MessageInfo.Builder(car.title).apply { if (car.text.isNotEmpty()) setText(car.text) }.build()
         template.setNavigationInfo(
             when {
                 own != null -> RoutingInfo.Builder().setCurrentStep(carStep(own.turn!!), distance(rounded(own.metres))).apply { own.then?.let { setNextStep(carStep(it)) } }.build()
+                yielded && !state.asks -> MessageInfo.Builder("Another app gives the turns").setText(car.title).build()
                 atStop || !turns.running && state.running -> facts
                 turns.message != null -> MessageInfo.Builder(turns.message).build()
                 step == null || turn.navState == NavState.REROUTING -> RoutingInfo.Builder().setLoading(true).build()
@@ -144,7 +152,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
 }
 
 /** Fewer changes far from the turn. */
-private fun rounded(metres: Double) = (if (metres > 5_000) 1_000 else if (metres > 1_000) 100 else 10).let { (metres / it).toInt() * it }
+fun rounded(metres: Double) = (if (metres > 5_000) 1_000 else if (metres > 1_000) 100 else 10).let { (metres / it).toInt() * it }
 
 /** What would change, in one line. */
 fun questionText(state: DriveState): String {
@@ -175,6 +183,11 @@ fun carText(state: DriveState): CarText {
     val arrival = if (state.aboard != null) facts.then.orEmpty() else listOf(facts.arrival, facts.planned).filter { it != "" }.joinToString(", ")
     val reason = state.reason?.takeIf { !facts.atCharger && state.aboard == null }?.replaceFirstChar(Char::uppercase)
     val charging = state.atCharger && state.status != null
+    // Before anything else the driver has to know why there are no turns.
+    if (state.status == null) return CarText("Waiting for GPS", "Drive on. The turns start when the phone knows where it is", facts.next)
+    if (state.arrived) return CarText("You have arrived", "${facts.next}, battery ${facts.battery}", facts.next)
+    if (state.status.offRoute && !state.asks) return CarText("Off the road of the plan", if (state.rerouting) "Looking for a new road" else "Drive back to it, or tap Replan. $battery", facts.next)
+    if (state.noGps && !state.asks) return CarText("No GPS signal", "The numbers wait for the next position. $battery", facts.next)
     val title = if (state.asks) questionTitle(state) else if (charging) "Charging, ${facts.battery}, about ${duration(state.chargeMinutesLeft())} left" else state.low?.let(::headline) ?: battery
     val ferry = facts.then?.takeIf { it.startsWith(FERRY_FIRST) }
     val text = listOfNotNull(if (state.asks) questionText(state) else null, if (state.news == null) arrival else battery, state.slowerText()?.takeIf { state.low != null }, ferry ?: reason.takeIf { state.low == null }, charging.takeIf { it }?.let { reachText(state) }).filter { it != "" }.joinToString(". ")

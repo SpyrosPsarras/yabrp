@@ -503,6 +503,25 @@ class Model(
 
     fun useCarBattery() = set { copy(batteryTyped = false, battery = carBattery?.percent?.roundToInt() ?: battery) }
 
+    /** The position of the phone, for a list of what is near. */
+    suspend fun here() = locate()
+
+    /** A search that comes from another app. */
+    fun ask(words: String) {
+        if (state.value.vehicle == null) return
+        set { copy(stops = listOf(HERE, null)) }
+        openSearch(1)
+        search(words)
+    }
+
+    /** Goes there from here, with one tap in the car. */
+    fun planTo(place: Place) = planTrip(listOf(HERE, place))
+
+    fun planTrip(stops: List<Place?>) {
+        set { copy(stops = stops, leaveAt = null, shown = 0, screen = Screen.FORM) }
+        plan()
+    }
+
     fun plan() {
         val now = state.value
         val vehicle = now.vehicle ?: return
@@ -520,9 +539,12 @@ class Model(
                     wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(),
                 )
             }
-            show(now, client().plan(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes, now.carValues)))
+            show(now, client().plan(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues)))
         }
     }
+
+    /** Who drives to a charger may have less left than the usual minimum. The road to it must not fail because of that. */
+    private fun Preferences.lowest() = copy(minArrivalChargerPercent = minOf(minArrivalChargerPercent, LOWEST), minArrivalDestinationPercent = minOf(minArrivalDestinationPercent, LOWEST))
 
     /** Plans again with the chargers of an alternative fixed, so its numbers are checked like those of any plan. */
     fun useAlternative(index: Int) {
@@ -871,6 +893,7 @@ class Model(
         const val KEEP_MS = 29 * 86_400_000L
         const val ALONG_M = 3_000.0
         const val MOST_DRIVES = 150
+        const val LOWEST = 3.0
         const val NEAR_M = 10_000.0
         const val REPLACE_M = 30_000.0
     }

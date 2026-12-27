@@ -23,6 +23,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import yabrp.shared.plan.Turn
+import androidx.car.app.testing.navigation.TestNavigationManager
+import androidx.car.app.notification.CarAppExtender
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -257,6 +260,73 @@ class DrivingTest {
         wait(1.0)
         assertFalse(car.getCarService(ScreenManager::class.java).top is DriveScreen)
         controller.moveToState(Lifecycle.State.DESTROYED)
+    }
+
+    private fun turning() = roadPlan().run { copy(plan = plan.copy(turns = listOf(Turn(50_000.0, "Turn right onto E 6", "turn", "right"), Turn(180_000.0, "You have arrived", "arrive")))) }
+
+    @Test
+    fun `with our own turns the car knows that yabrp navigates, and another app can take over and give back`() {
+        val car = TestCarContext.createCarContext(app)
+        car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+        val host = car.getCarService(TestNavigationManager::class.java)
+        val controller = SessionController(CarSession(), car, Intent()).moveToState(Lifecycle.State.STARTED)
+        demoUntil(DemoKind.NORMAL, turning()) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        assertEquals(1, host.navigationStartedCount)
+        val trip = host.tripsSent.last()
+        assertEquals("Turn right onto E 6", trip.steps.single().cue.toString())
+        assertEquals("Charger A", trip.destinations.single().name.toString())
+        val note = LiveService.ongoing(app)
+        assertEquals("navigation", note.category)
+        assertEquals("Turn right onto E 6", CarAppExtender(note).contentText.toString())
+        assertTrue(CarAppExtender(note).contentTitle.toString(), CarAppExtender(note).contentTitle!!.endsWith(" km"))
+
+        // Another app starts to navigate.
+        host.navigationManagerCallback!!.onStopNavigation()
+        wait(1.0)
+        val sent = host.tripsSent.size
+        wait(3.0)
+        assertEquals("nothing more for the display of the car", sent, host.tripsSent.size)
+        assertNull(driving.turn.value)
+        assertTrue("the drive with its battery goes on", state.running)
+        assertNull(LiveService.ongoing(app).category)
+        val screen = car.getCarService(ScreenManager::class.java).top as DriveScreen
+        val template = screen.onGetTemplate() as NavigationTemplate
+        assertEquals("Another app gives the turns", (template.navigationInfo as MessageInfo).title.toString())
+        assertEquals(listOf("Replan", "Give turns", "End"), template.actionStrip!!.actions.map { it.title.toString() })
+
+        driving.takeTurns()
+        wait(2.0)
+        assertEquals(2, host.navigationStartedCount)
+        assertTrue(host.tripsSent.size > sent)
+        assertEquals("the host ended the first time by itself", 0, host.navigationEndedCount)
+        driving.end()
+        wait(1.0)
+        assertEquals(1, host.navigationEndedCount)
+        controller.moveToState(Lifecycle.State.DESTROYED)
+    }
+
+    @Test
+    fun `a test drive of the car needs no permission and no debug build`() {
+        val car = TestCarContext.createCarContext(app)
+        car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+        val controller = SessionController(CarSession(), car, Intent()).moveToState(Lifecycle.State.STARTED)
+        car.getCarService(TestNavigationManager::class.java).navigationManagerCallback!!.onAutoDriveEnabled()
+        driving.begin(turning(), activity = null)
+        repeat(100) { wait(0.25) }
+        assertTrue((state.status?.distanceM ?: 0.0) > 500)
+        driving.end()
+        controller.moveToState(Lifecycle.State.DESTROYED)
+        assertFalse(driving.autoDrive)
+    }
+
+    @Test
+    fun `the card says why there are no numbers yet, and when the trip is over`() {
+        val waiting = DriveState(roadPlan())
+        assertEquals("Waiting for GPS", carText(waiting).title)
+        demoUntil(DemoKind.NORMAL, roadPlan()) { it.arrived }
+        assertEquals("You have arrived", carText(state).title)
+        assertEquals(listOf("Done"), (car().second.onGetTemplate() as NavigationTemplate).actionStrip!!.actions.map { it.title.toString() })
+        assertEquals("No GPS signal", carText(DriveState(roadPlan(), status = state.status, noGps = true)).title)
     }
 
     @Test
