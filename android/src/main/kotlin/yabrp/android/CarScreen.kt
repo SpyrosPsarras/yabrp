@@ -99,6 +99,9 @@ class CarSession : Session(), DefaultLifecycleObserver {
     /** The host knows that yabrp navigates. */
     private var told = false
 
+    /** What yabrp was opened for. The first screen has to be there before it can be answered. */
+    private var asked: GeoAsk? = null
+
     init {
         lifecycle.addObserver(this)
     }
@@ -129,7 +132,7 @@ class CarSession : Session(), DefaultLifecycleObserver {
         lifecycleScope.launch { if (carContext.model.state.value.plan == null) map.around(carContext.model.here()) }
         val home = HomeScreen(carContext, map)
         val ask = geoAsk(intent.action, intent.dataString)
-        if (ask != null) lifecycleScope.launch { answer(ask) }
+        asked = ask
         val state = carContext.model.state.value
         // The trip of today is what the driver came for. Back goes to the other places.
         if (ask == null && state.plan != null && !state.changed && System.currentTimeMillis() - state.planStart < TODAY_MS) {
@@ -170,7 +173,10 @@ class CarSession : Session(), DefaultLifecycleObserver {
     override fun onCarConfigurationChanged(newConfiguration: Configuration) = map.draw()
 
     /** The first screen is there only now. A drive that began before the car screen opened would not show without this. */
-    override fun onStart(owner: LifecycleOwner) = sync()
+    override fun onStart(owner: LifecycleOwner) {
+        sync()
+        asked?.let { asked = null; answer(it) }
+    }
 
     override fun onDestroy(owner: LifecycleOwner) {
         driving.autoDrive = false
@@ -375,13 +381,43 @@ fun carStep(info: StepInfo): Step {
     return step.build()
 }
 
+/** The display behind the wheel draws its own arrows, and one of them crashed on a shape that it did not know. */
+fun carLane(direction: String): Int = when (direction) {
+    "slight left" -> LaneDirection.SHAPE_SLIGHT_LEFT; "left" -> LaneDirection.SHAPE_NORMAL_LEFT; "sharp left" -> LaneDirection.SHAPE_SHARP_LEFT
+    "slight right" -> LaneDirection.SHAPE_SLIGHT_RIGHT; "right" -> LaneDirection.SHAPE_NORMAL_RIGHT; "sharp right" -> LaneDirection.SHAPE_SHARP_RIGHT
+    "uturn" -> LaneDirection.SHAPE_U_TURN_LEFT
+    else -> LaneDirection.SHAPE_STRAIGHT
+}
+
+/** shortcut: a roundabout goes round as in countries that drive on the right. Tell the side from the country when somebody drives in Great Britain or Ireland. */
+fun carManeuver(turn: Turn): Int {
+    val left = turn.modifier?.endsWith("left") == true
+    val right = turn.modifier?.endsWith("right") == true
+    return when (turn.type) {
+        "depart" -> Maneuver.TYPE_DEPART
+        "arrive" -> Maneuver.TYPE_DESTINATION
+        "roundabout", "rotary" -> if ((turn.exit ?: 0) > 0) Maneuver.TYPE_ROUNDABOUT_ENTER_AND_EXIT_CCW else Maneuver.TYPE_ROUNDABOUT_ENTER_CCW
+        "merge" -> if (left) Maneuver.TYPE_MERGE_LEFT else if (right) Maneuver.TYPE_MERGE_RIGHT else Maneuver.TYPE_MERGE_SIDE_UNSPECIFIED
+        "fork" -> if (left) Maneuver.TYPE_FORK_LEFT else if (right) Maneuver.TYPE_FORK_RIGHT else Maneuver.TYPE_STRAIGHT
+        "on ramp" -> if (left) Maneuver.TYPE_ON_RAMP_SLIGHT_LEFT else if (right) Maneuver.TYPE_ON_RAMP_SLIGHT_RIGHT else Maneuver.TYPE_STRAIGHT
+        "off ramp" -> if (left) Maneuver.TYPE_OFF_RAMP_SLIGHT_LEFT else if (right) Maneuver.TYPE_OFF_RAMP_SLIGHT_RIGHT else Maneuver.TYPE_STRAIGHT
+        else -> when (turn.modifier) {
+            "slight left" -> Maneuver.TYPE_TURN_SLIGHT_LEFT; "left" -> Maneuver.TYPE_TURN_NORMAL_LEFT; "sharp left" -> Maneuver.TYPE_TURN_SHARP_LEFT
+            "slight right" -> Maneuver.TYPE_TURN_SLIGHT_RIGHT; "right" -> Maneuver.TYPE_TURN_NORMAL_RIGHT; "sharp right" -> Maneuver.TYPE_TURN_SHARP_RIGHT
+            "uturn" -> Maneuver.TYPE_U_TURN_LEFT
+            else -> Maneuver.TYPE_STRAIGHT
+        }
+    }
+}
+
 /** PROTOTYPE. A turn of the road server, for the car. */
 fun carStep(turn: Turn): Step {
     fun icon(picture: android.graphics.Bitmap) = CarIcon.Builder(IconCompat.createWithBitmap(picture)).build()
-    val step = Step.Builder(turn.text).setManeuver(Maneuver.Builder(Maneuver.TYPE_UNKNOWN).setIcon(icon(turnBitmap(turn, 128, android.graphics.Color.WHITE))).build())
+    val type = carManeuver(turn)
+    val step = Step.Builder(turn.text).setManeuver(Maneuver.Builder(type).apply { if (type == Maneuver.TYPE_ROUNDABOUT_ENTER_AND_EXIT_CCW) setRoundaboutExitNumber(turn.exit!!) }.setIcon(icon(turnBitmap(turn, 128, android.graphics.Color.WHITE))).build())
     if (turn.lanes.size > 1) {
         turn.lanes.forEach { lane ->
-            step.addLane(Lane.Builder().apply { lane.directions.ifEmpty { listOf("straight") }.forEach { addDirection(LaneDirection.create(LaneDirection.SHAPE_UNKNOWN, lane.good)) } }.build())
+            step.addLane(Lane.Builder().apply { lane.directions.ifEmpty { listOf("straight") }.forEach { addDirection(LaneDirection.create(carLane(it), lane.good)) } }.build())
         }
         step.setLanesImage(icon(lanesBitmap(turn.lanes, 74, android.graphics.Color.WHITE)))
     }

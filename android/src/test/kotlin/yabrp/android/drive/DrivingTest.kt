@@ -323,6 +323,19 @@ class DrivingTest {
     }
 
     @Test
+    fun `a request to navigate opens yabrp in the car, also when it was closed`() {
+        for ((link, screen) in listOf("geo:61.1,10.4?q=Lillehammer" to yabrp.android.PlanScreen::class, "geo:0,0?q=Lillehammer" to yabrp.android.SearchScreen::class, "geo:0,0" to yabrp.android.HomeScreen::class)) {
+            val car = TestCarContext.createCarContext(app)
+            car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+            val ask = Intent(yabrp.android.CAR_NAVIGATE, android.net.Uri.parse(link))
+            val controller = SessionController(CarSession(), car, ask).moveToState(Lifecycle.State.RESUMED)
+            wait(1.0)
+            assertEquals(link, screen, car.getCarService(ScreenManager::class.java).top::class)
+            controller.moveToState(Lifecycle.State.DESTROYED)
+        }
+    }
+
+    @Test
     fun `a test drive of the car needs no permission and no debug build`() {
         val car = TestCarContext.createCarContext(app)
         car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))

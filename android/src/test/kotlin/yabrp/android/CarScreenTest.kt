@@ -191,6 +191,18 @@ class CarScreenTest {
     }
 
     @Test
+    fun `every turn and lane has a shape that the display of the car knows`() {
+        val sides = listOf(null, "straight", "slight left", "left", "sharp left", "slight right", "right", "sharp right", "uturn")
+        for (type in listOf("depart", "arrive", "turn", "end of road", "continue", "fork", "merge", "on ramp", "off ramp", "roundabout", "rotary", "something new")) for (side in sides) for (exit in listOf(null, 0, 3)) {
+            val turn = yabrp.shared.plan.Turn(0.0, "Turn", type, side, exit, listOf(yabrp.shared.plan.TurnLane(listOf("left", "straight"), true), yabrp.shared.plan.TurnLane(emptyList(), false), yabrp.shared.plan.TurnLane(listOf("none"), false)))
+            val step = carStep(turn)
+            assertTrue("$type $side $exit", step.maneuver!!.type != androidx.car.app.navigation.model.Maneuver.TYPE_UNKNOWN)
+            assertTrue(step.lanes.flatMap { it.directions }.none { it.shape == androidx.car.app.navigation.model.LaneDirection.SHAPE_UNKNOWN })
+        }
+        assertEquals(androidx.car.app.navigation.model.Maneuver.TYPE_FORK_LEFT, carManeuver(yabrp.shared.plan.Turn(0.0, "", "fork", "slight left")))
+    }
+
+    @Test
     fun `missing values of the turn feed do no harm`() {
         carStep(StepInfo.builder().setManeuver(Maneuver.UNKNOWN).build())
         estimate(null, null, "x")
