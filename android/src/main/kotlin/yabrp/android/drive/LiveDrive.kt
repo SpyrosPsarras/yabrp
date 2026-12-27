@@ -520,14 +520,24 @@ class LiveDrive(
         }
     }
 
-    private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, wish: (ReplanRequest) -> ReplanRequest = { it }): PlanResponse = try {
-        client().replan(old.id, wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM)))
-    } catch (e: ServerException) {
-        // The server keeps plans in memory, so it forgets them when it restarts.
-        val vehicle = vehicleId()
-        if (e.code !in FORGOTTEN || vehicle == null) throw e
-        val rest = old.plan.stops.withIndex().filter { (i, stop) -> stop.charger == null && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
-        client().plan(PlanRequest(listOf(Stop(here.lat, here.lon, "Your position")) + rest.map { (_, stop) -> Stop(stop.lat, stop.lon, stop.name) }, status.batteryPercent, vehicle, preferences = wishes().first, car = wishes().second))
+    private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, wish: (ReplanRequest) -> ReplanRequest = { it }): PlanResponse {
+        val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
+        try {
+            return client().replan(old.id, asked)
+        } catch (e: ServerException) {
+            // The server keeps plans in memory, so it forgets them when it restarts.
+            val vehicle = vehicleId()
+            if (e.code !in FORGOTTEN || vehicle == null) throw e
+            val rest = old.plan.stops.withIndex().filter { (i, stop) -> stop.charger == null && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
+            val (preferences, car) = wishes()
+            // What the driver just chose is in the new plan too: the place to go to first, and the chargers to leave out.
+            return client().plan(
+                PlanRequest(
+                    listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(asked.via) + rest.map { (_, stop) -> Stop(stop.lat, stop.lon, stop.name) }, status.batteryPercent, vehicle,
+                    preferences = preferences.copy(excludedChargers = preferences.excludedChargers + asked.without), car = car,
+                ),
+            )
+        }
     }
 
     /** Sends what waits. Call it every 30 seconds, and when a trip ends. */

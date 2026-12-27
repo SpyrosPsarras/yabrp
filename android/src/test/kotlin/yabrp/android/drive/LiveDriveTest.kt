@@ -247,6 +247,21 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `after a restart of the server the new plan still has what the driver chose`() {
+        replan = { 404 to """{"code":"NOT_FOUND","message":"x"}""" }
+        demo(roadPlan(), DemoKind.NORMAL, 20.0)
+        drive.goTo(yabrp.shared.plan.Stop(60.5, 10.0, "Charger B", chargeHere = true))
+        waitFor { it.offer != null }
+        val asked = json.decodeFromString<PlanRequest>(server.asked.last { "/plans " in it.line }.body)
+        assertEquals(listOf("Your position", "Charger B", "End"), asked.stops.map { it.label })
+        assertTrue(asked.stops[1].chargeHere)
+        drive.ignore()
+        drive.without("Charger A")
+        waitFor { it.offer != null }
+        assertTrue("Charger A" in json.decodeFromString<PlanRequest>(server.asked.last { "/plans " in it.line }.body).preferences.excludedChargers)
+    }
+
+    @Test
     fun `charging ends when the car drives away`() {
         val plan = roadPlan()
         demo(plan, DemoKind.NORMAL, 99.0)
