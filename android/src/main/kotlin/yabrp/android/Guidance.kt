@@ -37,6 +37,18 @@ data class Drive(
 }
 
 /**
+ * Google's guidance is off, also when a server sends an Android key. yabrp gives the turns itself, and the map needs none of this.
+ * Turn it on again only when these three are done (review of 2026-12-27):
+ * - F2: destinations come with the route token of the server, so its spending guard counts them, and not straight from [Guidance].
+ * - F5: guidance ends with the trip, also when the trip ends by itself, and an answer to the terms dialog after End starts nothing.
+ * - F7: "Sound off" and "Warnings only" also silence Google's voice.
+ */
+private val GOOGLE_GUIDANCE = false
+
+/** Whether Google gives the turns. Everything that depends on it asks here. */
+fun googleGuides(key: MapKey) = GOOGLE_GUIDANCE && key == MapKey.READY
+
+/**
  * Google's one navigator, for the phone and the car. Main thread only.
  * Do not touch it before the Google key is set. Nobody has run it with a real key yet.
  */
@@ -51,6 +63,8 @@ object Guidance {
 
     /** Asks for Google's terms first when they are not accepted. That works only with an [activity]. */
     fun start(app: App, response: PlanResponse, activity: Activity?) {
+        // Whoever calls this, nothing of it may reach Google.
+        if (!GOOGLE_GUIDANCE) return
         val reason = when {
             navigateBlocked(app.model.state.value.mapKey, response.plan) != null -> navigateBlocked(app.model.state.value.mapKey, response.plan)
             !app.mayLocate -> "Allow the location for yabrp on the phone, then tap Navigate again."

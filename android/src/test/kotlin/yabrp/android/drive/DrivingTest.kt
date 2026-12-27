@@ -305,6 +305,23 @@ class DrivingTest {
         controller.moveToState(Lifecycle.State.DESTROYED)
     }
 
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `with a Google key yabrp still gives its own turns`() {
+        allow()
+        val state = app.model.javaClass.getDeclaredField("mutable").apply { isAccessible = true }.get(app.model) as kotlinx.coroutines.flow.MutableStateFlow<yabrp.android.AppState>
+        val before = state.value
+        state.value = before.copy(mapKey = yabrp.android.MapKey.READY)
+        driving.begin(turning(), activity = null)
+        goTo(0.0)
+        goTo(1.0)
+        assertTrue(driving.guiding.value)
+        assertEquals("Turn right onto E 6", driving.turn.value!!.turn!!.text)
+        assertFalse(yabrp.android.Guidance.state.value.running)
+        driving.end()
+        state.value = before
+    }
+
     @Test
     fun `a test drive of the car needs no permission and no debug build`() {
         val car = TestCarContext.createCarContext(app)

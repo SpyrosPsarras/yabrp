@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 import yabrp.android.App
 import yabrp.android.CarBattery
 import yabrp.android.Guidance
-import yabrp.android.MapKey
+import yabrp.android.googleGuides
 import yabrp.android.Sound
 import yabrp.android.obd.Dongle
 import yabrp.android.obd.DongleState
@@ -37,9 +37,9 @@ private fun utc() = System.currentTimeMillis() / 1000.0
 class Driving(private val app: App, private val scope: CoroutineScope) {
     val dongle = Dongle.of(app)
     val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { wishes to carValues } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) })
-    private val gps = Gps(app) { sample ->
+    private val gps = Gps(app) { sample, accuracyM ->
         add(sample)
-        if (oneMoreTry.now(dongle.state.value, sample)) dongle.retry()
+        if (oneMoreTry.now(dongle.state.value, sample, accuracyM)) dongle.retry()
     }
     private val notifier = Notifier(app)
 
@@ -76,7 +76,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     private val voice by lazy { voiced = true; Voice(app) }
 
     private fun guide(response: PlanResponse) {
-        guide = TurnGuide(response.plan).takeIf { it.hasTurns && app.model.state.value.mapKey != MapKey.READY }
+        guide = TurnGuide(response.plan).takeIf { it.hasTurns && !googleGuides(app.model.state.value.mapKey) }
         lost = 0
         if (guide == null) turn.value = null
         guiding.value = guide != null && !yielded.value
@@ -218,7 +218,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             gps.start()
             dongle.open()
         }
-        if (app.model.state.value.mapKey == MapKey.READY) Guidance.start(app, response, activity)
+        if (googleGuides(app.model.state.value.mapKey)) Guidance.start(app, response, activity)
     }
 
     /** Drives the plan [times] faster than a real car. The dongle stays out of it, and the server gets no samples. */

@@ -296,7 +296,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         }
         val list = ListTemplate.Builder().setSingleList(rows(response)).setHeader(header(title(response.plan) ?: "yabrp"))
         // The phone or the battery changed the trip, so this plan is not the one to drive.
-        val main = if (state.changed && state.canPlan) button("Plan again") { model.plan() } else button(if (other() != null) "Start this one" else if (state.mapKey == MapKey.READY) "Navigate" else "Start drive") { navigate(response) }
+        val main = if (state.changed && state.canPlan) button("Plan again") { model.plan() } else button(if (other() != null) "Start this one" else if (googleGuides(state.mapKey)) "Navigate" else "Start drive") { navigate(response) }
         return carContext.withMap(list, map, ActionStrip.Builder().addAction(main).build())
     }
 
@@ -428,7 +428,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     /** The plan or the key changed. */
     fun refresh() {
         val state = model.state.value
-        if (kind == state.map && (kind != MapKind.GOOGLE || (state.mapKey == MapKey.READY) == (google != null))) draw() else build()
+        if (kind == driveMap(state, live != null) && (kind != MapKind.GOOGLE || (state.mapKey == MapKey.READY) == (google != null))) draw() else build()
     }
 
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
@@ -446,7 +446,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         display = screen
         val shown = Presentation(carContext, screen.display)
         window = shown
-        kind = model.state.value.map
+        kind = driveMap(model.state.value, live != null)
         if (kind != MapKind.GOOGLE) {
             val view = keylessMap(kind, shown.context, target.dpi / 160f, info = false)!!
             keyless = view
@@ -532,7 +532,9 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     /** A question and the charging show the rest of the trip, and everything else follows the car. */
     fun drive(state: DriveState?) {
+        val other = driveMap(model.state.value, live != null) != driveMap(model.state.value, state != null)
         live = state
+        if (other) build()
         if (state != null) following = !(state.asks && asks) && !state.atCharger
         draw()
     }
