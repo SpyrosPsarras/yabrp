@@ -8,6 +8,7 @@ import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.Connector
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Plug
+import yabrp.shared.api.Network
 import java.sql.Connection
 import java.time.Instant
 import kotlin.math.PI
@@ -66,6 +67,17 @@ class ChargerStore(private val database: Database) : ChargerSource {
             db.createStatement().use { query ->
                 query.executeQuery("SELECT country, imported FROM charger_import").use {
                     buildMap { while (it.next()) put(it.getString(1), Instant.ofEpochSecond(it.getLong(2))) }
+                }
+            }
+        }
+    }
+
+    /** The networks with the most stations first. */
+    suspend fun networks(): List<Network> = withContext(Dispatchers.IO) {
+        database.transaction { db ->
+            db.createStatement().use { query ->
+                query.executeQuery("SELECT network, count(*) FROM charger WHERE network IS NOT NULL AND network != '' GROUP BY network COLLATE NOCASE ORDER BY 2 DESC, 1 LIMIT 300").use {
+                    buildList { while (it.next()) add(Network(it.getString(1), it.getInt(2))) }
                 }
             }
         }

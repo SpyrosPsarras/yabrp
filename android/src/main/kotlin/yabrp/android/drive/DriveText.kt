@@ -49,7 +49,7 @@ private fun DriveState.chargesAt(stop: StopForecast) = (plan?.plan?.stops?.getOr
 
 /** The ferries before the next stop that are not behind the car, with the metres to the port. */
 private val DriveState.ferries: List<Pair<PlanFerry, Double>> get() {
-    val next = status?.stops?.firstOrNull() ?: return emptyList()
+    val next = ahead.firstOrNull() ?: return emptyList()
     val stop = plan?.plan?.stops?.getOrNull(next.index) ?: return emptyList()
     val driven = stop.distanceM - next.distanceM
     return stop.ferries.map { it to it.afterM - driven }.filter { (ferry, toPort) -> toPort + ferry.distanceM > 100 }
@@ -61,7 +61,35 @@ val DriveState.aboard: PlanFerry? get() = ferries.firstOrNull()?.first?.takeIf {
 /** On the ferry, or in the queue for it. Below deck there is no GPS, so for the phone the car can still be in the queue. */
 val DriveState.atPort get() = status?.onFerry == true || ferries.firstOrNull()?.let { (_, toPort) -> toPort < AT_STOP_M } == true
 
-val DriveState.atCharger get() = status?.stops?.firstOrNull()?.let { it.distanceM < AT_STOP_M && chargesAt(it) } == true
+/** Near a charger of the plan and not on the move. */
+val DriveState.atCharger get() = ahead.firstOrNull()?.let { it.distanceM < AT_STOP_M && chargesAt(it) } == true && (speedKmh ?: 0.0) < STANDS_KMH
+
+/** The minutes from here to each stop ahead: driving to it, and then charging and waiting there. */
+fun legs(plan: Plan, status: LiveStatus, passed: Int = 0): List<Pair<Double, Double>> {
+    val extra = plan.totals?.let { all -> (all.totalMinutes - all.driveMinutes - all.chargeMinutes - plan.stops.sumOf { it.waitMinutes }) / plan.stops.count { it.charger != null }.coerceAtLeast(1) } ?: 0.0
+    var before = 0.0
+    return status.stops.filter { it.index > passed }.map { ahead ->
+        val stop = plan.stops[ahead.index]
+        val share = if (stop.distanceM > 0) ((ahead.distanceM - before) / stop.distanceM).coerceIn(0.0, 1.0) else 0.0
+        before = ahead.distanceM
+        stop.driveMinutes * share / status.correction.speed to stop.chargeMinutes + stop.waitMinutes + if (stop.charger != null) extra else 0.0
+    }
+}
+
+fun minutesLeft(plan: Plan, status: LiveStatus) = legs(plan, status).sumOf { (drive, stay) -> drive + stay }
+
+/** To the next stop. */
+fun DriveState.minutesToNext() = legs(plan!!.plan, status!!, passed).first().first
+
+/** The rest of the charging. It goes as fast as the plan says. */
+fun DriveState.chargeMinutesLeft(): Double {
+    val stop = plan!!.plan.stops[ahead.first().index]
+    val (from, to) = (stop.arrivalPercent ?: 0.0) to (stop.departurePercent ?: 0.0)
+    return if (to <= from) 0.0 else stop.chargeMinutes * ((to - status!!.batteryPercent) / (to - from)).coerceIn(0.0, 1.0)
+}
+
+/** "Stay under 80 km/h to arrive with 12%". */
+fun DriveState.slowerText() = status?.slower?.let { "Stay under ${it.maxKmh} km/h to arrive with ${percent(it.arrivalPercent)}" }
 
 fun batterySource(status: LiveStatus?, typed: Boolean = false): String {
     val age = status?.batteryAgeS
@@ -78,7 +106,7 @@ fun facts(state: DriveState): Facts {
     val plan = state.plan!!.plan
     val status = state.status
     val battery = percent(status?.batteryPercent ?: plan.battery.first().percent)
-    val ahead = status?.stops.orEmpty()
+    val ahead = state.ahead
     val stop = plan.stops[ahead.firstOrNull()?.index ?: 1]
     val target = stop.departurePercent?.takeIf { stop.chargeMinutes > 0 }
     val planned = percent(stop.arrivalPercent ?: 0.0)
@@ -158,17 +186,14 @@ fun offlineAdvice(plan: Plan, status: LiveStatus): String {
     val next = status.stops.firstOrNull { it.distanceM > AT_STOP_M }
     if (profile == null || next == null) return "$start $again"
     val target = status.distanceM + next.distanceM
-    fun use(slower: Double) = points(profile, status.distanceM, target, status.correction.copy(speed = max(0.5, status.correction.speed * slower)))
-    // From the forecast that the panel shows, so that both say the same.
-    fun arrival(slower: Double) = next.arrivalPercent + use(1.0) - use(slower)
     // The margin below which yabrp warns, or the advice would say that all is well right after a warning.
     val goal = next.minimumPercent + 3
-    if (arrival(1.0) >= goal) return "$start The old plan still works: you arrive at ${next.name} with ${percent(arrival(1.0))}. $again"
+    if (next.arrivalPercent >= goal) return "$start The old plan still works: you arrive at ${next.name} with ${percent(next.arrivalPercent)}. $again"
 
-    val slower = listOf(5, 10, 15, 20, 25, 30).firstOrNull { arrival(1 - it / 100.0) >= goal }
+    val slower = status.slower
     val charger = otherCharger(plan, status, target, profile)
     val advice = listOfNotNull(
-        slower?.let { "Drive about $it% slower, then you arrive at ${next.name} with ${percent(arrival(1 - it / 100.0))}." },
+        slower?.let { "Stay under ${it.maxKmh} km/h, then you arrive at ${next.name} with ${percent(it.arrivalPercent)}." },
         charger?.let { (name, metres) -> "${if (slower == null) "Charge" else "Or charge"} at $name, in ${kilometres(metres)}." },
     )
     return "$start ${advice.joinToString(" ").ifEmpty { "Slower is not enough. Find a charger before ${next.name}, for example in Google Maps." }} $again"

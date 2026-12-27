@@ -46,7 +46,7 @@ data class Weather(
     val temperatureC: Double,
     /** At the height of the car. */
     val windMs: Double,
-    /** Where the wind comes from, 0 is north, 90 is east. */
+    /** Where the wind comes from, 0 is north, 90 is east. NaN is always from ahead. */
     val windFromDeg: Double,
     val rainMmPerHour: Double,
 )

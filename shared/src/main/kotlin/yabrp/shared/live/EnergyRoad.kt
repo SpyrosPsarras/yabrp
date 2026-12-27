@@ -3,12 +3,19 @@ package yabrp.shared.live
 import yabrp.shared.plan.Correction
 import yabrp.shared.plan.EnergyProfile
 import kotlin.math.max
+import kotlin.math.min
 
 /** What the model gives a part of the road. */
-internal class Part(val airWh: Double, val rollWh: Double, val hillWh: Double, val heatWh: Double, val seconds: Double) {
+internal class Part(val metres: Double, val airWh: Double, val rollWh: Double, val hillWh: Double, val heatWh: Double, val seconds: Double) {
     fun drivingWh(speed: Double) = rollWh + airWh * speed * speed
 
     fun wh(correction: Correction) = correction.wh(airWh, rollWh, hillWh, heatWh)
+
+    /** The same with [maxMs] as the top speed. */
+    fun wh(correction: Correction, maxMs: Double): Double {
+        val speed = min(correction.speed, maxMs * seconds / max(metres, 1.0))
+        return if (speed >= correction.speed || speed <= 0) wh(correction) else hillWh + correction.driving * drivingWh(speed) + heatWh / speed
+    }
 }
 
 /** The road just driven that a new forecast is checked against. */
@@ -45,7 +52,7 @@ internal class EnergyRoad(profile: EnergyProfile) {
     fun lineAt(distanceM: Double) = read(along, line, distanceM)
 
     fun between(fromM: Double, toM: Double) =
-        Part(part(air, fromM, toM), part(roll, fromM, toM), part(hill, fromM, toM), part(heat, fromM, toM), part(seconds, fromM, toM))
+        Part(toM - fromM, part(air, fromM, toM), part(roll, fromM, toM), part(hill, fromM, toM), part(heat, fromM, toM), part(seconds, fromM, toM))
 
     /** The pieces of the road from one place to another. */
     inline fun walk(fromM: Double, toM: Double, visit: (Part) -> Unit) {

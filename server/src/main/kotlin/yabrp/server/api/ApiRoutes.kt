@@ -29,18 +29,25 @@ import yabrp.server.VERSION
 import yabrp.server.chargers.ChargerStore
 import yabrp.server.google.MAX_PLACES
 import yabrp.server.google.PlaceSearch
+import yabrp.server.planner.ChargerSource
+import yabrp.server.planner.LatLon
 import yabrp.server.planner.SourceException
+import yabrp.server.planner.along
+import yabrp.server.planner.with
 import yabrp.server.plans.NoLiveTrip
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
 import yabrp.shared.api.ApiError
+import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
+import yabrp.shared.api.Position
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.api.VehicleSummary
+import yabrp.shared.geo.decodePolyline
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.VehicleProfile
 import java.security.MessageDigest
@@ -49,6 +56,7 @@ import java.time.Instant
 
 private const val MAX_BODY_BYTES = 100_000L
 private const val MAX_SEARCH_TEXT = 200
+private const val MAX_CHARGERS = 300
 
 private class RequestException(val status: HttpStatusCode, val error: ApiError) : Exception(error.message)
 
@@ -83,7 +91,7 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, sourcesName: String, androidKey: String?, token: String?) =
+fun Route.apiRoutes(plans: Plans, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, sourcesName: String, androidKey: String?, token: String?) =
     route("/api/v1") {
         if (token != null) {
             val wanted = "Bearer $token".toByteArray()
@@ -112,8 +120,21 @@ fun Route.apiRoutes(plans: Plans, telemetry: Telemetry, places: PlaceSearch, cha
         post("/plans") {
             val request = read<PlanRequest>()
             val vehicle = catalogue.find { it.id == request.vehicleId } ?: throw badRequest("The server does not know this car")
-            call.respond(plans.create(request, vehicle))
+            call.respond(plans.create(request, vehicle.with(request.preferences)))
         }
+        post("/places/at") {
+            val here = read<Position>()
+            val place = places.at(LatLon(here.lat, here.lon)) ?: throw notFound("A name for this place")
+            call.respond(SearchResult(place.address, here.lat, here.lon, place.placeId))
+        }
+        post("/chargers") {
+            val search = read<ChargerSearch>()
+            val vehicle = catalogue.find { it.id == search.vehicleId } ?: throw badRequest("The server does not know this car")
+            val line = decodePolyline(search.line)
+            if (line.isEmpty()) throw badRequest("The line has no points")
+            call.respond(vehicle.along(line, near.near(line, search.withinM), search.minKw, MAX_CHARGERS))
+        }
+        get("/networks") { call.respond(chargers.networks()) }
         get("/plans/{id}") { call.respond(plans.find(call.parameters["id"]!!) ?: throw notFound("This plan")) }
         get("/plans/{id}/trace") { call.respond(plans.trace(call.parameters["id"]!!) ?: throw notFound("This plan")) }
         post("/plans/{id}/live") {

@@ -249,7 +249,7 @@ class PlannerTest {
             reason(240.0, start = 80.0),
         )
         assertEquals(
-            "No charger within range between km 0 and 240. It works with every charger power and plug",
+            "No charger within range between km 0 and 240. It works with every charger power, plug and size",
             reason(240.0, start = 90.0, preferences = Preferences(minChargerKw = 300.0, maxSpeedKmh = 100.0)),
         )
         assertEquals("No charger within range between km 150 and 900", reason(900.0, start = 90.0))

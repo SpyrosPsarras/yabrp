@@ -37,6 +37,8 @@ import yabrp.server.planner.RouteSource
 import yabrp.server.planner.SourceException
 import yabrp.server.plans.PlanTrace
 import yabrp.shared.api.ApiError
+import yabrp.shared.api.FoundCharger
+import yabrp.shared.api.Network
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
@@ -112,6 +114,20 @@ class ApiTest {
         assertTrue(trace.calls.all { it.result.startsWith("ok") && it.durationMs >= 0 }, "${trace.calls}")
         assertEquals(created.plan.stops, trace.stops)
         assertEquals(PlanStatus.OK, trace.status)
+    }
+
+    @Test
+    fun `chargers along a road, and what is at a place`() = server {
+        val line = yabrp.shared.geo.encodePolyline(listOf(LatLon(60.5, 11.07), LatLon(61.0, 11.07)))
+        fun search(within: Int, kw: Int = 0) = """{"vehicleId":"vw-e-golf-2019","line":${Json.encodeToString(line)},"withinM":$within,"minKw":$kw}"""
+        val found = post("/chargers", search(2000)).read<List<FoundCharger>>().single()
+        assertEquals("Hamar", found.charger.name)
+        assertEquals(2, found.charger.plugs)
+        assertEquals(0.29 * 111_195, found.alongM, 100.0)
+        assertEquals(emptyList(), post("/chargers", search(2000, kw = 100)).read<List<FoundCharger>>())
+        assertEquals(400, post("/chargers", search(100_000)).status.value)
+        assertEquals(emptyList(), client.get("/api/v1/networks").read<List<Network>>())
+        assertEquals(404, post("/places/at", """{"lat":60.0,"lon":11.0}""").status.value)
     }
 
     @Test

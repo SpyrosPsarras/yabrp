@@ -143,7 +143,7 @@ class Notifier(private val context: Context) {
     private var told = false
 
     fun show(state: DriveState, inFront: Boolean) {
-        val notice = state.notice
+        val notice = state.news
         if (notice == null || inFront) {
             if (warned != null) NotificationManagerCompat.from(context).cancel(WARNING_ID)
             // Seen on the screen, so it is no news later.

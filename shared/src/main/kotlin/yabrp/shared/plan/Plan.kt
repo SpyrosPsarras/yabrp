@@ -78,6 +78,8 @@ data class PlanStop(
     /** Null at the destination. */
     val departurePercent: Double? = null,
     val chargeMinutes: Double = 0.0,
+    /** The time that the user wants to stay longer than the charging takes. */
+    val waitMinutes: Double = 0.0,
     /** False when the drive to this stop fails. */
     val validStep: Boolean = true,
     val charger: PlanCharger? = null,
@@ -114,6 +116,8 @@ data class PlanCharger(
     val plug: VehiclePlug,
     val powerKw: Double,
     val attribution: String,
+    /** How many of these plugs the station has. Null when the source does not say. */
+    val plugs: Int? = null,
 )
 
 @Serializable
@@ -121,8 +125,10 @@ data class PlanTotals(
     val distanceM: Double,
     val driveMinutes: Double,
     val chargeMinutes: Double,
-    /** Driving, charging and the overhead of each charge stop. */
+    /** Driving, charging, the overhead of each charge stop, and waiting. */
     val totalMinutes: Double,
+    /** What the drive takes from the battery. */
+    val energyWh: Double = 0.0,
 )
 
 @Serializable
