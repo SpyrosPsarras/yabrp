@@ -12,7 +12,10 @@ android {
 
     defaultConfig {
         // Temporary. The real ID is open (design Q4) and can never change after release.
-        applicationId = "com.example.evplanner.temporary"
+        // -PappId and -Pabi make the build for a real car: Play refuses com.example, and takes only a smaller file.
+        applicationId = providers.gradleProperty("appId").getOrElse("com.example.evplanner.temporary")
+        providers.gradleProperty("abi").orNull?.let { ndk.abiFilters += it }
+        manifestPlaceholders["appName"] = providers.gradleProperty("appName").getOrElse("@string/app_name")
         minSdk = 24
         targetSdk = 36
         versionCode = 1
