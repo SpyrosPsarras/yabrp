@@ -106,10 +106,12 @@ fun YabrpApp(model: Model) {
     val live by LocalContext.current.driving.live.state.collectAsState()
     val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme(); Look.HOUR -> nightNow(state) }
     val activity = LocalActivity.current as ComponentActivity
-    // The icons of the status bar must stand out from the app, not from the device setting.
-    LaunchedEffect(dark) { SystemBarStyle.auto(Transparent, Transparent) { dark }.let { activity.enableEdgeToEdge(it, it) } }
+    val pages = rememberSaveable(saver = PAGES) { PageStack() }
+    // A drive runs on when the user looks at something else, so every other page says so.
+    val strip = live.running && (state.screen != Screen.NAVIGATION || pages.open)
+    // The icons of the status bar must stand out from the app, not from the device setting. The strip is light in the dark look, and the other way round.
+    LaunchedEffect(dark, strip) { activity.enableEdgeToEdge(SystemBarStyle.auto(Transparent, Transparent) { dark != strip }, SystemBarStyle.auto(Transparent, Transparent) { dark }) }
     YabrpTheme(dark) {
-        val pages = rememberSaveable(saver = PAGES) { PageStack() }
         BackHandler(state.screen != Screen.HOME && (state.connected || state.screen != Screen.SETUP)) { model.back() }
         // A drive can start or end in the car too.
         LaunchedEffect(live.running) {
@@ -117,8 +119,6 @@ fun YabrpApp(model: Model) {
         }
         // The question about the battery comes first, whatever is open.
         LaunchedEffect(live.running && live.notice != null && live.low != null) { if (live.running && live.notice != null && live.low != null) { pages.close(); model.openNavigation() } }
-        // A drive runs on when the user looks at something else, so every other page says so.
-        val strip = live.running && (state.screen != Screen.NAVIGATION || pages.open)
         Column(Modifier.fillMaxSize().background(LocalColours.current.panel)) {
             if (strip) DriveStrip(live) { pages.close(); model.openNavigation() }
             Box(Modifier.weight(1f).then(if (strip) Modifier.consumeWindowInsets(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)) else Modifier)) {
