@@ -93,6 +93,12 @@ After a real drive the app compares the whole drive with its plan, at the real s
 - **Motorways without a limit** count as 130 km/h, the recommended speed in Germany. An own maximum in the settings replaces that.
 - **On the road** the tracker compares the real speed with the limit, not with the arrival time.
 
+### The tip for a lower top speed
+
+`Plan.slower` names a top speed of 120, 110, 100 or 90 km/h that makes the whole trip at least 5 minutes faster. Both must say so: the estimates, which see all speeds with the same chargers and roads, and a real plan at the best of these speeds. A replan has no tip.
+
+Do not compare two finished plans to find a tip. On a long trip they can differ by 30 minutes because the planner found other chargers, not because of the speed. Hamburg to Munich takes 778 minutes at 130 km/h and 753 at 120, but with the same chargers the lower speed saves only 3 to 11.
+
 ## Live correction
 
 `TripTracker` in `yabrp.shared.live` follows a trip. It has no network and no Android in it. The phone and the server run the same code: make one from the plan, give it every sample with `add`, read `status`. When a live reply holds a `profile`, give it to `use`.
@@ -101,11 +107,11 @@ After a real drive the app compares the whole drive with its plan, at the real s
 
 | Rule | Number |
 |---|---|
-| Compares the car with the model | every 2 km |
-| Trust | a Kalman filter: a battery value is right to 1 point, one comparison to 1.5, a car to 15% of the model. So early evidence moves the arrival little |
+| Compares the car with the model | every 700 m |
+| Trust | a Kalman filter: a battery value is right to 1.4 points, one comparison to 2, a car to 15% of the model. So early evidence moves the arrival little |
 | Forgets old road | the consumption may drift 3% per 20 km |
 | Limits of the driving factor | 0.7 to 1.6 |
-| Speed | the mean against the plan, 0.8 to 1.25, weighed by the planned air drag, so a street says less than a motorway. The planned speed counts like 20 km at 90 km/h and fades over 20 km. Below half of the planned speed is a jam and does not count |
+| Speed | the mean against the plan, 0.65 to 1.25, weighed by the planned air drag, so a street says less than a motorway. The planned speed counts like 20 km at 90 km/h and fades over 20 km. Below 65% of the planned speed is a jam and does not count |
 | Nothing learned | while charging, after 2 minutes within 100 m, off the route, in a gap over 5 minutes that is much longer than the drive |
 | Wrong battery value | 5 points or more from the estimate. Three in a row that agree count as true |
 | Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan, or below the minimum itself. The arrival must be lower than that by its own doubt, which shrinks as the trip goes on. Ends 2 points above the limit |

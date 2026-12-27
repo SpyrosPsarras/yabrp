@@ -119,8 +119,7 @@ class SimulatedDrivesTest {
                 for (share in listOf(0.5, 0.75).filter { it * errors.runs.first().legKm >= LEARNED_KM }) {
                     assertTrue(errors.mean(share) { it.corrected } <= max(2.0, errors.mean(share) { it.plain } * 0.6), "$name helps too little: $errors")
                 }
-                // The margin of the warnings (design 11.4).
-                assertTrue(errors.mean(0.75) { it.corrected } <= 3.0, "$name: $errors")
+                assertTrue(errors.mean(0.75) { it.corrected } <= 2.5, "$name: $errors")
             }
         }
     }

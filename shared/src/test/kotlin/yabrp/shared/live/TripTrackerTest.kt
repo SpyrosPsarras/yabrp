@@ -48,9 +48,11 @@ class TripTrackerTest {
     @Test
     fun `the first hundred metres change nothing, and the trust grows with the road`() {
         val car = car()
-        car.drive(1.9, driving = 1.5)
+        car.drive(0.6, driving = 1.5)
         assertEquals(1.0, car.driving)
         assertEquals(0.0, car.status.correction.trust)
+        car.drive(1.9, driving = 1.5)
+        assertTrue(car.driving < 1.01 && car.status.correction.trust < 0.02)
         car.drive(10.0, driving = 1.2)
         val early = car.status.correction
         car.drive(50.0, driving = 1.2)
@@ -481,8 +483,8 @@ class TripTrackerTest {
 
     @Test
     fun `it warns for a battery that gets too low on a climb before the stop`() {
-        // 20% planned on the top at km 60, then a steep descent brings it to 26%.
-        val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else (70 - km).coerceIn(0.0, 10.0) * 120 }
+        // 20% planned on the top at km 60, then a steep descent brings it to 31%.
+        val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else 1200 - (km - 60).coerceIn(0.0, 10.0) * 170 }
         val car = car(plan(chargerKm = 70, start = 66.7, heightM = top))
         car.drive(35.0, driving = 1.6)
         val notice = assertNotNull(car.status.notices.find { it.kind == NoticeKind.LOW_ON_THE_WAY }, "${car.status}")
