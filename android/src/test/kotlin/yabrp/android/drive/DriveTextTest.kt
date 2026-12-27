@@ -154,6 +154,14 @@ class DriveTextTest {
     }
 
     @Test
+    fun `the notification shows the part of the trip, and the battery at a charger`() {
+        assertEquals(29, ongoingPart(state(DemoKind.NORMAL, 52.0))!!)
+        val charging = state(DemoKind.NORMAL, 99.9).copy(speedKmh = 0.0)
+        assertEquals(charging.status!!.batteryPercent, ongoingPart(charging)!!.toDouble(), 0.5)
+        assertNull(ongoingPart(DriveState()))
+    }
+
+    @Test
     fun `the minutes count to the next stop`() {
         val state = state(DemoKind.NORMAL, 52.0)
         // 100 km take 67 minutes.

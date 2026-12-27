@@ -27,6 +27,7 @@ import yabrp.android.TAG
 import yabrp.android.percent
 import yabrp.shared.api.Notice
 import yabrp.shared.api.NoticeKind
+import kotlin.math.roundToInt
 
 const val SHOW_DRIVE = "yabrp.SHOW_DRIVE"
 private const val STOP = "yabrp.STOP"
@@ -93,9 +94,16 @@ class LiveService : Service() {
             val stop = PendingIntent.getService(context, 0, Intent(context, LiveService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
             return NotificationCompat.Builder(context, ONGOING).setSmallIcon(R.drawable.ic_navigate).setContentTitle(title).setContentText(text)
                 .setContentIntent(openPhone(context)).setOngoing(true).setSilent(true).setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-                .addAction(0, if (state.running) "End drive" else "Stop", stop).build()
+                .addAction(0, if (state.running) "End drive" else "Stop", stop).apply { ongoingPart(state)?.let { setProgress(100, it, false) } }.build()
         }
     }
+}
+
+/** How much of the trip is done, and at a charger how full the battery is, in percent. */
+fun ongoingPart(state: DriveState): Int? {
+    val status = state.status ?: return null
+    val whole = state.plan?.plan?.stops?.sumOf { it.distanceM } ?: return null
+    return (if (state.atCharger) status.batteryPercent else status.distanceM / whole.coerceAtLeast(1.0) * 100).roundToInt().coerceIn(0, 100)
 }
 
 fun ongoingText(state: DriveState, soc: Double?): Pair<String, String> {
