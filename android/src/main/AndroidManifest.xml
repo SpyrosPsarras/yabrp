@@ -32,7 +32,7 @@
         android:name=".App"
         android:allowBackup="false"
         android:icon="@drawable/ic_app"
-        android:label="@string/app_name"
+        android:label="${appName}"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true">
 
@@ -54,6 +54,30 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="yabrp" />
+            </intent-filter>
+            <!-- "Navigate to ..." from the Assistant and other apps, also for Android Auto (Google's rule NF-6). -->
+            <intent-filter>
+                <action android:name="android.intent.action.NAVIGATE" />
+                <action android:name="androidx.car.app.action.NAVIGATE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="geo" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="geo" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="geo.action" />
             </intent-filter>
         </activity>
 

@@ -2,7 +2,7 @@
 
 Every feature and behaviour of A Better Route Planner (ABRP) that we could find, what yabrp has, and what is missing. What is Premium at ABRP is free in yabrp, always.
 
-ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an account and without Premium, with a simulated drive on the E6 from Oslo. yabrp is the state of version 6 on 2026-12-27, for the phone. The page has the planning rows (26 to 30, 32, 33, 36 to 38, 46, 47, 49 to 51), and the car screen rows 1 to 6 and 21 to 23.
+ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an account and without Premium, with a simulated drive on the E6 from Oslo. yabrp is the state after version 6 on 2026-12-27, for the phone. The page has the planning rows (26 to 30, 32 to 38, 40, 46, 47, 49 to 51, 58), and the car screen rows 1 to 6 and 21 to 23.
 
 ## How to read it
 
@@ -23,7 +23,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 5 | Question when the battery will not last: map zooms to the change, road red, new charger as a green plus with its minutes, "-10%" at the destination, Accept and Dismiss | free | app | Have. It works out the better plan first, shows it on the map, then asks. In the car too | | | |
 | 6 | After Dismiss: a strip above the time says which speed still reaches the destination | free | app | Have, with every low battery warning | | | |
 | 7 | A faster route or a better charger is offered, with the minutes saved. Closes after up to 30 s. Dismissed offers stay away longer when they gain little | free, with live traffic and charger status Premium | pic, help | Only when the car has more battery than planned and the new plan saves at least 3 minutes. Closes after 30 s | Compare plans for traffic and busy chargers | M | data |
-| 8 | Labels at the forks: "+1 min", "Similar time", with the charger there. One tap changes the route | free | app | Labels on the plan page, not during the drive | Alternatives during the drive | M | |
+| 8 | Labels at the forks: "+1 min", "Similar time", with the charger there. One tap changes the route | free | app | Have, for the next charger: a label on the map and a row in the sheet. A tap works it out and asks, so a wrong tap changes nothing | Other roads, not only other chargers | M | |
 | 9 | Off the route: "Calculating route" at once, no question, map keeps following | free | app | Have. A new road without a question | | | |
 | 10 | Sheet pulled up: all stops with arrival, charge and time, battery with - and +, Add stop, Share, Settings, End | free | app | Have. Without Share during the drive | | | |
 | 11 | Without live data the battery is an estimate that goes down with the distance | free | app | Have, and it says that it is an estimate | | | |
@@ -59,13 +59,13 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 31 | Restaurant, café, hotel or toilet stop: ABRP lists chargers with such a place, the extra minutes and the walk | free | app | Nothing | Everything | L | data: OpenStreetMap places |
 | 32 | Leave at a date and time. Battery at the start with 80, 90, 100% | free | app | Have, with the three chips | | | |
 | 33 | Plan options: stops, arrival battery, avoid tolls, motorways, ferries, borders, networks | free | app | Have, except borders | Avoid borders. Low value in the Nordics | S | |
-| 34 | A pale estimated road as soon as two places are known | free | app | Nothing before Plan | Road before planning | S | |
-| 35 | Drag the road to change it | free | help | Nothing. Long press adds a place instead | Everything | M | |
+| 34 | A pale estimated road as soon as two places are known | free | app | Have, with time and distance. Not with Google as the source, where each road costs | | | |
+| 35 | Drag the road to change it | free | help | Have: hold and pull in the app, the mouse on the page. Not with Google as the source, before there is a plan | | | |
 | 36 | Long press on the map: address, Add to plan, Nearby chargers | free | app | Have, with Home, Work and Bookmark | | | |
 | 37 | Chargers along the route with filter and + | free | app | Have, with a filter for power | Filter for network and plugs in the list | S | |
 | 38 | Weather: forecast, season or typed in | forecast Premium, others free | app | Have. Typed weather counts only for planning, never on the road | Season as a choice | S | |
 | 39 | Live traffic | Premium | help | With Google's routes | | | key |
-| 40 | Share: link, live drive, other map app, Excel, calendar | free | app (list) | Plan as text with a map link, and the calendar | Link that opens the plan, for users of one server | M | |
+| 40 | Share: link, live drive, other map app, Excel, calendar | free | app (list) | Have: the plan as text, a link that opens the trip on the page and in the app, and the calendar | Sharing a drive while it runs | M | |
 | 41 | Save plans, home, work, bookmarks | account | app (asks for login) | Home, Work, bookmarks and trips, on the phone | The same on the server and the page | M | |
 | 42 | Ferry: long press on a ferry line adds it | free | help | Ferry as an own step, with and without it compared | Have the better part. Choose a ferry by hand | M | key |
 | 43 | Battery chart and table | free | web | Have. We did not find them in ABRP's app | | | |
@@ -93,10 +93,10 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 55 | Learns the use of this car | free with live data | help | Built by the live thread: learns from drive to drive | Test in the car | | car |
 | 56 | Android Auto: map with driving panel, battery now and on arrival, free plugs, alternatives, Home, Work, chargers | Premium | pic (CarPlay, which shares its code) | Plan, stops, turns, battery and warnings | Quick places and chargers | M | key, car |
 | 57 | Settings: use, maximum speed, speed compared with the limit, plugs, **battery wear** | free | app | Have. Wear is the usable battery in kWh | | | |
-| 58 | Several configurations: winter, trailer, roof box | Premium | pic, help | Nothing | Copies of a car with their own use | M | |
+| 58 | Several configurations: winter, trailer, roof box | Premium | pic, help | Have, as what is on the car: roof box, trailer or own, with extra consumption and a top speed. Each device has its own list | | | |
 | 59 | Over 1,400 cars, with picture and colour | free | app | One car | More cars. No open source has measured curves | L | data |
 | 60 | Several cars | Premium | app (list) | Choice of car | With #59 | S | #59 |
-| 61 | Drive and charge history, export | Premium | app (page), help | The server keeps the samples | A page for them | M | car |
+| 61 | Drive and charge history, export | Premium | app (page), help | Have for drives, on the phone: distance, battery, consumption, charge stops, chart, table to share. A drive that Android cuts off is lost | Charging at home | M | car |
 | 62 | Battery from the car maker's cloud | Premium | help | Any program can send it to our server | See section 8 | | |
 | 63 | Share a car or its live data | Premium | app (page), help | Nothing | For users of one server | M | |
 
@@ -139,7 +139,7 @@ All seen in the app:
 
 Every other row above is done.
 
-- **No new data, still open:** #8 alternatives during the drive, #34 a road before planning, #35 dragging the road, #40 a link to a plan, #56 quick places on the car screen, #58 copies of a car, #61 a page for the drive history, #63 sharing between users, #69 languages and miles, and the small rests in #1, #4, #12, #13, #14, #17, #27, #33, #37, #38, #47 and #67.
+- **No new data, still open:** #56 quick places on the car screen, #63 sharing between users, other roads in #8, #69 languages and miles, and the small rests in #1, #4, #12, #13, #14, #17, #27, #33, #37, #38, #47 and #67.
 - **New data:** #44 free plugs first, because every ABRP user looks for the green "5/6". Then #45, #31, #18, #48, #52, #59.
 - **A real car:** #22, #25, #54, #55.
 

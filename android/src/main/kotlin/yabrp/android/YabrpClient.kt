@@ -6,6 +6,8 @@ import kotlinx.serialization.json.Json
 import yabrp.shared.api.ApiError
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
+import yabrp.shared.api.RoadReply
+import yabrp.shared.api.RoadRequest
 import yabrp.shared.api.Network
 import yabrp.shared.api.Position
 import yabrp.shared.api.LiveReply
@@ -45,6 +47,8 @@ class YabrpClient(private val server: String, private val token: String) {
     suspend fun at(position: Position): SearchResult = call("places/at", json.encodeToString(position))
 
     /** The first search in a country can wait until the server has loaded its chargers. */
+    suspend fun road(ask: RoadRequest): RoadReply = call("road", json.encodeToString(ask), timeoutMs = 60_000)
+
     suspend fun chargers(search: ChargerSearch): List<FoundCharger> = call("chargers", json.encodeToString(search), timeoutMs = 60_000)
     suspend fun networks(): List<Network> = call("networks")
 

@@ -37,8 +37,8 @@ import yabrp.shared.plan.Plan
 
 /** The whole trip, or the open stop, in the part of the map that [covered] leaves free. [again] goes up when the user asks to see the whole trip. */
 @Composable
-fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, kind: MapKind = MapKind.GOOGLE, follow: Boolean = false, long: ((Double, Double) -> Unit)? = null, move: () -> Unit = {}) {
-    if (kind != MapKind.GOOGLE) return KeylessTripMap(kind, scene, covered, again, modifier, car, tap, follow, long, move)
+fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, kind: MapKind = MapKind.GOOGLE, follow: Boolean = false, long: ((Double, Double) -> Unit)? = null, move: () -> Unit = {}, drag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null) {
+    if (kind != MapKind.GOOGLE) return KeylessTripMap(kind, scene, covered, again, modifier, car, tap, follow, long, move, drag)
     // Google shows an empty map for a key that it refuses, without telling the app.
     var silent by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -66,7 +66,7 @@ fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modi
 
 /** PROTOTYPE. The maps that need no key. */
 @Composable
-private fun KeylessTripMap(kind: MapKind, scene: Scene, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, follow: Boolean, long: ((Double, Double) -> Unit)?, move: () -> Unit) = key(kind) {
+private fun KeylessTripMap(kind: MapKind, scene: Scene, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, follow: Boolean, long: ((Double, Double) -> Unit)?, move: () -> Unit, drag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)?) = key(kind) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val dark = LocalColours.current.dark
@@ -78,7 +78,7 @@ private fun KeylessTripMap(kind: MapKind, scene: Scene, covered: Rect, again: In
     }
     LaunchedEffect(map, scene, dark) { map.show(scene, dark) }
     LaunchedEffect(map, covered) { map.cover(covered) }
-    SideEffect { map.onTap = tap; map.onLongPress = long; map.onMove = move }
+    SideEffect { map.onTap = tap; map.onLongPress = long; map.onMove = move; map.onDrag = drag }
     LaunchedEffect(map, car, follow) { map.car(car, follow) }
     LaunchedEffect(map, scene, covered, again, follow) {
         val open = scene.pins.filter { it.chosen }.map { it.lat to it.lon }

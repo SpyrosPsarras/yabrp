@@ -32,6 +32,8 @@ import yabrp.server.google.MAX_PLACES
 import yabrp.server.google.PlaceSearch
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.LatLon
+import yabrp.server.planner.RouteOptions
+import yabrp.server.planner.RouteSource
 import yabrp.server.planner.SourceException
 import yabrp.server.planner.along
 import yabrp.server.planner.shown
@@ -45,6 +47,8 @@ import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.Position
 import yabrp.shared.api.ReplanRequest
+import yabrp.shared.api.RoadReply
+import yabrp.shared.api.RoadRequest
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.ShownAverage
@@ -53,6 +57,7 @@ import yabrp.shared.api.VehicleSummary
 import yabrp.shared.car.CarSettings
 import yabrp.shared.car.CarValues
 import yabrp.shared.geo.decodePolyline
+import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.VehicleProfile
 import yabrp.shared.plan.facts
@@ -101,7 +106,7 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, sourcesName: String, androidKey: String?, token: String?) =
+fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, token: String?) =
     route("/api/v1") {
         if (token != null) {
             val wanted = "Bearer $token".toByteArray()
@@ -154,6 +159,13 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             val here = read<Position>()
             val place = places.at(LatLon(here.lat, here.lon)) ?: throw notFound("A name for this place")
             call.respond(SearchResult(place.address, here.lat, here.lon, place.placeId))
+        }
+        post("/road") {
+            val ask = read<RoadRequest>()
+            // The first step of a plan asks for the same road. At Google every question costs, also for a trip that nobody plans.
+            if (sourcesName == "google") throw badRequest("This server shows the road only with a plan, because Google counts every road")
+            val route = roads.route(ask.places.map { LatLon(it.lat, it.lon) }, RouteOptions(avoidTolls = ask.avoidTolls, avoidHighways = ask.avoidHighways, avoidFerries = ask.avoidFerries))
+            call.respond(RoadReply(encodePolyline(route.points), route.legs.sumOf { it.distanceM }, route.legs.sumOf { it.durationS } / 60))
         }
         post("/chargers") {
             val search = read<ChargerSearch>()

@@ -21,6 +21,9 @@ interface KeylessMap {
     /** A long press on a place, with its latitude and longitude. */
     var onLongPress: ((Double, Double) -> Unit)?
 
+    /** The user pulled the road from the first place to the second. Null when the road stays as it is. */
+    var onDrag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)?
+
     /** The user moved the map. */
     var onMove: () -> Unit
 

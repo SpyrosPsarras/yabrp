@@ -82,6 +82,9 @@ fun spoken(metres: Double): String = when {
 class Voice(context: Context) {
     private val audio = context.getSystemService(AudioManager::class.java)
     private val kind = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+
+    /** A warning is no instruction for the way, and the channel for navigation is only for those (Google's rule DD-1). */
+    private val alert = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     private val focus = if (Build.VERSION.SDK_INT >= 26) AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(kind).build() else null
     private var ready = false
     private val speaker: TextToSpeech = TextToSpeech(context) { status -> started(status) }
@@ -101,8 +104,9 @@ class Voice(context: Context) {
 
     private fun quiet() { if (Build.VERSION.SDK_INT >= 26) audio.abandonAudioFocusRequest(focus!!) }
 
-    fun say(text: String) {
+    fun say(text: String, warning: Boolean = false) {
         if (!ready) return
+        speaker.setAudioAttributes(if (warning) alert else kind)
         if (Build.VERSION.SDK_INT >= 26) audio.requestAudioFocus(focus!!)
         speaker.speak(text, TextToSpeech.QUEUE_FLUSH, null, text)
     }

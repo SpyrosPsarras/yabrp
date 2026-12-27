@@ -90,7 +90,7 @@ fun Application.module(
     val telemetry = Telemetry(clock)
     routing {
         get("/healthz") { call.respond(Health("ok")) }
-        apiRoutes(plans, CarSettingsStore(database), telemetry, sources.places, ChargerStore(database), chargers, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"), env.token())
+        apiRoutes(plans, CarSettingsStore(database), telemetry, sources.places, ChargerStore(database), chargers, sources.routes, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"), env.token())
 
         if (named != null) staticResources("/", "testpage")
 

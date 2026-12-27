@@ -6,7 +6,7 @@ const usual = {
   minArrivalChargerPercent: 10, minArrivalDestinationPercent: 10, maxChargePercent: 100, chargeStops: 'optimal', minChargerKw: 0,
   favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, weather: null, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
 }
-const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {} }
+const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
 kept.settings = { ...usual, ...kept.changed }
 /** Keeps only the settings that differ from the defaults, so that a new default reaches everybody who never chose one. */
@@ -119,6 +119,36 @@ const carValues = () => ({
   referenceWhPerKm: (numbers.automatic ? numbers.learned?.referenceWhPerKm : numbers.referenceWhPerKm) ?? null,
   usableKwh: numbers.usableKwh ?? (numbers.automatic ? numbers.learned?.usableKwh : null) ?? null,
 })
+// What the car carries now, on top of its own numbers. The drives go on teaching those of the bare car. The app has the same.
+const load = () => kept.loads.find(one => one.name === kept.loaded)
+const loadedValues = () => {
+  const values = carValues(), car = facts()
+  return load() && car ? { ...values, referenceWhPerKm: Math.min((values.referenceWhPerKm ?? car.referenceWhPerKm) * (1 + load().extra / 100), car.referenceWhPerKm * 1.7) } : values
+}
+const loadedSettings = () => load()?.most ? { ...kept.settings, maxSpeedKmh: Math.min(kept.settings.maxSpeedKmh ?? load().most, load().most) } : kept.settings
+function loadCards() {
+  if (!facts()) return []
+  const on = load(), chip = (name, text) => { const one = button('chip', `load ${text}`, () => { kept.loaded = name; keep(); drawDialog() }, text); one.setAttribute('aria-pressed', kept.loaded === name); return one }
+  const input = h('input', { class: 'box', 'aria-label': 'Something else on the car', placeholder: 'Something else, for example bicycles', maxlength: 30, required: true })
+  const now = h('p', { class: 'note' }), tell = () => { now.textContent = `${consumption(loadedValues().referenceWhPerKm)} at 110 km/h with it. The first number is a guess. Compare it with what your car shows, and change it.` }
+  if (on) tell()
+  return [
+    h('h2', {}, 'On the car now'),
+    h('div', { class: 'chips', style: 'flex-wrap: wrap' }, chip(null, 'Nothing'), kept.loads.map(one => chip(one.name, one.name))),
+    on ? card(slider('Extra consumption', on.extra, { max: 60, text: v => `+${v}%` }, v => { on.extra = v; tell() }),
+      slider('Not faster than', on.most ?? 135, { min: 60, max: 135, step: 5, text: v => v === 135 ? 'No limit' : `${v} km/h` }, v => { on.most = v === 135 ? undefined : v }), now,
+      button('secondary', 'forget the load', () => { kept.loads = kept.loads.filter(one => one !== on); kept.loaded = null; keep(); drawDialog() }, icon('trash-2'), `Forget ${on.name}`))
+      : h('form', { class: 'row', onsubmit: event => {
+        event.preventDefault()
+        const name = input.value.trim(), same = kept.loads.find(one => one.name.toLowerCase() === name.toLowerCase())
+        if (!name) return
+        if (!same) kept.loads.push({ name, extra: 10 })
+        kept.loaded = same?.name ?? name
+        keep()
+        drawDialog()
+      } }, input, h('button', { class: 'round', 'aria-label': 'Add it' }, icon('plus'))),
+  ]
+}
 async function loadNumbers() {
   if (facts()) numbers = await api(`/vehicles/${kept.car}/settings`).catch(() => numbers)
 }
@@ -224,7 +254,7 @@ function request() {
       }),
     })),
     startBatteryPercent: kept.battery, vehicleId: kept.car,
-    departure: leaveAt ? new Date(leaveAt).toISOString() : null, preferences: kept.settings, car: carValues(),
+    departure: leaveAt ? new Date(leaveAt).toISOString() : null, preferences: loadedSettings(), car: loadedValues(),
   }
 }
 const changed = () => result && kept.trip.every(Boolean) && JSON.stringify(request()) !== result.asked
@@ -302,6 +332,7 @@ const vehiclePage = () => ({
       row.setAttribute('aria-pressed', car.id === kept.car)
       return row
     })),
+    ...loadCards(),
     ...numbersCards(),
     h('h2', {}, 'How you drive'),
     card(slider('Speed, 100% = the speed limit', kept.settings.speedPercent, { min: 70, max: 130 }, set('speedPercent')),
@@ -557,6 +588,44 @@ function tag(one) {
 }
 const plugsOf = charger => charger.plugs ? count(charger.plugs, 'plug') : null
 
+// ---- A trip inside a link. The part after # never reaches a server. The app has the same in TripLink.kt.
+
+function tripAddress() {
+  const trip = {
+    stops: kept.trip.map(({ label, lat, lon, charger, wish }) => ({ label, lat, lon, charger: charger?.id, arrive: wish?.arrive, chargeTo: wish?.chargeTo, stay: wish?.stay, leaveAt: wish?.leaveAt ? Date.parse(wish.leaveAt) : undefined })),
+    battery: kept.battery, leaveAt: leaveAt ? Date.parse(leaveAt) : undefined,
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(trip))
+  return `${location.origin}${location.pathname}#trip=${btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')}`
+}
+/** Null when there is no whole trip in it. It can come from anybody, so nothing in it counts unchecked. */
+function readTrip(hash) {
+  try {
+    const code = /#trip=([\w-]{1,30000})/.exec(hash)[1].replaceAll('-', '+').replaceAll('_', '/')
+    const trip = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(code), c => c.charCodeAt(0))))
+    const number = (value, low, high) => Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : undefined
+    const stops = trip.stops.map((stop, i, { length }) => {
+      if (!(Math.abs(stop.lat) <= 90 && Math.abs(stop.lon) <= 180)) throw new Error()
+      const inside = i > 0 && i < length - 1, time = number(stop.leaveAt, 0, 4e12)
+      const wish = Object.fromEntries(Object.entries({ arrive: number(stop.arrive, 0, 100), chargeTo: number(stop.chargeTo, 0, 100), stay: number(stop.stay, 0, 20160), leaveAt: time && local(time) }).filter(([, value]) => value != null))
+      return { label: String(stop.label || 'Place').slice(0, 200), lat: +stop.lat, lon: +stop.lon, ...(inside && { wish, ...(stop.charger && { charger: { id: String(stop.charger).slice(0, 200) }, chosen: true }) }) }
+    })
+    return stops.length > 1 && stops.length <= 27 ? { stops, battery: number(trip.battery, 0, 100), leaveAt: number(trip.leaveAt, 0, 4e12) } : null
+  } catch { return null }
+}
+const sharePage = () => {
+  const link = h('input', { class: 'box', readonly: true, value: tripAddress(), 'aria-label': 'Link to this trip', onfocus: event => event.target.select() })
+  const done = h('p', { class: 'note', role: 'status' }, 'It opens the trip on this page. Whoever opens it needs this server, and uses the own car and settings. The link has your start and all stops in it.')
+  // The clipboard needs https, which a server at home often does not have.
+  const copy = async () => { try { await navigator.clipboard.writeText(link.value) } catch { link.select(); document.execCommand('copy') } done.textContent = 'Copied.' }
+  return {
+    title: 'Share this trip', content: [
+      link, h('p', { style: 'height: 12px' }), button('primary', 'copy the link', copy, 'Copy the link'), h('p', { style: 'height: 8px' }),
+      /Android/.test(navigator.userAgent) && h('a', { class: 'secondary', href: `yabrp://trip/${new URL(link.value).hash}` }, 'Open in the app'), done,
+    ],
+  }
+}
+
 // ---- The panel, one function per view
 
 const batterySlider = label => slider(label, kept.battery, {}, value => { kept.battery = value }, icon('battery-medium'))
@@ -565,7 +634,7 @@ const message = ({ title, text, again, info }) => h('div', { class: info ? 'mess
 const optionsButton = () => round('sliders-horizontal', 'Plan options', () => openDialog(optionsPage))
 const heading = text => h('h1', { tabindex: -1 }, text)
 const vehicleCard = () => card(
-  h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, cars.find(car => car.id === kept.car)?.name ?? 'No car yet'), round('settings', 'Vehicle settings', () => openDialog(vehiclePage))),
+  h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, [cars.find(car => car.id === kept.car)?.name ?? 'No car yet', load()?.name.toLowerCase()].filter(Boolean).join(', ')), round('settings', 'Vehicle settings', () => openDialog(vehiclePage))),
   batterySlider('Battery now'))
 
 const views = {
@@ -628,6 +697,7 @@ const views = {
       h('div', { class: 'row', style: 'justify-content: space-between; margin: -6px 0 6px' },
         last < 26 && button('plain', 'add', () => { kept.trip.splice(last, 0, null); go('search', last) }, icon('plus'), 'Add stop'),
         button('plain', 'swap', () => { kept.trip.reverse(); keep(); render(); drawMap() }, icon('arrow-up-down'), 'Reverse')),
+      road && road.asked === roadWish() && h('p', { class: 'note', style: 'margin: 0 0 12px' }, `${minutes(road.minutes)} · ${km(road.distanceM)}, without charging.`, h('span', { class: 'desk' }, ' Pull the road on the map to go another way.')),
       vehicleCard())
     body.inert = !!planning
     return {
@@ -670,7 +740,7 @@ const views = {
           round('chevron-left', 'Previous plan', () => select((picked + plans.length - 1) % plans.length), 'round'),
           h('div', { class: 'dots', 'aria-hidden': 'true' }, plans.map((_, i) => h('i', { class: i === picked ? 'on' : '' }))),
           round('chevron-right', 'Next plan', () => select((picked + 1) % plans.length), 'round')),
-        h('div', { class: 'chips', style: 'margin-top: 12px' }, button('chip', 'chargers along', openAlong, 'Chargers on the way')),
+        h('div', { class: 'chips', style: 'margin-top: 12px' }, button('chip', 'chargers along', openAlong, 'Chargers on the way'), button('chip', 'share', () => openDialog(sharePage), 'Share')),
         plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
         note && message({ info: true, text: note + '.' }),
         picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: 'An estimate. The map shows the road of the best plan.' })
@@ -920,6 +990,61 @@ function part(points, from, to) {
   return points.filter((point, i) => { if (i) passed += map.distance(points[i - 1], point); return passed >= from && passed <= to })
 }
 
+// ---- The road before there is a plan, and pulling it
+
+let road = null, roadTimer = 0 // { asked, line, distanceM, minutes }
+/** What to ask for the road of the trip. Null when a place is missing, or when a road costs money. */
+function roadWish() {
+  if (!server || server.sources === 'google' || !kept.trip.every(Boolean)) return null
+  return JSON.stringify({ places: kept.trip.map(({ lat, lon }) => ({ lat, lon })), avoidFerries: kept.settings.avoidFerries })
+}
+/** Quiet: without it the map only has no line. */
+function loadRoad() {
+  clearTimeout(roadTimer)
+  const wish = roadWish()
+  if (view !== 'edit' || planning || !wish || road?.asked === wish) return
+  roadTimer = setTimeout(async () => {
+    const reply = await api('/road', JSON.parse(wish)).catch(() => null)
+    if (!reply || roadWish() !== wish) return
+    road = { asked: wish, line: decode(reply.polyline), distanceM: reply.distanceM, minutes: reply.minutes }
+    if (view === 'edit') { render(true); drawMap() }
+  }, 600)
+}
+/** The place in the trip for a stop out of the road at [from]: before the first one that lies further along [line]. */
+function gap(line, from) {
+  let passed = 0
+  const sums = line.map((point, i) => i ? passed += map.distance(line[i - 1], point) : 0)
+  const along = at => sums[line.reduce((best, point, i) => { const away = map.distance(point, at); return away < best[0] ? [away, i] : best }, [Infinity, 0])[1]]
+  const grabbed = along(from), later = kept.trip.findIndex((place, i) => i > 0 && i < kept.trip.length - 1 && place && along([place.lat, place.lon]) > grabbed)
+  return later < 0 ? kept.trip.length - 1 : later
+}
+/** A wide line that nobody sees over the road, to take it with the mouse. A finger adds a place with a long press. */
+function grip(line) {
+  const wide = L.polyline(line, { weight: 22, opacity: 0, className: 'grip-road' }).addTo(layer)
+  wide.on('mousedown', event => {
+    if (event.originalEvent.button) return
+    L.DomEvent.stop(event)
+    map.dragging.disable()
+    const dot = L.circleMarker(event.latlng, { radius: 9, weight: 3, color: '#fff', fillColor: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(), fillOpacity: 1, interactive: false }).addTo(layer)
+    const from = event.latlng, start = event.containerPoint
+    const move = ({ latlng }) => dot.setLatLng(latlng)
+    map.on('mousemove', move)
+    // On the window, because the button can come up outside the map.
+    addEventListener('mouseup', up => {
+      map.off('mousemove', move)
+      map.dragging.enable()
+      const to = dot.getLatLng()
+      dot.remove()
+      if (map.latLngToContainerPoint(to).distanceTo(start) < 8) return
+      const { lat, lng: lon } = to.wrap(), place = { label: `Via ${lat.toFixed(3)} ${lon.toFixed(3)}`, lat, lon }
+      kept.trip.splice(gap(line, [from.lat, from.lng]), 0, place)
+      keep()
+      view === 'edit' ? (render(true), drawMap()) : go('edit')
+      api('/places/at', { lat, lon }).then(found => { place.label = `Via ${found.label}`; keep(); if (view === 'edit') { render(true); drawMap() } }).catch(() => { /* without a name the position stays */ })
+    }, { once: true })
+  })
+}
+
 /** The other plans: their road when a source checked it, and a label where it covers no other pin. */
 function otherPlans(stops, line, pin) {
   const taken = stops.map(({ lat, lon }) => [lat, lon]), away = (a, b) => [map.distance([a[0], 0], [b[0], 0]), map.distance([a[0], a[1]], [a[0], b[1]])]
@@ -966,11 +1091,19 @@ function drawMap() {
       pin(stop, stop.charger ? 'zap' : i === 0 ? 'navigation' : i === stops.length - 1 ? 'flag' : 'map-pin', stop.charger ? minutes(stop.chargeMinutes) : percent(stop.arrivalPercent ?? stop.departurePercent), kind, i, () => { const replace = view === 'stop'; chosenStop = i; go('stop', null, replace) })
     })
     if (view === 'plan') otherPlans(stops, line, pin)
+    if (view === 'plan' && (own || !picked)) grip(points)
     bounds = L.latLngBounds([...points, ...stops.map(stop => [stop.lat, stop.lon])])
   } else {
     const places = kept.trip.filter(Boolean)
     if (view === 'edit') kept.trip.forEach((place, i) => place && pin(place, i === 0 ? 'navigation' : i === kept.trip.length - 1 ? 'flag' : 'map-pin', shortName(place.label), '', i))
     bounds = places.length ? L.latLngBounds(places.map(place => [place.lat, place.lon])) : null
+    if (view === 'edit') {
+      loadRoad()
+      if (road && road.asked === roadWish()) {
+        L.polyline(road.line, { color: colour('--accent'), weight: 6, opacity: .5, interactive: false }).addTo(layer)
+        grip(road.line)
+      }
+    }
   }
   const shown = `${view === 'stop' ? 'plan' : view} ${picked} ${moreOpen} ${JSON.stringify(view === 'edit' ? kept.trip : result?.asked)}`
   if (view === 'stop') { const stop = result.plans[picked].stops[chosenStop]; bounds = L.latLngBounds([[stop.lat, stop.lon]]); fitted = ''; fit(11) }
@@ -1046,7 +1179,19 @@ async function plan() {
 
 // ---- Start
 
-history.replaceState({ view: 'home' }, '')
+const linked = location.hash.startsWith('#trip=') && (readTrip(location.hash) ?? 'broken')
+// Without the link in the address, so that a reload does not bring the trip back over a changed one.
+history.replaceState({ view: 'home' }, '', location.pathname)
 paintLook()
 paintSize()
-connect()
+connect().then(() => {
+  if (!linked) return
+  if (linked !== 'broken') {
+    kept.trip = linked.stops
+    kept.battery = linked.battery ?? kept.battery
+    leaveAt = linked.leaveAt > Date.now() ? local(linked.leaveAt) : ''
+    keep()
+  }
+  go('edit')
+  if (linked === 'broken') { problem = { title: 'This link has no whole trip in it', text: 'Ask for a new one.' }; render() } else if (!problem) plan()
+})

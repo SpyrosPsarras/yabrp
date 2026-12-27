@@ -36,7 +36,7 @@ private fun utc() = System.currentTimeMillis() / 1000.0
 /** Joins the parts of a drive: GPS, dongle, trip, guidance, service and notifications. For the phone and the car. Main thread only. */
 class Driving(private val app: App, private val scope: CoroutineScope) {
     val dongle = Dongle.of(app)
-    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { preferences to car.values() } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) })
+    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { wishes to carValues } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) })
     private val gps = Gps(app) { sample ->
         add(sample)
         if (oneMoreTry.now(dongle.state.value, sample)) dongle.retry()
@@ -46,6 +46,32 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** PROTOTYPE. Turns without Google. Null when Google guides, or the plan has no turns. */
     val turn = MutableStateFlow<NextTurn?>(null)
     private var guide: TurnGuide? = null
+
+    /** yabrp gives turns now, without Google. The car has to know, because only one app may. */
+    val guiding = MutableStateFlow(false)
+
+    /** Another app gives the turns. The drive with its battery goes on. */
+    val yielded = MutableStateFlow(false)
+
+    /** Something that the driver has to know and that is not about the trip. Null when all is well. */
+    val trouble = MutableStateFlow<String?>(null)
+
+    /** The car asked for a test drive, so the next drive is a simulated one (Google's rule NF-7). */
+    var autoDrive = false
+
+    /** Another navigation app took over: no turns, no voice and nothing for the car's own display. */
+    fun yieldTurns() {
+        if (!guiding.value) return
+        yielded.value = true
+        guiding.value = false
+        turn.value = null
+        if (voiced) voice.stop()
+    }
+
+    fun takeTurns() {
+        yielded.value = false
+        guiding.value = guide != null && live.state.value.running
+    }
     private var voiced = false
     private val voice by lazy { voiced = true; Voice(app) }
 
@@ -53,6 +79,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         guide = TurnGuide(response.plan).takeIf { it.hasTurns && app.model.state.value.mapKey != MapKey.READY }
         lost = 0
         if (guide == null) turn.value = null
+        guiding.value = guide != null && !yielded.value
         // It needs a moment to start.
         voice
     }
@@ -61,8 +88,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         live.add(sample)
         val (lat, lon) = (sample.lat ?: return) to (sample.lon ?: return)
         val (next, words) = guide?.at(LatLon(lat, lon), sample.utc ?: utc()) ?: return
-        turn.value = next
-        if (words != null && app.model.state.value.sound == Sound.ON) voice.say(words)
+        turn.value = next.takeUnless { yielded.value }
+        if (words != null && !yielded.value && app.model.state.value.sound == Sound.ON) voice.say(words)
         // A few fixes in a row, because one can be wrong. At a charger or a ferry port no road of the plan is close.
         lost = if (next.turn != null || live.state.value.run { atCharger || atPort || (ahead.firstOrNull()?.distanceM ?: 0.0) < 500 || (speedKmh ?: 0.0) < STANDS_KMH }) 0 else lost + 1
         if (lost >= 3) live.reroute()
@@ -71,6 +98,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** Fixes in a row beside the road of the plan. */
     private var lost = 0
 
+    private val recorder = DriveRecorder(System::currentTimeMillis)
     private var oneMoreTry = OneMoreTry()
     private var demo: Job? = null
 
@@ -101,18 +129,19 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         scope.launch {
             live.state.collect { state ->
                 notifier.show(state, visible > 0)
+                recorder.add(state)
                 val status = state.status
                 if (status != null && !status.batteryLive && !state.demo) app.model.carBattery(CarBattery(status.batteryPercent, live = false, atMs = System.currentTimeMillis()))
             }
         }
         scope.launch {
             live.state.map { it.urgency?.takeIf { now -> now.level > 0 } }.distinctUntilChanged { a, b -> a?.level == b?.level }.collect {
-                if (it != null && app.model.state.value.sound != Sound.OFF) voice.say(it.text)
+                if (it != null && app.model.state.value.sound != Sound.OFF) voice.say(it.text, warning = true)
             }
         }
         scope.launch {
             live.state.map { it.news }.distinctUntilChanged { a, b -> a?.kind == b?.kind && a?.stopIndex == b?.stopIndex && a?.sinceUtc == b?.sinceUtc }.collect {
-                if (it != null && app.model.state.value.sound != Sound.OFF) voice.say(it.text.replace("%", " percent").removeSuffix(" Replan?"))
+                if (it != null && app.model.state.value.sound != Sound.OFF) voice.say(it.text.replace("%", " percent").removeSuffix(" Replan?"), warning = true)
             }
         }
         val trip = live.state.map { it.running }.distinctUntilChanged()
@@ -132,7 +161,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                 val types = (if (reads && dongle.mayConnect) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0) or
                     (if (running && app.mayLocate) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
                 // Without the service Android could stop the reading at any time, with a request on its way.
-                if (!LiveService.run(app, types) && reads) dongle.stop()
+                val alive = LiveService.run(app, types)
+                if (!alive && reads) dongle.stop()
+                trouble.value = if (alive || !running) null else "Android may stop this drive when yabrp is not on the screen. Open yabrp on the phone once, when you are parked."
                 while (running || reads) {
                     delay(30_000)
                     live.flush()
@@ -169,10 +200,14 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     /** The driver tapped Navigate or Start drive. Google's terms need an [activity]. */
     fun begin(response: PlanResponse, activity: Activity?) {
+        yielded.value = false
+        if (autoDrive) return demo(response, DemoKind.NORMAL, 5)
         if (!app.mayFollow) return refuse("Allow the precise location for yabrp on the phone, then tap again.")
         val location = app.getSystemService(LocationManager::class.java)
         if (!LocationManagerCompat.isLocationEnabled(location)) return refuse("Location is switched off on this phone. Switch it on, then tap again.")
         demo?.cancel()
+        // Another trip straight after this one is a drive of its own.
+        recorder.finish()?.let(app.model::keepDrive)
         beforeDemo = null
         dongle.blocked = false
         live.start(response)
@@ -188,7 +223,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     /** Drives the plan [times] faster than a real car. The dongle stays out of it, and the server gets no samples. */
     fun demo(response: PlanResponse, kind: DemoKind, times: Int) {
-        if (!canDemo) return
+        if (!canDemo && !autoDrive) return
+        yielded.value = false
         demo?.cancel()
         paused.value = false
         gps.stop()
@@ -231,12 +267,16 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
 
     private fun cleanUp() {
+        // shortcut: a drive is written when it ends, so one that Android or an empty phone cuts off is lost. Write it on the way when that happens to somebody.
+        recorder.finish()?.let(app.model::keepDrive)
         demo?.cancel()
         demo = null
         gps.stop()
         dongle.blocked = false
         if (voiced) voice.stop()
         guide = null
+        guiding.value = false
+        yielded.value = false
         turn.value = null
         beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)
         beforeDemo = null

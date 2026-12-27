@@ -401,6 +401,50 @@ class ScreensTest {
     }
 
     @Test
+    fun `another charger during the drive is one tap and a question`() {
+        name = "390-dark"
+        plan = roadPlan(chargerKm = 150, endKm = 200, others = listOf(110)).plan.run { copy(totals = PlanTotals(200_000.0, 134.0, 30.0, 169.0), alternatives = alternatives.map { it.copy(totals = PlanTotals(200_000.0, 134.0, 35.0, 174.0)) }) }
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 20) }
+        until { (it.status?.distanceM ?: 0.0) > 3_000 }
+        plan = roadPlan(chargerKm = 107, endKm = 197).plan.copy(totals = PlanTotals(197_000.0, 132.0, 35.0, 172.0))
+        app.runOnUiThread { app.activity.driving.paused.value = true }
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        text("Charge somewhere else").performScrollTo()
+        picture("43-other-way")
+        text("Net, Charger at 110").performClick()
+        until { it.offer != null }
+        val asked = Json.decodeFromString<yabrp.shared.api.ReplanRequest>(server.asked.last { "/replan" in it.line }.body)
+        assertEquals("Charger at 110", asked.via!!.label)
+        assertTrue(asked.via!!.chargeHere)
+        text("Accept").assertIsDisplayed()
+        picture("44-other-way-question")
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+
+    @Test
+    fun `the drives of this phone`() {
+        name = "390-dark"
+        toPlan(Look.DARK)
+        val points = (0..40).map { yabrp.android.drive.DrivePoint(1_798_000_000_000 + it * 180_000L, it * 4_000.0, if (it < 25) 90 - it * 3.0 else 80 - (it - 25) * 2.5, 85.0) }
+        val record = yabrp.android.drive.DriveRecord(
+            points.first().ms, points.last().ms, "Oslo, Norway", "Lillehammer, Norway", 160_000.0, 90.0, 42.0,
+            listOf(yabrp.android.drive.ChargeRecord("Mer Stange", 18.0, 80.0, points[24].ms, points[25].ms)), 32.0, true, points,
+        )
+        app.runOnUiThread { model.keepDrive(record); model.keepDrive(record.copy(startMs = record.startMs + 90_000_000, endMs = record.endMs + 90_000_000, from = "Lillehammer", to = "Oslo", charges = emptyList(), endPercent = 20.0, live = false)) }
+        button("Settings").performClick()
+        tap("Your drives")
+        text("320 km").assertIsDisplayed()
+        picture("45-drives")
+        text("Oslo to Lillehammer").performClick()
+        text("Mer Stange").performScrollTo()
+        picture("46-one-drive")
+        tap("Forget this drive")
+        text("160 km").assertIsDisplayed()
+        assertEquals(1, model.state.value.drives.size)
+    }
+
+    @Test
     fun `on a ferry`() {
         name = "390-dark"
         plan = roadPlan(ferry = 40..60).plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0))

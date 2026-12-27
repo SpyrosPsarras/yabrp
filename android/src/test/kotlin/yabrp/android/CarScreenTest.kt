@@ -31,6 +31,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import yabrp.android.drive.DriveScreen
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.VehicleSummary
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanTotals
@@ -63,7 +64,7 @@ class CarScreenTest {
     @Suppress("UNCHECKED_CAST")
     private fun <T> flow(owner: Any) = owner.javaClass.getDeclaredField("mutable").apply { isAccessible = true }.get(owner) as MutableStateFlow<T>
     private fun drive(state: Drive) { flow<Drive>(Guidance).value = state }
-    private fun show(plan: Plan?) { flow<AppState>(car.model).value = AppState(connected = true, plan = plan?.let { PlanResponse("p1", it) }) }
+    private fun show(plan: Plan?) { flow<AppState>(car.model).value = AppState(connected = true, plan = plan?.let { PlanResponse("p1", it) }).let { it.copy(planned = it.trip) } }
     private fun good(stops: Int = 1) = Plan(PlanStatus.OK, stops = listOf(TRIP[0]) + List(stops) { TRIP[1] } + TRIP[3].copy(validStep = true),
         totals = PlanTotals(330_000.0, 270.0, 27.6, 302.0))
 
@@ -72,10 +73,63 @@ class CarScreenTest {
         return (list.singleList as ItemList).items.map { it as Row }
     }
 
+    private val golf = VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019")
+    private fun state(state: AppState) { flow<AppState>(car.model).value = state }
+    private fun titles(template: Template) = rows(template).map { it.title.toString() }
+
     @Test
-    fun `without a plan the car says where to make one`() {
-        show(null)
-        assertTrue("phone" in (PlanScreen(car, map).onGetTemplate() as MessageTemplate).message.toString())
+    fun `before the set-up the car sends a parked driver to the phone`() {
+        for (state in listOf(AppState(), AppState(connected = true))) {
+            state(state)
+            val text = (HomeScreen(car, map).onGetTemplate() as MessageTemplate).message.toString()
+            assertTrue(text, "phone" in text && LOOK_LATER in text)
+        }
+    }
+
+    @Test
+    fun `without a plan the car has places to go to`() {
+        state(AppState(connected = true, vehicle = golf))
+        assertEquals("never an empty list", listOf("Chargers nearby", "Battery 80%"), titles(HomeScreen(car, map).onGetTemplate()))
+        val home = Place("Storgata 1, Hamar", 60.79, 11.07)
+        val recent = (1..9).map { Place("Town $it", 60.0 + it, 10.0) }
+        state(AppState(connected = true, vehicle = golf, places = mapOf("Cabin" to home, "Work" to home, "Home" to home), recent = recent, plan = PlanResponse("p1", good())))
+        val rows = titles(HomeScreen(car, map).onGetTemplate())
+        assertEquals(listOf("Hamar to Dombås", "Home", "Work", "Chargers nearby"), rows.take(4).map { it.replace(Regex("^.* to Dombås"), "Hamar to Dombås") })
+        assertEquals("More places and trips", rows.last())
+        assertTrue("${rows.size}", rows.size <= 6)
+    }
+
+    @Test
+    fun `a plan on its way, a failure and an old plan each say what to do`() {
+        fun message() = PlanScreen(car, map).onGetTemplate() as MessageTemplate
+        val asked = AppState(connected = true, vehicle = golf, stops = listOf(Place("Oslo", 59.9, 10.7), Place("Home", 60.79, 11.07)), plan = PlanResponse("p1", good()))
+        state(asked.copy(busy = "Planning your trip"))
+        assertTrue(message().isLoading)
+        assertTrue("Home" in message().message.toString())
+        state(asked.copy(error = "Cannot reach your server"))
+        assertEquals("not the old plan as if it were the answer", "Cannot reach your server", message().message.toString())
+        assertEquals(listOf("Try again", "Back"), message().actions.map { it.title.toString() })
+        state(asked.copy(stops = listOf(HERE, Place("Home", 60.79, 11.07)), error = "yabrp does not know where you are"))
+        assertTrue("without the permission the car asks for it", "location" in message().message.toString() && LOOK_LATER in message().message.toString())
+        state(asked.copy(plan = null))
+        assertTrue(message().actions.isNotEmpty())
+        // The phone changed the trip, so Start drive would drive the wrong one.
+        state(asked)
+        val template = PlanScreen(car, map).onGetTemplate() as MapWithContentTemplate
+        assertEquals("The trip changed", titles(template).first())
+        assertEquals("Plan again", template.actionStrip!!.actions.single().title.toString())
+        // A server that is away does no harm to a plan that is there.
+        state(asked.copy(planned = asked.trip, error = "Cannot reach your server"))
+        assertEquals("Start with 80%", titles(PlanScreen(car, map).onGetTemplate()).first())
+    }
+
+    @Test
+    fun `the battery changes with taps`() {
+        state(AppState(connected = true, vehicle = golf, battery = 80))
+        val rows = (BatteryScreen(car).onGetTemplate() as ListTemplate).singleList!!.items.map { it as Row }
+        assertEquals(listOf("Battery when you leave", "5% more", "5% less", "1% more", "1% less"), rows.map { it.title.toString() })
+        rows[1].onClickDelegate!!.sendClick(object : androidx.car.app.OnDoneCallback {})
+        assertEquals(85, car.model.state.value.battery)
     }
 
     @Test

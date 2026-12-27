@@ -1,6 +1,7 @@
 package yabrp.android
 
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -8,8 +9,11 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Build
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
@@ -27,8 +31,13 @@ import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory.circleColor
+import org.maplibre.android.style.layers.PropertyFactory.circleRadius
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
 import org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap
 import org.maplibre.android.style.layers.PropertyFactory.iconAnchor
 import org.maplibre.android.style.layers.PropertyFactory.iconIgnorePlacement
@@ -61,6 +70,11 @@ import kotlin.math.min
 class LibreMap(private val context: Context, private val density: Float) : KeylessMap {
     override var onNote: (String?) -> Unit = {}
     override var onMove: () -> Unit = {}
+    override var onDrag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null
+
+    /** The place on the road that the finger holds. */
+    private var held: Pair<Double, Double>? = null
+    private var heldAt = PointF()
     override var onTap: ((Int) -> Unit)? = null
     override var onLongPress: ((Double, Double) -> Unit)? = null
     private var map: MapLibreMap? = null
@@ -85,6 +99,9 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
     /** The car while the camera follows it. It stands still on the screen, so it lies on top: the map draws a moved marker some frames after a moved camera. */
     private val mark = ImageView(context).apply { visibility = View.GONE }
 
+    @SuppressLint("ClickableViewAccessibility") // The menu of the trip does the same as a drag.
+    private fun listen() = shown.setOnTouchListener { _, event -> held != null && drag(event) }
+
     init {
         MapLibre.getInstance(context)
         // Without a texture the map lies in a window of its own, which a car surface does not have.
@@ -98,6 +115,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
         shown.addOnDidFailLoadingMapListener { loading = false; onNote("The map did not load: $it") }
         shown.addOnDidFinishLoadingMapListener { onNote(null) }
         shown.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob -> if (r - l != or - ol || b - t != ob - ot) shown.post { fitted?.let(::fit) } }
+        listen()
         shown.getMapAsync { ready ->
             map = ready
             // It would lie on the clock of the phone, and the arrow of the car says the same.
@@ -110,13 +128,47 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
                 hit?.let { onTap?.invoke(it.toInt()) }
                 hit != null
             }
-            ready.addOnMapLongClickListener { place -> onLongPress?.invoke(place.latitude, place.longitude); true }
+            ready.addOnMapLongClickListener { place ->
+                val at = ready.projection.toScreenLocation(place)
+                val near = (24 * density).let { ready.queryRenderedFeatures(RectF(at.x - it, at.y - it, at.x + it, at.y + it), "road", "others") }
+                if (onDrag != null && near.isNotEmpty()) {
+                    held = place.latitude to place.longitude
+                    heldAt = PointF(at.x, at.y)
+                    drawHeld(held)
+                    shown.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                } else onLongPress?.invoke(place.latitude, place.longitude)
+                true
+            }
             style()
             fitted?.let(::fit)
         }
     }
 
     override val view: View get() = shown
+
+    /** The finger holds the road. The map itself stays still, so it hears that its own gesture is over. */
+    private fun drag(event: MotionEvent): Boolean {
+        val map = map ?: return false
+        val from = held ?: return false
+        val to = map.projection.fromScreenLocation(PointF(event.x, event.y)).let { it.latitude to it.longitude }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                MotionEvent.obtain(event).run { action = MotionEvent.ACTION_CANCEL; shown.onTouchEvent(this); recycle() }
+                drawHeld(to)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                held = null
+                drawHeld(null)
+                val far = hypot(event.x - heldAt.x, event.y - heldAt.y) > 24 * density
+                if (event.actionMasked == MotionEvent.ACTION_UP) if (far) onDrag?.invoke(from, to) else onLongPress?.invoke(from.first, from.second)
+            }
+        }
+        return true
+    }
+
+    private fun drawHeld(at: Pair<Double, Double>?) {
+        source("held")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(at?.let { Feature.fromGeometry(Point.fromLngLat(it.second, it.first)) })))
+    }
 
     private fun style() {
         val map = map ?: return
@@ -133,7 +185,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
             val arrow = arrow(c)
             style.addImage("arrow", arrow)
             mark.setImageBitmap(arrow)
-            for (name in listOf("others", "rest", "road", "failed", "sea", "car", "pins")) style.addSource(GeoJsonSource(name))
+            for (name in listOf("others", "rest", "road", "failed", "sea", "held", "car", "pins")) style.addSource(GeoJsonSource(name))
             fun line(id: String, source: String, color: Int, wide: Float) = LineLayer(id, source)
                 .withProperties(lineColor(color), lineWidth(wide), lineCap(Property.LINE_CAP_ROUND), lineJoin(Property.LINE_JOIN_ROUND))
             style.addLayer(line("others", "others", c.route.toArgb(), 6f).apply { setProperties(lineOpacity(0.45f)) })
@@ -144,6 +196,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
             style.addLayer(line("failed", "failed", c.bad.toArgb(), 7f))
             style.addLayer(line("sea-edge", "sea", c.routeEdge.toArgb(), 8f))
             style.addLayer(line("sea", "sea", c.route.toArgb(), 4f).apply { setProperties(lineDasharray(arrayOf(0.1f, 2.5f))) })
+            style.addLayer(CircleLayer("held", "held").withProperties(circleRadius(12f), circleColor(c.accent.toArgb()), circleStrokeColor(c.routeEdge.toArgb()), circleStrokeWidth(3f)))
             style.addLayer(SymbolLayer("car", "car").withProperties(iconImage("arrow"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
             style.addLayer(
                 SymbolLayer("pins", "pins").withProperties(

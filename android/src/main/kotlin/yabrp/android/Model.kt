@@ -9,11 +9,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import yabrp.android.drive.DriveRecord
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.Network
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.Position
+import yabrp.shared.api.RoadRequest
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.api.VehicleSummary
@@ -78,6 +80,9 @@ data class StopWish(
     }
 }
 
+/** The plain road between the places of the trip, before there is a plan. */
+data class Road(val asked: RoadRequest, val line: List<Pair<Double, Double>>, val metres: Double, val minutes: Double)
+
 /** A list of chargers: along the road of the plan, or near a place. */
 data class Finder(
     val title: String,
@@ -96,6 +101,13 @@ data class SavedTrip(val name: String, val stops: List<Place?>)
 val HERE = Place("Current position")
 
 private const val CAR_BATTERY_MOVES = 5
+
+/** Something on the car or behind it, that needs more energy at every speed. */
+@Serializable
+data class Load(val name: String, val extraPercent: Int, val maxKmh: Int? = null)
+
+/** The first numbers are guesses for the user to change. 80 km/h is the limit with a trailer in Norway. */
+val LOADS = listOf(Load("Roof box", 15), Load("Trailer", 50, 80))
 
 /** What a plan was made from. */
 data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?, val car: CarValues = CarValues())
@@ -159,11 +171,32 @@ data class AppState(
     val trips: List<SavedTrip> = emptyList(),
     /** The names of the excluded chargers by their IDs. */
     val excluded: Map<String, String> = emptyMap(),
+    val road: Road? = null,
+    val loads: List<Load> = LOADS,
+    /** The name of the load that is on now. */
+    val loaded: String? = null,
+    /** The drives on this phone, the newest first. */
+    val drives: List<DriveRecord> = emptyList(),
     /** The networks of the server, those with the most stations first. */
     val known: List<Network> = emptyList(),
 ) {
     val canPlan get() = vehicle != null && null !in stops
-    val trip get() = Trip(stops, battery, vehicle, preferences, leaveAt, car.values())
+    val trip get() = Trip(stops, battery, vehicle, wishes, leaveAt, carValues)
+    val load get() = loads.find { it.name == loaded }
+
+    /** The numbers of the car with what it carries. The drives go on teaching those of the bare car. */
+    val carValues: CarValues get() {
+        val bare = car.values()
+        val facts = vehicle?.facts ?: return bare
+        val extra = load?.extraPercent ?: return bare
+        return bare.copy(referenceWhPerKm = ((bare.referenceWhPerKm ?: facts.referenceWhPerKm) * (1 + extra / 100.0)).coerceAtMost(facts.references.endInclusive))
+    }
+
+    /** How many times the consumption of the bare car. */
+    val loadFactor get() = vehicle?.facts?.let { carValues.referenceWhPerKm?.div(car.values().referenceWhPerKm ?: it.referenceWhPerKm) } ?: 1.0
+
+    /** The settings, and no faster than the load allows. */
+    val wishes get() = load?.maxKmh?.let { most -> preferences.copy(maxSpeedKmh = minOf(preferences.maxSpeedKmh ?: most.toDouble(), most.toDouble())) } ?: preferences
 
     /** The trip or a setting is not the one of the plan any more. */
     val changed: Boolean get() {
@@ -186,8 +219,26 @@ data class AppState(
         return stops.indices.filter { stops[it]?.charger == null }.getOrNull(nth)
     }
 
+    /** What to ask for the road of the trip on the screen. Null when a place is missing, or when a road costs money. */
+    val roadWish: RoadRequest? get() {
+        if (status == null || status.sources == "google") return null
+        val places = stops.map { Position(it?.lat ?: return null, it.lon ?: return null) }
+        return RoadRequest(places, preferences.avoidTolls, preferences.avoidHighways, preferences.avoidFerries)
+    }
+
     /** Where in the trip the stop [index] would be: after the last one before it. */
     fun slot(index: Int) = ((index - 1 downTo 0).firstNotNullOfOrNull(::placeOf) ?: 0) + 1
+}
+
+/** The place in the trip for a stop that the user pulls out of the road at [from]: before the first one that lies further along [line]. */
+fun gap(line: List<Pair<Double, Double>>, stops: List<Place?>, from: Pair<Double, Double>): Int {
+    val points = line.map { LatLon(it.first, it.second) }
+    val sums = points.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+    // The nearest point is enough, because a road has one every few metres, or every few hundred on a long straight.
+    fun along(at: LatLon) = points.indices.minBy { distanceM(points[it], at) }.let(sums::get)
+    val grabbed = along(LatLon(from.first, from.second))
+    for (i in 1 until stops.lastIndex) if (along(LatLon(stops[i]?.lat ?: continue, stops[i]?.lon ?: continue)) > grabbed) return i
+    return stops.lastIndex
 }
 
 /** Remembers texts across restarts. Null removes one. */
@@ -232,7 +283,8 @@ class Model(
         val state = AppState(
             screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle),
             preferences = read<Preferences>("preferences") ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
-            places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), excluded = read<Map<String, String>>("excluded").orEmpty(),
+            places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
+            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
         return if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }
     }
@@ -253,7 +305,8 @@ class Model(
     /** After a real drive, with the numbers that its plan had. */
     fun learn(lesson: Lesson, reference: Double, batteryKwh: Double) {
         val facts = state.value.vehicle?.facts ?: return
-        changeCar { learn(lesson, facts, reference, batteryKwh, changedMs) }
+        val factor = state.value.loadFactor
+        changeCar { learn(lesson, facts, reference / factor, batteryKwh, changedMs) }
     }
 
     /** The phone and the web page have the same numbers, and the newest win. Without a server the phone goes on with its own. */
@@ -450,6 +503,25 @@ class Model(
 
     fun useCarBattery() = set { copy(batteryTyped = false, battery = carBattery?.percent?.roundToInt() ?: battery) }
 
+    /** The position of the phone, for a list of what is near. */
+    suspend fun here() = locate()
+
+    /** A search that comes from another app. */
+    fun ask(words: String) {
+        if (state.value.vehicle == null) return
+        set { copy(stops = listOf(HERE, null)) }
+        openSearch(1)
+        search(words)
+    }
+
+    /** Goes there from here, with one tap in the car. */
+    fun planTo(place: Place) = planTrip(listOf(HERE, place))
+
+    fun planTrip(stops: List<Place?>) {
+        set { copy(stops = stops, leaveAt = null, shown = 0, screen = Screen.FORM) }
+        plan()
+    }
+
     fun plan() {
         val now = state.value
         val vehicle = now.vehicle ?: return
@@ -467,9 +539,12 @@ class Model(
                     wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(),
                 )
             }
-            show(now, client().plan(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.preferences, now.car.values())))
+            show(now, client().plan(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues)))
         }
     }
+
+    /** Who drives to a charger may have less left than the usual minimum. The road to it must not fail because of that. */
+    private fun Preferences.lowest() = copy(minArrivalChargerPercent = minOf(minArrivalChargerPercent, LOWEST), minArrivalDestinationPercent = minOf(minArrivalDestinationPercent, LOWEST))
 
     /** Plans again with the chargers of an alternative fixed, so its numbers are checked like those of any plan. */
     fun useAlternative(index: Int) {
@@ -490,7 +565,7 @@ class Model(
                     )
                 },
                 stops.first().departurePercent ?: now.battery.toDouble(),
-                vehicle.id, departure(now), now.preferences.run { if (dry) copy(avoidFerries = true) else this }, now.car.values(),
+                vehicle.id, departure(now), now.wishes.run { if (dry) copy(avoidFerries = true) else this }, now.carValues,
             )
             val response = client().plan(request)
             val problem = problem(response.plan)
@@ -614,6 +689,25 @@ class Model(
         return if (later < 1 || state.finder?.line?.size == 1) state.stops.lastIndex else state.slot(later)
     }
 
+    // ---- The road before the plan
+
+    /** Quiet: without it the trip page only has no line. */
+    suspend fun loadRoad(wish: RoadRequest) {
+        if (state.value.road?.asked == wish) return
+        val reply = try { client().road(wish) } catch (_: ServerException) { return }
+        set { if (roadWish == wish) copy(road = Road(wish, decodePolyline(reply.polyline), reply.distanceM, reply.minutes)) else this }
+    }
+
+    /** The user pulled the road of [line] from one place to another, so the trip gets a stop there, between the right two others. */
+    fun dragRoad(line: List<Pair<Double, Double>>, from: Pair<Double, Double>, to: Pair<Double, Double>) {
+        val place = Place("Via %.3f %.3f".format(java.util.Locale.ROOT, to.first, to.second), to.first, to.second)
+        set { copy(screen = Screen.FORM, error = null, notice = null, stops = stops.toMutableList().apply { add(gap(line, stops, from), place) }) }
+        scope.launch {
+            val name = runCatching { client().at(Position(to.first, to.second)) }.getOrNull()?.label ?: return@launch
+            set { copy(stops = stops.map { if (it == place) place.copy(label = "Via $name") else it }) }
+        }
+    }
+
     // ---- A place on the map
 
     fun openSpot(lat: Double, lon: Double) {
@@ -668,6 +762,32 @@ class Model(
         write("trips", state.value.trips)
     }
 
+    /** Null is the bare car. */
+    fun load(name: String?) {
+        set { copy(loaded = name) }
+        store["loaded"] = name
+    }
+
+    fun changeLoad(load: Load) {
+        set { copy(loads = if (loads.any { it.name == load.name }) loads.map { if (it.name == load.name) load else it } else loads + load) }
+        write("loads", state.value.loads)
+    }
+
+    fun forgetLoad(name: String) {
+        set { copy(loads = loads.filter { it.name != name }) }
+        write("loads", state.value.loads)
+        if (state.value.loaded == name) load(null)
+    }
+
+    fun keepDrive(record: DriveRecord) = drives(listOf(record) + state.value.drives)
+
+    fun forgetDrive(record: DriveRecord) = drives(state.value.drives - record)
+
+    private fun drives(all: List<DriveRecord>) {
+        set { copy(drives = all.take(MOST_DRIVES)) }
+        write("drives", state.value.drives)
+    }
+
     fun forgetTrip(name: String) {
         set { copy(trips = trips.filter { it.name != name }) }
         write("trips", state.value.trips)
@@ -720,6 +840,16 @@ class Model(
             waitingShare = text
             return
         }
+        if (hasTrip(text)) {
+            val trip = readTrip(text) ?: return set { copy(screen = Screen.FORM, error = "This link has no whole trip in it. Ask for a new one.") }
+            return set {
+                copy(
+                    screen = Screen.FORM, error = null, notice = "A trip from a link. Check the battery, then tap Plan.",
+                    stops = trip.stops.mapIndexed { i, stop -> stop.place(inside = i in 1 until trip.stops.lastIndex) },
+                    battery = trip.battery ?: battery, batteryTyped = trip.battery != null || batteryTyped, leaveAt = trip.leaveAt,
+                )
+            }
+        }
         val words = text.lines().filter { it.isNotBlank() && "https://" !in it }.joinToString(", ") { it.trim() }
         val url = ShareParser.findUrl(text)
         if (url == null) {
@@ -762,6 +892,8 @@ class Model(
         const val SLOW = "A new long trip can take a minute or two."
         const val KEEP_MS = 29 * 86_400_000L
         const val ALONG_M = 3_000.0
+        const val MOST_DRIVES = 150
+        const val LOWEST = 3.0
         const val NEAR_M = 10_000.0
         const val REPLACE_M = 30_000.0
     }

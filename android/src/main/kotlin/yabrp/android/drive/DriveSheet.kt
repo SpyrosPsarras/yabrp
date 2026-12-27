@@ -60,12 +60,14 @@ import yabrp.android.Stand
 import yabrp.android.Type
 import yabrp.android.WideButton
 import yabrp.android.clock
+import yabrp.android.difference
 import yabrp.android.duration
 import yabrp.android.fullName
 import yabrp.android.kilometres
 import yabrp.android.obd.DongleState
 import yabrp.android.percent
 import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.Stop
 import kotlin.math.roundToInt
 
 private val BIG = Type.title.copy(fontSize = 40.sp, lineHeight = 46.sp)
@@ -154,6 +156,13 @@ private fun ColumnScope.Rest(live: DriveState, sound: Sound, model: Model) {
     if (live.aboard == null && live.status != null) BatteryRow(live)
     live.reason?.takeIf { live.aboard == null && !live.arrived }?.let { Note(it.replaceFirstChar(Char::uppercase) + ".") }
     val moves = (live.speedKmh ?: 0.0) >= STANDS_KMH
+    val others = live.others()
+    if (others.isNotEmpty()) {
+        Heading("Charge somewhere else")
+        ListBox(others.map { way ->
+            { Item(R.drawable.ic_split, fullName(way.stop), value = difference(way.minutes), second = "${way.stop.charger!!.powerKw.roundToInt()} kW") { driving.live.goTo(way.asStop()) } }
+        })
+    }
     ListBox(listOf(
         { Item(R.drawable.ic_zap, "Chargers ahead") { model.openAlong(live.plan) } },
         { Item(R.drawable.ic_add, "Add stop", second = "Stop the car first".takeIf { moves }, end = R.drawable.ic_chevron_right.takeIf { !moves }) { if (!moves) model.openSearch(1) } },
@@ -163,6 +172,9 @@ private fun ColumnScope.Rest(live: DriveState, sound: Sound, model: Model) {
     Segments("Sound", Sound.entries.map { it to it.label }, sound, model::setSound)
     WideButton("End", danger = true, tap = driving::end)
 }
+
+/** The way to it is worked out when the driver taps, and comes as a question. */
+fun OtherWay.asStop() = Stop(stop.lat, stop.lon, stop.name, chargeHere = true)
 
 @Composable
 private fun StopsAhead(live: DriveState, model: Model) {
@@ -266,7 +278,8 @@ fun questionTitle(live: DriveState): String {
     return when {
         low != null -> headline(low) + (live.plan?.plan?.stops?.getOrNull(low.stopIndex ?: -1)?.let { (if (headline(low).startsWith("Not")) " for " else " at ") + it.name.substringBefore(',') } ?: "")
         offer == null -> ""
-        offer.savedMinutes >= 1 -> "Save ${duration(offer.savedMinutes)}"
+        offer.savedMinutes.roundToInt() == 0 -> "Another charger, same time"
+        offer.savedMinutes > 0 -> "Save ${duration(offer.savedMinutes)}"
         else -> "${duration(-offer.savedMinutes)} longer"
     }
 }
