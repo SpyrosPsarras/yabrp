@@ -22,10 +22,12 @@ The sheet of the page has two heights, and the one of the app three. Low shows t
 
 1. **Home.** Search field, Plan options, and the car with its battery slider. The last trip is one tap away.
 2. **Search.** The panel grows to full height. Recent places first, then results. One tap chooses.
-3. **Your trip.** One row per place: grip to move it, name, menu. Below: Add stop, Reverse, the car, and the wide Plan button. The menu of the start has the battery when you leave and the departure time.
+3. **Your trip.** One row per place: grip to move it, name, menu. Below: Add stop, Reverse, the car, and the wide Plan button. The map already shows the plain road, pale, with its time and distance without charging. Pull it, and the trip gets a stop there. With Google as the source there is no road before the plan, because each one costs. The menu of the start has the battery when you leave and the departure time.
 4. **Plan.** See below. When a setting changes, Plan again appears at the bottom. ABRP's app does the same: Drive stays at the bottom, also when the list scrolls, and turns into Replan when the plan is old or changed.
 5. **Stop.** Tap a stop in the list or on the map. The map moves to it. The cross goes back. Here you set the battery on arrival, an own charge target, and when to leave, or choose another charger. A charger with a wish becomes a stop of the trip, with a dot. A charger can also be left out of every plan.
 6. **Chargers.** Along the road from the plan, or near a place after a long press on the map (page: the right button too). The map shows only the strongest charger of each stretch.
+
+**Share** gives a link with the trip in it, after the #, so that no server sees or keeps it. It opens the page or the app. Car and settings stay those of whoever opens it.
 
 Back, the back gesture and Escape go one step back.
 
@@ -55,7 +57,7 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 
 | Page | Holds |
 |---|---|
-| Vehicle | Car, consumption and usable battery, speed compared with the limit, maximum speed |
+| Vehicle | Car, what is on the car now (roof box, trailer or own), consumption and usable battery, speed compared with the limit, maximum speed |
 | Charging | Networks (Favorite, Prefer, None, Avoid), excluded chargers, minimum charger power, plugs at a station, charge limit, extra time per stop, lowest battery at a charger and at the destination |
 | Routing | Charge stops, weather: the forecast or own numbers to try |
 | Appearance | Dark, Light, Device. In the app also Day and night, and the map |
@@ -75,6 +77,7 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 - **D: route sketch.** When no map can load, the sketch takes its place: the real shape of the route, the same labels, a grid of latitude and longitude, and a scale. A small note says what it is. It has no roads or place names.
 - **An alternative** has a button to use it. The server then works it out in full. The way without a ferry is asked for with ferries avoided, or the server takes the ferry again.
 - **A running drive** is on every other page as a strip at the very top: "Driving to Oslo" and End. A tap goes back to the drive. The plan page of another trip shows nothing of the drive. Its main button is then "End the drive to Oslo and start this one", with Demo below it in test builds. A replan of the drive never touches the other trip.
+- **Your drives**, in Settings: the sum, then one row for each drive, with battery and consumption. A drive has its chart, its charge stops and a table to share. Demo drives are not in it, and it stays on the phone.
 - **Where the battery comes from** is in plain words: "Read from the car 5 min ago". Without a dongle there is no such line, because the number is what the user sets.
 
 ## Driving
@@ -93,6 +96,8 @@ Pulled up, the sheet has the stops, the battery with - and +, Add stop, Share, S
 **Not enough battery.** The map zooms out to the rest of the way. The road is red, the destination has a warning sign with the percent, and the proposed charger has a plus with its minutes. The sheet says what is wrong in one line, what would change in the next (plus for a new charger, minus for one that goes), then Accept above Dismiss, both over the full width. After Dismiss the road stays red, and a strip above the time names the speed that still works.
 
 **A better way.** The same sheet with the minutes saved. It closes by itself after up to 30 seconds. Smaller differences are only labels at the fork on the map, and one tap changes the way.
+
+**Another charger.** Other chargers for the next stop have a pale label on the map with the difference, "+4 min", and a row under "Charge somewhere else" in the high sheet. **D**: a tap works the way out and asks with Accept. ABRP changes the route at once, and a wrong tap while driving is easy. They are gone 5 km before the exit, and while there is a question.
 
 **Off the road.** The banner says that a new route is on its way, and the sheet shows grey lines. No question.
 
