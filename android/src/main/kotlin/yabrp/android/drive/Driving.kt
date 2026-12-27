@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
 import yabrp.android.App
 import yabrp.android.CarBattery
@@ -58,6 +60,36 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     /** The car asked for a test drive, so the next drive is a simulated one (Google's rule NF-7). */
     var autoDrive = false
+
+    /** Somebody else drives, and the one with the phone says so. It counts until the drive ends. */
+    val passenger = MutableStateFlow(false)
+
+    /** The car moves and the phone may be in the hand of its driver: then there is only the drive, its sheet and the warnings. A demo moves no car. */
+    val locked = combine(live.state, passenger) { state, passenger -> state.running && !state.demo && !state.arrived && !passenger && (state.speedKmh ?: 0.0) >= STANDS_KMH }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** Somebody tried to leave the drive while the car moves. The sheet then says why it did not work. */
+    val turnedAway = MutableStateFlow(false)
+
+    /** What another app asked for while the car moves, in words, and what to do when it stands. */
+    val waits = MutableStateFlow<String?>(null)
+    private var later: (() -> Unit)? = null
+
+    /** Does it now, or when the car stands. The newest one counts. */
+    fun whenStanding(what: String, act: () -> Unit) {
+        if (!locked.value) return act()
+        later = act
+        waits.value = what
+    }
+
+    /** Set it when the car stood at a charger of the plan and nobody told the battery since. The screens ask until [charged]. */
+    val chargeQuestion = MutableStateFlow<ChargeQuestion?>(null)
+
+    /** The answer of the driver. Null: the car did not charge, so the battery stays as it is. */
+    fun charged(percent: Int?) {
+        chargeQuestion.value = null
+        if (percent != null) live.type(percent)
+    }
 
     /** Another navigation app took over: no turns, no voice and nothing for the car's own display. */
     fun yieldTurns() {
@@ -144,6 +176,14 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                 if (it != null && app.model.state.value.sound != Sound.OFF) voice.say(it.text.replace("%", " percent").removeSuffix(" Replan?"), warning = true)
             }
         }
+        scope.launch {
+            locked.collect { still ->
+                if (still) return@collect
+                turnedAway.value = false
+                waits.value = null
+                later?.also { later = null }?.invoke()
+            }
+        }
         val trip = live.state.map { it.running }.distinctUntilChanged()
         scope.launch {
             trip.collectLatest { running ->
@@ -201,6 +241,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** The driver tapped Navigate or Start drive. Google's terms need an [activity]. */
     fun begin(response: PlanResponse, activity: Activity?) {
         yielded.value = false
+        passenger.value = false
         if (autoDrive) return demo(response, DemoKind.NORMAL, 5)
         if (!app.mayFollow) return refuse("Allow the precise location for yabrp on the phone, then tap again.")
         val location = app.getSystemService(LocationManager::class.java)
@@ -277,6 +318,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         guide = null
         guiding.value = false
         yielded.value = false
+        passenger.value = false
+        turnedAway.value = false
+        chargeQuestion.value = null
         turn.value = null
         beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)
         beforeDemo = null

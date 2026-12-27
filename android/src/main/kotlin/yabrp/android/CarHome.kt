@@ -103,7 +103,10 @@ class HomeScreen(carContext: CarContext, private val map: CarMap) : Screen(carCo
         state.recent.filter { it.lat != null && it !in state.places.values }.forEach { add(go(it, it.label.substringBefore(','), R.drawable.ic_history)) }
     }
 
-    private fun go(place: Place, name: String, icon: Int) = CarRow(name, place.label.takeIf { it != name }, icon) { goTo(place, map) }
+    private fun go(place: Place, name: String, icon: Int) = CarRow(name, place.label.takeIf { it != name }, icon) {
+        // Google's position is too old, so the driver chooses it again from a search for its name.
+        if (place.lost) screenManager.push(SearchScreen(carContext, map, place.label)) else goTo(place, map)
+    }
 }
 
 /** Plans the way there from here, and shows it. */

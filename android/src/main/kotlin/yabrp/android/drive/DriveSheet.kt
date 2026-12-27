@@ -138,6 +138,14 @@ private fun Grey() = Column(Modifier.semantics { contentDescription = "Looking f
 private fun Trouble(live: DriveState) {
     val driving = LocalContext.current.driving
     val dongle by driving.dongle.state.collectAsState()
+    val away by driving.turnedAway.collectAsState()
+    val waits by driving.waits.collectAsState()
+    val charge by driving.chargeQuestion.collectAsState()
+    charge?.let { AskCharge(it) }
+    // A tap that does nothing needs a reason, and the passenger a way on.
+    if (away || waits != null) Message(listOfNotNull(waits?.let { "$it waits until the car stands." }, "While the car moves there is only the drive.").joinToString(" ")) {
+        WideButton("I am not driving") { driving.passenger.value = true }
+    }
     live.message?.let { text -> Message(text) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
     UrgencyLine(live)
     if (live.demo) DemoPause()
@@ -221,7 +229,7 @@ private fun BatteryRow(live: DriveState) {
             }
             if (mine) RoundButton(R.drawable.ic_add, "Battery one higher") { typed = (shown + 1).coerceAtMost(100) }
         }
-        Text("Battery now, " + batterySource(status, live.typed), Modifier.padding(top = 8.dp), c.muted, style = Type.small)
+        Text("Battery now, " + (driving.chargeQuestion.collectAsState().value?.source ?: batterySource(status, live.typed)), Modifier.padding(top = 8.dp), c.muted, style = Type.small)
     }
 }
 

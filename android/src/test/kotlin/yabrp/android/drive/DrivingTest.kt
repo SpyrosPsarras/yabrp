@@ -337,6 +337,29 @@ class DrivingTest {
     }
 
     @Test
+    fun `the car asks whether it charged, with one tap for the plan and a page for another number`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        driving.paused.value = true
+        val question = ChargeQuestion("Charger A, Hamar", 21.4, 80.0)
+        val (car, screen) = car()
+        val alert = chargeAlert(3, question, driving) { }
+        assertEquals("Did you charge to 80%?", alert.title.toString())
+        assertEquals("Until you answer, yabrp counts with 21%", alert.subtitle.toString())
+        assertEquals(listOf("Yes", "Other"), alert.actions.map { it.title.toString() })
+        driving.chargeQuestion.value = question
+        assertTrue("the question stays when the alert is gone", "Charged?" in (screen.onGetTemplate() as NavigationTemplate).actionStrip!!.actions.map { it.title.toString() })
+        fun rows(page: ChargeScreen) = (page.onGetTemplate() as androidx.car.app.model.ListTemplate).singleList!!.items.map { it as androidx.car.app.model.Row }
+        fun tap(row: androidx.car.app.model.Row) = row.onClickDelegate!!.sendClick(object : androidx.car.app.OnDoneCallback {})
+        val page = ChargeScreen(car, question)
+        assertEquals(listOf("Yes, I charged", "I did not charge"), rows(page).take(2).map { it.title.toString() })
+        tap(rows(page)[3])
+        assertEquals("To 75%", rows(page)[0].texts[0].toString())
+        tap(rows(page)[0])
+        assertNull(driving.chargeQuestion.value)
+        assertEquals(75.0, state.status!!.batteryPercent, 0.6)
+    }
+
+    @Test
     fun `at the charger the charging comes first, and an open question under it`() {
         demoUntil(DemoKind.NORMAL, roadPlan()) { it.atCharger && it.status!!.batteryPercent > 50 }
         assertTrue(carText(state).title, carText(state).title.startsWith("Charging, "))

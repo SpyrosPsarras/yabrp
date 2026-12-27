@@ -104,18 +104,29 @@ import kotlin.math.roundToInt
 
 @Composable
 fun YabrpApp(model: Model) {
-    val state by model.state.collectAsState()
+    val app = LocalContext.current.driving
+    val locked by app.locked.collectAsState()
+    val asked by model.state.collectAsState()
+    // The one place that chooses the screen. While the car moves it is the drive, whatever else asked to be shown.
+    val state = if (locked) asked.copy(screen = Screen.NAVIGATION) else asked
     val drive by Guidance.state.collectAsState()
     val live by LocalContext.current.driving.live.state.collectAsState()
     val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme(); Look.HOUR -> nightNow(state) }
     val activity = LocalActivity.current as ComponentActivity
     val pages = rememberSaveable(saver = PAGES) { PageStack() }
+    LaunchedEffect(locked, asked.screen, pages.open) {
+        if (!locked || asked.screen == Screen.NAVIGATION && !pages.open) return@LaunchedEffect
+        // Also when the car stands again, nothing may jump up that somebody opened while it moved.
+        pages.close()
+        model.openNavigation()
+        app.turnedAway.value = true
+    }
     // A drive runs on when the user looks at something else, so every other page says so.
-    val strip = live.running && (state.screen != Screen.NAVIGATION || pages.open)
+    val strip = live.running && !locked && (state.screen != Screen.NAVIGATION || pages.open)
     // The icons of the status bar must stand out from the app, not from the device setting. The strip is light in the dark look, and the other way round.
     LaunchedEffect(dark, strip) { activity.enableEdgeToEdge(SystemBarStyle.auto(Transparent, Transparent) { dark != strip }, SystemBarStyle.auto(Transparent, Transparent) { dark }) }
     YabrpTheme(dark) {
-        BackHandler(state.screen != Screen.HOME && (state.connected || state.screen != Screen.SETUP)) { model.back() }
+        BackHandler(state.screen != Screen.HOME && (state.connected || state.screen != Screen.SETUP)) { if (locked) app.turnedAway.value = true else model.back() }
         // A drive can start or end in the car too.
         LaunchedEffect(live.running) {
             if (live.running) model.openNavigation() else if (state.screen == Screen.NAVIGATION) model.back()
@@ -131,7 +142,7 @@ fun YabrpApp(model: Model) {
                     // What lies under an open page is not there for TalkBack.
                     else -> MapScreen(if (state.screen == Screen.STOP && state.stopFrom == Screen.NAVIGATION && live.running) state.copy(plan = live.plan, shown = 0) else state, drive, live, model, pages, strip, if (pages.open) Modifier.clearAndSetSemantics { } else Modifier)
                 }
-                if (state.screen != Screen.SETUP && state.screen != Screen.CAR) Pages(pages, state, model)
+                if (!locked && state.screen != Screen.SETUP && state.screen != Screen.CAR) Pages(pages, state, model)
             }
         }
     }
@@ -407,9 +418,9 @@ private fun PlanButton(state: AppState, model: Model, text: String) {
     // The model says what is wrong when the user refuses.
     val ask = askThenPlan(model::plan)
     WideButton(text, main = true) {
-        val missing = state.stops.indexOf(null)
+        val missing = state.stops.indexOfFirst { it == null || it.lost }
         when {
-            missing >= 0 -> model.openSearch(missing)
+            missing >= 0 -> { model.openSearch(missing); state.stops[missing]?.let { model.search(it.label) } }
             HERE in state.stops && !app.mayLocate -> ask()
             else -> model.plan()
         }

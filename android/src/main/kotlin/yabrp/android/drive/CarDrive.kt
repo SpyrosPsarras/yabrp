@@ -60,6 +60,12 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         lifecycleScope.launch { driving.live.state.distinctUntilChanged { a, b -> a.sceneKey() == b.sceneKey() }.collect { map.drive(it.takeIf { state -> state.running }) } }
         lifecycleScope.launch { driving.live.state.map { state -> Triple(state.news?.run { Triple(kind, stopIndex, sinceUtc) }, state.offer?.response?.id, state.urgency?.level) }.distinctUntilChanged().collect { warn() } }
         lifecycleScope.launch { driving.live.state.map { it.message }.distinctUntilChanged().collect { it?.let(::tell) } }
+        lifecycleScope.launch {
+            driving.chargeQuestion.collect { question ->
+                if (question == null) carContext.getCarService(AppManager::class.java).dismissAlert(CHARGE) else show(chargeAlert(CHARGE, question, driving) { screenManager.push(ChargeScreen(carContext, question)) })
+                invalidate()
+            }
+        }
         lifecycleScope.launch { driving.trouble.collect { it?.let(::tell) } }
         lifecycleScope.launch { driving.yielded.drop(1).collect { invalidate() } }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -117,6 +123,9 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
         if (state.asks) actions.addAction(button("Ignore") { driving.live.ignore() })
+        // The alert goes away after a while, and the question stays.
+        val charge = driving.chargeQuestion.value
+        if (charge != null && !state.asks && !yielded) actions.addAction(button("Charged?") { screenManager.push(ChargeScreen(carContext, charge)) })
         if (yielded) actions.addAction(button("Give turns") { driving.takeTurns() })
         actions.addAction(button(if (arrived) "Done" else "End") { driving.end() })
         val own = driving.turn.value?.takeIf { it.turn != null && !atStop && !(state.running && state.atPort) }
@@ -148,6 +157,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
     private companion object {
         const val WARNING = 1
         const val MESSAGE = 2
+        const val CHARGE = 3
     }
 }
 

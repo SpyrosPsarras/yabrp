@@ -37,18 +37,18 @@ class MainActivity : ComponentActivity() {
         // Opening the app again from the recent apps repeats the old intent.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         when (intent.action) {
-            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let(model::share)
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let { text -> driving.whenStanding("The shared place") { model.share(text) } }
             NAVIGATE, CAR_NAVIGATE -> geoAsk(intent.action, intent.dataString)?.let(::answer)
             // "Open in the app" on the page of a yabrp server.
-            Intent.ACTION_VIEW -> intent.dataString?.takeIf(::hasTrip)?.let(model::share) ?: geoAsk(intent.action, intent.dataString)?.let(::answer)
+            Intent.ACTION_VIEW -> intent.dataString?.takeIf(::hasTrip)?.let { link -> driving.whenStanding("The shared trip") { model.share(link) } } ?: geoAsk(intent.action, intent.dataString)?.let(::answer)
         }
     }
 
     /** "Navigate to ..." on the phone. The driver sees the plan before the drive starts. */
     private fun answer(ask: GeoAsk) {
         when (ask) {
-            is GeoAsk.Go -> if (ask.place != null) model.planTo(ask.place) else model.ask(ask.words)
-            is GeoAsk.Find -> model.ask(ask.words)
+            is GeoAsk.Go -> driving.whenStanding("The way to ${ask.place?.label ?: ask.words}") { if (ask.place != null) model.planTo(ask.place) else model.ask(ask.words) }
+            is GeoAsk.Find -> driving.whenStanding("The search for ${ask.words}") { model.ask(ask.words) }
             GeoAsk.End -> driving.end()
             is GeoAsk.Voice -> model.setSound(if (ask.on) Sound.ON else Sound.OFF)
             GeoAsk.Follow, GeoAsk.Overview -> if (driving.live.state.value.running) model.openNavigation()
