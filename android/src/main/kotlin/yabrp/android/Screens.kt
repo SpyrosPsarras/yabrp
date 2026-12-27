@@ -366,8 +366,7 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
             val other = state.alternative
             (if (other == null || other.estimated) plan.note else other.note)?.let { Message("$it.") }
             if (other == null && plan.estimated) Message("An estimate. The road to the chargers was not checked.")
-            val use = @Composable { WideButton(if (other?.estimated == true) "Check and use this plan" else "Use this plan", enabled = state.busy == null) { model.useAlternative(state.shown - 1) } }
-            if (other?.estimated == true) Message("An estimate. The dotted line is the road of the best plan.", action = use) else if (other != null) use()
+            if (other?.estimated == true) Message("An estimate. The dotted line is the road of the best plan.")
             val totals = other?.totals ?: plan.totals
             val times = totals?.let { schedule(state.shownStops, it, state.planStart) }
             StopList(state.shownStops, times, state.planStart, model::openStop)
@@ -381,6 +380,8 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
                 state.busy != null -> Waiting(state, model)
                 state.changed -> PlanButton(state, model, "Plan again")
                 problem(plan) != null -> WideButton("Change the trip") { model.back() }
+                // Start drive here would drive the best plan, not the one on the screen.
+                state.alternative != null && !here -> WideButton(if (state.alternative?.estimated == true) "Check and use this plan" else "Use this plan", main = true) { model.useAlternative(state.shown - 1) }
                 else -> NavigateButton(state, here, model)
             }
         },

@@ -226,6 +226,7 @@ class LiveDriveTest {
         val demo = demo(roadPlan(), DemoKind.NORMAL, 179.9)
         repeat(100) { demo.next()?.let(drive::add) }
         assertTrue(state.arrived)
+        assertEquals("You have arrived", facts(state).arrival)
         drive.tick(demo.utc + 1_700)
         assertTrue(state.running)
         drive.tick(demo.utc + 1_900)

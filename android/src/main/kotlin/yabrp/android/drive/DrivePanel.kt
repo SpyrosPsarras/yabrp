@@ -87,7 +87,7 @@ fun DriveFacts(state: DriveState) = CardBox {
         Text(facts.arrival, Modifier.alignByBaseline(), c.text, style = Type.large)
         Text(facts.planned, Modifier.alignByBaseline(), c.muted, style = Type.text)
     }
-    state.reason?.takeIf { !facts.atCharger && state.aboard == null }?.let { Text(it.replaceFirstChar(Char::uppercase), Modifier.padding(top = 2.dp), c.text, style = Type.text) }
+    state.reason?.takeIf { !facts.atCharger && state.aboard == null && !state.arrived }?.let { Text(it.replaceFirstChar(Char::uppercase), Modifier.padding(top = 2.dp), c.text, style = Type.text) }
     facts.then?.let { Text(it, Modifier.padding(top = 6.dp), c.muted, style = Type.text) }
 }
 
@@ -99,7 +99,7 @@ fun DriveButtons(state: DriveState, arrived: Boolean, stops: () -> Unit) = Row(h
     when {
         arrived || state.atCharger -> WideButton("Continue", Modifier.weight(1.2f), main = true, tap = driving::goOn)
         // The card with a warning or an answer has its own.
-        state.notice == null && state.message == null && state.aboard == null ->
+        state.notice == null && state.message == null && state.aboard == null && !state.arrived ->
             WideButton(if (state.replanning) "Planning" else "Replan", Modifier.weight(1.2f), enabled = !state.replanning, tap = driving.live::replan)
     }
     WideButton("End", Modifier.weight(1f), tap = driving::end)

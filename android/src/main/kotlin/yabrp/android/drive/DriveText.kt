@@ -24,6 +24,8 @@ import kotlin.math.min
 /** A stop counts as reached this close to it, as in [yabrp.shared.live.TripTracker]. */
 private const val AT_STOP_M = 500.0
 
+const val FERRY_FIRST = "First the ferry"
+
 /** A smaller change of the arrival is no news. */
 private const val NEWS_POINTS = 2.0
 
@@ -34,6 +36,8 @@ data class Facts(
     val source: String,
     val next: String,
     val distance: String,
+    /** The road to it in metres, without the sea. */
+    val roadM: Double,
     val arrival: String,
     val planned: String,
     /** What comes after that. */
@@ -74,21 +78,22 @@ fun facts(state: DriveState): Facts {
     val stop = plan.stops[ahead.firstOrNull()?.index ?: 1]
     val target = stop.departurePercent?.takeIf { stop.chargeMinutes > 0 }
     val planned = percent(stop.arrivalPercent ?: 0.0)
-    if (status?.offRoute == true) return Facts(R.drawable.ic_route, battery, batterySource(status), "Off the planned road", "", "", "", null, false)
+    if (status?.offRoute == true) return Facts(R.drawable.ic_route, battery, batterySource(status), "Off the planned road", "", 0.0, "", "", null, false)
     val icon = if (stop.charger != null) R.drawable.ic_zap else if (stop.kind == StopKind.DESTINATION) R.drawable.ic_flag else R.drawable.ic_map_pin
     val seas = state.ferries
     // The sea is not a road to drive.
     val road = max(0.0, (ahead.firstOrNull()?.distanceM ?: stop.distanceM) - (if (status == null) stop.ferries.map { it to 0.0 } else seas).sumOf { (ferry, toPort) -> ferry.distanceM + min(0.0, toPort) })
     val arrive = "arrive ${percent(ahead.firstOrNull()?.arrivalPercent ?: stop.arrivalPercent ?: 0.0)}"
     state.aboard?.let { ferry ->
-        return Facts(R.drawable.ic_ship, battery, "stays the same on board", ferry.name ?: "Ferry", "", "", "", "After the port: ${stop.name}, ${kilometres(road)}, $arrive", false)
+        return Facts(R.drawable.ic_ship, battery, "stays the same on board", ferry.name ?: "Ferry", "", road, "", "", "After the port: ${stop.name}, ${kilometres(road)}, $arrive", false)
     }
+    if (state.arrived) return Facts(icon, battery, batterySource(status), stop.name, "", 0.0, "You have arrived", "planned with $planned", null, false)
     if (state.atCharger) {
         val after = ahead.getOrNull(1)
-        return Facts(icon, battery, batterySource(status), stop.name, "", "Charge to ${percent(target ?: 0.0)} here", "about ${duration(stop.chargeMinutes)}", after?.let { "Then: ${it.name}, ${kilometres(it.distanceM)}" }, true)
+        return Facts(icon, battery, batterySource(status), stop.name, "", 0.0, "Charge to ${percent(target ?: 0.0)} here", "about ${duration(stop.chargeMinutes)}", after?.let { "Then: ${it.name}, ${kilometres(it.distanceM)}" }, true)
     }
     val charger = ahead.drop(1).firstOrNull { state.chargesAt(it) }
-    val sea = seas.firstOrNull()?.let { (ferry, toPort) -> "First the ferry ${ferry.name.orEmpty()}, in ${kilometres(toPort)}".replace(" ,", ",") }
+    val sea = seas.firstOrNull()?.let { (ferry, toPort) -> "$FERRY_FIRST ${ferry.name.orEmpty()}, in ${kilometres(toPort)}".replace(" ,", ",") }
     val then = when {
         sea != null -> sea
         target != null -> "Then charge to ${percent(target)}, ${duration(stop.chargeMinutes)}"
@@ -97,7 +102,7 @@ fun facts(state: DriveState): Facts {
     }
     val forecast = ahead.firstOrNull()
     return Facts(
-        icon, battery, batterySource(status), stop.name, kilometres(road),
+        icon, battery, batterySource(status), stop.name, kilometres(road), road,
         "Arrive ${percent(forecast?.arrivalPercent ?: stop.arrivalPercent ?: 0.0)}", "plan $planned", then, false,
     )
 }

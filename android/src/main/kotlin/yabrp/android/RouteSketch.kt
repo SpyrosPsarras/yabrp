@@ -156,7 +156,10 @@ class RouteSketch(context: Context) : View(context) {
         // Labels grow with the text size of the phone, as far as the map has room.
         val text = resources.configuration.fontScale.coerceIn(1f, 1.3f)
         drawColor(c.ground.toArgb())
-        val area = free.apply { left += 44 * density; right -= 44 * density; top += (44 * text + noteDp) * density; bottom -= 20 * density }
+        // A long name needs more room at the sides, or the edge cuts it off.
+        val names = Paint().apply { textSize = 15 * density * text; typeface = Typeface.DEFAULT_BOLD }
+        val side = (scene.pins.maxOfOrNull { (names.measureText(it.text) + 40 * density * text) / 2 + 6 * density } ?: 0f).coerceIn(44 * density, free.width().coerceAtLeast(1f) / 4 + 44 * density)
+        val area = free.apply { left += side; right -= side; top += (44 * text + noteDp) * density; bottom -= 20 * density }
         if (area.width() <= 0 || area.height() <= 0) return@withClip
         // Without a trip it shows the middle of Norway. One place alone gets some room around it.
         val points = scene.points.ifEmpty { listOf(58.5 to 6.0, 64.0 to 12.0) }.let { all -> if (all.distinct().size > 1) all else all.first().let { (lat, lon) -> listOf(lat - 0.2 to lon, lat + 0.2 to lon) } }

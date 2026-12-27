@@ -177,6 +177,8 @@ class ScreensTest {
         button("Next plan").performClick()
         text("~8 h 15 min").assertIsDisplayed()
         picture("10-alternative")
+        assertTrue("Start drive would drive another plan", app.onAllNodesWithText("Start drive").fetchSemanticsNodes().isEmpty())
+        text("Check and use this plan").assertIsDisplayed()
         button("Previous plan").performClick()
         text("7 h 55 min").assertIsDisplayed()
         text("150 kW").performScrollTo().assertIsDisplayed()

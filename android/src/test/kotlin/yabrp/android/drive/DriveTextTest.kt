@@ -79,6 +79,7 @@ class DriveTextTest {
         assertEquals("the sea is not a road", "60 km", facts.distance)
         assertEquals("First the ferry Here–There, in 20 km", facts.then)
         assertNull(ferry(20.0).aboard)
+        assertEquals("Arrive 53%, plan 53%. First the ferry Here–There, in 20 km", carText(ferry(20.0)).text)
     }
 
     @Test

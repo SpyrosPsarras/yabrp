@@ -6,10 +6,12 @@ import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.Alert
+import androidx.car.app.model.CarColor
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.MessageInfo
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.navigation.model.RoutingInfo
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
@@ -19,10 +21,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import yabrp.android.CarMap
+import yabrp.android.DARK
 import yabrp.android.Drive
 import yabrp.android.Guidance
 import yabrp.android.button
-import yabrp.android.carColor
 import yabrp.android.carStep
 import yabrp.android.distance
 import yabrp.android.estimate
@@ -31,6 +33,9 @@ import yabrp.shared.api.Notice
 import yabrp.shared.api.NoticeKind
 
 private const val ALERT_MS = 10_000L
+
+/** The car writes in white on this card in both looks, so the ground is dark in both. */
+private val CARD_GROUND = CarColor.createCustom(DARK.accentSoft.toArgb(), DARK.accentSoft.toArgb())
 
 /** The drive in the car: Google's turns when there are any, and the battery with the next stop. */
 class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carContext) {
@@ -87,7 +92,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
         if (state.notice != null) actions.addAction(button(if (state.notice.kind == NoticeKind.SURPLUS) "OK" else "Ignore") { driving.live.ignore() })
         actions.addAction(button("End") { driving.end() })
-        val template = NavigationTemplate.Builder().setBackgroundColor(carColor { it.accentSoft }).setActionStrip(actions.build()).setMapActionStrip(mapActions(carContext, map))
+        val template = NavigationTemplate.Builder().setBackgroundColor(CARD_GROUND).setActionStrip(actions.build()).setMapActionStrip(mapActions(carContext, map))
         val facts = MessageInfo.Builder(car.title).apply { if (car.text.isNotEmpty()) setText(car.text) }.build()
         template.setNavigationInfo(
             when {
@@ -103,7 +108,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
             val text = "${car.next}. ${car.title}" + if (state.running) ". ${car.text}" else ""
             template.setDestinationTravelEstimate(estimate(turn.distanceToNextDestinationMeters, turn.timeToNextDestinationSeconds, text))
         } else if (ahead != null && !atStop && state.aboard == null) {
-            template.setDestinationTravelEstimate(estimate(ahead.distanceM.toInt(), secondsTo(state), car.next))
+            template.setDestinationTravelEstimate(estimate(facts(state).roadM.toInt(), secondsTo(state), car.next))
         }
         return template.build()
     }
@@ -129,7 +134,8 @@ fun carText(state: DriveState): CarText {
     val arrival = if (state.aboard != null) facts.then.orEmpty() else listOf(facts.arrival, facts.planned).filter { it != "" }.joinToString(", ")
     val reason = state.reason?.takeIf { !facts.atCharger && state.aboard == null }?.replaceFirstChar(Char::uppercase)
     val title = state.notice?.let(::headline) ?: battery
-    val text = listOfNotNull(if (state.notice == null) arrival else battery, reason).filter { it != "" }.joinToString(". ")
+    val ferry = facts.then?.takeIf { it.startsWith(FERRY_FIRST) }
+    val text = listOfNotNull(if (state.notice == null) arrival else battery, ferry ?: reason).filter { it != "" }.joinToString(". ")
     return CarText(title, text, facts.next)
 }
 
