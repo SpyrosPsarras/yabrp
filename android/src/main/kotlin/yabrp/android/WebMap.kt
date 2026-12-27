@@ -63,6 +63,7 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
     override val view: View get() = this
     override var onNote: (String?) -> Unit = {}
     override var onMove: () -> Unit = {}
+    override var onDrag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null
     override var onTap: ((Int) -> Unit)? = null
 
     // Google's page keeps its long press for itself.

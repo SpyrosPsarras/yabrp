@@ -132,6 +132,17 @@ class ApiTest {
     }
 
     @Test
+    fun `the road before there is a plan`() = server {
+        val road = post("/road", """{"places":[{"lat":60.0,"lon":11.0},{"lat":60.5,"lon":11.0},{"lat":61.0,"lon":11.0}]}""").read<yabrp.shared.api.RoadReply>()
+        val line = yabrp.shared.geo.decodePolyline(road.polyline)
+        assertEquals(LatLon(60.0, 11.0), line.first())
+        assertEquals(LatLon(61.0, 11.0), line.last())
+        assertTrue(road.distanceM > 100_000 && road.minutes > 30, "$road")
+        assertEquals(400, post("/road", """{"places":[{"lat":60.0,"lon":11.0}]}""").status.value)
+        assertEquals(400, post("/road", """{"places":[{"lat":60.0,"lon":11.0},{"lat":99.0,"lon":11.0}]}""").status.value)
+    }
+
+    @Test
     fun `a plan that cannot work is still HTTP 200 and is saved`() = server {
         val reply = post("/plans", trip(start = 4))
         val created = reply.read<PlanResponse>()

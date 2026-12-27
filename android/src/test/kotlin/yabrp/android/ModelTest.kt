@@ -456,6 +456,16 @@ class ModelTest {
     }
 
     @Test
+    fun `a stop pulled out of the road lands between the right two`() {
+        val line = (0..100).map { 60.0 + it / 100.0 to 10.0 }
+        val stops = listOf(Place("Position"), Place("B", 60.3, 10.0), Place("C", 60.6, 10.001), Place("D", 61.0, 10.0))
+        assertEquals(1, gap(line, stops, 60.1 to 10.0))
+        assertEquals(2, gap(line, stops, 60.45 to 10.0))
+        assertEquals(3, gap(line, stops, 60.9 to 10.0))
+        assertEquals(1, gap(line, listOf(stops[0], stops[3]), 60.9 to 10.0))
+    }
+
+    @Test
     fun `an excluded charger stays out, and can come back`() {
         val model = ready()
         model.plan()

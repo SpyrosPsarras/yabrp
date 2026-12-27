@@ -35,7 +35,11 @@ class MainActivity : ComponentActivity() {
     private fun readShare(intent: Intent) {
         if (intent.action == SHOW_DRIVE && driving.live.state.value.running) return model.openNavigation()
         // Opening the app again from the recent apps repeats the old intent.
-        if (intent.action != Intent.ACTION_SEND || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        intent.getStringExtra(Intent.EXTRA_TEXT)?.let(model::share)
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        when (intent.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let(model::share)
+            // "Open in the app" on the page of a yabrp server.
+            Intent.ACTION_VIEW -> intent.dataString?.takeIf(::hasTrip)?.let(model::share)
+        }
     }
 }

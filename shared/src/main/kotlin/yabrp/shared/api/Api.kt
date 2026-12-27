@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import yabrp.shared.car.CarFacts
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanCharger
+import yabrp.shared.plan.PlanRequest
 
 /** A saved plan. The ID also finds its trace. */
 @Serializable
@@ -21,6 +22,18 @@ data class Position(val lat: Double, val lon: Double) {
         require(lat in -90.0..90.0 && lon in -180.0..180.0) { "The position is not valid" }
     }
 }
+
+/** Asks for the plain road through these places, to show it before there is a plan. */
+@Serializable
+data class RoadRequest(val places: List<Position>, val avoidTolls: Boolean = false, val avoidHighways: Boolean = false, val avoidFerries: Boolean = false) {
+    init {
+        require(places.size in 2..PlanRequest.MAX_USER_STOPS + 2) { "A road needs 2 to ${PlanRequest.MAX_USER_STOPS + 2} places" }
+    }
+}
+
+/** [minutes] is without charging. */
+@Serializable
+data class RoadReply(val polyline: String, val distanceM: Double, val minutes: Double)
 
 /** Asks for the chargers near a road, or near a single point. */
 @Serializable

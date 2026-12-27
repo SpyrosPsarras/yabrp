@@ -74,7 +74,7 @@ fun planText(state: AppState): String {
     fun at(stop: PlanStop) = "%.5f,%.5f".format(Locale.ROOT, stop.lat, stop.lon)
     val between = stops.drop(1).dropLast(1).joinToString("%7C", transform = ::at)
     val link = "https://www.google.com/maps/dir/?api=1&origin=${at(stops.first())}&destination=${at(stops.last())}" + if (between.isEmpty()) "" else "&waypoints=$between"
-    return (listOf("${duration(totals.totalMinutes)}, ${kilometres(totals.distanceM)}") + lines + link).joinToString("\n")
+    return (listOf("${duration(totals.totalMinutes)}, ${kilometres(totals.distanceM)}") + lines + link + listOfNotNull(tripLink(state)?.let { "Open in yabrp: ${it.address(state.server)}" })).joinToString("\n")
 }
 
 private fun share(context: Context, state: AppState) =

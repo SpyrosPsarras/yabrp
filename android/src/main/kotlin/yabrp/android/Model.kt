@@ -14,6 +14,7 @@ import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.Network
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.Position
+import yabrp.shared.api.RoadRequest
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.api.VehicleSummary
@@ -77,6 +78,9 @@ data class StopWish(
         private val NONE = StopWish()
     }
 }
+
+/** The plain road between the places of the trip, before there is a plan. */
+data class Road(val asked: RoadRequest, val line: List<Pair<Double, Double>>, val metres: Double, val minutes: Double)
 
 /** A list of chargers: along the road of the plan, or near a place. */
 data class Finder(
@@ -159,6 +163,7 @@ data class AppState(
     val trips: List<SavedTrip> = emptyList(),
     /** The names of the excluded chargers by their IDs. */
     val excluded: Map<String, String> = emptyMap(),
+    val road: Road? = null,
     /** The networks of the server, those with the most stations first. */
     val known: List<Network> = emptyList(),
 ) {
@@ -186,8 +191,26 @@ data class AppState(
         return stops.indices.filter { stops[it]?.charger == null }.getOrNull(nth)
     }
 
+    /** What to ask for the road of the trip on the screen. Null when a place is missing, or when a road costs money. */
+    val roadWish: RoadRequest? get() {
+        if (status == null || status.sources == "google") return null
+        val places = stops.map { Position(it?.lat ?: return null, it.lon ?: return null) }
+        return RoadRequest(places, preferences.avoidTolls, preferences.avoidHighways, preferences.avoidFerries)
+    }
+
     /** Where in the trip the stop [index] would be: after the last one before it. */
     fun slot(index: Int) = ((index - 1 downTo 0).firstNotNullOfOrNull(::placeOf) ?: 0) + 1
+}
+
+/** The place in the trip for a stop that the user pulls out of the road at [from]: before the first one that lies further along [line]. */
+fun gap(line: List<Pair<Double, Double>>, stops: List<Place?>, from: Pair<Double, Double>): Int {
+    val points = line.map { LatLon(it.first, it.second) }
+    val sums = points.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+    // The nearest point is enough, because a road has one every few metres, or every few hundred on a long straight.
+    fun along(at: LatLon) = points.indices.minBy { distanceM(points[it], at) }.let(sums::get)
+    val grabbed = along(LatLon(from.first, from.second))
+    for (i in 1 until stops.lastIndex) if (along(LatLon(stops[i]?.lat ?: continue, stops[i]?.lon ?: continue)) > grabbed) return i
+    return stops.lastIndex
 }
 
 /** Remembers texts across restarts. Null removes one. */
@@ -614,6 +637,25 @@ class Model(
         return if (later < 1 || state.finder?.line?.size == 1) state.stops.lastIndex else state.slot(later)
     }
 
+    // ---- The road before the plan
+
+    /** Quiet: without it the trip page only has no line. */
+    suspend fun loadRoad(wish: RoadRequest) {
+        if (state.value.road?.asked == wish) return
+        val reply = try { client().road(wish) } catch (_: ServerException) { return }
+        set { if (roadWish == wish) copy(road = Road(wish, decodePolyline(reply.polyline), reply.distanceM, reply.minutes)) else this }
+    }
+
+    /** The user pulled the road of [line] from one place to another, so the trip gets a stop there, between the right two others. */
+    fun dragRoad(line: List<Pair<Double, Double>>, from: Pair<Double, Double>, to: Pair<Double, Double>) {
+        val place = Place("Via %.3f %.3f".format(java.util.Locale.ROOT, to.first, to.second), to.first, to.second)
+        set { copy(screen = Screen.FORM, error = null, notice = null, stops = stops.toMutableList().apply { add(gap(line, stops, from), place) }) }
+        scope.launch {
+            val name = runCatching { client().at(Position(to.first, to.second)) }.getOrNull()?.label ?: return@launch
+            set { copy(stops = stops.map { if (it == place) place.copy(label = "Via $name") else it }) }
+        }
+    }
+
     // ---- A place on the map
 
     fun openSpot(lat: Double, lon: Double) {
@@ -719,6 +761,16 @@ class Model(
         if (!state.value.connected || state.value.vehicle == null) {
             waitingShare = text
             return
+        }
+        if (hasTrip(text)) {
+            val trip = readTrip(text) ?: return set { copy(screen = Screen.FORM, error = "This link has no whole trip in it. Ask for a new one.") }
+            return set {
+                copy(
+                    screen = Screen.FORM, error = null, notice = "A trip from a link. Check the battery, then tap Plan.",
+                    stops = trip.stops.mapIndexed { i, stop -> stop.place(inside = i in 1 until trip.stops.lastIndex) },
+                    battery = trip.battery ?: battery, batteryTyped = trip.battery != null || batteryTyped, leaveAt = trip.leaveAt,
+                )
+            }
         }
         val words = text.lines().filter { it.isNotBlank() && "https://" !in it }.joinToString(", ") { it.trim() }
         val url = ShareParser.findUrl(text)
