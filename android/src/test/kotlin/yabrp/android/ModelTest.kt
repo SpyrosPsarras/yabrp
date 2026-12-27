@@ -441,6 +441,21 @@ class ModelTest {
     }
 
     @Test
+    fun `a charger that the plan does not know yet moves no other stop`() {
+        val model = ready()
+        model.plan()
+        model.waitFor { it.plan != null && it.busy == null }
+        val state = model.state.value
+        val free = state.stops.map { it!!.copy(charger = null) }
+        val shown = state.plan!!.plan.stops
+        val new = Place("New", 60.0, 10.0, charger = shown.firstNotNullOf { it.charger }.copy(id = "new"))
+        val stops = listOf(shown.first(), shown.first().copy(kind = yabrp.shared.plan.StopKind.STOP, name = "Mine"), shown.last())
+        val now = state.copy(plan = state.plan!!.copy(plan = state.plan!!.plan.copy(stops = stops)), shown = 0, stops = listOf(free.first(), new, Place("Mine", 61.0, 10.0), free.last()))
+        assertEquals("Mine", now.stops[now.placeOf(1)!!]!!.label)
+        assertEquals("after my stop", 3, now.slot(2))
+    }
+
+    @Test
     fun `an excluded charger stays out, and can come back`() {
         val model = ready()
         model.plan()

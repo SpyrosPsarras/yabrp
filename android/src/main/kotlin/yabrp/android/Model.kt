@@ -181,11 +181,13 @@ data class AppState(
     fun placeOf(index: Int): Int? {
         val stop = shownStops.getOrNull(index) ?: return null
         stop.charger?.let { charger -> return stops.indexOfFirst { it?.charger?.id == charger.id }.takeIf { it >= 0 } }
-        return slot(index).takeIf { it in stops.indices }
+        // The trip can already have chargers that this plan does not know.
+        val nth = shownStops.take(index).count { it.charger == null }
+        return stops.indices.filter { stops[it]?.charger == null }.getOrNull(nth)
     }
 
-    /** Where in the trip the stop [index] is, or would be. */
-    fun slot(index: Int) = shownStops.take(index).count { stop -> stop.charger == null || stops.any { it?.charger?.id == stop.charger?.id } }
+    /** Where in the trip the stop [index] would be: after the last one before it. */
+    fun slot(index: Int) = ((index - 1 downTo 0).firstNotNullOfOrNull(::placeOf) ?: 0) + 1
 }
 
 /** Remembers texts across restarts. Null removes one. */
@@ -586,8 +588,9 @@ class Model(
         val finder = state.value.finder ?: return
         val vehicle = state.value.vehicle ?: return
         set { copy(finder = finder.copy(found = null)) }
+        val now = finder.replaces?.let { state.value.shownStops.getOrNull(it)?.charger?.id }
         work("Looking for chargers") {
-            val found = client().chargers(ChargerSearch(vehicle.id, encodePolyline(spaced(finder.line, 200.0).map { LatLon(it.first, it.second) }), finder.withinM, finder.minKw.toDouble()))
+            val found = client().chargers(ChargerSearch(vehicle.id, encodePolyline(spaced(finder.line, 200.0).map { LatLon(it.first, it.second) }), finder.withinM, finder.minKw.toDouble())).filter { it.charger.id != now }
             set { if (this.finder?.title == finder.title) copy(finder = this.finder.copy(found = if (finder.line.size == 1) found.sortedBy { it.besideM } else found)) else this }
         }
     }
