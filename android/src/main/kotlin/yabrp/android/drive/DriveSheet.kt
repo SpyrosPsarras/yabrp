@@ -155,7 +155,7 @@ private fun ColumnScope.Rest(live: DriveState, sound: Sound, model: Model) {
     live.reason?.takeIf { live.aboard == null && !live.arrived }?.let { Note(it.replaceFirstChar(Char::uppercase) + ".") }
     val moves = (live.speedKmh ?: 0.0) >= STANDS_KMH
     ListBox(listOf(
-        { Item(R.drawable.ic_zap, "Chargers ahead") { model.openAlong() } },
+        { Item(R.drawable.ic_zap, "Chargers ahead") { model.openAlong(live.plan) } },
         { Item(R.drawable.ic_add, "Add stop", second = "Stop the car first".takeIf { moves }, end = R.drawable.ic_chevron_right.takeIf { !moves }) { if (!moves) model.openSearch(1) } },
         { Item(R.drawable.ic_route, if (live.replanning) "Planning" else "Plan again from here", end = null, tap = driving.live::replan) },
     ))
@@ -178,7 +178,7 @@ private fun StopsAhead(live: DriveState, model: Model) {
         at += times[i].second
         val battery = if (stop.charger != null) "${percent(ahead.arrivalPercent)} to ${percent(stop.departurePercent ?: 0.0)} · ${duration(stop.chargeMinutes)}" else percent(ahead.arrivalPercent)
         val icon = if (stop.charger != null) R.drawable.ic_zap else if (ahead.index == plan.stops.lastIndex) R.drawable.ic_flag else R.drawable.ic_map_pin
-        val row: @Composable () -> Unit = { Item(icon, stop.name.substringBefore(','), value = arrive, second = battery) { model.openStop(ahead.index) } }
+        val row: @Composable () -> Unit = { Item(icon, stop.name.substringBefore(','), value = arrive, second = battery) { model.openStop(ahead.index, live.plan) } }
         row
     })
 }
@@ -248,9 +248,9 @@ private fun questionPage(live: DriveState): SheetPage {
         },
         foot = {
             val driving = LocalContext.current.driving
-            if (live.demo) DemoPause()
             WideButton("Accept", Modifier.heightIn(56.dp), main = true, enabled = offer != null, tap = driving.live::accept)
             WideButton("Ignore", Modifier.heightIn(56.dp), tap = driving.live::ignore)
+            if (live.demo) DemoPause()
         },
     )
 }

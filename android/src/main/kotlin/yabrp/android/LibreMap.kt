@@ -60,6 +60,7 @@ import kotlin.math.min
 /** PROTOTYPE. Vector maps from OpenStreetMap, drawn by MapLibre. OpenFreeMap serves them without a key, and anybody can host them. */
 class LibreMap(private val context: Context, private val density: Float) : KeylessMap {
     override var onNote: (String?) -> Unit = {}
+    override var onMove: () -> Unit = {}
     override var onTap: ((Int) -> Unit)? = null
     override var onLongPress: ((Double, Double) -> Unit)? = null
     private var map: MapLibreMap? = null
@@ -101,6 +102,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
             map = ready
             // It would lie on the clock of the phone, and the arrow of the car says the same.
             ready.uiSettings.isCompassEnabled = false
+            ready.uiSettings.setAttributionTintColor(android.graphics.Color.GRAY)
             ready.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) moved() }
             ready.addOnMapClickListener { place ->
                 val at = ready.projection.toScreenLocation(place)
@@ -286,6 +288,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
 
     private fun moved() {
         userAt = SystemClock.uptimeMillis()
+        onMove()
         drawCar()
     }
 

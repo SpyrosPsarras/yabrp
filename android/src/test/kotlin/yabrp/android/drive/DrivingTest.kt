@@ -164,14 +164,14 @@ class DrivingTest {
     }
 
     @Test
-    fun `the plan of the user is back after a demo that made another one`() {
+    fun `another trip on the plan page stays there when the drive ends`() {
         val mine = roadPlan()
         app.model.replace(mine)
         demoUntil(DemoKind.NORMAL, mine) { (it.status?.distanceM ?: 0.0) > 5_000 }
-        app.model.replace(mine.copy(id = "from the demo"))
+        app.model.replace(mine.copy(id = "another trip"))
         driving.end()
         wait(1.0)
-        assertEquals("p1", app.model.state.value.plan!!.id)
+        assertEquals("another trip", app.model.state.value.plan!!.id)
     }
 
     @Test

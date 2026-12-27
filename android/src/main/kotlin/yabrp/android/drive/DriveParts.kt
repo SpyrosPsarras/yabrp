@@ -7,6 +7,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -31,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
@@ -47,6 +55,7 @@ import yabrp.android.Note
 import yabrp.android.R
 import yabrp.android.RoundButton
 import yabrp.android.Segments
+import yabrp.android.Sign
 import yabrp.android.TopRow
 import yabrp.android.Type
 import yabrp.android.WideButton
@@ -58,14 +67,11 @@ import yabrp.shared.api.PlanResponse
 
 private const val FRESH_MS = 120_000L
 
-/** Where a battery % of the car comes from: live, estimate, or how old it is. */
+/** Where a battery % comes from, in plain words. */
 fun carBatteryText(value: CarBattery, nowMs: Long): String {
     val age = nowMs - value.atMs
-    return when {
-        age > FRESH_MS -> (if (value.live) "From the car" else "Estimate") + ", ${duration(age / 60_000.0)} ago"
-        value.live -> "Live from the car"
-        else -> "Estimate, the car is silent"
-    }
+    val old = if (age > FRESH_MS) " ${duration(age / 60_000.0)} ago" else " just now"
+    return if (value.live) "Read from the car$old" else "What yabrp worked out during the drive,$old"
 }
 
 /** Under the battery slider: where the number comes from, and the value of the car when the user typed another one. */
@@ -80,8 +86,11 @@ fun StartBattery(state: AppState, model: Model) {
         }
     }
     val car = state.carBattery
+    val dongle = LocalContext.current.driving.dongle.chosen != null
+    // Without a dongle there is nothing to explain: the number is what the user sets.
+    if (car == null && !dongle) return
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (state.batteryTyped) "Set by you" else car?.let { carBatteryText(it, now) } ?: "Not read from the car", Modifier.weight(1f), c.muted, style = Type.small)
+        Text(if (state.batteryTyped) "Set by you" else car?.let { carBatteryText(it, now) } ?: "Not read from the car yet", Modifier.weight(1f), c.muted, style = Type.small)
         if (state.batteryTyped && car != null) Text(
             "Use ${percent(car.percent)}, ${carBatteryText(car, now).replaceFirstChar(Char::lowercase)}",
             Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = model::useCarBattery).heightIn(44.dp).wrapContentHeight().padding(horizontal = 8.dp), c.accent, style = Type.small,
@@ -136,6 +145,27 @@ fun DongleSettings() {
     WideButton(if (paired.isEmpty()) "No paired device. Look again" else "Look again") { paired = dongle.paired() }
 }
 
+/** Where the drive goes. */
+fun driveGoal(live: DriveState) = live.plan?.plan?.stops?.lastOrNull()?.name?.substringBefore(',').orEmpty()
+
+/** The plan page shows the trip of the running drive, and not another one. */
+fun DriveState.follows(state: AppState) = running && plan?.id == state.plan?.id
+
+/** At the top of every page but the drive itself. A tap goes back to it. */
+@Composable
+fun DriveStrip(live: DriveState, back: () -> Unit) {
+    val c = LocalColours.current
+    val driving = LocalContext.current.driving
+    Row(
+        Modifier.fillMaxWidth().background(c.accent).clickable(role = Role.Button, onClickLabel = "Back to the drive", onClick = back).windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
+        Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+    ) {
+        Sign(R.drawable.ic_navigate, c.onAccent)
+        Text(if (live.demo) "Demo drive to ${driveGoal(live)}" else "Driving to ${driveGoal(live)}", Modifier.weight(1f), c.onAccent, style = Type.strong, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text("End", Modifier.clip(CircleShape).background(c.onAccent).clickable(role = Role.Button) { driving.end() }.heightIn(44.dp).wrapContentHeight().padding(horizontal = 18.dp), c.accent, style = Type.strong)
+    }
+}
+
 /** Stops the demo and lets it go on. */
 @Composable
 fun DemoPause(modifier: Modifier = Modifier) {
@@ -154,7 +184,7 @@ fun UrgencyLine(live: DriveState) {
 
 /** Only in builds for tests: drives the plan without a car. */
 @Composable
-fun DemoButton(response: PlanResponse, modifier: Modifier) {
+fun DemoButton(response: PlanResponse, modifier: Modifier, started: () -> Unit = {}) {
     val driving = LocalContext.current.driving
     if (!driving.canDemo || response.plan.profile == null) return
     var open by rememberSaveable { mutableStateOf(false) }
@@ -170,7 +200,7 @@ fun DemoButton(response: PlanResponse, modifier: Modifier) {
             Note("Drives this plan at your desk, without the dongle or a car. At a warning and while yabrp plans it drives on, at 5x at most, so that the answer comes in time. Only Pause stops it.")
             Segments("What happens", DemoKind.entries.map { it to it.label }, kind) { kind = it }
             Segments("Speed", listOf(1 to "1x, turns", 5 to "5x", 20 to "20x", 100 to "100x"), times) { times = it }
-            WideButton("Start demo", main = true) { open = false; driving.demo(response, kind, times) }
+            WideButton("Start demo", main = true) { open = false; driving.demo(response, kind, times); started() }
         }
     }
 }

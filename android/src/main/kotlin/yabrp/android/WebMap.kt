@@ -62,6 +62,7 @@ private class Aim(val place: Pair<Double, Double>, val zoom: Int?)
 class WebMap(context: Context, private val density: Float) : FrameLayout(context), KeylessMap {
     override val view: View get() = this
     override var onNote: (String?) -> Unit = {}
+    override var onMove: () -> Unit = {}
     override var onTap: ((Int) -> Unit)? = null
 
     // Google's page keeps its long press for itself.
@@ -270,12 +271,14 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
     override fun pan(dx: Float, dy: Float) {
         if (page?.ready != true) return
         userAt = SystemClock.uptimeMillis()
+        onMove()
         aim = null
         drag(dx, dy)
     }
 
     override fun zoom(factor: Float, x: Float, y: Float) {
         userAt = SystemClock.uptimeMillis()
+        onMove()
         aim = null
         pinch(factor, if (x >= 0) PointF(x - web.left, y - web.top) else null)
     }
@@ -443,6 +446,7 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 touching = false
                 userAt = SystemClock.uptimeMillis()
+                onMove()
                 val down = held ?: return super.dispatchTouchEvent(event)
                 held = null
                 down.recycle()

@@ -521,7 +521,8 @@ class Model(
 
     fun showPlan(index: Int) = set { copy(shown = index.coerceIn(0, plan?.plan?.alternatives?.size ?: 0)) }
 
-    fun openStop(index: Int) = set { copy(screen = Screen.STOP, chosenStop = index.coerceIn(0, (shownStops.size - 1).coerceAtLeast(0)), stopFrom = if (screen == Screen.STOP) stopFrom else screen) }
+    /** [of] is the plan of the running drive, when the stop is one of it. */
+    fun openStop(index: Int, of: PlanResponse? = null) = set { copy(screen = Screen.STOP, chosenStop = index.coerceIn(0, ((of?.plan?.stops ?: shownStops).size - 1).coerceAtLeast(0)), stopFrom = if (screen == Screen.STOP) stopFrom else screen) }
 
     fun openAlternatives() = set { copy(screen = Screen.ALTERNATIVES) }
 
@@ -558,7 +559,7 @@ class Model(
 
     // ---- Chargers in a list
 
-    fun openAlong() = find(Finder("Chargers along the road", road(), ALONG_M))
+    fun openAlong(of: PlanResponse? = null) = find(Finder("Chargers along the road", of?.let { decodePolyline(it.plan.polyline) } ?: road(), ALONG_M))
 
     fun openNear(place: Place) {
         find(Finder("Chargers nearby", listOf((place.lat ?: return) to (place.lon ?: return)), NEAR_M, minKw = 0))

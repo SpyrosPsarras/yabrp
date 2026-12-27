@@ -80,6 +80,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** The plan of the user. A replan in a demo replaces it only until the demo ends. */
     private var beforeDemo: PlanResponse? = null
 
+    /** The plan that the running drive follows. The plan page can show another trip meanwhile, and the drive leaves that one alone. */
+    private var driven: PlanResponse? = null
+    private val onPlanPage get() = driven != null && app.model.state.value.plan?.id == driven?.id
+
     /** The yabrp screens that somebody can see now, on the phone and in the car. */
     private var visible = 0
 
@@ -157,14 +161,22 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         visible = max(0, visible - 1)
     }
 
+    /** A drive that still runs ends too, because the user asked for that, and its message would hide this one. */
+    private fun refuse(reason: String) {
+        if (live.state.value.running) end()
+        live.refuse(reason)
+    }
+
     /** The driver tapped Navigate or Start drive. Google's terms need an [activity]. */
     fun begin(response: PlanResponse, activity: Activity?) {
-        if (!app.mayFollow) return live.refuse("Allow the precise location for yabrp on the phone, then tap again.")
+        if (!app.mayFollow) return refuse("Allow the precise location for yabrp on the phone, then tap again.")
         val location = app.getSystemService(LocationManager::class.java)
-        if (!LocationManagerCompat.isLocationEnabled(location)) return live.refuse("Location is switched off on this phone. Switch it on, then tap again.")
+        if (!LocationManagerCompat.isLocationEnabled(location)) return refuse("Location is switched off on this phone. Switch it on, then tap again.")
         demo?.cancel()
+        beforeDemo = null
         dongle.blocked = false
         live.start(response)
+        driven = response
         guide(response)
         oneMoreTry = OneMoreTry()
         if (live.state.value.running) {
@@ -184,7 +196,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         live.start(response, demo = true)
         if (!live.state.value.running) return cleanUp()
         guide(response)
-        beforeDemo = beforeDemo ?: app.model.state.value.plan
+        driven = response
+        beforeDemo = response
         demo = scope.launch {
             var plan = response
             // The turns need a car that moves in small steps.
@@ -225,12 +238,14 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         if (voiced) voice.stop()
         guide = null
         turn.value = null
-        beforeDemo?.let(app.model::replace)
+        beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)
         beforeDemo = null
+        driven = null
     }
 
     private fun newPlan(response: PlanResponse) {
-        app.model.replace(response)
+        if (onPlanPage) app.model.replace(response)
+        driven = response
         guide(response)
         if (Guidance.state.value.running) Guidance.start(app, response, activity = null)
     }

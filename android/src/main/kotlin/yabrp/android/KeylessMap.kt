@@ -21,6 +21,9 @@ interface KeylessMap {
     /** A long press on a place, with its latitude and longitude. */
     var onLongPress: ((Double, Double) -> Unit)?
 
+    /** The user moved the map. */
+    var onMove: () -> Unit
+
     fun show(scene: Scene, dark: Boolean)
 
     /** How much of each side something covers. */

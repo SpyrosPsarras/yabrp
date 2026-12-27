@@ -22,6 +22,7 @@ import androidx.compose.ui.test.swipeUp
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -309,6 +310,7 @@ class ScreensTest {
     private fun drive(look: Look) {
         plan = roadPlan(chargerKm = 150, endKm = 200, others = listOf(110)).plan.copy(totals = PlanTotals(200_000.0, 134.0, 30.0, 169.0))
         toPlan(look)
+        val mine = model.state.value.plan!!
         tap("Demo")
         text("Start demo").assertIsDisplayed()
         text("+25% use").performClick()
@@ -338,6 +340,7 @@ class ScreensTest {
         app.runOnUiThread { app.activity.driving.end() }
         app.waitForIdle()
         text("Start drive").assertIsDisplayed()
+        assertEquals("the plan of the user is back after a demo that made another one", mine, model.state.value.plan)
     }
 
     @Test fun `a drive, dark`() { name = "390-dark"; drive(Look.DARK) }
@@ -346,6 +349,56 @@ class ScreensTest {
 
     @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 1.5f)
     fun `a drive on a small phone with large text`() { name = "360-large-light"; drive(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w400dp-h889dp-xhdpi")
+    fun `a new trip during a drive stays apart from it`() {
+        name = "tall-dark"
+        val live = app.activity.driving.live
+        org.robolectric.Shadows.shadowOf(app.activity.application).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS)
+        plan = roadPlan(chargerKm = 150, endKm = 200).plan
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 20) }
+        until { (it.status?.distanceM ?: 0.0) > 2_000 }
+        assertTrue("the drive itself needs no strip", app.onAllNodesWithText("Demo drive to End").fetchSemanticsNodes().isEmpty())
+        app.runOnUiThread { model.back() }
+        text("Demo drive to End").assertIsDisplayed()
+        text("Back to the drive").assertIsDisplayed()
+        picture("40-its-own-plan")
+        app.runOnUiThread { model.back() }
+        text("Demo drive to End").assertIsDisplayed()
+
+        plan = roadPlan(chargerKm = 120, endKm = 180).plan.run { copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0), stops = stops.dropLast(1) + stops.last().copy(name = "Trondheim")) }
+        text("Plan").performClick()
+        text("End the drive to End and start this one").assertIsDisplayed()
+        text("Demo").assertIsDisplayed()
+        assertTrue("the old drive is not a part of this plan", app.onAllNodesWithText("Back to the drive").fetchSemanticsNodes().isEmpty())
+        picture("41-another-trip")
+        val new = model.state.value.plan!!
+        button("Settings").performClick()
+        text("Demo drive to End").assertIsDisplayed()
+        picture("42-settings")
+        button("Close").performClick()
+
+        val old = live.state.value.plan!!
+        plan = roadPlan(chargerKm = 140, endKm = 190).plan
+        // The clock of the test runs faster than the answer comes.
+        app.runOnUiThread { app.activity.driving.paused.value = true; live.replan() }
+        until { it.plan != null && it.plan != old }
+        assertEquals("a replan of the drive leaves the new trip alone", new, model.state.value.plan)
+        text("End").performClick()
+        app.waitForIdle()
+        assertFalse(live.state.value.running)
+        assertEquals("the end of the drive does not bring the old trip back", new, model.state.value.plan)
+        text("Start drive").assertIsDisplayed()
+
+        app.runOnUiThread { app.activity.driving.demo(old, DemoKind.NORMAL, 20) }
+        app.waitForIdle()
+        app.runOnUiThread { model.back() }
+        text("End the drive to End and start this one").performClick()
+        until { it.running && !it.demo && it.plan == new }
+        assertEquals(Screen.NAVIGATION, model.state.value.screen)
+        app.runOnUiThread { app.activity.driving.end() }
+    }
 
     @Test
     fun `on a ferry`() {

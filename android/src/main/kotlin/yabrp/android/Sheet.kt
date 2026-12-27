@@ -81,12 +81,13 @@ private val EDGE = 16.dp
 
 /**
  * The map over the whole screen, and the panel on it: a sheet from the bottom, or a card at the left on a wide screen.
+ * With a [strip] above it, the status bar lies on that one.
  * [map] gets how much of the map is covered on each side.
  */
 @Composable
-fun MapWithSheet(page: SheetPage, modifier: Modifier = Modifier, buttons: @Composable ColumnScope.() -> Unit, map: @Composable (Rect) -> Unit) = BoxWithConstraints(modifier.fillMaxSize()) {
+fun MapWithSheet(page: SheetPage, modifier: Modifier = Modifier, strip: Boolean = false, buttons: @Composable ColumnScope.() -> Unit, map: @Composable (Rect) -> Unit) = BoxWithConstraints(modifier.fillMaxSize()) {
     val density = LocalDensity.current
-    val top = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density)
+    val top = if (strip) 0 else WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density)
     val bottom = WindowInsets.navigationBars.union(WindowInsets.ime).getBottom(density)
     val whole = constraints.maxHeight
     val corner = @Composable { Column(Modifier.align(Alignment.TopEnd).padding(top = with(density) { top.toDp() } + 12.dp, end = EDGE), Arrangement.spacedBy(8.dp), content = buttons) }
