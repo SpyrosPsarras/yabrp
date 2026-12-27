@@ -36,6 +36,7 @@ class MovingCarTest {
     /** The answer number n waits until the test lets it go. */
     private var gates = List(4) { CountDownLatch(1) }
     private var chargersAt = emptyList<Double>()
+    private var chargerGate = CountDownLatch(0)
 
     private val server = TinyServer { asked ->
         when {
@@ -47,6 +48,7 @@ class MovingCarTest {
                 200 to json.encodeToString(branching(request))
             }
             "/chargers" in asked.line -> {
+                chargerGate.await(20, TimeUnit.SECONDS)
                 val from = kmOf(decodePolyline(json.decodeFromString<yabrp.shared.api.ChargerSearch>(asked.body).line).first().lat)
                 200 to json.encodeToString(chargersAt.map { FoundCharger(PlanCharger("c$it", "Fast $it", "Net", VehiclePlug.CCS2, 150.0, ""), at(it).lat, at(it).lon, (it - from) * 1000, 100.0) })
             }
@@ -221,9 +223,40 @@ class MovingCarTest {
     }
 
     @Test
+    fun `before the list of chargers is there it does not cry wolf, and later it still gets more urgent`() {
+        chargersAt = listOf(110.0)
+        gates = List(200) { CountDownLatch(0) }
+        // The other plan knows a charger that is too far. The list of the server comes after 2 km.
+        start(roadPlan(chargerKm = 160, endKm = 200, others = listOf(158)), DemoKind.MORE_USE)
+        val questions = mutableListOf<Pair<Double, Int>>()
+        chargerGate = CountDownLatch(1)
+        var lowAt: Double? = null
+        goTo(159.0) {
+            val km = kmOf(state.position!!.lat)
+            if (state.low != null && lowAt == null && state.status!!.stops.first().arrivalPercent < 3) lowAt = km
+            if (lowAt.let { it != null && km > it + 2 } && chargerGate.count > 0) {
+                assertTrue("${state.urgency}", (state.urgency?.level ?: 0) < 3)
+                chargerGate.countDown()
+                repeat(300) { if ("Net" !in state.urgency?.text.orEmpty()) { Thread.sleep(5); if (it % 20 == 0) go(1) } }
+            }
+            if (state.news != null) questions += km to state.urgency!!.level
+            drive.ignore()
+        }
+        val raised = questions.filter { it.second > 0 }.distinctBy { it.second }
+        assertEquals("$questions", listOf(1, 2, 3), raised.map { it.second })
+        assertTrue("$raised", raised[0].first in 94.5..96.0 && raised[1].first in 104.5..106.0 && raised[2].first in 109.0..111.5)
+    }
+
+    @Test
+    fun `a name with the network in it does not say it twice`() {
+        fun found(network: String?, name: String) = FoundCharger(PlanCharger("x", name, network, VehiclePlug.CCS2, 50.0, ""), 60.0, 10.0, 0.0, 0.0)
+        assertEquals(listOf("Recharge Bolleland", "Mer Tynset", "Fast"), beside(listOf(found("Recharge", "Recharge Bolleland"), found("Mer", "Tynset"), found(null, "Fast")), 0.0).map { it.name })
+    }
+
+    @Test
     fun `the next stop itself is the answer when the car still gets there`() {
         val status = yabrp.shared.live.TripTracker(roadPlan().plan).apply { add(yabrp.shared.api.LiveSample(1.0, 60.0, lat = 60.0, lon = 10.0)); add(yabrp.shared.api.LiveSample(2.0, 60.0)); add(yabrp.shared.api.LiveSample(3.0, 60.0)) }.status()
-        val urgency = urgency(status, 1, listOf(Beside("X", 50_000.0, 0.0)), 0, 0.0) { 50.0 }!!
+        val urgency = urgency(status, 1, listOf(Beside("X", 50_000.0, 0.0)), true, 0, 0.0) { 50.0 }!!
         assertEquals(0, urgency.level)
         assertTrue(urgency.text, "Charger A" in urgency.text)
     }

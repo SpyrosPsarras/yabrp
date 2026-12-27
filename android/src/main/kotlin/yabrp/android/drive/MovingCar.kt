@@ -87,7 +87,7 @@ data class Urgency(
 /** A place to charge beside the road of the plan. */
 data class Beside(val name: String, val atM: Double, val besideM: Double)
 
-fun beside(found: List<FoundCharger>, fromM: Double) = found.map { Beside(listOfNotNull(it.charger.network, it.charger.name).distinct().joinToString(" "), fromM + it.alongM, it.besideM) }
+fun beside(found: List<FoundCharger>, fromM: Double) = found.map { Beside(it.charger.run { if (network == null || name.startsWith(network!!, ignoreCase = true)) name else "$network $name" }, fromM + it.alongM, it.besideM) }
 
 /** The chargers of the other plans, for a phone without a signal. */
 fun beside(plan: Plan): List<Beside> {
@@ -101,14 +101,20 @@ fun beside(plan: Plan): List<Beside> {
     }.filter { it.besideM < 3_000 }
 }
 
-/** [percentAt] is the battery at a place of the road, and [wayPercent] what a metre beside it costs. */
-fun urgency(status: LiveStatus, next: Int, chargers: List<Beside>, before: Int, wayPercent: Double, percentAt: (Double) -> Double): Urgency? {
+/**
+ * [percentAt] is the battery at a place of the road, and [wayPercent] what a metre beside it costs. Without the [complete] list of
+ * chargers it does not say that there is none.
+ */
+fun urgency(status: LiveStatus, next: Int, chargers: List<Beside>, complete: Boolean, before: Int, wayPercent: Double, percentAt: (Double) -> Double): Urgency? {
     val stop = status.stops.firstOrNull { it.index == next } ?: return null
     if (stop.arrivalPercent >= EMERGENCY_PERCENT) return Urgency(before, "You still reach ${stop.name.substringBefore(',')} with ${stop.arrivalPercent.toInt()}%.")
+    // At the edge of the reach a charger comes and goes. After "none" it needs a bit more to count again.
+    val least = EMERGENCY_PERCENT + if (before == 3) 2 else 0
     val last = chargers.filter { it.atM > status.distanceM + TURN_M && it.atM < status.distanceM + stop.distanceM }
-        .filter { percentAt(it.atM) - it.besideM * DETOUR * wayPercent >= EMERGENCY_PERCENT }.maxByOrNull { it.atM }
-    if (last == null) return Urgency(if (chargers.isEmpty()) before else 3, "yabrp knows no charger in reach on this road. Drive slowly and look for one.")
+        .filter { percentAt(it.atM) - it.besideM * DETOUR * wayPercent >= least }.maxByOrNull { it.atM }
+    if (last == null && !complete) return Urgency(before, "Looking for the chargers on this road.")
+    if (last == null) return Urgency(3, "yabrp knows no charger in reach on this road. Drive slowly and look for one.")
     val left = last.atM - status.distanceM
-    val level = max(before, if (left < NOW_M) 2 else if (left < SOON_M) 1 else 0)
+    val level = max(if (before == 3) 0 else before, if (left < NOW_M) 2 else if (left < SOON_M) 1 else 0)
     return Urgency(level, "The last charger you can reach is ${last.name}, in ${yabrp.android.kilometres(left)}.")
 }

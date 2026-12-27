@@ -495,7 +495,7 @@ class LiveDrive(
         val stop = status.stops.find { it.index == low.stopIndex } ?: return false
         if (nearbyUntil < status.distanceM && !looking) look(status, stop.distanceM)
         val batteryWh = profile?.batteryWh ?: return false
-        val new = urgency(status, stop.index, nearby, now.urgency?.level ?: 0, BESIDE_WH_PER_M / batteryWh * 100, tracker::percentAt)
+        val new = urgency(status, stop.index, nearby, nearbyUntil >= status.distanceM, now.urgency?.level ?: 0, BESIDE_WH_PER_M / batteryWh * 100, tracker::percentAt)
         val worse = (new?.level ?: 0) > (now.urgency?.level ?: 0)
         mutable.update { it.copy(urgency = new) }
         return worse && ignored.remove(low.key) != null
