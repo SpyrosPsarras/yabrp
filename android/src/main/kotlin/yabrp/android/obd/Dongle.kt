@@ -1,5 +1,6 @@
 package yabrp.android.obd
 
+import yabrp.shared.api.LiveSample
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
@@ -72,6 +73,9 @@ class Dongle private constructor(private val context: Context) {
     }
 
     fun stop() = reader.stop()
+
+    /** During a demo drive nothing may reach a real car. */
+    var blocked by reader::blocked
 
     /** The name of the dongle that the user chose. */
     val chosen: String? get() = prefs.getString(NAME, null)

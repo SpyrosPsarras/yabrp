@@ -1,0 +1,152 @@
+package yabrp.android.drive
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.delay
+import yabrp.android.AppState
+import yabrp.android.CarBattery
+import yabrp.android.CardBox
+import yabrp.android.Heading
+import yabrp.android.Item
+import yabrp.android.ListBox
+import yabrp.android.LocalColours
+import yabrp.android.Model
+import yabrp.android.Note
+import yabrp.android.R
+import yabrp.android.RoundButton
+import yabrp.android.Segments
+import yabrp.android.TopRow
+import yabrp.android.Type
+import yabrp.android.WideButton
+import yabrp.android.duration
+import yabrp.android.obd.Dongle
+import yabrp.android.obd.DongleState
+import yabrp.android.percent
+import yabrp.shared.api.PlanResponse
+
+private const val FRESH_MS = 120_000L
+
+/** Where a battery % of the car comes from: live, estimate, or how old it is. */
+fun carBatteryText(value: CarBattery, nowMs: Long): String {
+    val age = nowMs - value.atMs
+    return when {
+        age > FRESH_MS -> (if (value.live) "From the car" else "Estimate") + ", ${duration(age / 60_000.0)} ago"
+        value.live -> "Live from the car"
+        else -> "Estimate, the car is silent"
+    }
+}
+
+/** Under the battery slider: where the number comes from, and the value of the car when the user typed another one. */
+@Composable
+fun StartBattery(state: AppState, model: Model) {
+    val c = LocalColours.current
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.carBattery) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(30_000)
+        }
+    }
+    val car = state.carBattery
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (state.batteryTyped) "Set by you" else car?.let { carBatteryText(it, now) } ?: "Not read from the car", Modifier.weight(1f), c.muted, style = Type.small)
+        if (state.batteryTyped && car != null) Text(
+            "Use ${percent(car.percent)}, ${carBatteryText(car, now).replaceFirstChar(Char::lowercase)}",
+            Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = model::useCarBattery).heightIn(44.dp).wrapContentHeight().padding(horizontal = 8.dp), c.accent, style = Type.small,
+        )
+    }
+}
+
+/** Chooses the dongle, on the page of the car. */
+@Composable
+fun DongleSettings() {
+    val c = LocalColours.current
+    val dongle = LocalContext.current.driving.dongle
+    val state by dongle.state.collectAsState()
+    var allowed by remember { mutableStateOf(dongle.mayConnect) }
+    var chosen by remember { mutableStateOf(dongle.chosen) }
+    var paired by remember { mutableStateOf(dongle.paired()) }
+    val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
+        allowed = dongle.mayConnect
+        paired = dongle.paired()
+    }
+    Heading("Dongle in the car")
+    val name = chosen
+    if (name != null) return CardBox {
+        Text(name, color = c.text, style = Type.strong)
+        val text = when (val now = state) {
+            DongleState.Checking -> "Asking the car"
+            DongleState.Reading -> "Reads the battery"
+            is DongleState.Stopped -> now.reason.text
+            DongleState.Idle -> "Not tried yet"
+        }
+        Text(text, Modifier.padding(top = 4.dp, bottom = 10.dp), c.muted, style = Type.small)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WideButton("Try now", Modifier.weight(1f), enabled = state != DongleState.Checking && state != DongleState.Reading) { dongle.retry() }
+            WideButton("Remove", Modifier.weight(1f)) { dongle.choose(null); chosen = null }
+        }
+    }
+    CardBox {
+        Text("A Vgate vLinker MC+ reads the battery while the car is on.", Modifier.padding(bottom = 6.dp), c.text, style = Type.text)
+        Note("Unplug it when you leave the car locked and charging.")
+        // Vgate's guide: vLinker MC-Android is the Classic side, vLinker MC-IOS the Low Energy side.
+        if (allowed) Note("Pair it in Android's Bluetooth settings first: \"vLinker MC-Android\" or \"vLinker MC\", code 1234.")
+    }
+    if (!allowed) return WideButton("Allow Bluetooth") { ask.launch(Dongle.PERMISSIONS) }
+    if (paired.isNotEmpty()) ListBox(paired.map { device -> { Item(null, device.name, end = null) { dongle.choose(device); chosen = device.name; dongle.retry() } } })
+    WideButton(if (paired.isEmpty()) "No paired device. Look again" else "Look again") { paired = dongle.paired() }
+}
+
+/** Only in builds for tests: drives the plan without a car. */
+@Composable
+fun DemoButton(response: PlanResponse, modifier: Modifier) {
+    val driving = LocalContext.current.driving
+    if (!driving.canDemo || response.plan.profile == null) return
+    var open by rememberSaveable { mutableStateOf(false) }
+    WideButton("Demo", modifier) { open = true }
+    if (!open) return
+    var kind by rememberSaveable { mutableStateOf(DemoKind.NORMAL) }
+    var times by rememberSaveable { mutableIntStateOf(20) }
+    Dialog({ open = false }) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(LocalColours.current.panel).verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp),
+        ) {
+            TopRow("Demo drive", null, { RoundButton(R.drawable.ic_close, "Close") { open = false } })
+            Note("Drives this plan at your desk, without the dongle or a car. It stops at each warning until you answer.")
+            Segments("What happens", DemoKind.entries.map { it to it.label }, kind) { kind = it }
+            Segments("Speed", listOf(20 to "20x speed", 100 to "100x speed"), times) { times = it }
+            WideButton("Start demo", main = true) { open = false; driving.demo(response, kind, times) }
+        }
+    }
+}

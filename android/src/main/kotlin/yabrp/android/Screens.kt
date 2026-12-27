@@ -71,6 +71,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import yabrp.android.drive.DemoButton
+import yabrp.android.drive.DriveButtons
+import yabrp.android.drive.DriveFacts
+import yabrp.android.drive.DrivePanel
+import yabrp.android.drive.DriveState
+import yabrp.android.drive.StartBattery
+import yabrp.android.drive.driveTitle
+import yabrp.android.drive.driving
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 
@@ -78,6 +86,7 @@ import yabrp.shared.plan.PlanStop
 fun YabrpApp(model: Model) {
     val state by model.state.collectAsState()
     val drive by Guidance.state.collectAsState()
+    val live by LocalContext.current.driving.live.state.collectAsState()
     val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme() }
     val activity = LocalActivity.current as ComponentActivity
     // The icons of the status bar must stand out from the app, not from the device setting.
@@ -85,16 +94,16 @@ fun YabrpApp(model: Model) {
     YabrpTheme(dark) {
         val pages = rememberSaveable(saver = PAGES) { PageStack() }
         BackHandler(state.screen != Screen.HOME && (state.connected || state.screen != Screen.SETUP)) { model.back() }
-        // Guidance can start or end in the car too.
-        LaunchedEffect(drive.running) {
-            if (drive.running) model.openNavigation() else if (state.screen == Screen.NAVIGATION) model.back()
+        // A drive can start or end in the car too.
+        LaunchedEffect(live.running) {
+            if (live.running) model.openNavigation() else if (state.screen == Screen.NAVIGATION) model.back()
         }
         Box(Modifier.fillMaxSize().background(LocalColours.current.panel)) {
             when (state.screen) {
                 Screen.SETUP -> SetupScreen(state, model)
                 Screen.CAR -> FirstCarScreen(state, model)
                 // What lies under an open page is not there for TalkBack.
-                else -> MapScreen(state, drive, model, pages, if (pages.open) Modifier.clearAndSetSemantics { } else Modifier)
+                else -> MapScreen(state, drive, live, model, pages, if (pages.open) Modifier.clearAndSetSemantics { } else Modifier)
             }
             if (state.screen != Screen.SETUP && state.screen != Screen.CAR) Pages(pages, state, model)
         }
@@ -103,13 +112,13 @@ fun YabrpApp(model: Model) {
 
 /** Every screen with the map. The map stays the same one, and only the sheet changes. */
 @Composable
-private fun MapScreen(state: AppState, drive: Drive, model: Model, pages: PageStack, modifier: Modifier) {
+private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Model, pages: PageStack, modifier: Modifier) {
     val page = when (state.screen) {
         Screen.FORM -> tripPage(state, model, pages)
         Screen.SEARCH -> searchPage(state, model)
-        Screen.PLAN -> planPage(state, drive, model, pages)
+        Screen.PLAN -> planPage(state, drive, live, model, pages)
         Screen.STOP -> stopPage(state, model)
-        Screen.NAVIGATION -> drivePage(state, drive, model)
+        Screen.NAVIGATION -> drivePage(state, drive, live, model)
         else -> homePage(state, model, pages)
     }
     var again by remember { mutableIntStateOf(0) }
@@ -125,8 +134,8 @@ private fun MapScreen(state: AppState, drive: Drive, model: Model, pages: PageSt
         if (state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_menu, "Settings") { pages.open(Page.SETTINGS) }
         if (scene.pins.isNotEmpty() && state.mapKey == MapKey.READY && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++ }
     }) { covered ->
-        if (state.screen == Screen.NAVIGATION && state.mapKey == MapKey.READY) NavigationMap(state.plan?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
-        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), if (planned) model::openStop else null)
+        if (state.screen == Screen.NAVIGATION && drive.running) NavigationMap(state.plan?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
+        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { planned }, if (planned) model::openStop else null)
     }
 }
 
@@ -158,6 +167,7 @@ private fun CarCard(state: AppState, model: Model, pages: PageStack) = CardBox {
         RoundButton(R.drawable.ic_settings, "Vehicle settings") { model.loadCars(); pages.open(Page.VEHICLE) }
     }
     SlideRow("Battery now", state.battery, 0..100, icon = R.drawable.ic_battery_medium, change = model::setBattery)
+    StartBattery(state, model)
 }
 
 // ---- Home
@@ -329,7 +339,7 @@ private fun TripList(state: AppState, model: Model, pages: PageStack) {
 
 // ---- Plan
 
-private fun planPage(state: AppState, drive: Drive, model: Model, pages: PageStack): SheetPage {
+private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Model, pages: PageStack): SheetPage {
     val plan = state.plan?.plan
     val back = @Composable { RoundButton(R.drawable.ic_back, "Back to the trip") { model.back() } }
     if (plan == null || plan.stops.isEmpty()) {
@@ -340,14 +350,15 @@ private fun planPage(state: AppState, drive: Drive, model: Model, pages: PageSta
             foot = { if (state.busy != null) Waiting(state, model) else if (state.changed) PlanButton(state, model, "Plan again") else WideButton("Change the trip") { model.back() } },
         )
     }
-    val here = drive.running && drive.planId == state.plan.id
+    val here = live.running
     return SheetPage(
         "plan ${state.plan.id}", first = Stand.LOW,
         head = { TopRow(plan.stops.last().name.substringBefore(','), back, { OptionsButton(pages) }) },
         summary = {
-            if (here) drive.lines.let { (battery, next) -> DrivePanel(battery, next) }
+            if (here) DriveFacts(live)
             Messages(state)
             drive.message?.takeIf { !drive.running }?.let { Message(it, bad = true) { WideButton("OK", tap = Guidance::clearMessage) } }
+            live.message?.takeIf { !here }?.let { Message(it, bad = true) }
             problem(plan)?.let { (title, reason) -> Message(reason, bad = true, title = title) }
             Summary(state, model)
         },
@@ -355,8 +366,7 @@ private fun planPage(state: AppState, drive: Drive, model: Model, pages: PageSta
             val other = state.alternative
             (if (other == null || other.estimated) plan.note else other.note)?.let { Message("$it.") }
             if (other == null && plan.estimated) Message("An estimate. The road to the chargers was not checked.")
-            val use = @Composable { WideButton(if (other?.estimated == true) "Check and use this plan" else "Use this plan", enabled = state.busy == null) { model.useAlternative(state.shown - 1) } }
-            if (other?.estimated == true) Message("An estimate. The dotted line is the road of the best plan.", action = use) else if (other != null) use()
+            if (other?.estimated == true) Message("An estimate. The dotted line is the road of the best plan.")
             val totals = other?.totals ?: plan.totals
             val times = totals?.let { schedule(state.shownStops, it, state.planStart) }
             StopList(state.shownStops, times, state.planStart, model::openStop)
@@ -370,6 +380,8 @@ private fun planPage(state: AppState, drive: Drive, model: Model, pages: PageSta
                 state.busy != null -> Waiting(state, model)
                 state.changed -> PlanButton(state, model, "Plan again")
                 problem(plan) != null -> WideButton("Change the trip") { model.back() }
+                // Start drive here would drive the best plan, not the one on the screen.
+                state.alternative != null && !here -> WideButton(if (state.alternative?.estimated == true) "Check and use this plan" else "Use this plan", main = true) { model.useAlternative(state.shown - 1) }
                 else -> NavigateButton(state, here, model)
             }
         },
@@ -399,10 +411,10 @@ private fun Summary(state: AppState, model: Model) {
             FlowRow(Modifier.padding(top = 8.dp), Arrangement.spacedBy(14.dp), Arrangement.spacedBy(4.dp)) {
                 Fact(R.drawable.ic_car, duration(all[i].driveMinutes - ferries.sumOf { it.minutes }), "Driving")
                 if (ferries.isNotEmpty()) Fact(R.drawable.ic_ship, duration(ferries.sumOf { it.minutes }), "Ferry")
-                Fact(R.drawable.ic_battery_charging, duration(all[i].chargeMinutes), "Charging")
-                Fact(R.drawable.ic_route, kilometres(all[i].distanceM - ferries.sumOf { it.distanceM }), "Distance")
                 val charges = stops.count { it.charger != null }
-                Fact(R.drawable.ic_plug_zap, "$charges charge ${if (charges == 1) "stop" else "stops"}", null)
+                if (charges > 0) Fact(R.drawable.ic_battery_charging, duration(all[i].chargeMinutes), "Charging")
+                Fact(R.drawable.ic_route, kilometres(all[i].distanceM - ferries.sumOf { it.distanceM }), "Distance")
+                Fact(R.drawable.ic_plug_zap, if (charges == 0) "No charge stop" else "$charges charge ${if (charges == 1) "stop" else "stops"}", null)
             }
         }
     }
@@ -522,20 +534,23 @@ private fun NavigateButton(state: AppState, here: Boolean, model: Model) {
     val response = state.plan ?: return
     val activity = LocalActivity.current!!
     val app = activity.applicationContext as App
-    val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { Guidance.start(app, response, activity) }
+    val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { app.driving.begin(response, activity) }
     val blocked = navigateBlocked(state.mapKey, response.plan)
-    WideButton(if (here) "Back to navigation" else "Navigate", main = true, enabled = blocked == null, icon = R.drawable.ic_navigate) {
-        val wanted = App.LOCATION + if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.POST_NOTIFICATIONS) else emptyArray()
-        if (here) model.openNavigation() else ask.launch(wanted)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        WideButton(if (here) "Back to the drive" else if (blocked == null) "Navigate" else "Start drive", Modifier.weight(1.4f), main = true, icon = R.drawable.ic_navigate) {
+            val wanted = App.LOCATION + if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.POST_NOTIFICATIONS) else emptyArray()
+            if (here) model.openNavigation() else ask.launch(wanted)
+        }
+        if (!here) DemoButton(response, Modifier.weight(1f))
     }
-    blocked?.let { Note(it) }
+    if (!here && blocked != null) Note("Without turns. They need a Google key.")
 }
 
 // ---- One stop
 
 private fun stopPage(state: AppState, model: Model): SheetPage {
     val stops = state.shownStops
-    val stop = stops.getOrNull(state.chosenStop) ?: return planPage(state, Drive(), model, PageStack())
+    val stop = stops.getOrNull(state.chosenStop) ?: return planPage(state, Drive(), DriveState(), model, PageStack())
     val charger = stop.charger
     val totals = state.alternative?.totals ?: state.plan?.plan?.totals
     val time = totals?.let { schedule(stops, it, state.planStart)[state.chosenStop] }
@@ -580,19 +595,10 @@ private fun stopPage(state: AppState, model: Model): SheetPage {
 // ---- Driving
 
 /** Google's guidance above, yabrp's battery below. Big buttons only, because the car moves (design 5.7). */
-private fun drivePage(state: AppState, drive: Drive, model: Model): SheetPage {
-    val (battery, next) = drive.lines
-    return SheetPage(
-        "drive", first = Stand.LOW,
-        head = { Text(drive.message ?: if (drive.arrived) "Arrived" else "On the way", color = LocalColours.current.text, style = Type.title) },
-        summary = { DrivePanel(battery, next) },
-        body = { StopList(state.plan?.plan?.stops.orEmpty(), null, state.planStart) { model.back() } },
-        foot = {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                WideButton("Stops", Modifier.weight(1f)) { model.back() }
-                if (drive.arrived) WideButton("Continue", Modifier.weight(1f), main = true, tap = Guidance::next)
-                WideButton("End", Modifier.weight(1f), tap = Guidance::stop)
-            }
-        },
-    )
-}
+private fun drivePage(state: AppState, drive: Drive, live: DriveState, model: Model) = SheetPage(
+    "drive", first = Stand.LOW,
+    head = { Text(drive.message ?: driveTitle(live), color = LocalColours.current.text, style = Type.title) },
+    summary = { DrivePanel(live) },
+    body = { StopList(state.plan?.plan?.stops.orEmpty(), null, state.planStart) { model.back() } },
+    foot = { DriveButtons(live, drive.arrived) { model.back() } },
+)

@@ -67,6 +67,9 @@ private const val OFF_ROUTE_M = 1_000.0
 private const val BACK_ON_ROUTE_M = 500.0
 private const val AT_STOP_M = 500.0
 
+/** The queue for a ferry is within this distance of the port. */
+private const val AT_PORT_M = 500.0
+
 private const val LOW_MARGIN = 3.0
 
 /** The planner uses the battery down to the minimum, so a low arrival is news only when the plan did not say it. */
@@ -121,6 +124,15 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private val lineM = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus).toDoubleArray()
     private val stopM = plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
 
+    private class Sea(val from: LatLon, val to: LatLon, val startM: Double, val endM: Double)
+
+    private val seas = plan.stops.flatMapIndexed { i, stop ->
+        stop.ferries.map { (stopM[i] - stop.distanceM + it.afterM).let { start -> Sea(LatLon(it.fromLat, it.fromLon), LatLon(it.toLat, it.toLon), start, start + it.distanceM) } }
+    }
+
+    /** The ferry that the car waits for or is on. */
+    private val sea get() = seas.find { along >= it.startM - AT_PORT_M && along < it.endM - STILL_M }
+
     private var time = 0.0
     private var along = 0.0
     private var fixTime: Double? = null
@@ -149,6 +161,12 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     /** The next good battery value counts as it is. */
     private var relevel = true
     private var levelShown = false
+
+    /** The battery at the start of a charge that the car says nothing about. */
+    private var chargeFrom: Double? = null
+
+    /** The battery after such a charge is a guess, so the next value of the car counts as it is. */
+    private var guessed = false
 
     private val active = mutableListOf<Notice>()
     private val ended = mutableListOf<Notice>()
@@ -179,8 +197,11 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         if (position != null) move(position)
         standing = utc - stillSince >= STILL_S || sample.isParked == 1 || sample.isCharging == 1
         val good = battery != null && believe(battery)
+        if (!standing) chargeFrom = null
         when {
-            (standing || off || relevel) && good -> level()
+            // The wait for a ferry says nothing about the car.
+            (standing || off || relevel || guessed || seas.any { markM < it.endM && along > it.startM }) && good -> level()
+            !off && utc - socTime > FRESH_S && (standing || sea != null) -> if (!chargeUnseen()) pause()
             !standing && !off && !relevel && good && along - markM >= LEARN_EVERY_M -> learn()
         }
         watch()
@@ -195,8 +216,18 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         val around = line.nearest(position, indexAt(here - 300), min(indexAt(here + 300 + 60 * seconds) + 1, line.lastIndex))
         val anywhere = line.nearest(position)
         val spot = if (around.distanceM <= anywhere.distanceM + 50) around else anywhere
+        // A ship does not sail along the drawn line.
+        val aboard = sea?.takeIf { !off && distanceM(it.from, position) + distanceM(position, it.to) < 1.5 * distanceM(it.from, it.to) + 2 * OFF_ROUTE_M }
+        if (aboard != null && spot.distanceM > OFF_ROUTE_M) {
+            farFixes = 0
+            fixTime = time
+            return
+        }
         if (spot.distanceM > if (off) BACK_ON_ROUTE_M else OFF_ROUTE_M) {
-            if (++farFixes >= 2) off = true
+            if (++farFixes >= 2 && !off) {
+                pause()
+                off = true
+            }
             return
         }
         farFixes = 0
@@ -211,6 +242,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         }
         // GPS swings a few metres back and forth.
         if (at > along || jumped) along = at
+        if (along < markM) markM = along
         fixTime = time
         if (abs(along - stillM) > STILL_M) {
             stillM = along
@@ -221,6 +253,12 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private fun indexAt(line: Double) = lineM.binarySearch(line).let { if (it >= 0) it else max(-it - 2, 0) }
 
     private fun believe(value: Double): Boolean {
+        if (guessed) {
+            odd.clear()
+            soc = value
+            socTime = time
+            return true
+        }
         // While it stands or left the road, the model says nothing about the battery.
         val expected = if (standing || off) soc ?: percent(battery) else percent(estimateWh())
         val drive = if (standing || off) 0.0 else road.between(markM, along).drivingWh(speed)
@@ -249,8 +287,35 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         markTime = time
         gapSinceMark = false
         relevel = false
+        guessed = false
+        chargeFrom = null
         if (!levelShown) step(StepKind.LEVEL, if (off) "off the route" else if (standing) "standing or charging" else "start, gap or jump")
         levelShown = true
+    }
+
+    /** The car stands still or is on a ferry, and is silent: it is switched off, so it needs nothing until it drives again. */
+    private fun pause() {
+        battery = rolling()
+        markM = along
+        markTime = time
+        guessed = true
+    }
+
+    /** The car stands at a charger and is silent: yabrp does not ask a car that charges. It charges as fast as the plan says. False away from a charger. */
+    private fun chargeUnseen(): Boolean {
+        val i = stopM.indices.firstOrNull { standing && plan.stops[it].chargeMinutes > 0 && abs(stopM[it] - along) <= AT_STOP_M } ?: return false
+        val stop = plan.stops[i]
+        val from = chargeFrom ?: rolling().also { chargeFrom = it }
+        val full = max(from, wh(stop.departurePercent ?: 0.0))
+        val perSecond = max(0.0, wh((stop.departurePercent ?: 0.0) - (stop.arrivalPercent ?: 0.0))) / (stop.chargeMinutes * 60)
+        battery = min(full, from + perSecond * (time - stillSince))
+        batteryVar = wh(JUMP_POINTS).pow(2)
+        bothVar = 0.0
+        markM = along
+        markTime = time
+        relevel = false
+        guessed = true
+        return true
     }
 
     private fun learn() {
@@ -302,7 +367,10 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     /** The battery now, also between two values of the car. */
     private fun estimateWh(): Double {
-        if (standing || off || relevel) return battery
+        return if (off) battery else rolling()
+    }
+
+    private fun rolling(): Double {
         val part = road.between(markM, along)
         val heating = if (part.seconds > 0) part.heatWh * (time - markTime) / part.seconds else 0.0
         return min(fullWh, battery - driving * part.drivingWh(speed) - part.hillWh - heating)
@@ -384,6 +452,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     /** Starts and ends the warnings. Each one needs more to end than to start, so it does not flap. */
     private fun watch() {
+        // On board nobody can do anything, and the ship moves the car.
+        if (!off && sea != null) return
         if (off) return set(listOf(Notice(NoticeKind.OFF_ROUTE, time, text = "You left the planned road. Replan?")))
         val arrivals = arrivals(road, estimateWh(), correction)
         // At a stop the battery is what it is. The question is the next one.

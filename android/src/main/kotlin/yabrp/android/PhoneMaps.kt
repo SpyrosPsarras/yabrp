@@ -34,7 +34,7 @@ import yabrp.shared.plan.Plan
 
 /** The whole trip, or the open stop, in the part of the map that [covered] leaves free. [again] goes up when the user asks to see the whole trip. */
 @Composable
-fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modifier, tap: ((Int) -> Unit)?) {
+fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?) {
     // Google shows an empty map for a key that it refuses, without telling the app.
     var silent by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -47,6 +47,7 @@ fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modi
             it.scene = scene
             it.tap = tap
             it.covered = covered
+            it.car = car
             it.noteDp = 34f * density.fontScale
         }
         val note = if (key == MapKey.NONE) "Sketch, no Google key" else mapNote(key) ?: "Sketch of your route. The Google map did not load. Check the internet connection and the Android key of your server."

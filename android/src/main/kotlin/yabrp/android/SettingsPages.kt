@@ -56,6 +56,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import yabrp.android.drive.DongleSettings
 import yabrp.shared.plan.ChargeStops
 
 /** Pages above the map. OPTIONS and PLACE come from the bottom, the others fill the screen. */
@@ -123,6 +124,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.VEHICLE -> {
             Heading("Your car")
             Cars(state, model)
+            DongleSettings()
             Heading("How you drive")
             CardBox {
                 SlideRow("Speed, compared with traffic", wishes.speedPercent.roundToInt(), 70..130) { model.prefer { copy(speedPercent = it.toDouble()) } }

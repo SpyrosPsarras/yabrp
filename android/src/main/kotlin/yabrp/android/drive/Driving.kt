@@ -1,0 +1,181 @@
+package yabrp.android.drive
+
+import android.app.Activity
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.ServiceInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import yabrp.android.App
+import yabrp.android.CarBattery
+import yabrp.android.Guidance
+import yabrp.android.MapKey
+import yabrp.android.obd.Dongle
+import yabrp.android.obd.DongleState
+import yabrp.shared.api.NoticeKind
+import yabrp.shared.api.PlanResponse
+import kotlin.math.max
+
+val Context.driving get() = (applicationContext as App).driving
+
+private fun utc() = System.currentTimeMillis() / 1000.0
+
+/** Joins the parts of a drive: GPS, dongle, trip, guidance, service and notifications. For the phone and the car. Main thread only. */
+class Driving(private val app: App, private val scope: CoroutineScope) {
+    val dongle = Dongle.of(app)
+    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan)
+    private val gps = Gps(app) { sample ->
+        live.add(sample)
+        if (oneMoreTry.now(dongle.state.value, sample)) dongle.retry()
+    }
+    private val notifier = Notifier(app)
+    private var oneMoreTry = OneMoreTry()
+    private var demo: Job? = null
+
+    /** The plan of the user. A replan in a demo replaces it only until the demo ends. */
+    private var beforeDemo: PlanResponse? = null
+
+    /** The yabrp screens that somebody can see now, on the phone and in the car. */
+    private var visible = 0
+
+    /** A demo drive exists only in builds for tests. */
+    val canDemo = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    init {
+        dongle.movement = { gps.moving }
+        scope.launch {
+            dongle.sample.filterNotNull().collect { sample ->
+                live.add(sample)
+                sample.soc?.let { app.model.carBattery(CarBattery(it, live = true, atMs = System.currentTimeMillis())) }
+            }
+        }
+        scope.launch {
+            live.state.collect { state ->
+                notifier.show(state, visible > 0)
+                val status = state.status
+                if (status != null && !status.batteryLive && !state.demo) app.model.carBattery(CarBattery(status.batteryPercent, live = false, atMs = System.currentTimeMillis()))
+            }
+        }
+        val trip = live.state.map { it.running }.distinctUntilChanged()
+        scope.launch {
+            trip.collectLatest { running ->
+                if (!running) cleanUp()
+                while (running) {
+                    delay(5_000)
+                    live.tick(utc())
+                }
+            }
+        }
+        val reading = dongle.state.map { it == DongleState.Reading }.distinctUntilChanged()
+        val busy = combine(trip, reading) { running, reads -> running to reads }.distinctUntilChanged()
+        scope.launch {
+            busy.collectLatest { (running, reads) ->
+                val types = (if (reads && dongle.mayConnect) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0) or
+                    (if (running && app.mayLocate) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+                // Without the service Android could stop the reading at any time, with a request on its way.
+                if (!LiveService.run(app, types) && reads) dongle.stop()
+                while (running || reads) {
+                    delay(30_000)
+                    live.flush()
+                }
+                live.flush()
+            }
+        }
+        scope.launch {
+            var guided = false
+            Guidance.state.collect {
+                // Guidance and trip end together. When Google fails, the battery goes on without turns.
+                if (guided && !it.running && it.message == null) live.stop()
+                guided = it.running
+            }
+        }
+    }
+
+    /** A yabrp screen shows. On the phone that also checks the dongle (design 11.7, rule 1). */
+    fun screenShows(phone: Boolean) {
+        visible++
+        notifier.show(live.state.value, true)
+        if (phone) dongle.open()
+    }
+
+    fun screenHides() {
+        visible = max(0, visible - 1)
+    }
+
+    /** The driver tapped Navigate or Start drive. Google's terms need an [activity]. */
+    fun begin(response: PlanResponse, activity: Activity?) {
+        if (!app.mayLocate) return live.refuse("Allow the location for yabrp on the phone, then tap again.")
+        demo?.cancel()
+        dongle.blocked = false
+        live.start(response)
+        oneMoreTry = OneMoreTry()
+        if (live.state.value.running) {
+            gps.start()
+            dongle.open()
+        }
+        if (app.model.state.value.mapKey == MapKey.READY) Guidance.start(app, response, activity)
+    }
+
+    /** Drives the plan [times] faster than a real car. The dongle stays out of it, and the server gets no samples. */
+    fun demo(response: PlanResponse, kind: DemoKind, times: Int) {
+        if (!canDemo) return
+        demo?.cancel()
+        gps.stop()
+        dongle.blocked = true
+        live.start(response, demo = true)
+        if (!live.state.value.running) return cleanUp()
+        beforeDemo = beforeDemo ?: app.model.state.value.plan
+        demo = scope.launch {
+            var plan = response
+            val car = DemoDrive(plan.plan, kind, utc())
+            while (true) {
+                delay(TICK_MS)
+                val state = live.state.value
+                val now = state.plan ?: return@launch
+                // It waits for the answer to a warning, or nobody could read it at this speed.
+                if (state.replanning || state.notice.let { it != null && it.kind != NoticeKind.SURPLUS }) continue
+                if (now.id != plan.id) {
+                    plan = now
+                    car.follow(plan.plan)
+                }
+                repeat(max(1, (times * TICK_MS / 5_000).toInt())) { car.next()?.let(live::add) }
+            }
+        }
+    }
+
+    /** The car leaves a charger. A tap, so the dongle may ask the car again. */
+    fun goOn() {
+        dongle.retry()
+        if (Guidance.state.value.running) Guidance.next()
+    }
+
+    fun end() {
+        if (Guidance.state.value.running) Guidance.stop()
+        live.stop()
+    }
+
+    private fun cleanUp() {
+        demo?.cancel()
+        demo = null
+        gps.stop()
+        dongle.blocked = false
+        beforeDemo?.let(app.model::replace)
+        beforeDemo = null
+    }
+
+    private fun newPlan(response: PlanResponse) {
+        app.model.replace(response)
+        if (Guidance.state.value.running) Guidance.start(app, response, activity = null)
+    }
+
+    private companion object {
+        const val TICK_MS = 250L
+    }
+}

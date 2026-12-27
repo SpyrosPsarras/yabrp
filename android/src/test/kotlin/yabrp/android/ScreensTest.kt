@@ -7,11 +7,11 @@ import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,7 +20,6 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -31,6 +30,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import yabrp.android.drive.DemoKind
+import yabrp.android.drive.DriveState
+import yabrp.android.drive.driving
+import yabrp.android.drive.roadPlan
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.plan.BatteryPoint
 import yabrp.shared.plan.ChargeStops
@@ -159,13 +162,13 @@ class ScreensTest {
         text("Oslo").performClick()
         picture("06-trip")
         text("Plan").assertIsEnabled().performClick()
-        text("Navigate")
+        text("Start drive")
         picture("07-plan-low")
     }
 
     private fun walk(look: Look) {
         toPlan(look)
-        text("Navigate").assertIsNotEnabled()
+        text("Start drive").assertIsEnabled()
         button("Height of the panel").performClick()
         picture("08-plan-middle")
         // With large text the low and the middle height are the same.
@@ -174,6 +177,8 @@ class ScreensTest {
         button("Next plan").performClick()
         text("~8 h 15 min").assertIsDisplayed()
         picture("10-alternative")
+        assertTrue("Start drive would drive another plan", app.onAllNodesWithText("Start drive").fetchSemanticsNodes().isEmpty())
+        text("Check and use this plan").assertIsDisplayed()
         button("Previous plan").performClick()
         text("7 h 55 min").assertIsDisplayed()
         text("150 kW").performScrollTo().assertIsDisplayed()
@@ -282,19 +287,59 @@ class ScreensTest {
 
     @Test fun `a trip with a ferry, light`() { name = "390-light"; ferry(Look.LIGHT) }
 
-    @Suppress("UNCHECKED_CAST")
+    private fun until(what: (DriveState) -> Boolean) {
+        val live = app.activity.driving.live.state
+        repeat(3_000) { if (!what(live.value)) yabrp.android.drive.wait(0.25) }
+        assertTrue("${live.value.copy(plan = null)}", what(live.value))
+    }
+
+    private fun drive(look: Look) {
+        plan = roadPlan(chargerKm = 150, endKm = 200, others = listOf(110)).plan.copy(totals = PlanTotals(200_000.0, 134.0, 30.0, 169.0))
+        toPlan(look)
+        tap("Demo")
+        text("Start demo").assertIsDisplayed()
+        text("+25% use").performClick()
+        text("100x speed").performClick()
+        text("Start demo").performClick()
+        until { (it.status?.distanceM ?: 0.0) > 5_000 }
+        text("On the way").assertIsDisplayed()
+        picture("25-drive")
+        until { it.notice != null }
+        text("Ignore").assertIsDisplayed()
+        picture("30-warning")
+        server.close()
+        text("Replan").performClick()
+        until { it.message != null }
+        text("OK").assertIsDisplayed()
+        picture("31-no-server")
+        text("OK").performClick()
+        text("Ignore").performClick()
+        text("Stops").performClick()
+        text("Back to the drive").assertIsDisplayed()
+        picture("32-stops-while-driving")
+        text("Back to the drive").performClick()
+        app.onAllNodesWithText("End").onLast().performClick()
+        text("Start drive").assertIsDisplayed()
+    }
+
+    @Test fun `a drive, dark`() { name = "390-dark"; drive(Look.DARK) }
+
+    @Test fun `a drive, light`() { name = "390-light"; drive(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 1.5f)
+    fun `a drive on a small phone with large text`() { name = "360-large-light"; drive(Look.LIGHT) }
+
     @Test
-    fun `the drive has room for the live panel`() {
+    fun `on a ferry`() {
         name = "390-dark"
+        plan = roadPlan(ferry = 40..60).plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0))
         toPlan(Look.DARK)
-        val guidance = Guidance.javaClass.getDeclaredField("mutable").apply { isAccessible = true }.get(Guidance) as MutableStateFlow<Drive>
-        try {
-            app.runOnUiThread { guidance.value = Drive(running = true, planId = model.state.value.plan!!.id, stops = NORTH, leg = 1) }
-            text("On the way").assertIsDisplayed()
-            text("End").assertIsDisplayed()
-            picture("25-drive")
-        } finally {
-            app.runOnUiThread { guidance.value = Drive() }
-        }
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 100) }
+        until { (it.status?.distanceM ?: 0.0) > 45_000 }
+        text("Ferry").assertIsDisplayed()
+        text("stays the same on board").assertIsDisplayed()
+        assertTrue(app.activity.driving.live.state.value.notice == null)
+        picture("33-on-board")
+        app.runOnUiThread { app.activity.driving.end() }
     }
 }

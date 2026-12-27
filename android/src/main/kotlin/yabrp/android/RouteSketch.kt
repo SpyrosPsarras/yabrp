@@ -131,6 +131,10 @@ class RouteSketch(context: Context) : View(context) {
     var dark = true
         set(value) { field = value; invalidate() }
 
+    /** Where the car is, during a drive. */
+    var car: Pair<Double, Double>? = null
+        set(value) { if (value != field) { field = value; invalidate() } }
+
     /** How much of each side something covers. */
     var covered = Rect()
         set(value) { field = value; invalidate() }
@@ -152,7 +156,10 @@ class RouteSketch(context: Context) : View(context) {
         // Labels grow with the text size of the phone, as far as the map has room.
         val text = resources.configuration.fontScale.coerceIn(1f, 1.3f)
         drawColor(c.ground.toArgb())
-        val area = free.apply { left += 44 * density; right -= 44 * density; top += (44 * text + noteDp) * density; bottom -= 20 * density }
+        // A long name needs more room at the sides, or the edge cuts it off.
+        val names = Paint().apply { textSize = 15 * density * text; typeface = Typeface.DEFAULT_BOLD }
+        val side = (scene.pins.maxOfOrNull { (names.measureText(it.text) + 40 * density * text) / 2 + 6 * density } ?: 0f).coerceIn(44 * density, free.width().coerceAtLeast(1f) / 4 + 44 * density)
+        val area = free.apply { left += side; right -= side; top += (44 * text + noteDp) * density; bottom -= 20 * density }
         if (area.width() <= 0 || area.height() <= 0) return@withClip
         // Without a trip it shows the middle of Norway. One place alone gets some room around it.
         val points = scene.points.ifEmpty { listOf(58.5 to 6.0, 64.0 to 12.0) }.let { all -> if (all.distinct().size > 1) all else all.first().let { (lat, lon) -> listOf(lat - 0.2 to lon, lat + 0.2 to lon) } }
@@ -185,6 +192,13 @@ class RouteSketch(context: Context) : View(context) {
         val last = scene.pins.lastIndex
         boxes = scene.pins.withIndex().sortedBy { (i, pin) -> if (pin.chosen) 2 else if (i == 0 || i == last) 1 else 0 }
             .map { (i, pin) -> i to drawPin(this, context, flat.x(pin.lon) + area.left, flat.y(pin.lat) + area.top, density * text, pin, c) }
+        car?.let { (lat, lon) ->
+            lines.style = Paint.Style.FILL
+            lines.color = c.panel.toArgb()
+            drawCircle(flat.x(lon) + area.left, flat.y(lat) + area.top, 10 * density, lines)
+            lines.color = c.charge.toArgb()
+            drawCircle(flat.x(lon) + area.left, flat.y(lat) + area.top, 7 * density, lines)
+        }
     }
 
     /** Whole degrees or parts of them, about 90 dp apart, with their numbers at the edge, and a scale in km. */

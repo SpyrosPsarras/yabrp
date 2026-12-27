@@ -1,5 +1,6 @@
 package yabrp.android.obd
 
+import yabrp.shared.api.LiveSample
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -21,7 +22,7 @@ enum class Extent {
 
 enum class StopReason(val text: String) {
     CAR_OFF_OR_CHARGING("Car off or charging. No live battery."),
-    UNREACHABLE("Cannot connect to the dongle. It has no power, is too far away, or is busy with another device, such as a sensor at home or another app."),
+    UNREACHABLE("Cannot connect to the dongle. Most likely another device uses it, such as a sensor at home or another app. If it is the one at home, drive off and tap Retry. Else check that the dongle is plugged in."),
     OTHER_DEVICE("Another device uses the dongle at the same time. Disconnect that one, then tap Retry."),
     DONGLE_FAULT("The dongle does not answer. It can be busy with another device. If not, unplug it and plug it in again, then tap Retry."),
     LINK_LOST("The connection to the dongle is gone."),
@@ -50,8 +51,8 @@ interface HoldOff {
 /** The phone cannot start a connection. */
 class DongleUnavailable(val reason: StopReason) : IOException(reason.name)
 
-/** 13.0 to 13.1 V with the car on, 12.2 to 12.3 V a minute after it is switched off (measured on 2026-11-15). */
-private const val CAR_AWAKE_VOLTS = 12.7
+/** Measured on the owner's car: 12.2 to 12.7 V when it is off, 13.0 to 15.0 V when it is on or charging. */
+private const val CAR_AWAKE_VOLTS = 12.8
 private const val HOLD_OFF_MS = 120_000L
 private const val ROUND_MS = 5_000L
 private const val SLOW_VALUES_MS = 60_000L
@@ -91,6 +92,13 @@ class DongleReader(
     private var lastBattery: Double? = null
     private var movedAt = 0L
 
+    /** During a demo drive the dongle must stay alone. */
+    @Volatile var blocked = false
+        set(value) {
+            field = value
+            if (value) stop()
+        }
+
     /** yabrp came to the front, on the phone or in the car. */
     fun open() {
         val since = holdOff.sinceUtcMs
@@ -115,7 +123,7 @@ class DongleReader(
     }
 
     private fun start(extent: Extent) {
-        if (!running.compareAndSet(false, true)) return
+        if (blocked || !running.compareAndSet(false, true)) return
         try {
             stopRequest = null
             carScreenAtStart = carScreen

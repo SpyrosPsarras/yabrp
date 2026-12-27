@@ -1,5 +1,6 @@
 package yabrp.android.obd
 
+import yabrp.shared.api.LiveSample
 import java.io.IOException
 import java.util.Locale
 
@@ -67,11 +68,11 @@ fun report(state: DongleState, sample: LiveSample?, requests: Int, recording: Re
         }
         add("Requests to the car: $requests")
         if (sample != null) {
-            add(line("Battery", sample.soc, "%") + sample.soc_raw?.let { " ($it $DASHBOARD_FORMULA)" }.orEmpty())
+            add(line("Battery", sample.soc, "%") + sample.socRaw?.let { " ($it $DASHBOARD_FORMULA)" }.orEmpty())
             add(line("Power", sample.power, "kW"))
             add(line("Voltage", sample.voltage, "V", 2))
             add(line("Current", sample.current, "A", 2))
-            add(line("Battery temperature", sample.batt_temp, "°C"))
+            add(line("Battery temperature", sample.battTemp, "°C"))
             add(line("Battery health", sample.soh, "%"))
             add(line("Odometer", sample.odometer, "km", 0))
         }

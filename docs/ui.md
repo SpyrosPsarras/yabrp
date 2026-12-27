@@ -70,7 +70,7 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 - **Search** starts with a tap on Search, not while typing. Google counts every search.
 - **D: route sketch.** Without a Google key there is no road map. The sketch takes its place: the real shape of the route, the same labels, a grid of latitude and longitude, and a scale. A small note says what it is. It has no roads or place names.
 - **An alternative** has a button to use it. The server then works it out in full. The way without a ferry is asked for with ferries avoided, or the server takes the ferry again.
-- **Driving.** The top of the sheet belongs to the live panel (`DrivePanel`): battery now, battery expected at the next stop, and a warning with Replan. Below it Stops and End, and Continue at a stop.
+- **Driving.** The top of the sheet is the live panel (`drive/DrivePanel.kt`): battery now with its source in large type, the next stop with distance, expected arrival against the plan and one reason. A warning with Replan and Ignore, or the answer to a replan, is above it. At the bottom Stops, Replan and End, and Continue at a charger. On a ferry the panel shows the ship and the first stop after the port.
 
 ## Car screen
 

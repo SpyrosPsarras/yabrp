@@ -39,9 +39,6 @@ import androidx.car.app.navigation.model.LaneDirection
 import androidx.car.app.navigation.model.Maneuver
 import androidx.car.app.navigation.model.MapController
 import androidx.car.app.navigation.model.MapWithContentTemplate
-import androidx.car.app.navigation.model.MessageInfo
-import androidx.car.app.navigation.model.NavigationTemplate
-import androidx.car.app.navigation.model.RoutingInfo
 import androidx.car.app.navigation.model.Step
 import androidx.car.app.navigation.model.TravelEstimate
 import androidx.car.app.navigation.model.Trip
@@ -54,15 +51,21 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.GoogleMap
-import com.google.android.libraries.mapsplatform.turnbyturn.model.NavState
 import com.google.android.libraries.mapsplatform.turnbyturn.model.StepInfo
 import com.google.android.libraries.navigation.NavigationViewForAuto
 import java.util.TimeZone
 import kotlin.math.ln
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import yabrp.android.drive.DriveScreen
+import yabrp.android.drive.carBatteryText
+import yabrp.android.drive.driving
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.geo.LatLon
 
 class CarService : CarAppService() {
     override fun createHostValidator(): HostValidator =
@@ -96,29 +99,34 @@ class CarSession : Session(), DefaultLifecycleObserver {
 
             override fun onAutoDriveEnabled() = Guidance.simulate()
         })
-        lifecycleScope.launch { Guidance.state.collect(::sync) }
+        lifecycleScope.launch { combine(Guidance.state, carContext.driving.live.state.map { it.running }.distinctUntilChanged(), ::Pair).collect { (turns, live) -> sync(turns, live) } }
         lifecycleScope.launch { carContext.model.state.map { it.plan to it.mapKey }.distinctUntilChanged().collect { map.refresh() } }
         return PlanScreen(carContext, map)
     }
 
     override fun onCarConfigurationChanged(newConfiguration: Configuration) = map.draw()
 
+    /** The first screen is there only now. A drive that began before the car screen opened would not show without this. */
+    override fun onStart(owner: LifecycleOwner) = sync(Guidance.state.value, carContext.driving.live.state.value.running)
+
     override fun onDestroy(owner: LifecycleOwner) {
         if (::map.isInitialized) map.tearDown()
     }
 
     /** Keeps the car in step with the guidance, also when the phone started or ended it. */
-    private fun sync(drive: Drive) {
+    private fun sync(drive: Drive, live: Boolean) {
         if (screens.stackSize == 0) return
-        if (!drive.running) {
-            if (told) host.navigationEnded()
+        if (!drive.running && told) host.navigationEnded()
+        if (!drive.running && !live) {
             told = false
             if (screens.top is DriveScreen) screens.popToRoot()
             return
         }
-        if (!told) host.navigationStarted()
-        told = true
         if (screens.top !is DriveScreen) screens.push(DriveScreen(carContext, map))
+        // Without Google's turns yabrp does not navigate, and another app may.
+        if (drive.running && !told) host.navigationStarted()
+        told = drive.running
+        if (!drive.running) return
         val turn = drive.turn ?: return
         val step = turn.currentStep ?: return
         val name = drive.stops.getOrNull(drive.leg + 1)?.name ?: return
@@ -135,8 +143,10 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
     private val model = carContext.model
 
     init {
-        lifecycleScope.launch { model.state.map { it.plan to it.mapKey }.distinctUntilChanged().collect { invalidate() } }
-        lifecycleScope.launch { Guidance.state.map { it.message }.distinctUntilChanged().collect { invalidate() } }
+        lifecycleScope.launch { model.state.map { it.plan to it.mapKey }.distinctUntilChanged().drop(1).collect { invalidate() } }
+        lifecycleScope.launch { Guidance.state.map { it.message }.distinctUntilChanged().drop(1).collect { invalidate() } }
+        lifecycleScope.launch { carContext.driving.live.state.map { it.message }.distinctUntilChanged().drop(1).collect { invalidate() } }
+        lifecycleScope.launch { model.state.map { it.carBattery?.percent?.roundToInt() }.distinctUntilChanged().drop(1).collect { invalidate() } }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = map.follow(false)
         })
@@ -153,7 +163,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         }
         val list = ListTemplate.Builder().setSingleList(rows(response))
             .setHeader(Header.Builder().setTitle(title(response.plan) ?: "yabrp").setStartHeaderAction(start).build())
-        val actions = ActionStrip.Builder().addAction(button("Navigate") { navigate(response) }).build()
+        val actions = ActionStrip.Builder().addAction(button(if (state.mapKey == MapKey.READY) "Navigate" else "Start drive") { navigate(response) }).build()
         // Older hosts cannot show a map beside a list.
         if (carContext.carAppApiLevel < 7) return list.setActionStrip(actions).build()
         val template = MapWithContentTemplate.Builder().setContentTemplate(list.build()).setActionStrip(actions)
@@ -166,12 +176,13 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         val lines = stopLines(plan.stops).zip(plan.stops)
         val rows = mutableListOf<Row>()
         fun row(title: String, vararg texts: String?) = Row.Builder().setTitle(title).also { row -> texts.filterNotNull().forEach { row.addText(it) } }
-        val trouble = Guidance.state.value.message ?: problem(plan)?.second
+        val trouble = Guidance.state.value.message ?: carContext.driving.live.state.value.message ?: problem(plan)?.second
         if (first == 1) {
             val totals = plan.totals
             val battery = plan.stops.first().departurePercent?.let { "Start with ${percent(it)}" } ?: "Your trip"
+            val now = model.state.value.carBattery?.let { "${percent(it.percent)} now. " + carBatteryText(it, System.currentTimeMillis()) }
             rows += if (trouble != null) row("Cannot drive this plan", trouble).build()
-                else row(battery, totals?.let { "${kilometres(it.distanceM)}, ${duration(it.totalMinutes)}" }).build()
+                else row(battery, now, totals?.let { "${kilometres(it.distanceM)}, ${duration(it.totalMinutes)}" }).build()
         }
         val limit = carContext.getCarService(ConstraintManager::class.java).getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
         val room = limit - rows.size
@@ -189,9 +200,9 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
     }
 
     private fun navigate(response: PlanResponse) {
-        val blocked = navigateBlocked(model.state.value.mapKey, response.plan)
-        if (blocked == null) Guidance.start(carContext.applicationContext as App, response, activity = null)
-        else screenManager.push(NoteScreen(carContext, blocked))
+        val problem = problem(response.plan)
+        if (problem == null) carContext.driving.begin(response, activity = null)
+        else screenManager.push(NoteScreen(carContext, problem.second))
     }
 }
 
@@ -201,49 +212,14 @@ class NoteScreen(carContext: CarContext, private val text: String) : Screen(carC
         .addAction(button("OK") { finish() }).build()
 }
 
-/** Guidance: Google's turns, with the battery and the next charger under them. */
-class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carContext) {
-    init {
-        lifecycleScope.launch { Guidance.state.collect { invalidate() } }
-        lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) = map.follow(true)
-        })
-    }
-
-    override fun onGetTemplate(): Template {
-        val drive = Guidance.state.value
-        val turn = drive.turn
-        val step = turn?.currentStep
-        val (battery, next) = drive.lines
-        val actions = ActionStrip.Builder()
-        if (drive.arrived) actions.addAction(button("Continue") { Guidance.next() })
-        actions.addAction(button("End") { Guidance.stop() })
-        val template = NavigationTemplate.Builder().setBackgroundColor(carColor { it.accentSoft }).setActionStrip(actions.build()).setMapActionStrip(mapActions(carContext, map))
-        template.setNavigationInfo(
-            when {
-                drive.message != null -> MessageInfo.Builder(drive.message).build()
-                drive.arrived -> MessageInfo.Builder(battery).apply { if (next.isNotEmpty()) setText(next) }.build()
-                step == null || turn.navState == NavState.REROUTING -> RoutingInfo.Builder().setLoading(true).build()
-                else -> RoutingInfo.Builder().setCurrentStep(carStep(step), distance(turn.distanceToCurrentStepMeters)).build()
-            },
-        )
-        if (turn != null && !drive.arrived) {
-            template.setDestinationTravelEstimate(
-                estimate(turn.distanceToNextDestinationMeters, turn.timeToNextDestinationSeconds, "${next.removePrefix("Next: ")}. $battery"),
-            )
-        }
-        return template.build()
-    }
-}
-
-private fun button(title: String, tap: () -> Unit) = Action.Builder().setTitle(title).setOnClickListener(tap).build()
+fun button(title: String, tap: () -> Unit) = Action.Builder().setTitle(title).setOnClickListener(tap).build()
 
 /** One of our colours, in both looks. The car picks one, and takes its own when ours is hard to read. */
-private fun carColor(pick: (Colours) -> Color) = CarColor.createCustom(pick(LIGHT).toArgb(), pick(DARK).toArgb())
+fun carColor(pick: (Colours) -> Color) = CarColor.createCustom(pick(LIGHT).toArgb(), pick(DARK).toArgb())
 
 private fun carIcon(carContext: CarContext, icon: Int, color: CarColor) = CarIcon.Builder(IconCompat.createWithResource(carContext, icon)).setTint(color).build()
 
-private fun mapActions(carContext: CarContext, map: CarMap) = ActionStrip.Builder().addAction(Action.PAN).addAction(
+fun mapActions(carContext: CarContext, map: CarMap) = ActionStrip.Builder().addAction(Action.PAN).addAction(
     Action.Builder().setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_my_location)).build()).setOnClickListener { map.camera() }.build(),
 ).build()
 
@@ -267,7 +243,7 @@ fun carStep(info: StepInfo): Step {
     return step.build()
 }
 
-private fun distance(metres: Int?): Distance {
+fun distance(metres: Int?): Distance {
     val m = (metres ?: 0).coerceAtLeast(0)
     return if (m < 1000) Distance.create((m / 10 * 10).toDouble(), Distance.UNIT_METERS) else Distance.create(m / 1000.0, Distance.UNIT_KILOMETERS_P1)
 }
@@ -289,6 +265,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     private var sketch: RouteSketch? = null
     private var free: Rect? = null
     private var following = false
+    private var car: Pair<Double, Double>? = null
 
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
         container = surfaceContainer
@@ -348,9 +325,15 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     fun draw() {
         val plan = model.state.value.plan?.plan
         val shown = scene(plan, numbers = true)
-        sketch?.run { dark = carContext.isDarkMode; scene = shown }
+        sketch?.run { dark = carContext.isDarkMode; scene = shown; car = this@CarMap.car }
         map?.show(carContext, shown, (container?.dpi ?: 160) / 160f, carContext.isDarkMode)
         camera()
+    }
+
+    /** The car on the sketch. Google's map draws it by itself. */
+    fun car(position: LatLon?) {
+        car = position?.let { it.lat to it.lon }
+        sketch?.car = car
     }
 
     fun follow(on: Boolean) {

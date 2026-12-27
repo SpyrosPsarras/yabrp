@@ -1,0 +1,98 @@
+package yabrp.android.drive
+
+import yabrp.shared.api.LiveSample
+import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.decodePolyline
+import yabrp.shared.geo.distanceM
+import yabrp.shared.plan.Plan
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+private const val STEP_S = 5.0
+
+enum class DemoKind(val label: String, val use: Double, val dongleUntil: Double) {
+    NORMAL("Planned", 1.0, 1.0),
+    MORE_USE("+25% use", 1.25, 1.0),
+    LOST_DONGLE("No dongle", 1.0, 0.15),
+}
+
+/** A car that drives a plan at the planned speed. Only for debug builds: no GPS, no dongle, no real car. */
+class DemoDrive(plan: Plan, private val kind: DemoKind, startUtc: Double) {
+    var utc = startUtc
+        private set
+    var percent = plan.battery.first().percent
+        private set
+    private lateinit var road: Road
+    private var along = 0.0
+    private var next = 1
+    private var chargeUntil: Double? = null
+    private var dongle = true
+
+    private class Road(val plan: Plan) {
+        val profile = plan.profile!!
+        val at = profile.distanceM.runningFold(0.0, Double::plus)
+        val lineAt = profile.lineM.runningFold(0.0, Double::plus)
+        val stopM = plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
+        private val line = decodePolyline(plan.polyline)
+        private val lineM = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+
+        fun position(lineAt: Double): LatLon {
+            val i = lineM.binarySearch(lineAt).let { if (it >= 0) it else -it - 2 }.coerceIn(0, max(0, line.size - 2))
+            val part = ((lineAt - lineM[i]) / max(lineM[i + 1] - lineM[i], 0.001)).coerceIn(0.0, 1.0)
+            return LatLon(line[i].lat + (line[i + 1].lat - line[i].lat) * part, line[i].lon + (line[i + 1].lon - line[i].lon) * part)
+        }
+    }
+
+    init {
+        follow(plan)
+    }
+
+    /** A replan. The car goes on from here with the battery it has. */
+    fun follow(plan: Plan) {
+        road = Road(plan)
+        along = 0.0
+        next = 1
+        chargeUntil = null
+    }
+
+    /** What the car says 5 seconds later. Null at the destination. */
+    fun next(): LiveSample? {
+        val road = road
+        if (along >= road.at.last() || next > road.plan.stops.lastIndex) return null
+        utc += STEP_S
+        val target = chargeUntil
+        if (target != null) {
+            val stop = road.plan.stops[next]
+            percent = min(target, percent + max(1.0, target - (stop.arrivalPercent ?: 0.0)) / (stop.chargeMinutes * 60) * STEP_S)
+            if (percent >= target) {
+                chargeUntil = null
+                next++
+            }
+            // A real dongle is silent now, because yabrp does not ask a car that charges.
+            return sample(speed = 0.0, battery = false)
+        }
+        val i = road.at.binarySearch(along).let { if (it >= 0) it else -it - 2 }.coerceIn(road.profile.distanceM.indices)
+        val length = max(road.profile.distanceM[i], 1)
+        val speed = length / max(road.profile.seconds[i], 1).toDouble()
+        val to = min(along + speed * STEP_S, road.stopM[next])
+        val p = road.profile
+        val wh = (to - along) / length * (p.airWh[i] + p.rollWh[i] + p.hillWh[i] + p.heatWh[i])
+        percent = (percent - (if (wh > 0) wh * kind.use else wh) / p.batteryWh * 100).coerceIn(0.0, 100.0)
+        along = to
+        if (along > kind.dongleUntil * road.at.last()) dongle = false
+        if (along >= road.stopM[next]) {
+            val stop = road.plan.stops[next]
+            if (stop.chargeMinutes > 0 && (stop.departurePercent ?: 0.0) > percent) chargeUntil = stop.departurePercent else next++
+        }
+        // Only a ferry needs nothing, and there the car is off.
+        return sample(speed * 3.6, battery = p.airWh[i] + p.rollWh[i] > 0)
+    }
+
+    private fun sample(speed: Double, battery: Boolean): LiveSample {
+        val i = road.at.binarySearch(along).let { if (it >= 0) it else -it - 2 }.coerceIn(road.profile.distanceM.indices)
+        val lineAt = road.lineAt[i] + (along - road.at[i]) / max(road.profile.distanceM[i], 1) * road.profile.lineM[i]
+        val here = road.position(lineAt)
+        return LiveSample(utc, if (battery && dongle) (percent * 10).roundToInt() / 10.0 else null, speed = speed, lat = here.lat, lon = here.lon, source = "demo")
+    }
+}

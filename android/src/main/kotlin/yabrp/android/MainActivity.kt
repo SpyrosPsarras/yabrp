@@ -5,6 +5,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import yabrp.android.drive.SHOW_DRIVE
+import yabrp.android.drive.driving
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -20,7 +22,18 @@ class MainActivity : ComponentActivity() {
         readShare(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        driving.screenShows(phone = true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        driving.screenHides()
+    }
+
     private fun readShare(intent: Intent) {
+        if (intent.action == SHOW_DRIVE && driving.live.state.value.running) return model.openNavigation()
         // Opening the app again from the recent apps repeats the old intent.
         if (intent.action != Intent.ACTION_SEND || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         intent.getStringExtra(Intent.EXTRA_TEXT)?.let(model::share)

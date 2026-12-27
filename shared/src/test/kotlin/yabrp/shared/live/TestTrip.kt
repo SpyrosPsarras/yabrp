@@ -6,6 +6,7 @@ import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.BatteryPoint
 import yabrp.shared.plan.EnergyProfile
 import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.StopKind
@@ -55,6 +56,21 @@ fun plan(chargerKm: Int = 100, endKm: Int = 180, chargerMinimum: Double = 10.0, 
     drive(chargerKm, endKm)
     val end = stop(StopKind.DESTINATION, endKm, chargerKm).copy(arrivalPercent = percent, minimumPercent = 15.0)
     return Plan(PlanStatus.OK, stops = listOf(origin, charger, end), polyline = encodePolyline(List(endKm + 1) { at(it.toDouble()) }), battery = battery, profile = profile)
+}
+
+/** The road of [plan], but from km 40 to km 60 the car is on a ferry and needs nothing. */
+fun ferryPlan(): Plan {
+    val plan = plan()
+    val road = plan.profile!!
+    fun List<Int>.still() = mapIndexed { i, wh -> if (i in 80 until 120) 0 else wh }
+    val profile = road.copy(airWh = road.airWh.still(), rollWh = road.rollWh.still(), hillWh = road.hillWh.still(), heatWh = road.heatWh.still())
+    val saved = 20 * 150 / BATTERY_WH * 100
+    // The charger is at km 100 and fills up to 80%, so the part after it stays the same.
+    val battery = plan.battery.map { if (it.distanceM > 100_000) it else it.copy(percent = it.percent + saved * ((it.distanceM - 40_000) / 20_000).coerceIn(0.0, 1.0)) }
+    val (from, to) = at(40.0) to at(60.0)
+    val ferry = PlanFerry("Here–There", 40.0, 10.0, 20_000.0, 40_000.0, 26.7, 71.25, from.lat, from.lon, to.lat, to.lon)
+    val charger = plan.stops[1].let { it.copy(ferries = listOf(ferry), arrivalPercent = it.arrivalPercent!! + saved) }
+    return plan.copy(stops = listOf(plan.stops[0], charger, plan.stops[2]), profile = profile, battery = battery)
 }
 
 /** Drives along the plan, with its own battery, and tells the tracker what the car sees. */
