@@ -24,6 +24,7 @@ import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.PlanTotals
 
 class LiveDriveTest {
     private val json = Json { ignoreUnknownKeys = true }
@@ -131,6 +132,105 @@ class LiveDriveTest {
         assertNull(state.notice)
         assertNotNull("the panel is not empty after a replan", state.status)
         assertTrue(state.message!!, "Charger A" in state.message!!)
+    }
+
+    @Test
+    fun `a low battery comes with an answer, and Accept takes it`() {
+        demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        val offer = waitFor { it.offer != null }.offer!!
+        assertTrue(offer.lowBattery)
+        assertEquals("the old plan runs until the driver accepts", "p1", state.plan!!.id)
+        assertTrue(state.asks)
+        assertTrue("Stay under" in state.slowerText()!!)
+        drive.accept()
+        assertEquals("p2", state.plan!!.id)
+        assertNull(state.offer)
+        assertNull("no message, because there is nothing new to know", state.message)
+        assertEquals(listOf("p2"), shown.map { it.id })
+    }
+
+    @Test
+    fun `after Ignore it is quiet, but not when the arrival gets clearly worse`() {
+        demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        waitFor { it.offer != null }
+        drive.ignore()
+        assertFalse(state.asks)
+        assertNotNull("the map stays red", state.low)
+        val now = state.status!!
+        val place = at(60.5).let { LiveSample(now.utc + 5, lat = it.lat, lon = it.lon) }
+        // The driver types what the dashboard shows, and it is 12 points less.
+        drive.add(place.copy(soc = now.batteryPercent - 12, source = "manual"))
+        assertEquals(NoticeKind.LOW_ARRIVAL, state.notice?.kind)
+        waitFor { it.offer != null }
+    }
+
+    @Test
+    fun `without a server the question comes anyway, and it asks the server again later`() {
+        url = "http://127.0.0.1:1"
+        val car = demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        waitFor { !it.seeking }
+        assertTrue(state.asks)
+        assertNull(state.offer)
+        url = server.url
+        car.driveTo(63.0)
+        waitFor { it.offer != null }
+    }
+
+    @Test
+    fun `more battery than planned is a question only when it saves time`() {
+        val plan = roadPlan(chargerKm = 60, endKm = 170, start = 45.0)
+        fun rich() {
+            drive.start(plan)
+            // Three in a row, because one that is so far off could be wrong.
+            for (i in 0..2) drive.add(at(1.0 + i * 0.1).let { LiveSample(1_000.0 + i * 5, 95.0, lat = it.lat, lon = it.lon) })
+        }
+        fun total(minutes: Double) = newPlan.copy(plan = newPlan.plan.copy(totals = PlanTotals(170_000.0, minutes, 0.0, minutes)))
+        replan = { 200 to json.encodeToString(total(200.0)) }
+        rich()
+        assertEquals(NoticeKind.SURPLUS, state.status!!.notices.single().kind)
+        waitFor { !it.seeking }
+        assertFalse(state.asks)
+        replan = { 200 to json.encodeToString(total(100.0)) }
+        rich()
+        val offer = waitFor { it.offer != null }.offer!!
+        assertEquals(42.0, offer.savedMinutes, 2.0)
+        assertTrue(state.asks)
+    }
+
+    @Test
+    fun `off the road it follows a new one without a question`() {
+        demo(roadPlan(), DemoKind.NORMAL, 20.0)
+        for (i in 0..2) drive.add(at(21.0 + i, eastKm = 3.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon) })
+        waitFor { it.plan?.id == "p2" }
+        assertFalse(state.asks)
+        assertNull(state.message)
+    }
+
+    @Test
+    fun `another charger is one tap, and then a question`() {
+        demo(roadPlan(), DemoKind.NORMAL, 20.0)
+        drive.without("Charger A")
+        val offer = waitFor { it.offer != null }.offer!!
+        assertNull(offer.kind)
+        assertEquals(setOf("Charger A"), json.decodeFromString<ReplanRequest>(server.asked.last().body).without)
+        drive.ignore()
+        assertNull(state.offer)
+        assertEquals("p1", state.plan!!.id)
+    }
+
+    @Test
+    fun `charging ends when the car drives away`() {
+        val plan = roadPlan()
+        demo(plan, DemoKind.NORMAL, 99.0)
+        val utc = state.status!!.utc
+        fun sample(km: Double, speed: Double, seconds: Int) = drive.add(at(km).let { LiveSample(utc + seconds, 60.0, lat = it.lat, lon = it.lon, speed = speed) })
+        sample(99.8, 60.0, 30)
+        assertFalse("it still drives", state.atCharger)
+        sample(100.0, 0.0, 60)
+        assertTrue(state.atCharger)
+        sample(100.1, 40.0, 1_000)
+        assertFalse(state.atCharger)
+        assertEquals("End", facts(state).next)
     }
 
     @Test

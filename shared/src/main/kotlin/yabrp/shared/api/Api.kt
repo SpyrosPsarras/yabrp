@@ -51,7 +51,13 @@ data class FoundCharger(
 data class Network(val name: String, val stations: Int)
 
 @Serializable
-data class VehicleSummary(val id: String, val name: String)
+data class VehicleSummary(
+    val id: String,
+    val name: String,
+    /** At 110 km/h, as the server has it. */
+    val consumptionWhPerKm: Double? = null,
+    val batteryWearPercent: Double? = null,
+)
 
 /** Every request that fails answers with this. [code] is one of design 8.6, or BAD_REQUEST, NOT_FOUND, UNAUTHORIZED. */
 @Serializable

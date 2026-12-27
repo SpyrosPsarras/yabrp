@@ -1,0 +1,233 @@
+package yabrp.android
+
+import android.content.Context
+import android.content.Intent
+import android.provider.CalendarContract
+import android.widget.Toast
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import yabrp.shared.api.FoundCharger
+import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.PlanTotals
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+
+// The pages that belong to a plan: other plans, wishes for one stop, chargers in a list, and a place on the map.
+
+/** Time, driving, charging, distance, stops and energy, as icons with numbers. */
+@Composable
+fun TotalFacts(stops: List<PlanStop>, totals: PlanTotals) {
+    val ferries = stops.flatMap { it.ferries }
+    FlowRow(Modifier.padding(top = 8.dp), Arrangement.spacedBy(14.dp), Arrangement.spacedBy(4.dp)) {
+        Fact(R.drawable.ic_car, duration(totals.driveMinutes - ferries.sumOf { it.minutes }), "Driving")
+        if (ferries.isNotEmpty()) Fact(R.drawable.ic_ship, duration(ferries.sumOf { it.minutes }), "Ferry")
+        val charges = stops.count { it.charger != null }
+        if (charges > 0) Fact(R.drawable.ic_battery_charging, duration(totals.chargeMinutes), "Charging")
+        Fact(R.drawable.ic_route, kilometres(totals.distanceM - ferries.sumOf { it.distanceM }), "Distance")
+        Fact(R.drawable.ic_plug_zap, if (charges == 0) "No charge stop" else "$charges charge ${if (charges == 1) "stop" else "stops"}", null)
+        if (totals.energyWh > 0) Fact(R.drawable.ic_zap, kilowattHours(totals.energyWh), "Energy")
+        val waits = stops.sumOf { it.waitMinutes }
+        if (waits >= 1) Fact(R.drawable.ic_clock, duration(waits), "Waiting")
+    }
+}
+
+/** What to do with a plan, in one row that scrolls to the side. */
+@Composable
+fun PlanActions(state: AppState, model: Model) {
+    val context = LocalContext.current
+    Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+        if (state.plan?.plan?.alternatives.orEmpty().isNotEmpty()) SignChip(R.drawable.ic_split, "Alternatives", tap = model::openAlternatives)
+        SignChip(R.drawable.ic_zap, "Chargers on the way", tap = model::openAlong)
+        SignChip(R.drawable.ic_bookmark, "Save") { model.saveTrip(); Toast.makeText(context, "Saved. You find it on the first screen.", Toast.LENGTH_SHORT).show() }
+        SignChip(R.drawable.ic_share_2, "Share") { share(context, state) }
+        SignChip(R.drawable.ic_calendar_plus, "Calendar") { calendar(context, state) }
+    }
+}
+
+/** The plan as text, and the way for any map app. */
+fun planText(state: AppState): String {
+    val stops = state.shownStops
+    val totals = state.alternative?.totals ?: state.plan?.plan?.totals ?: return ""
+    val times = schedule(stops, totals, state.planStart)
+    val lines = stops.mapIndexed { i, stop ->
+        val battery = if (stop.charger == null) percent(stop.arrivalPercent ?: stop.departurePercent ?: 0.0) else "${percent(stop.arrivalPercent ?: 0.0)} to ${percent(stop.departurePercent ?: 0.0)}, ${duration(stop.chargeMinutes)}"
+        "${clock(if (i == 0) times[i].second else times[i].first, state.planStart)}  ${listOfNotNull(stop.charger?.network, stop.name.substringBefore(',')).distinct().joinToString(", ")}  $battery"
+    }
+    fun at(stop: PlanStop) = "%.5f,%.5f".format(Locale.ROOT, stop.lat, stop.lon)
+    val between = stops.drop(1).dropLast(1).joinToString("%7C", transform = ::at)
+    val link = "https://www.google.com/maps/dir/?api=1&origin=${at(stops.first())}&destination=${at(stops.last())}" + if (between.isEmpty()) "" else "&waypoints=$between"
+    return (listOf("${duration(totals.totalMinutes)}, ${kilometres(totals.distanceM)}") + lines + link).joinToString("\n")
+}
+
+private fun share(context: Context, state: AppState) =
+    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, planText(state)), "Share the plan"))
+
+private fun calendar(context: Context, state: AppState) {
+    val totals = state.alternative?.totals ?: state.plan?.plan?.totals ?: return
+    val event = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+        .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, state.planStart).putExtra(CalendarContract.EXTRA_EVENT_END_TIME, state.planStart + (totals.totalMinutes * 60_000).toLong())
+        .putExtra(CalendarContract.Events.TITLE, "Drive to ${state.shownStops.last().name.substringBefore(',')}").putExtra(CalendarContract.Events.DESCRIPTION, planText(state))
+    try {
+        context.startActivity(event)
+    } catch (_: android.content.ActivityNotFoundException) {
+        Toast.makeText(context, "There is no calendar app on this phone.", Toast.LENGTH_LONG).show()
+    }
+}
+
+// ---- Other plans
+
+/** Every plan with all its stops, to compare them without swiping. */
+fun alternativesPage(state: AppState, model: Model): SheetPage {
+    val plan = state.plan!!.plan
+    return SheetPage(
+        "alternatives",
+        head = { TopRow("Alternatives", { RoundButton(R.drawable.ic_back, "Back to the plan") { model.back() } }, null) },
+        summary = {
+            val c = LocalColours.current
+            (listOf(null) + plan.alternatives).forEachIndexed { i, other ->
+                val stops = other?.stops ?: plan.stops
+                val totals = other?.totals ?: plan.totals ?: return@forEachIndexed
+                val times = schedule(stops, totals, state.planStart)
+                CardBox(if (i == state.shown) Modifier.border(2.dp, c.accent, CARD) else Modifier, tap = { model.showPlan(i); model.back() }) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text((if (other?.estimated == true) "~" else "") + duration(totals.totalMinutes), color = c.text, style = Type.large)
+                        Box(Modifier.weight(1f), Alignment.CenterEnd) {
+                            (if (other == null) (if (plan.status == PlanStatus.OK) "Best plan" else "Does not work") else tag(plan, other))?.let { Badge(it, bad = other == null && plan.status != PlanStatus.OK) }
+                        }
+                    }
+                    TotalFacts(stops, totals)
+                    Column(Modifier.padding(top = 10.dp), Arrangement.spacedBy(6.dp)) {
+                        stops.forEachIndexed { n, stop ->
+                            if (n == 0) return@forEachIndexed
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Sign(stopIcon(stops, n), if (stop.charger != null) c.charge else c.text, 16.dp)
+                                Text(listOfNotNull(stop.charger?.network, stop.name.substringBefore(',')).distinct().joinToString(", "), Modifier.weight(1f), c.text, style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (stop.charger == null) Text(percent((stop.arrivalPercent ?: 0.0).coerceAtLeast(0.0)), color = c.text, style = Type.small)
+                                Text(clock(times[n].first, state.planStart), color = c.muted, style = Type.small)
+                            }
+                        }
+                    }
+                }
+            }
+            if (plan.alternatives.any { it.estimated }) Note("~ is an estimate. yabrp checks the road when you use that plan.")
+        },
+    )
+}
+
+// ---- Wishes for one stop
+
+/** Battery on arrival, charging and time at one stop. [planned] is the stop as the planner has it, null before the first plan. */
+@Composable
+fun StopWishes(wish: StopWish, charges: Boolean, planned: PlanStop?, change: (StopWish.() -> StopWish) -> Unit) {
+    val c = LocalColours.current
+    Heading("Battery on arrival")
+    CardBox {
+        SlideRow("Arrive with at least", wish.arrive ?: planned?.minimumPercent?.roundToInt() ?: 10, 0..90, icon = R.drawable.ic_battery_medium) { change { copy(arrive = it) } }
+        FlowRow(Modifier.padding(top = 4.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
+            Chip("As planned", wish.arrive == null) { change { copy(arrive = null) } }
+            (if (charges) listOf(5, 10, 15) else listOf(10, 20, 50)).forEach { Chip("$it%", wish.arrive == it) { change { copy(arrive = it) } } }
+        }
+    }
+    if (charges) {
+        Heading("Charging")
+        val own = planned?.departurePercent?.roundToInt() ?: 80
+        Segments("Charging", listOf(false to "As planned", true to "Own target"), wish.chargeTo != null) { change { copy(chargeTo = if (it) own else null) } }
+        wish.chargeTo?.let { target -> CardBox { SlideRow("Charge to", target, 10..100, icon = R.drawable.ic_battery_charging) { change { copy(chargeTo = it) } } } }
+    }
+    Heading("Leave")
+    val context = LocalContext.current
+    val choose = { chooseTime(context, c.dark, wish.leaveAt) { time -> change { copy(leaveAt = time, stay = null) } } }
+    Segments("Leave", listOf(0 to "As planned", 1 to "Leave at", 2 to "Stay for"), if (wish.leaveAt != null) 1 else if (wish.stay != null) 2 else 0) {
+        when (it) { 0 -> change { copy(leaveAt = null, stay = null) }; 1 -> choose(); else -> change { copy(leaveAt = null, stay = 45) } }
+    }
+    wish.leaveAt?.let { time ->
+        WideButton(DateTimeFormatter.ofPattern("EEEE d MMMM, HH:mm", Locale.ENGLISH).format(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())), icon = R.drawable.ic_clock, tap = choose)
+    }
+    wish.stay?.let { stay ->
+        CardBox { SlideRow("Stay for", stay, 5..600, step = 5, icon = R.drawable.ic_clock, text = { duration(it.toDouble()) }) { change { copy(stay = it) } } }
+        if (charges) Note("Charging is in this time.")
+    }
+}
+
+// ---- Chargers in a list
+
+private const val MOST_ROWS = 80
+
+fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): SheetPage {
+    val finder = state.finder!!
+    return SheetPage(
+        "chargers ${finder.title}",
+        head = { TopRow(finder.title, null, { RoundButton(R.drawable.ic_close, "Close the list") { model.back() } }) },
+        summary = {
+            state.error?.let { Message(it, bad = true) }
+            Segments("Charger power", listOf(0 to "Any", 50 to "50 kW", 150 to "150 kW", 250 to "250 kW"), finder.minKw, model::findAtLeast)
+            val found = finder.found
+            when {
+                found == null -> if (state.error == null) Note("Looking for chargers")
+                found.isEmpty() -> Note("No charger like this within ${kilometres(finder.withinM)}.")
+                else -> found.take(MOST_ROWS).forEach { ChargerCard(it, finder.line.size == 1, if (finder.replaces != null) "Use ${it.charger.name} instead" else "Add ${it.charger.name}") { take(it) } }
+            }
+            if ((found?.size ?: 0) > MOST_ROWS) Note("The first $MOST_ROWS of ${found?.size}. Choose more power to see fewer.")
+        },
+        body = { finder.found?.map { it.charger.attribution }?.distinct()?.forEach { Text(it, color = LocalColours.current.muted, style = Type.tiny) } },
+    )
+}
+
+@Composable
+private fun ChargerCard(found: FoundCharger, near: Boolean, label: String, take: () -> Unit) = CardBox {
+    val c = LocalColours.current
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+            Text(found.charger.network ?: found.charger.name, color = c.text, style = Type.strong)
+            if (found.charger.network != null && found.charger.network != found.charger.name) Text(found.charger.name, color = c.muted, style = Type.small)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Sign(R.drawable.ic_zap, c.charge, 16.dp)
+                Text("${found.charger.powerKw.roundToInt()} kW", color = c.charge, style = Type.small)
+                Text(listOfNotNull(plugs(found.charger.plugs), if (near) "${kilometres(found.besideM)} away" else "after ${kilometres(found.alongM)}").joinToString(" · "), Modifier.padding(start = 6.dp), c.muted, style = Type.small)
+            }
+        }
+        RoundButton(R.drawable.ic_add, label, tap = take)
+    }
+}
+
+// ---- A place on the map
+
+fun spotPage(state: AppState, model: Model): SheetPage {
+    val spot = state.spot!!
+    return SheetPage(
+        "spot ${spot.lat} ${spot.lon}",
+        head = { TopRow(spot.label.substringBefore(','), null, { RoundButton(R.drawable.ic_close, "Close this place") { model.back() } }) },
+        summary = {
+            spot.label.substringAfter(", ", "").takeIf { it.isNotEmpty() }?.let { Text(it, color = LocalColours.current.muted, style = Type.text) }
+            if (state.stops.last() != null) WideButton("Add to the trip", main = true, icon = R.drawable.ic_add) { model.useSpot(asStop = true) }
+            WideButton("Go here", main = state.stops.last() == null, icon = R.drawable.ic_navigate) { model.useSpot(asStop = false) }
+            WideButton("Chargers nearby", icon = R.drawable.ic_zap) { model.openNear(spot) }
+            Heading("Save as")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val name = spot.label.substringBefore(',')
+                for ((key, icon) in listOf("Home" to R.drawable.ic_house, "Work" to R.drawable.ic_briefcase, name to R.drawable.ic_bookmark)) {
+                    val saved = state.places[key]?.let { it.lat == spot.lat && it.lon == spot.lon } == true
+                    SignChip(icon, if (key == name) "Bookmark" else key, on = saved) { if (saved) model.forgetPlace(key) else model.savePlace(key, spot) }
+                }
+            }
+        },
+    )
+}

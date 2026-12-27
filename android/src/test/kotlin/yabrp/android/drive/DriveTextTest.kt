@@ -1,6 +1,7 @@
 package yabrp.android.drive
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -114,7 +115,7 @@ class DriveTextTest {
         val demo = DemoDrive(plan.plan, DemoKind.MORE_USE, 1_000.0)
         while (tracker.distanceM < 60_000) tracker.add(demo.next()!!)
         val advice = offlineAdvice(plan.plan, tracker.status())
-        assertTrue(advice, Regex(".*Drive about \\d+% slower.*Charger A with \\d+%.*").matches(advice))
+        assertTrue(advice, Regex(".*Stay under \\d+ km/h.*Charger A with \\d+%.*").matches(advice))
     }
 
     @Test
@@ -126,6 +127,38 @@ class DriveTextTest {
         for (i in 1..12) tracker.add(at(i * 0.5).let { LiveSample(1_000.0 + i * 5, lat = it.lat, lon = it.lon) })
         val panel = facts(DriveState(plan, status = tracker.status())).arrival.removePrefix("Arrive ")
         assertTrue(offlineAdvice(plan.plan, tracker.status()), "with $panel" in offlineAdvice(plan.plan, tracker.status()))
+    }
+
+    @Test
+    fun `it knows how far the battery lasts, and what is left at the end`() {
+        val plan = roadPlan()
+        val tracker = yabrp.shared.live.TripTracker(plan.plan)
+        tracker.add(at(0.0).let { LiveSample(1_000.0, 90.0, lat = it.lat, lon = it.lon) })
+        val status = tracker.status()
+        // 1 km takes 0.47%, so 80% are 170.7 km, and 180 km leave 5.6%.
+        assertEquals(170_667.0, status.reachM!!, 100.0)
+        assertEquals(5.6, status.endPercent!!, 0.1)
+        assertNull("no need to drive slower", status.slower)
+    }
+
+    @Test
+    fun `at the charger the map shows the reach, and the car that drives is not charging`() {
+        val state = state(DemoKind.NORMAL, 99.9).copy(speedKmh = 0.0)
+        assertTrue(state.atCharger)
+        val scene = driveScene(state)
+        assertTrue("the rest is grey", scene.rest.size > 1)
+        assertEquals("the battery at the end without charging", "6%", scene.pins.last().text)
+        assertTrue(scene.pins.map { it.text }.toString(), scene.pins.any { it.text.endsWith(" km") })
+        assertFalse(state.copy(speedKmh = 80.0).atCharger)
+        assertEquals("End", facts(state.copy(speedKmh = 80.0, passed = 1)).next)
+    }
+
+    @Test
+    fun `the minutes count to the next stop`() {
+        val state = state(DemoKind.NORMAL, 52.0)
+        // 100 km take 67 minutes.
+        assertEquals(32.0, state.minutesToNext(), 1.0)
+        assertEquals(32.0 + 30 + 53.3, minutesLeft(state.plan!!.plan, state.status!!), 1.5)
     }
 
     @Test

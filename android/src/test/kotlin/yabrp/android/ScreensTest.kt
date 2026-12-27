@@ -11,7 +11,6 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,6 +31,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import yabrp.android.drive.DemoKind
 import yabrp.android.drive.DriveState
+import yabrp.android.drive.atCharger
 import yabrp.android.drive.driving
 import yabrp.android.drive.roadPlan
 import yabrp.shared.api.PlanResponse
@@ -183,6 +183,10 @@ class ScreensTest {
         text("Check and use this plan").assertIsDisplayed()
         button("Previous plan").performClick()
         text("7 h 55 min").assertIsDisplayed()
+        tap("Alternatives")
+        text("~ is an estimate. yabrp checks the road when you use that plan.").performScrollTo()
+        picture("11b-alternatives")
+        button("Back to the plan").performClick()
         text("150 kW").performScrollTo().assertIsDisplayed()
         text("Made-up test data").performScrollTo()
         picture("11-plan-end")
@@ -193,6 +197,11 @@ class ScreensTest {
         text("Plan again").assertIsDisplayed()
         picture("13-stop-changed")
         assertEquals(setOf("Mer"), model.state.value.preferences.avoidedNetworks)
+        tap("Own target")
+        tap("Stay for")
+        text("Charging is in this time.").performScrollTo()
+        picture("13b-stop-wishes")
+        assertEquals(StopWish(chargeTo = 75, stay = 45), model.state.value.stops[1]!!.wish)
         button("Close this stop").performClick()
         button("Plan options").performClick()
         tap("Fewer").assertIsSelected()
@@ -222,11 +231,13 @@ class ScreensTest {
         picture("21-failed")
         val asked = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body)
         assertEquals(setOf("Mer"), asked.preferences.avoidedNetworks)
+        assertEquals(listOf(null, 75.0, null), asked.stops.map { it.chargeToPercent })
+        assertTrue(asked.stops[1].chargeHere)
         button("Back to the trip").performClick()
         tap("Add stop")
-        search("hamar", "Innlandet, Norway")
+        search("hamar", "Innlandet, Norway · 100 km")
         tap("Hamar")
-        assertEquals(listOf("Oslo", "Hamar", "Trondheim"), model.state.value.stops.map { it!!.label })
+        assertEquals(listOf("Oslo", "Stange", "Hamar", "Trondheim"), model.state.value.stops.map { it!!.label })
         picture("22-extra-stop")
         button("More for the start").performClick()
         picture("23-start-menu")
@@ -303,24 +314,27 @@ class ScreensTest {
         text("+25% use").performClick()
         text("100x").performClick()
         text("Start demo").performClick()
+        // What the server answers during the drive.
+        plan = roadPlan(chargerKm = 90, endKm = 140, start = 60.0).plan.copy(totals = PlanTotals(140_000.0, 93.0, 30.0, 128.0))
         until { (it.status?.distanceM ?: 0.0) > 5_000 }
-        text("On the way").assertIsDisplayed()
+        button("Show the way that is left").assertIsDisplayed()
         picture("25-drive")
-        until { it.notice != null }
-        text("Ignore").assertIsDisplayed()
-        picture("30-warning")
-        server.close()
-        text("Replan").performClick()
-        until { it.message != null }
-        text("OK").assertIsDisplayed()
-        picture("31-no-server")
-        text("OK").performClick()
+        until { it.offer != null }
+        text("Accept").assertIsDisplayed()
+        picture("30-question")
         text("Ignore").performClick()
-        text("Stops").performClick()
-        text("Back to the drive").assertIsDisplayed()
-        picture("32-stops-while-driving")
-        text("Back to the drive").performClick()
-        app.onAllNodesWithText("End").onLast().performClick()
+        picture("31-ignored")
+        app.onAllNodesWithText("Accept").fetchSemanticsNodes().let { assertTrue("$it", it.isEmpty()) }
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        picture("32-drive-high")
+        tap("Plan again from here")
+        until { it.plan?.plan?.stops?.get(1)?.distanceM == 90_000.0 }
+        text("OK").performClick()
+        until { it.atCharger }
+        text("Charging").assertIsDisplayed()
+        picture("33-charging")
+        app.runOnUiThread { app.activity.driving.end() }
+        app.waitForIdle()
         text("Start drive").assertIsDisplayed()
     }
 
@@ -341,7 +355,7 @@ class ScreensTest {
         text("Ferry").assertIsDisplayed()
         text("stays the same on board").assertIsDisplayed()
         assertTrue(app.activity.driving.live.state.value.notice == null)
-        picture("33-on-board")
+        picture("34-on-board")
         app.runOnUiThread { app.activity.driving.end() }
     }
 }

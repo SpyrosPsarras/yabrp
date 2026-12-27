@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -60,10 +61,11 @@ import yabrp.android.drive.DongleSettings
 import yabrp.android.drive.DongleTest
 import yabrp.android.drive.driving
 import yabrp.shared.plan.ChargeStops
+import yabrp.shared.plan.FixedWeather
 
 /** Pages above the map. OPTIONS and PLACE come from the bottom, the others fill the screen. */
 enum class Page(val title: String) {
-    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), ABOUT("About and data"), DONGLE_TEST("Dongle test"),
+    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), ABOUT("About and data"), DONGLE_TEST("Dongle test"),
 }
 
 /** The open pages, so that Back goes to the page before. */
@@ -116,7 +118,12 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
                 { Item(R.drawable.ic_zap, "Charging") { pages.open(Page.CHARGING) } },
                 { Item(R.drawable.ic_route, "Routing") { pages.open(Page.ROUTING) } },
             ))
-            ListBox(listOf({ Item(R.drawable.ic_monitor, "Appearance", value = state.look.label) { pages.open(Page.LOOK) } }))
+            ListBox(listOf(
+                { Item(R.drawable.ic_monitor, "Appearance", value = state.look.label) { pages.open(Page.LOOK) } },
+                { Item(R.drawable.ic_bookmark, "Saved places and trips", value = (state.places.size + state.trips.size).let { if (it == 0) "None" else "$it" }) { pages.open(Page.SAVED) } },
+            ))
+            Heading("Sound during a drive")
+            Segments("Sound", Sound.entries.map { it to it.label }, state.sound, model::setSound)
             if (LocalContext.current.driving.canDemo) ListBox(listOf({ Item(R.drawable.ic_plug_zap, "Dongle test") { pages.open(Page.DONGLE_TEST) } }))
             ListBox(listOf(
                 { Item(R.drawable.ic_server, "Server", value = state.server.substringAfter("://")) { pages.close(); model.openSetup() } },
@@ -127,6 +134,15 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.VEHICLE -> {
             Heading("Your car")
             Cars(state, model)
+            Heading("This car")
+            CardBox {
+                // Without the numbers of the server there is nothing to change.
+                state.vehicle?.consumptionWhPerKm?.let { usual ->
+                    SlideRow("Consumption at 110 km/h", (wishes.consumptionWhPerKm ?: usual).roundToInt(), 100..400, text = { "$it Wh/km" }) { model.prefer { copy(consumptionWhPerKm = it.toDouble().takeIf { own -> own != usual }) } }
+                }
+                SlideRow("Battery wear", (wishes.batteryWearPercent ?: state.vehicle?.batteryWearPercent ?: 0.0).roundToInt(), 0..40) { model.prefer { copy(batteryWearPercent = it.toDouble()) } }
+                if (wishes.consumptionWhPerKm != null || wishes.batteryWearPercent != null) PlainButton(R.drawable.ic_history, "Back to the values of the car") { model.prefer { copy(consumptionWhPerKm = null, batteryWearPercent = null) } }
+            }
             DongleSettings()
             Heading("How you drive")
             CardBox {
@@ -139,8 +155,12 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 
         Page.CHARGING -> {
             Heading("Chargers")
-            ListBox(listOf({ Item(null, "Charging networks", value = networks(state)) { pages.open(Page.NETWORKS) } }))
+            ListBox(listOf(
+                { Item(null, "Charging networks", value = networks(state)) { pages.open(Page.NETWORKS) } },
+                { Item(null, "Excluded chargers", value = if (state.excluded.isEmpty()) "None" else "${state.excluded.size}") { pages.open(Page.EXCLUDED) } },
+            ))
             CardBox {
+                SlideRow("Plugs at a station", wishes.minPlugs, 1..12, text = { if (it == 1) "Any number" else "$it or more" }) { model.prefer { copy(minPlugs = it) } }
                 SlideRow("Minimum charger power", wishes.minChargerKw.roundToInt(), 0..300, step = 10, text = { if (it == 0) "Any" else "$it kW" }) { model.prefer { copy(minChargerKw = it.toDouble()) } }
                 SlideRow("Charge to at most", wishes.maxChargePercent.roundToInt(), 50..100) { model.prefer { copy(maxChargePercent = it.toDouble()) } }
                 SlideRow("Extra time per stop", wishes.stopOverheadMinutes.roundToInt(), 0..30, text = { "$it min" }) { model.prefer { copy(stopOverheadMinutes = it.toDouble()) } }
@@ -153,7 +173,9 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         }
 
         Page.NETWORKS -> {
-            val names = (state.networks + wishes.preferredNetworks + wishes.avoidedNetworks).distinctBy { it.lowercase() }
+            LaunchedEffect(Unit) { model.loadNetworks() }
+            val names = (wishes.favoriteNetworks + wishes.preferredNetworks + wishes.avoidedNetworks + state.networks).distinctBy { it.lowercase() }
+            Note("Favorite is worth a short detour. Prefer wins when two are close. Avoid counts twice the charging time.")
             if (names.isEmpty()) Note("Networks from your plans appear here. You can also add one by name.")
             names.forEach { name -> CardBox { Text(name, Modifier.padding(bottom = 10.dp), LocalColours.current.text, style = Type.strong); NetworkChoice(name, state, model) } }
             Heading("Add a network")
@@ -164,6 +186,11 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { add() },
             )
             WideButton("Add as preferred", icon = R.drawable.ic_add, tap = add)
+            val matches = state.known.filter { known -> known.name.contains(name.trim(), ignoreCase = true) && names.none { it.equals(known.name, ignoreCase = true) } }.take(25)
+            if (matches.isNotEmpty()) {
+                Heading("Networks on your server")
+                ListBox(matches.map { known -> { Item(null, known.name, value = "${known.stations} stations", end = R.drawable.ic_add) { model.setNetwork(known.name, true) } } })
+            }
         }
 
         Page.ROUTING -> {
@@ -173,15 +200,36 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Heading("Ferries")
             Ferries(state, model)
             if (state.canAvoid) { Heading("Avoid on route"); Avoid(state, model) }
+            Heading("Weather")
+            Weather(state, model)
+        }
+
+        Page.EXCLUDED -> {
+            if (state.excluded.isEmpty()) Note("To leave out a charger, open it in a plan and tap \"Never use this charger\".")
+            else ListBox(state.excluded.map { (id, name) -> { Item(R.drawable.ic_ban, name, end = R.drawable.ic_close) { model.allow(id) } } })
+        }
+
+        Page.SAVED -> {
+            if (state.places.isEmpty() && state.trips.isEmpty()) Note("Press long on the map to save a place, or tap Save under a plan.")
+            if (state.trips.isNotEmpty()) {
+                Heading("Trips")
+                ListBox(state.trips.map { trip -> { Item(R.drawable.ic_route, trip.name, end = R.drawable.ic_trash_2, more = "Forget ${trip.name}" to { model.forgetTrip(trip.name) }) { pages.close(); model.openTrip(trip) } } })
+            }
+            if (state.places.isNotEmpty()) {
+                Heading("Places")
+                ListBox(state.places.map { (name, place) ->
+                    { Item(R.drawable.ic_bookmark, name, second = place.label.takeIf { it != name }, end = R.drawable.ic_trash_2, more = "Forget $name" to { model.forgetPlace(name) }) { pages.close(); model.openSearch(state.stops.lastIndex); model.pick(place) } }
+                })
+            }
         }
 
         Page.DONGLE_TEST -> DongleTest()
 
         Page.LOOK -> {
             Segments("Appearance", Look.entries.map { it to it.label }, state.look, model::setLook)
-            Note("Device follows the dark or light setting of your phone.")
+            Note("Day and night is dark from sunset to sunrise. Device follows the setting of your phone.")
             Segments("Map", MapKind.entries.map { it to it.label }, state.map, model::setMap)
-            Note("Google key is the official map. Google website and OpenStreetMap are a test and need no key.")
+            Note("OpenStreetMap needs no key and has our night look. Google key is the official map. Google website is a test.")
         }
 
         Page.ABOUT -> {
@@ -219,7 +267,7 @@ private const val NO_LIMIT = 160
 /** The test sources refuse to avoid tolls and motorways. */
 private val AppState.canAvoid get() = status?.sources == "google"
 
-private fun networks(state: AppState) = (state.preferences.preferredNetworks.size + state.preferences.avoidedNetworks.size).let { if (it == 0) "None" else "$it" }
+private fun networks(state: AppState) = (state.preferences.favoriteNetworks.size + state.preferences.preferredNetworks.size + state.preferences.avoidedNetworks.size).let { if (it == 0) "None" else "$it" }
 
 @Composable
 private fun Stops(state: AppState, model: Model) =
@@ -243,8 +291,22 @@ private fun Avoid(state: AppState, model: Model) = Row(horizontalArrangement = A
 @Composable
 fun NetworkChoice(name: String, state: AppState, model: Model) {
     fun Set<String>.has() = any { it.equals(name, ignoreCase = true) }
-    val now = when { state.preferences.preferredNetworks.has() -> true; state.preferences.avoidedNetworks.has() -> false; else -> null }
-    Segments(name, listOf(true to "Prefer", null to "No choice", false to "Avoid"), now) { model.setNetwork(name, it) }
+    val now = when { state.preferences.favoriteNetworks.has() -> 2; state.preferences.preferredNetworks.has() -> 1; state.preferences.avoidedNetworks.has() -> -1; else -> 0 }
+    Segments(name, listOf(2 to "Favorite", 1 to "Prefer", 0 to "None", -1 to "Avoid"), now) { model.setNetwork(name, if (it == 0) null else it > 0, favorite = it == 2) }
+}
+
+/** The forecast, or weather to try out. On the road yabrp always uses the forecast. */
+@Composable
+private fun Weather(state: AppState, model: Model) {
+    val wish = state.preferences.weather
+    Segments("Weather", listOf(false to "Forecast", true to "Try my own"), wish != null) { model.prefer { copy(weather = if (it) FixedWeather(0.0) else null) } }
+    if (wish == null) return
+    CardBox {
+        SlideRow("Temperature", wish.temperatureC.roundToInt(), -30..40, text = { "$it °C" }) { model.prefer { copy(weather = wish.copy(temperatureC = it.toDouble())) } }
+        SlideRow("Wind", wish.headWindMs.roundToInt(), -20..20, text = { if (it == 0) "None" else if (it > 0) "$it m/s against you" else "${-it} m/s behind you" }) { model.prefer { copy(weather = wish.copy(headWindMs = it.toDouble())) } }
+    }
+    Segments("Road", listOf(false to "Dry", true to "Rain"), wish.rain) { model.prefer { copy(weather = wish.copy(rain = it)) } }
+    Note("For planning only. During a drive yabrp uses the forecast.")
 }
 
 @Composable
@@ -279,6 +341,7 @@ private fun ColumnScope.PlaceMenu(pages: PageStack, state: AppState, model: Mode
             WideButton(text, icon = R.drawable.ic_history, tap = choose)
         }
     }
+    if (i in 1 until last && place != null) StopWishes(place.wish, place.charger != null, null) { change -> model.wishAt(i, change) }
     if (i == last) CardBox { ArriveWith(state, model, "Arrive at destination with") }
     ListBox(listOfNotNull(
         { Item(R.drawable.ic_search, "Change this place") { pages.close(); model.openSearch(i) } },
@@ -289,7 +352,7 @@ private fun ColumnScope.PlaceMenu(pages: PageStack, state: AppState, model: Mode
 }
 
 /** The date and then the time, with Android's own dialogs. */
-private fun chooseTime(context: Context, dark: Boolean, now: Long?, chosen: (Long) -> Unit) {
+fun chooseTime(context: Context, dark: Boolean, now: Long?, chosen: (Long) -> Unit) {
     val zone = ZoneId.systemDefault()
     val start = LocalDateTime.ofInstant(Instant.ofEpochMilli(now ?: (System.currentTimeMillis() + 3_600_000)), zone)
     val style = if (dark) R.style.TimeDialogDark else R.style.TimeDialogLight

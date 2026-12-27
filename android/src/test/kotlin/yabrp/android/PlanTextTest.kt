@@ -188,4 +188,34 @@ class PlanTextTest {
         assertTrue("a checked road is its own", !dry.estimate && dry.crossings.isEmpty() && dry.road.size == 3)
         assertEquals(listOf("Moss–Horten"), scene(FERRY).crossings.map { it.name })
     }
+
+    @Test
+    fun `the sun is up at noon in summer and down in the evening in winter`() {
+        fun height(time: String) = sunHeight(59.9, 10.75, java.time.Instant.parse(time).toEpochMilli())
+        // Oslo: 53.5 degrees at the highest in June, 6.7 in December.
+        assertEquals(53.5, height("2026-06-21T11:19:00Z"), 1.0)
+        assertEquals(6.7, height("2026-12-21T11:15:00Z"), 1.0)
+        assertTrue(height("2026-12-21T17:00:00Z") < 0)
+    }
+
+    @Test
+    fun `a part of a line starts and ends between its points`() {
+        val line = listOf(60.0 to 10.0, 61.0 to 10.0, 62.0 to 10.0)
+        val part = line.part(55_597.0, 166_792.0)
+        assertEquals(listOf(60.5, 61.0, 61.5), part.map { Math.round(it.first * 100) / 100.0 })
+        assertEquals(emptyList<Any>(), line.part(500_000.0, 600_000.0))
+        assertEquals(listOf(60.0 to 10.0, 62.0 to 10.0), spaced(line, 150_000.0))
+    }
+
+    @Test
+    fun `a tag says what is better in another plan`() {
+        val totals = PlanTotals(100_000.0, 60.0, 30.0, 95.0, 20_000.0)
+        val stops = TRIP
+        val plan = Plan(PlanStatus.OK, stops = stops, totals = totals)
+        assertEquals("Fewer stops", tag(plan, PlanAlternative(stops.filter { it.charger == null }, totals)))
+        assertEquals("Saves energy", tag(plan, PlanAlternative(stops, totals.copy(energyWh = 18_000.0))))
+        assertEquals("Without ferry", tag(plan, PlanAlternative(stops, totals, "Without ferry")))
+        assertEquals(null, tag(plan, PlanAlternative(stops, totals)))
+        assertEquals(listOf("+4 min", "Same time", "-1 h"), listOf(4.0, 0.2, -60.0).map(::difference))
+    }
 }

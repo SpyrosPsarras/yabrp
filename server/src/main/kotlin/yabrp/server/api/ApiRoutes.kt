@@ -111,7 +111,7 @@ fun Route.apiRoutes(plans: Plans, telemetry: Telemetry, places: PlaceSearch, cha
             val age = imported?.let { Duration.between(it, Instant.now()).seconds.coerceAtLeast(0) }
             call.respond(Status(VERSION, sourcesName, count, age, androidKey))
         }
-        get("/vehicles/catalogue") { call.respond(catalogue.map { VehicleSummary(it.id, it.name) }) }
+        get("/vehicles/catalogue") { call.respond(catalogue.map { VehicleSummary(it.id, it.name, it.referenceWhPerKm, 100 - it.healthPercent) }) }
         post("/destinations/search") {
             val text = read<SearchRequest>().text.trim()
             if (text.isEmpty() || text.length > MAX_SEARCH_TEXT) throw badRequest("The search text must have 1 to $MAX_SEARCH_TEXT characters")

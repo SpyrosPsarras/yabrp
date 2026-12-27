@@ -1,7 +1,10 @@
 package yabrp.android
 
 import yabrp.shared.api.Status
+import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.distanceM
 import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
@@ -13,11 +16,14 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** One stop as text, for the phone and the car. */
 data class StopLine(val marker: String, val name: String, val battery: String, val drive: String?, val charger: String?, val failed: Boolean)
@@ -45,12 +51,13 @@ val PlanStop.roadM get() = distanceM - ferries.sumOf { it.distanceM }
 
 /** When the car arrives at each stop and leaves it. The extra time of a charge stop is what the total has more than driving and charging. */
 fun schedule(stops: List<PlanStop>, totals: PlanTotals, start: Long): List<Pair<Long, Long>> {
-    val extra = (totals.totalMinutes - totals.driveMinutes - totals.chargeMinutes) / stops.count { it.charger != null }.coerceAtLeast(1)
+    val extra = (totals.totalMinutes - totals.driveMinutes - totals.chargeMinutes - stops.sumOf { it.waitMinutes }) / stops.count { it.charger != null }.coerceAtLeast(1)
     var time = start.toDouble()
     return stops.map { stop ->
         time += stop.driveMinutes * 60_000
         val arrive = time.toLong()
         if (stop.charger != null) time += (stop.chargeMinutes + extra) * 60_000
+        time += stop.waitMinutes * 60_000
         arrive to time.toLong()
     }
 }
@@ -209,6 +216,63 @@ fun thin(points: List<Pair<Float, Float>>, step: Float): List<Pair<Float, Float>
     }
     return kept + points.last()
 }
+
+/** Degrees of the sun above the horizon, right to about one degree. */
+fun sunHeight(lat: Double, lon: Double, timeMs: Long): Double {
+    val days = timeMs / 86_400_000.0 - 10_957.5
+    val year = Math.toRadians(357.5 + 0.98560028 * days)
+    val sun = Math.toRadians(280.46 + 0.9856474 * days + 1.915 * sin(year))
+    val north = asin(sin(Math.toRadians(23.44)) * sin(sun))
+    val east = atan2(cos(Math.toRadians(23.44)) * sin(sun), cos(sun))
+    val hour = Math.toRadians((280.46061837 + 360.98564737 * days + lon).mod(360.0)) - east
+    val here = Math.toRadians(lat)
+    return Math.toDegrees(asin(sin(here) * sin(north) + cos(here) * cos(north) * cos(hour)))
+}
+
+/** The points of a road that are at least [metres] apart, for a call that needs no more. */
+fun spaced(line: List<Pair<Double, Double>>, metres: Double): List<Pair<Double, Double>> {
+    val kept = mutableListOf(line.firstOrNull() ?: return line)
+    for (point in line.drop(1)) if (distanceM(kept.last().latLon, point.latLon) >= metres) kept += point
+    return if (line.size > 1 && kept.last() != line.last()) kept + line.last() else kept
+}
+
+val Pair<Double, Double>.latLon get() = LatLon(first, second)
+
+/** The part of a line between two distances from its start. */
+fun List<Pair<Double, Double>>.part(fromM: Double, toM: Double): List<Pair<Double, Double>> {
+    var passed = 0.0
+    val part = mutableListOf<Pair<Double, Double>>()
+    fun between(a: Pair<Double, Double>, b: Pair<Double, Double>, share: Double) = a.first + (b.first - a.first) * share to a.second + (b.second - a.second) * share
+    for ((a, b) in zipWithNext()) {
+        val length = distanceM(a.latLon, b.latLon)
+        if (passed + length >= fromM && passed <= toM && length > 0) {
+            if (part.isEmpty()) part += between(a, b, ((fromM - passed) / length).coerceIn(0.0, 1.0))
+            part += between(a, b, ((toM - passed) / length).coerceIn(0.0, 1.0))
+        }
+        passed += length
+    }
+    return part
+}
+
+/** What sets a plan apart from the best one, in one or two words. Null when nothing does. */
+fun tag(plan: Plan, other: PlanAlternative): String? {
+    val best = plan.totals ?: return null
+    fun stops(all: List<PlanStop>) = all.count { it.charger != null }
+    return other.name ?: when {
+        stops(other.stops) < stops(plan.stops) -> "Fewer stops"
+        other.totals.energyWh > 0 && other.totals.energyWh < best.energyWh * 0.97 -> "Saves energy"
+        other.totals.chargeMinutes < best.chargeMinutes - 5 -> "Less charging"
+        other.totals.distanceM < best.distanceM * 0.98 -> "Shorter"
+        else -> null
+    }
+}
+
+/** "+4 min", compared with the plan on the screen. */
+fun difference(minutes: Double): String = minutes.roundToInt().let { if (it == 0) "Same time" else if (it > 0) "+${duration(minutes)}" else "-${duration(-minutes)}" }
+
+fun kilowattHours(wh: Double) = "${(wh / 1000).roundToInt()} kWh"
+
+fun plugs(count: Int?): String? = count?.let { if (it == 1) "1 plug" else "$it plugs" }
 
 fun mapNote(key: MapKey): String? = when (key) {
     MapKey.READY -> null

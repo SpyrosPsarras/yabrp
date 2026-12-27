@@ -64,6 +64,9 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
     override var onNote: (String?) -> Unit = {}
     override var onTap: ((Int) -> Unit)? = null
 
+    // Google's page keeps its long press for itself.
+    override var onLongPress: ((Double, Double) -> Unit)? = null
+
     private val web = WebView(context)
     private var page: PageView? = null
     private var pageAt = 0L
@@ -195,13 +198,15 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
                 fun line(points: List<Pair<Double, Double>>, color: String, wide: Int, dash: Int = 0) = addJsonObject {
                     points(points)
                     putJsonArray("strokes") {
-                        addJsonObject { put("color", hex(c.panel)); put("width", wide + 4) }
+                        addJsonObject { put("color", hex(c.routeEdge)); put("width", wide + 4) }
                         addJsonObject { put("color", color); put("width", wide); if (dash > 0) putJsonArray("dash") { add(1); add(dash) } }
                     }
                 }
-                if (scene.road.isNotEmpty()) line(scene.road, hex(c.accent), 6, if (scene.estimate) 11 else 0)
+                scene.others.forEach { line(it, hex(c.muted), 4) }
+                if (scene.rest.isNotEmpty()) line(scene.rest, hex(c.muted), 6)
+                if (scene.road.isNotEmpty()) line(scene.road, hex(c.route), 6, if (scene.estimate) 11 else 0)
                 scene.failed.forEach { line(it, hex(c.bad), 6) }
-                scene.crossings.forEach { line(listOf(it.from, it.to), hex(c.accent), 4, 9) }
+                scene.crossings.forEach { line(listOf(it.from, it.to), hex(c.route), 4, 9) }
             }
             putJsonArray("pins") {
                 scene.pins.forEach { pin ->

@@ -20,6 +20,7 @@ import yabrp.android.App
 import yabrp.android.CarBattery
 import yabrp.android.Guidance
 import yabrp.android.MapKey
+import yabrp.android.Sound
 import yabrp.android.obd.Dongle
 import yabrp.android.obd.DongleState
 import yabrp.shared.api.LiveSample
@@ -45,11 +46,15 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** PROTOTYPE. Turns without Google. Null when Google guides, or the plan has no turns. */
     val turn = MutableStateFlow<NextTurn?>(null)
     private var guide: TurnGuide? = null
-    private val voice by lazy { Voice(app) }
+    private var voiced = false
+    private val voice by lazy { voiced = true; Voice(app) }
 
     private fun guide(response: PlanResponse) {
         guide = TurnGuide(response.plan).takeIf { it.hasTurns && app.model.state.value.mapKey != MapKey.READY }
-        if (guide == null) turn.value = null else voice
+        lost = 0
+        if (guide == null) turn.value = null
+        // It needs a moment to start.
+        voice
     }
 
     private fun add(sample: LiveSample) {
@@ -57,8 +62,14 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         val (lat, lon) = (sample.lat ?: return) to (sample.lon ?: return)
         val (next, words) = guide?.at(LatLon(lat, lon), sample.utc ?: utc()) ?: return
         turn.value = next
-        words?.let(voice::say)
+        if (words != null && app.model.state.value.sound == Sound.ON) voice.say(words)
+        // A few fixes in a row, because one can be wrong. At a charger or a ferry port no road of the plan is close.
+        lost = if (next.turn != null || live.state.value.run { atCharger || atPort || (ahead.firstOrNull()?.distanceM ?: 0.0) < 500 || (speedKmh ?: 0.0) < STANDS_KMH }) 0 else lost + 1
+        if (lost >= 3) live.reroute()
     }
+
+    /** Fixes in a row beside the road of the plan. */
+    private var lost = 0
 
     private var oneMoreTry = OneMoreTry()
     private var demo: Job? = null
@@ -85,6 +96,11 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                 notifier.show(state, visible > 0)
                 val status = state.status
                 if (status != null && !status.batteryLive && !state.demo) app.model.carBattery(CarBattery(status.batteryPercent, live = false, atMs = System.currentTimeMillis()))
+            }
+        }
+        scope.launch {
+            live.state.map { it.news }.distinctUntilChanged { a, b -> a?.kind == b?.kind && a?.stopIndex == b?.stopIndex && a?.sinceUtc == b?.sinceUtc }.collect {
+                if (it != null && app.model.state.value.sound != Sound.OFF) voice.say(it.text.replace("%", " percent").removeSuffix(" Replan?"))
             }
         }
         val trip = live.state.map { it.running }.distinctUntilChanged()
@@ -196,7 +212,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         demo = null
         gps.stop()
         dongle.blocked = false
-        if (guide != null) voice.stop()
+        if (voiced) voice.stop()
         guide = null
         turn.value = null
         beforeDemo?.let(app.model::replace)

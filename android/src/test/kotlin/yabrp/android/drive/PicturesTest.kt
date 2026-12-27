@@ -74,11 +74,10 @@ class PicturesTest {
         driving.demo(plan, DemoKind.MORE_USE, 100)
         until { (it.status?.distanceM ?: 0.0) > 5_000 }
         picture("02-driving")
-        until { it.notice != null }
-        picture("03-warning")
-        driving.live.replan()
-        until { it.message != null }
-        picture("04-no-server-advice")
+        until { it.notice != null && !it.seeking }
+        picture("03-question-no-server")
+        driving.live.ignore()
+        picture("04-ignored")
         driving.end()
         wait(1.0)
 

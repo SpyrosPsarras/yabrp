@@ -22,7 +22,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** A stop counts as reached this close to it, as in [yabrp.shared.live.TripTracker]. */
-private const val AT_STOP_M = 500.0
+internal const val AT_STOP_M = 500.0
 
 const val FERRY_FIRST = "First the ferry"
 
