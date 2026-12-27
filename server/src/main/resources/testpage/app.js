@@ -6,7 +6,7 @@ const usual = {
   minArrivalChargerPercent: 10, minArrivalDestinationPercent: 10, maxChargePercent: 100, chargeStops: 'optimal', minChargerKw: 0,
   favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, weather: null, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
 }
-const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {} }
+const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
 kept.settings = { ...usual, ...kept.changed }
 /** Keeps only the settings that differ from the defaults, so that a new default reaches everybody who never chose one. */
@@ -119,6 +119,36 @@ const carValues = () => ({
   referenceWhPerKm: (numbers.automatic ? numbers.learned?.referenceWhPerKm : numbers.referenceWhPerKm) ?? null,
   usableKwh: numbers.usableKwh ?? (numbers.automatic ? numbers.learned?.usableKwh : null) ?? null,
 })
+// What the car carries now, on top of its own numbers. The drives go on teaching those of the bare car. The app has the same.
+const load = () => kept.loads.find(one => one.name === kept.loaded)
+const loadedValues = () => {
+  const values = carValues(), car = facts()
+  return load() && car ? { ...values, referenceWhPerKm: Math.min((values.referenceWhPerKm ?? car.referenceWhPerKm) * (1 + load().extra / 100), car.referenceWhPerKm * 1.7) } : values
+}
+const loadedSettings = () => load()?.most ? { ...kept.settings, maxSpeedKmh: Math.min(kept.settings.maxSpeedKmh ?? load().most, load().most) } : kept.settings
+function loadCards() {
+  if (!facts()) return []
+  const on = load(), chip = (name, text) => { const one = button('chip', `load ${text}`, () => { kept.loaded = name; keep(); drawDialog() }, text); one.setAttribute('aria-pressed', kept.loaded === name); return one }
+  const input = h('input', { class: 'box', 'aria-label': 'Something else on the car', placeholder: 'Something else, for example bicycles', maxlength: 30, required: true })
+  const now = h('p', { class: 'note' }), tell = () => { now.textContent = `${consumption(loadedValues().referenceWhPerKm)} at 110 km/h with it. The first number is a guess. Compare it with what your car shows, and change it.` }
+  if (on) tell()
+  return [
+    h('h2', {}, 'On the car now'),
+    h('div', { class: 'chips', style: 'flex-wrap: wrap' }, chip(null, 'Nothing'), kept.loads.map(one => chip(one.name, one.name))),
+    on ? card(slider('Extra consumption', on.extra, { max: 60, text: v => `+${v}%` }, v => { on.extra = v; tell() }),
+      slider('Not faster than', on.most ?? 135, { min: 60, max: 135, step: 5, text: v => v === 135 ? 'No limit' : `${v} km/h` }, v => { on.most = v === 135 ? undefined : v }), now,
+      button('secondary', 'forget the load', () => { kept.loads = kept.loads.filter(one => one !== on); kept.loaded = null; keep(); drawDialog() }, icon('trash-2'), `Forget ${on.name}`))
+      : h('form', { class: 'row', onsubmit: event => {
+        event.preventDefault()
+        const name = input.value.trim(), same = kept.loads.find(one => one.name.toLowerCase() === name.toLowerCase())
+        if (!name) return
+        if (!same) kept.loads.push({ name, extra: 10 })
+        kept.loaded = same?.name ?? name
+        keep()
+        drawDialog()
+      } }, input, h('button', { class: 'round', 'aria-label': 'Add it' }, icon('plus'))),
+  ]
+}
 async function loadNumbers() {
   if (facts()) numbers = await api(`/vehicles/${kept.car}/settings`).catch(() => numbers)
 }
@@ -224,7 +254,7 @@ function request() {
       }),
     })),
     startBatteryPercent: kept.battery, vehicleId: kept.car,
-    departure: leaveAt ? new Date(leaveAt).toISOString() : null, preferences: kept.settings, car: carValues(),
+    departure: leaveAt ? new Date(leaveAt).toISOString() : null, preferences: loadedSettings(), car: loadedValues(),
   }
 }
 const changed = () => result && kept.trip.every(Boolean) && JSON.stringify(request()) !== result.asked
@@ -302,6 +332,7 @@ const vehiclePage = () => ({
       row.setAttribute('aria-pressed', car.id === kept.car)
       return row
     })),
+    ...loadCards(),
     ...numbersCards(),
     h('h2', {}, 'How you drive'),
     card(slider('Speed, 100% = the speed limit', kept.settings.speedPercent, { min: 70, max: 130 }, set('speedPercent')),
@@ -603,7 +634,7 @@ const message = ({ title, text, again, info }) => h('div', { class: info ? 'mess
 const optionsButton = () => round('sliders-horizontal', 'Plan options', () => openDialog(optionsPage))
 const heading = text => h('h1', { tabindex: -1 }, text)
 const vehicleCard = () => card(
-  h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, cars.find(car => car.id === kept.car)?.name ?? 'No car yet'), round('settings', 'Vehicle settings', () => openDialog(vehiclePage))),
+  h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, [cars.find(car => car.id === kept.car)?.name ?? 'No car yet', load()?.name.toLowerCase()].filter(Boolean).join(', ')), round('settings', 'Vehicle settings', () => openDialog(vehiclePage))),
   batterySlider('Battery now'))
 
 const views = {

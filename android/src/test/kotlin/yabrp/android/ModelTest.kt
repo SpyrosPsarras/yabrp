@@ -19,6 +19,7 @@ import yabrp.shared.plan.Preferences
 import yabrp.shared.api.VehicleSummary
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
+import yabrp.shared.car.CarValues
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanTotals
@@ -453,6 +454,21 @@ class ModelTest {
         val now = state.copy(plan = state.plan!!.copy(plan = state.plan!!.plan.copy(stops = stops)), shown = 0, stops = listOf(free.first(), new, Place("Mine", 61.0, 10.0), free.last()))
         assertEquals("Mine", now.stops[now.placeOf(1)!!]!!.label)
         assertEquals("after my stop", 3, now.slot(2))
+    }
+
+    @Test
+    fun `a trailer needs more and goes slower, and the bare car stays as it is`() {
+        val car = VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", yabrp.shared.car.CarFacts(190.0, 32.0, 35.8))
+        val bare = AppState(vehicle = car)
+        assertEquals(CarValues(), bare.carValues)
+        assertEquals(1.0, bare.loadFactor, 0.0)
+        val towing = bare.copy(loaded = "Trailer")
+        assertEquals(285.0, towing.carValues.referenceWhPerKm!!, 0.01)
+        assertEquals(1.5, towing.loadFactor, 0.001)
+        assertEquals(80.0, towing.wishes.maxSpeedKmh)
+        assertEquals(70.0, towing.copy(preferences = towing.preferences.copy(maxSpeedKmh = 70.0)).wishes.maxSpeedKmh)
+        assertEquals("not above what the server takes", 190 * 1.7, towing.copy(car = yabrp.shared.car.CarSettings(automatic = false, referenceWhPerKm = 300.0)).carValues.referenceWhPerKm!!, 0.01)
+        assertEquals(null, towing.preferences.maxSpeedKmh)
     }
 
     @Test

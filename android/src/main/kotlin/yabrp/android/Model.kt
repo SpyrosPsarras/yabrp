@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import yabrp.android.drive.DriveRecord
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.Network
@@ -101,6 +102,13 @@ val HERE = Place("Current position")
 
 private const val CAR_BATTERY_MOVES = 5
 
+/** Something on the car or behind it, that needs more energy at every speed. */
+@Serializable
+data class Load(val name: String, val extraPercent: Int, val maxKmh: Int? = null)
+
+/** The first numbers are guesses for the user to change. 80 km/h is the limit with a trailer in Norway. */
+val LOADS = listOf(Load("Roof box", 15), Load("Trailer", 50, 80))
+
 /** What a plan was made from. */
 data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?, val car: CarValues = CarValues())
 
@@ -164,11 +172,31 @@ data class AppState(
     /** The names of the excluded chargers by their IDs. */
     val excluded: Map<String, String> = emptyMap(),
     val road: Road? = null,
+    val loads: List<Load> = LOADS,
+    /** The name of the load that is on now. */
+    val loaded: String? = null,
+    /** The drives on this phone, the newest first. */
+    val drives: List<DriveRecord> = emptyList(),
     /** The networks of the server, those with the most stations first. */
     val known: List<Network> = emptyList(),
 ) {
     val canPlan get() = vehicle != null && null !in stops
-    val trip get() = Trip(stops, battery, vehicle, preferences, leaveAt, car.values())
+    val trip get() = Trip(stops, battery, vehicle, wishes, leaveAt, carValues)
+    val load get() = loads.find { it.name == loaded }
+
+    /** The numbers of the car with what it carries. The drives go on teaching those of the bare car. */
+    val carValues: CarValues get() {
+        val bare = car.values()
+        val facts = vehicle?.facts ?: return bare
+        val extra = load?.extraPercent ?: return bare
+        return bare.copy(referenceWhPerKm = ((bare.referenceWhPerKm ?: facts.referenceWhPerKm) * (1 + extra / 100.0)).coerceAtMost(facts.references.endInclusive))
+    }
+
+    /** How many times the consumption of the bare car. */
+    val loadFactor get() = vehicle?.facts?.let { carValues.referenceWhPerKm?.div(car.values().referenceWhPerKm ?: it.referenceWhPerKm) } ?: 1.0
+
+    /** The settings, and no faster than the load allows. */
+    val wishes get() = load?.maxKmh?.let { most -> preferences.copy(maxSpeedKmh = minOf(preferences.maxSpeedKmh ?: most.toDouble(), most.toDouble())) } ?: preferences
 
     /** The trip or a setting is not the one of the plan any more. */
     val changed: Boolean get() {
@@ -255,7 +283,8 @@ class Model(
         val state = AppState(
             screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle),
             preferences = read<Preferences>("preferences") ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
-            places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), excluded = read<Map<String, String>>("excluded").orEmpty(),
+            places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
+            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
         return if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }
     }
@@ -276,7 +305,8 @@ class Model(
     /** After a real drive, with the numbers that its plan had. */
     fun learn(lesson: Lesson, reference: Double, batteryKwh: Double) {
         val facts = state.value.vehicle?.facts ?: return
-        changeCar { learn(lesson, facts, reference, batteryKwh, changedMs) }
+        val factor = state.value.loadFactor
+        changeCar { learn(lesson, facts, reference / factor, batteryKwh, changedMs) }
     }
 
     /** The phone and the web page have the same numbers, and the newest win. Without a server the phone goes on with its own. */
@@ -490,7 +520,7 @@ class Model(
                     wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(),
                 )
             }
-            show(now, client().plan(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.preferences, now.car.values())))
+            show(now, client().plan(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes, now.carValues)))
         }
     }
 
@@ -513,7 +543,7 @@ class Model(
                     )
                 },
                 stops.first().departurePercent ?: now.battery.toDouble(),
-                vehicle.id, departure(now), now.preferences.run { if (dry) copy(avoidFerries = true) else this }, now.car.values(),
+                vehicle.id, departure(now), now.wishes.run { if (dry) copy(avoidFerries = true) else this }, now.carValues,
             )
             val response = client().plan(request)
             val problem = problem(response.plan)
@@ -710,6 +740,32 @@ class Model(
         write("trips", state.value.trips)
     }
 
+    /** Null is the bare car. */
+    fun load(name: String?) {
+        set { copy(loaded = name) }
+        store["loaded"] = name
+    }
+
+    fun changeLoad(load: Load) {
+        set { copy(loads = if (loads.any { it.name == load.name }) loads.map { if (it.name == load.name) load else it } else loads + load) }
+        write("loads", state.value.loads)
+    }
+
+    fun forgetLoad(name: String) {
+        set { copy(loads = loads.filter { it.name != name }) }
+        write("loads", state.value.loads)
+        if (state.value.loaded == name) load(null)
+    }
+
+    fun keepDrive(record: DriveRecord) = drives(listOf(record) + state.value.drives)
+
+    fun forgetDrive(record: DriveRecord) = drives(state.value.drives - record)
+
+    private fun drives(all: List<DriveRecord>) {
+        set { copy(drives = all.take(MOST_DRIVES)) }
+        write("drives", state.value.drives)
+    }
+
     fun forgetTrip(name: String) {
         set { copy(trips = trips.filter { it.name != name }) }
         write("trips", state.value.trips)
@@ -814,6 +870,7 @@ class Model(
         const val SLOW = "A new long trip can take a minute or two."
         const val KEEP_MS = 29 * 86_400_000L
         const val ALONG_M = 3_000.0
+        const val MOST_DRIVES = 150
         const val NEAR_M = 10_000.0
         const val REPLACE_M = 30_000.0
     }

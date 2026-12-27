@@ -20,8 +20,6 @@ import yabrp.shared.plan.BatteryPoint
 /** Battery percent over the distance, with the lowest arrival as a dashed line. */
 @Composable
 fun BatteryChart(state: AppState) {
-    val c = LocalColours.current
-    val text = rememberTextMeasurer()
     // An alternative has no battery line, so this one is straight between its stops.
     val line = state.plan?.plan?.battery?.takeIf { it.isNotEmpty() && state.shown == 0 } ?: buildList {
         var passed = 0.0
@@ -32,8 +30,15 @@ fun BatteryChart(state: AppState) {
             listOfNotNull(stop.arrivalPercent, stop.departurePercent).forEach { add(BatteryPoint(passed, it.coerceAtLeast(0.0))) }
         }
     }
+    BatteryLine(line, (state.planned?.preferences ?: state.preferences).minArrivalChargerPercent)
+}
+
+/** [floor] is a dashed line. Null draws none. */
+@Composable
+fun BatteryLine(line: List<BatteryPoint>, floor: Double?) {
+    val c = LocalColours.current
+    val text = rememberTextMeasurer()
     if (line.size < 2) return
-    val floor = (state.planned?.preferences ?: state.preferences).minArrivalChargerPercent
     val label = "Battery from ${percent(line.first().percent)} to ${percent(line.last().percent)}, lowest ${percent(line.minOf { it.percent })}"
     Canvas(Modifier.fillMaxWidth().height(170.dp).semantics { contentDescription = label }) {
         val left = 38.dp.toPx()
@@ -54,7 +59,7 @@ fun BatteryChart(state: AppState) {
             val word = text.measure(kilometres(end * i / 4).let { if (i == 0) "0 km" else it }, style)
             drawText(word, topLeft = Offset((x(end * i / 4) - word.size.width / 2).coerceIn(left, right - word.size.width), size.height - word.size.height))
         }
-        drawLine(c.bad, Offset(left, y(floor)), Offset(right, y(floor)), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())))
+        if (floor != null) drawLine(c.bad, Offset(left, y(floor)), Offset(right, y(floor)), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())))
         val curve = Path().apply { line.forEachIndexed { i, p -> if (i == 0) moveTo(x(p.distanceM), y(p.percent)) else lineTo(x(p.distanceM), y(p.percent)) } }
         val under = Path().apply { addPath(curve); lineTo(right, bottom); lineTo(left, bottom); close() }
         drawPath(under, c.charge, alpha = 0.16f)

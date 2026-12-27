@@ -36,7 +36,7 @@ private fun utc() = System.currentTimeMillis() / 1000.0
 /** Joins the parts of a drive: GPS, dongle, trip, guidance, service and notifications. For the phone and the car. Main thread only. */
 class Driving(private val app: App, private val scope: CoroutineScope) {
     val dongle = Dongle.of(app)
-    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { preferences to car.values() } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) })
+    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { wishes to carValues } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) })
     private val gps = Gps(app) { sample ->
         add(sample)
         if (oneMoreTry.now(dongle.state.value, sample)) dongle.retry()
@@ -71,6 +71,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** Fixes in a row beside the road of the plan. */
     private var lost = 0
 
+    private val recorder = DriveRecorder(System::currentTimeMillis)
     private var oneMoreTry = OneMoreTry()
     private var demo: Job? = null
 
@@ -101,6 +102,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         scope.launch {
             live.state.collect { state ->
                 notifier.show(state, visible > 0)
+                recorder.add(state)
                 val status = state.status
                 if (status != null && !status.batteryLive && !state.demo) app.model.carBattery(CarBattery(status.batteryPercent, live = false, atMs = System.currentTimeMillis()))
             }
@@ -173,6 +175,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         val location = app.getSystemService(LocationManager::class.java)
         if (!LocationManagerCompat.isLocationEnabled(location)) return refuse("Location is switched off on this phone. Switch it on, then tap again.")
         demo?.cancel()
+        // Another trip straight after this one is a drive of its own.
+        recorder.finish()?.let(app.model::keepDrive)
         beforeDemo = null
         dongle.blocked = false
         live.start(response)
@@ -231,6 +235,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
 
     private fun cleanUp() {
+        // shortcut: a drive is written when it ends, so one that Android or an empty phone cuts off is lost. Write it on the way when that happens to somebody.
+        recorder.finish()?.let(app.model::keepDrive)
         demo?.cancel()
         demo = null
         gps.stop()

@@ -65,7 +65,7 @@ import yabrp.shared.plan.FixedWeather
 
 /** Pages above the map. OPTIONS and PLACE come from the bottom, the others fill the screen. */
 enum class Page(val title: String) {
-    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), ABOUT("About and data"), DONGLE_TEST("Dongle test"),
+    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE_TEST("Dongle test"),
 }
 
 /** The open pages, so that Back goes to the page before. */
@@ -121,6 +121,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             ListBox(listOf(
                 { Item(R.drawable.ic_monitor, "Appearance", value = state.look.label) { pages.open(Page.LOOK) } },
                 { Item(R.drawable.ic_bookmark, "Saved places and trips", value = (state.places.size + state.trips.size).let { if (it == 0) "None" else "$it" }) { pages.open(Page.SAVED) } },
+                { Item(R.drawable.ic_history, "Your drives", value = if (state.drives.isEmpty()) "None" else "${state.drives.size}") { pages.open(Page.DRIVES) } },
             ))
             Heading("Sound during a drive")
             Segments("Sound", Sound.entries.map { it to it.label }, state.sound, model::setSound)
@@ -134,6 +135,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.VEHICLE -> {
             Heading("Your car")
             Cars(state, model)
+            Loads(state, model)
             CarNumbers(state, model)
             DongleSettings()
             Heading("How you drive")
@@ -214,6 +216,10 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
                 })
             }
         }
+
+        Page.DRIVES -> Drives(state) { pages.open(Page.DRIVE, it) }
+
+        Page.DRIVE -> state.drives.getOrNull(pages.place)?.let { record -> OneDrive(record) { pages.back(); model.forgetDrive(record) } }
 
         Page.DONGLE_TEST -> DongleTest()
 

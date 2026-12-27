@@ -261,7 +261,7 @@ private fun ServerWarnings(state: AppState) = state.status?.let { status -> warn
 private fun CarCard(state: AppState, model: Model, pages: PageStack) = CardBox {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Sign(R.drawable.ic_car)
-        Text(state.vehicle?.name ?: "No car yet", Modifier.weight(1f), LocalColours.current.text, style = Type.strong)
+        Text(listOfNotNull(state.vehicle?.name ?: "No car yet", state.load?.name?.lowercase()).joinToString(", "), Modifier.weight(1f), LocalColours.current.text, style = Type.strong)
         RoundButton(R.drawable.ic_settings, "Vehicle settings") { model.loadCars(); pages.open(Page.VEHICLE) }
     }
     SlideRow("Battery now", state.battery, 0..100, icon = R.drawable.ic_battery_medium, change = model::setBattery)
