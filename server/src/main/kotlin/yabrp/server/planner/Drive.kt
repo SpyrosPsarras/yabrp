@@ -54,7 +54,7 @@ class Drive internal constructor(
             floorPercent = preferences.minArrivalChargerPercent,
             distanceM = pieces { track.along[it + 1] - track.along[it] },
             lineM = pieces { track.drawn[it + 1] - track.drawn[it] },
-            seconds = pieces { track.seconds[it + 1] - track.seconds[it] },
+            seconds = pieces { track.moving[it + 1] - track.moving[it] },
             airWh = pieces { energy[it].airWh },
             rollWh = pieces { energy[it].rollWh },
             hillWh = pieces { energy[it].hillWh },

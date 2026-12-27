@@ -5,6 +5,12 @@ import java.time.Instant
 
 typealias LatLon = yabrp.shared.geo.LatLon
 
+/**
+ * How fast the road allows a car to go, piece by piece: metres and seconds from the start of the step to the end of each piece.
+ * The energy follows this speed. The time that a source gives for the step is longer, because nobody drives at the limit all the way.
+ */
+class Pace(val metres: DoubleArray, val seconds: DoubleArray)
+
 /** One road step as the route source reports it. The time is without traffic. */
 data class RouteStep(
     val distanceM: Double,
@@ -18,6 +24,8 @@ data class RouteStep(
     val boardingS: Double = 0.0,
     /** What the driver does at the start of the step. Its place on the line comes later. */
     val turn: Turn? = null,
+    /** Null when the source only knows one speed for the step. */
+    val pace: Pace? = null,
 )
 
 /** The road between two waypoints. [durationS] includes traffic when the source knows it. */

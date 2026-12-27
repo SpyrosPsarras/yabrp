@@ -53,6 +53,18 @@ class DevSourcesTest {
     }
 
     @Test
+    fun `the limits of a road come from the speeds of its pieces`() {
+        // OSRM drives at 80%: 112 km/h stand for 140, 64 for 80.
+        val reply = osrmReply().replace("\"distance\":500,", "\"distance\":500,\"annotation\":{\"distance\":[150.0,150.0,200.0],\"duration\":[${150 / (112 / 3.6)},${150 / (64 / 3.6)},30.0]},")
+        val step = runBlocking { OsrmRoutes(http(reply)).route(listOf(oslo, trondheim)) }.legs.single().steps.first()
+        val pace = step.pace!!
+        assertEquals(300.0, pace.metres.last(), 0.01)
+        assertEquals(140.0, pace.metres[0] / pace.seconds[0] * 3.6, 0.1)
+        assertEquals(80.0, 150 / (pace.seconds[1] - pace.seconds[0]) * 3.6, 0.1)
+        assertTrue(requests.single().url.toString().contains("annotations=duration,distance"))
+    }
+
+    @Test
     fun `the same route again comes from memory`() {
         val source = OsrmRoutes(http(osrmReply()))
 

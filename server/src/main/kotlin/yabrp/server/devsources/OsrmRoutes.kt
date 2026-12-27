@@ -11,6 +11,8 @@ import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.google.orFail
 import yabrp.server.planner.FerryGuess
 import yabrp.server.planner.LatLon
+import yabrp.server.planner.Pace
+import yabrp.server.planner.at
 import yabrp.server.planner.Route
 import yabrp.server.planner.RouteLeg
 import yabrp.server.planner.RouteOptions
@@ -32,6 +34,10 @@ private const val MAX_SNAP_M = 5_000
  */
 // shortcut: one factor for all roads, an estimate. Google has real speeds.
 private const val TIME_FACTOR = 0.85
+
+/** The same 80%, so that this gives the limit itself. The energy counts with the limit, and only the arrival with [TIME_FACTOR]. */
+private const val LIMIT_FACTOR = 0.8
+private const val PIECE_M = 150.0
 
 /** A port of OSRM and one of this list are the same within this. */
 private const val SAME_PORT_M = 10_000
@@ -141,7 +147,7 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
     private suspend fun ask(waypoints: List<LatLon>): Route {
         val places = waypoints.joinToString(";") { "${it.lon},${it.lat}" }
         val reply = server.get(
-            "https://routing.openstreetmap.de/routed-car/route/v1/driving/$places?overview=false&steps=true&geometries=polyline",
+            "https://routing.openstreetmap.de/routed-car/route/v1/driving/$places?overview=false&steps=true&geometries=polyline&annotations=duration,distance",
         )
         return orFail(NAME) { read(reply) }
     }
@@ -167,13 +173,42 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
     }
 
     private fun leg(leg: JsonObject): RouteLeg {
+        val limits = leg["annotation"]?.jsonObject?.let(::limits)
+        var passed = 0.0
         val steps = leg.getValue("steps").jsonArray.map { it.jsonObject }.filter { metres(it) > 0 }.map { step ->
+            val from = passed
+            passed += metres(step)
             val ferry = step.getValue("mode").jsonPrimitive.content == "ferry"
             val line = decodePolyline(step.getValue("geometry").jsonPrimitive.content)
-            RouteStep(metres(step), step.getValue("duration").jsonPrimitive.double * if (ferry) 1.0 else TIME_FACTOR, line, ferry, step["name"]?.jsonPrimitive?.content?.takeIf { ferry && it.isNotEmpty() }, turn = turn(step))
+            RouteStep(metres(step), step.getValue("duration").jsonPrimitive.double * if (ferry) 1.0 else TIME_FACTOR, line, ferry, step["name"]?.jsonPrimitive?.content?.takeIf { ferry && it.isNotEmpty() }, turn = turn(step), pace = if (ferry) null else limits?.part(from, passed))
         }
         val seconds = steps.sumOf { it.staticDurationS }
         return RouteLeg(metres(leg), seconds, seconds, steps)
+    }
+
+    /** The speed limits of a leg. The server rounds each few metres to 0.1 s, so it takes pieces of at least [PIECE_M]. */
+    private fun limits(annotation: JsonObject): Pace {
+        val metres = annotation.getValue("distance").jsonArray.map { it.jsonPrimitive.double }
+        val seconds = annotation.getValue("duration").jsonArray.map { it.jsonPrimitive.double }
+        val (ends, times) = mutableListOf<Double>() to mutableListOf<Double>()
+        var along = 0.0
+        var time = 0.0
+        for (i in metres.indices) {
+            along += metres[i]
+            time += seconds[i] * LIMIT_FACTOR
+            if (i == metres.lastIndex || along - (ends.lastOrNull() ?: 0.0) >= PIECE_M) {
+                ends += along
+                times += time
+            }
+        }
+        return Pace(ends.toDoubleArray(), times.toDoubleArray())
+    }
+
+    private fun Pace.part(from: Double, to: Double): Pace? {
+        if (metres.isEmpty() || to <= from) return null
+        val inside = metres.filter { it > from + 1 && it < to - 1 } + to
+        val start = if (from <= 0) 0.0 else at(from)
+        return Pace(inside.map { it - from }.toDoubleArray(), inside.map { at(it) - start }.toDoubleArray()).takeIf { it.seconds.last() > 0 }
     }
 
     private fun metres(part: JsonObject) = part.getValue("distance").jsonPrimitive.double

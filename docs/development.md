@@ -66,6 +66,16 @@ A debug build has the page Dongle test in the settings. It connects, sends one c
 
 The conversion to the battery % of the dashboard is two numbers in `EGolf.kt`, `DASHBOARD_FACTOR` and `DASHBOARD_OFFSET`.
 
+## Speed
+
+100% in the setting Speed is the speed limit, and the energy counts with it on every piece of road.
+
+- **OSRM.** The server drives at 80% of a limit, so yabrp divides by that and gets the limit of pieces of at least 150 m. Roads without a limit in OpenStreetMap have the server's own guess, for example 31 km/h on a street with houses. The delay of a turn costs time and no energy, because the server does not say how hard the car brakes.
+- **Arrival.** Nobody drives at the limit all the way. The time has its own allowance: 6% more than at the limit, plus the turns. That is the 94% that yabrp used for both before.
+- **Google.** Its times are those of the traffic, for whole steps. yabrp uses them for the time and the energy.
+- **Motorways without a limit** count as 130 km/h, the recommended speed in Germany. An own maximum in the settings replaces that.
+- **On the road** the tracker compares the real speed with the limit, not with the arrival time.
+
 ## Live correction
 
 `TripTracker` in `yabrp.shared.live` follows a trip. It has no network and no Android in it. The phone and the server run the same code: make one from the plan, give it every sample with `add`, read `status`. When a live reply holds a `profile`, give it to `use`.
