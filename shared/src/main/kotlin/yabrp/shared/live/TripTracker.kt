@@ -30,6 +30,9 @@ import kotlin.math.sqrt
 /** The battery % and the model are compared once in this much road. */
 private const val LEARN_EVERY_M = 700.0
 
+/** The first comparison after a start needs more road, because the rounding of the battery is most of what it sees. */
+private const val LEARN_FIRST_M = 3 * LEARN_EVERY_M
+
 /**
  * The battery % of the car is right to about this many points. Rounding is 0.3 of it. The rest is delay: 30 seconds late on a
  * climb is almost a point, and it stays for many km.
@@ -98,6 +101,15 @@ private const val LOW_MARGIN = 3.0
 /** The planner uses the battery down to the minimum, so a low arrival is news only when the plan did not say it. */
 private const val LOW_BELOW_PLAN = 3.0
 private const val LOW_END = 2.0
+
+/**
+ * A battery that will be below the minimum may wait for a surer estimate only while the driver can still make up for the wait.
+ * 80 instead of 110 km/h saves about 0.15 points per km, and this is a third of it.
+ */
+private const val WAIT_POINTS_PER_KM = 0.05
+
+/** The battery % of the car is not better than this. */
+private const val WAIT_LEAST = 0.5
 private val SLOWER_KMH = listOf(110, 100, 90, 80, 70, 60, 50)
 
 /** Nobody should plan to arrive with less. */
@@ -250,7 +262,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
             typed -> typed(battery)
             (standing || off || aboard || relevel || guessed) && good -> level()
             !off && utc - socTime > FRESH_S && (standing || aboard) -> if (!chargeUnseen()) pause()
-            !standing && !off && !aboard && !relevel && good && along - markM >= LEARN_EVERY_M -> learn()
+            !standing && !off && !aboard && !relevel && good && along - markM >= (if (levelShown) LEARN_FIRST_M else LEARN_EVERY_M) -> learn()
         }
         watch()
         return true
@@ -489,7 +501,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         return min(fullWh, battery - driving * part.drivingWh(speed) - part.hillWh - heating)
     }
 
-    private class Arrival(val index: Int, val percent: Double, val lowest: Double)
+    /** The battery is at its [lowest] at the place [lowestM]. */
+    private class Arrival(val index: Int, val percent: Double, val lowest: Double, val lowestM: Double)
 
     /** How far the arrival at the next stop may be off, in points: two out of three times it is less. */
     private fun doubt(arrival: Arrival): Double {
@@ -506,11 +519,17 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         var left = startWh
         return (nextStop()..plan.stops.lastIndex).map { i ->
             var lowest = left
+            var lowestM = at
+            var here = at
             road.walk(at, stopM[i]) {
                 left = min(fullWh, left - it.wh(correction))
-                lowest = min(lowest, left)
+                here += it.metres
+                if (left < lowest) {
+                    lowest = left
+                    lowestM = here
+                }
             }
-            val arrival = Arrival(i, left / fullWh * 100, lowest / fullWh * 100)
+            val arrival = Arrival(i, left / fullWh * 100, lowest / fullWh * 100, lowestM)
             val stop = plan.stops[i]
             if (stop.chargeMinutes > 0 && i != without) left = max(left, wh(stop.departurePercent ?: 0.0))
             at = max(at, stopM[i])
@@ -612,7 +631,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     /** Starts and ends the warnings. Each one needs more to end than to start, so it does not flap. */
     private fun watch() {
         if (aboard) return
-        if (off) return set(listOf(Notice(NoticeKind.OFF_ROUTE, time, text = "You left the planned road. Replan?")))
+        // Another road charges nothing, so a low battery stays news.
+        if (off) return set(active.filter { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY } + Notice(NoticeKind.OFF_ROUTE, time, text = "You left the planned road. Replan?"))
         val arrivals = arrivals(road, estimateWh(), correction)
         // At a stop the battery is what it is. The question is the next one.
         val ahead = arrivals.filter { stopM[it.index] > along + AT_STOP_M }
@@ -628,19 +648,26 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         fun notice(kind: NoticeKind, percent: Double, plannedPercent: Double, minimum: Double, text: String) =
             Notice(kind, time, arrival.index, max(0.0, percent), plannedPercent, minimum, text = text)
 
-        val limit = limit(stop)
+        val on = isOn(NoticeKind.LOW_ARRIVAL, arrival.index) || isOn(NoticeKind.LOW_ON_THE_WAY, arrival.index)
         val doubt = doubt(arrival)
-        if (arrival.percent < limit + if (isOn(NoticeKind.LOW_ARRIVAL, arrival.index)) LOW_END else -doubt) {
-            val than = if (arrival.percent < minimum) "below" else "close to"
-            return notice(NoticeKind.LOW_ARRIVAL, arrival.percent, plannedPercent, minimum, "Arrive ${stop.name} at ${text(max(0.0, arrival.percent))}, $than your ${text(minimum)}. Replan?")
-        }
+        /** Close to the minimum it waits for a sure estimate. Below the minimum it waits less and less, the nearer the place is. */
+        fun isLow(percent: Double, limit: Double, minimum: Double, atM: Double) =
+            if (on) percent < limit + LOW_END else percent < limit - doubt || percent < minimum - min(doubt, max(WAIT_LEAST, (atM - along) / 1000 * WAIT_POINTS_PER_KM))
+
         val plannedLowest = plan.battery.filter { it.distanceM > along && it.distanceM <= stopM[arrival.index] }.minOfOrNull { it.percent } ?: plannedPercent
-        val floor = min(profile.floorPercent, plannedLowest - LOW_BELOW_PLAN)
-        if (arrival.lowest < floor + if (isOn(NoticeKind.LOW_ON_THE_WAY, arrival.index)) LOW_END else -doubt) {
+        // A replan in need goes below the minimum on purpose.
+        val floor = if (plannedLowest >= profile.floorPercent) profile.floorPercent else min(profile.floorPercent, max(LAST_RESERVE, plannedLowest - LOW_BELOW_PLAN))
+        // The way comes first, because a good arrival after a pass says nothing about its top.
+        val worseBefore = arrival.lowest < arrival.percent - if (arrival.percent < minimum) 1.0 else 0.1
+        if (worseBefore && isLow(arrival.lowest, floor, floor, arrival.lowestM)) {
             return notice(
                 NoticeKind.LOW_ON_THE_WAY, arrival.lowest, plannedLowest, profile.floorPercent,
                 "Down to ${text(max(0.0, arrival.lowest))} on the way to ${stop.name}, below your ${text(profile.floorPercent)}. Replan?",
             )
+        }
+        if (isLow(arrival.percent, limit(stop), minimum, stopM[arrival.index])) {
+            val than = if (arrival.percent < minimum) "below" else "close to"
+            return notice(NoticeKind.LOW_ARRIVAL, arrival.percent, plannedPercent, minimum, "Arrive ${stop.name} at ${text(max(0.0, arrival.percent))}, $than your ${text(minimum)}. Replan?")
         }
         return null
     }

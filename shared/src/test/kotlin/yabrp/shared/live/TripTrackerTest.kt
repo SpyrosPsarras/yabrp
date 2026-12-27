@@ -48,11 +48,9 @@ class TripTrackerTest {
     @Test
     fun `the first hundred metres change nothing, and the trust grows with the road`() {
         val car = car()
-        car.drive(0.6, driving = 1.5)
+        car.drive(1.9, driving = 1.5)
         assertEquals(1.0, car.driving)
         assertEquals(0.0, car.status.correction.trust)
-        car.drive(1.9, driving = 1.5)
-        assertTrue(car.driving < 1.01 && car.status.correction.trust < 0.02)
         car.drive(10.0, driving = 1.2)
         val early = car.status.correction
         car.drive(50.0, driving = 1.2)
@@ -483,13 +481,51 @@ class TripTrackerTest {
 
     @Test
     fun `it warns for a battery that gets too low on a climb before the stop`() {
-        // 20% planned on the top at km 60, then a steep descent brings it to 31%.
-        val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else 1200 - (km - 60).coerceIn(0.0, 10.0) * 170 }
+        // 20% planned on the top at km 60, then a steep descent brings it to 26%.
+        val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else (70 - km).coerceIn(0.0, 10.0) * 120 }
         val car = car(plan(chargerKm = 70, start = 66.7, heightM = top))
         car.drive(35.0, driving = 1.6)
         val notice = assertNotNull(car.status.notices.find { it.kind == NoticeKind.LOW_ON_THE_WAY }, "${car.status}")
         assertTrue(car.next.lowestPercent < 10 && car.next.arrivalPercent > 10, "${car.next}")
         assertEquals(10.0, notice.minimumPercent)
+    }
+
+    @Test
+    fun `it warns in time when the top of a climb is only a point below the minimum`() {
+        val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else (70 - km).coerceIn(0.0, 10.0) * 120 }
+        // The first plan has 20% on the top and the car uses 45% more. The second one has 11% there, and 10% more is too much.
+        for ((start, driving) in listOf(66.7 to 1.45, 57.7 to 1.1)) {
+            val car = car(plan(chargerKm = 70, start = start, heightM = top))
+            car.drive(50.0, driving = driving)
+            assertNotNull(car.status.notices.find { it.kind == NoticeKind.LOW_ON_THE_WAY }, "$start% at the start: ${car.status}")
+            car.drive(60.0, driving = driving)
+            assertTrue(car.percent in 8.0..9.5, "${car.percent}")
+        }
+    }
+
+    @Test
+    fun `a smaller notice never hides a more serious one`() {
+        val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else (70 - km).coerceIn(0.0, 10.0) * 120 }
+        // At every place where the way goes below the minimum, the notice is about the way, however the arrival looks.
+        for (driving in listOf(1.45, 1.5, 1.6, 1.8)) {
+            val car = car(plan(chargerKm = 70, start = 66.7, heightM = top))
+            var seen = 0
+            car.drive(59.0, driving = driving) {
+                val low = car.status.notices.filter { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }
+                if (low.isNotEmpty() && car.next.lowestPercent < 9.5) {
+                    seen++
+                    assertEquals(NoticeKind.LOW_ON_THE_WAY, low.single().kind, "$driving at ${car.km} km: ${car.status}")
+                }
+            }
+            assertTrue(seen > 0, "$driving")
+        }
+        // Good news about a charger does not replace a low battery, and leaving the road does not end one.
+        val car = car(plan(start = 70.0))
+        car.drive(60.0, driving = 1.5)
+        assertEquals(NoticeKind.LOW_ARRIVAL, car.status.notices.first().kind)
+        repeat(5) { car.tracker.add(car.sample(eastKm = 5.0).copy(utc = car.utc + it)) }
+        assertTrue(car.status.offRoute)
+        assertEquals(setOf(NoticeKind.LOW_ARRIVAL, NoticeKind.OFF_ROUTE), car.status.notices.map { it.kind }.toSet())
     }
 
     @Test

@@ -107,7 +107,7 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 
 | Rule | Number |
 |---|---|
-| Compares the car with the model | every 700 m |
+| Compares the car with the model | every 700 m, the first time after 2.1 km |
 | Trust | a Kalman filter: a battery value is right to 1.4 points, one comparison to 2, a car to 15% of the model. So early evidence moves the arrival little |
 | Forgets old road | the consumption may drift 3% per 20 km |
 | Limits of the driving factor | 0.7 to 1.6 |
@@ -115,6 +115,8 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Nothing learned | while charging, after 2 minutes within 100 m, off the route, in a gap over 5 minutes that is much longer than the drive |
 | Wrong battery value | 5 points or more from the estimate. Three in a row that agree count as true |
 | Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan, or below the minimum itself. The arrival must be lower than that by its own doubt, which shrinks as the trip goes on. Ends 2 points above the limit |
+| Low on the way | the same for the lowest place before the stop, and it comes first: a good arrival after a pass says nothing about its top. Leaving the route does not end a low warning |
+| Doubt | below the minimum it delays a warning by 0.05 points per km that is left, at least 0.5. That is a third of what slowing down from 110 to 80 km/h still saves |
 | Surplus | also needs its doubt on top. Starts 8 points above the plan at the next charge stop, ends below 5. Or when the trip works without that charger with 5 points to spare |
 | Off the route | two positions more than 1 km away. Ends within 500 m |
 | Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
