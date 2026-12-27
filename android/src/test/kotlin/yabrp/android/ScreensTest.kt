@@ -401,6 +401,28 @@ class ScreensTest {
     }
 
     @Test
+    fun `another charger during the drive is one tap and a question`() {
+        name = "390-dark"
+        plan = roadPlan(chargerKm = 150, endKm = 200, others = listOf(110)).plan.run { copy(totals = PlanTotals(200_000.0, 134.0, 30.0, 169.0), alternatives = alternatives.map { it.copy(totals = PlanTotals(200_000.0, 134.0, 35.0, 174.0)) }) }
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 20) }
+        until { (it.status?.distanceM ?: 0.0) > 3_000 }
+        plan = roadPlan(chargerKm = 107, endKm = 197).plan.copy(totals = PlanTotals(197_000.0, 132.0, 35.0, 172.0))
+        app.runOnUiThread { app.activity.driving.paused.value = true }
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        text("Charge somewhere else").performScrollTo()
+        picture("43-other-way")
+        text("Net, Charger at 110").performClick()
+        until { it.offer != null }
+        val asked = Json.decodeFromString<yabrp.shared.api.ReplanRequest>(server.asked.last { "/replan" in it.line }.body)
+        assertEquals("Charger at 110", asked.via!!.label)
+        assertTrue(asked.via!!.chargeHere)
+        text("Accept").assertIsDisplayed()
+        picture("44-other-way-question")
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+
+    @Test
     fun `on a ferry`() {
         name = "390-dark"
         plan = roadPlan(ferry = 40..60).plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0))

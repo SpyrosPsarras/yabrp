@@ -80,10 +80,12 @@ import yabrp.android.drive.DriveState
 import yabrp.android.drive.DriveStrip
 import yabrp.android.drive.driveGoal
 import yabrp.android.drive.follows
+import yabrp.android.drive.others
 import yabrp.android.drive.NextTurn
 import yabrp.android.drive.SpeedPill
 import yabrp.android.drive.StartBattery
 import yabrp.android.drive.TurnCard
+import yabrp.android.drive.asStop
 import yabrp.android.drive.askThenDrive
 import yabrp.android.drive.askThenPlan
 import yabrp.android.drive.atCharger
@@ -179,7 +181,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
         if (moved && scene.pins.isNotEmpty() && (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++; moved = state.map == MapKind.GOOGLE }
     }) { covered ->
         if (state.screen == Screen.NAVIGATION && drive.running) NavigationMap(state.plan?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
-        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { drives || planned && live.follows(state) }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else null, state.map, follow, long = { lat, lon -> if (!drives) model.openSpot(lat, lon) }, move = { moved = true })
+        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { drives || planned && live.follows(state) }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else if (drives) { i -> scene.pins.getOrNull(i)?.other?.let { live.others().getOrNull(it) }?.let { app.driving.live.goTo(it.asStop()) } } else null, state.map, follow, long = { lat, lon -> if (!drives) model.openSpot(lat, lon) }, move = { moved = true })
         if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger }, covered, overview, state.sound, model) { overview = it }
     }
 }

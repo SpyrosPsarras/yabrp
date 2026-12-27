@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import yabrp.shared.api.ArrivalChange
 import yabrp.shared.api.LiveSample
+import yabrp.shared.plan.PlanTotals
 
 class DriveTextTest {
     private fun state(kind: DemoKind, km: Double): DriveState {
@@ -159,6 +160,24 @@ class DriveTextTest {
         val charging = state(DemoKind.NORMAL, 99.9).copy(speedKmh = 0.0)
         assertEquals(charging.status!!.batteryPercent, ongoingPart(charging)!!.toDouble(), 0.5)
         assertNull(ongoingPart(DriveState()))
+    }
+
+    @Test
+    fun `another charger shows with its minutes, until the car is past it`() {
+        val plan = roadPlan(others = listOf(80)).run { copy(plan = plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0), alternatives = plan.alternatives.map { it.copy(totals = PlanTotals(180_000.0, 120.0, 34.0, 159.0)) })) }
+        fun at(km: Double): DriveState {
+            val tracker = yabrp.shared.live.TripTracker(plan.plan)
+            val demo = DemoDrive(plan.plan, DemoKind.NORMAL, 1_000.0)
+            while (tracker.distanceM < km * 1000) tracker.add(demo.next()!!)
+            return DriveState(plan, status = tracker.status())
+        }
+        val way = at(20.0).others().single()
+        assertEquals("Charger at 80", way.stop.name)
+        assertEquals(4.0, way.minutes, 0.01)
+        assertEquals(listOf("+4 min"), driveScene(at(20.0)).pins.filter { it.other != null }.map { it.text })
+        assertTrue("the car screen takes no tap on a label", driveScene(at(20.0), numbers = true).pins.none { it.other != null })
+        assertTrue("too close to turn off", at(77.0).others().isEmpty())
+        assertTrue("not while there is a question", at(20.0).copy(seeking = true).others().isEmpty())
     }
 
     @Test
