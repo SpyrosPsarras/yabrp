@@ -116,6 +116,9 @@ data class Load(val name: String, val extraPercent: Int, val maxKmh: Int? = null
 /** The first numbers are guesses for the user to change. 80 km/h is the limit with a trailer in Norway. */
 val LOADS = listOf(Load("Roof box", 15), Load("Trailer", 50, 80))
 
+/** A maximum speed for the way to [goal] only. With another destination it does not count any more. */
+data class TripSpeed(val goal: Place?, val kmh: Int)
+
 /** What a plan was made from. */
 data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?, val car: CarValues = CarValues())
 
@@ -179,6 +182,7 @@ data class AppState(
     /** The names of the excluded chargers by their IDs. */
     val excluded: Map<String, String> = emptyMap(),
     val road: Road? = null,
+    val tripSpeed: TripSpeed? = null,
     val loads: List<Load> = LOADS,
     /** The name of the load that is on now. */
     val loaded: String? = null,
@@ -202,8 +206,11 @@ data class AppState(
     /** How many times the consumption of the bare car. */
     val loadFactor get() = vehicle?.facts?.let { carValues.referenceWhPerKm?.div(car.values().referenceWhPerKm ?: it.referenceWhPerKm) } ?: 1.0
 
-    /** The settings, and no faster than the load allows. */
-    val wishes get() = load?.maxKmh?.let { most -> preferences.copy(maxSpeedKmh = minOf(preferences.maxSpeedKmh ?: most.toDouble(), most.toDouble())) } ?: preferences
+    /** The maximum speed that the user took for this trip, and nothing for another one. */
+    val tripKmh get() = tripSpeed?.takeIf { it.goal == stops.lastOrNull() }?.kmh
+
+    /** The settings, and no faster than the load and this trip allow. */
+    val wishes get() = listOfNotNull(load?.maxKmh, tripKmh).minOrNull()?.toDouble()?.let { most -> preferences.copy(maxSpeedKmh = minOf(preferences.maxSpeedKmh ?: most, most)) } ?: preferences
 
     /** The trip or a setting is not the one of the plan any more. */
     val changed: Boolean get() {
@@ -821,6 +828,12 @@ class Model(
         val name = "${now.stops.first()?.label?.substringBefore(',')} to ${now.stops.last()?.label?.substringBefore(',')}"
         set { copy(trips = listOf(SavedTrip(name, stops)) + trips.filter { it.name != name }) }
         write("trips", state.value.trips)
+    }
+
+    /** Plans this trip again with a maximum speed, or without one. The settings stay. */
+    fun tripSpeed(kmh: Int?) {
+        set { copy(tripSpeed = kmh?.let { TripSpeed(stops.lastOrNull(), it) }) }
+        plan()
     }
 
     /** Null is the bare car. */

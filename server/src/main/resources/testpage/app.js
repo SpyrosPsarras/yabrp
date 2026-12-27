@@ -125,7 +125,14 @@ const loadedValues = () => {
   const values = carValues(), car = facts()
   return load() && car ? { ...values, referenceWhPerKm: Math.min((values.referenceWhPerKm ?? car.referenceWhPerKm) * (1 + load().extra / 100), car.referenceWhPerKm * 1.7) } : values
 }
-const loadedSettings = () => load()?.most ? { ...kept.settings, maxSpeedKmh: Math.min(kept.settings.maxSpeedKmh ?? load().most, load().most) } : kept.settings
+/** A maximum speed for the way to one destination only. */
+let tripSpeed = null // { goal, kmh }
+const goal = () => { const last = kept.trip.at(-1); return last && `${last.lat} ${last.lon}` }
+const tripKmh = () => tripSpeed && tripSpeed.goal === goal() ? tripSpeed.kmh : null
+const loadedSettings = () => {
+  const most = Math.min(...[load()?.most, tripKmh()].filter(Boolean))
+  return Number.isFinite(most) ? { ...kept.settings, maxSpeedKmh: Math.min(kept.settings.maxSpeedKmh ?? most, most) } : kept.settings
+}
 function loadCards() {
   if (!facts()) return []
   const on = load(), chip = (name, text) => { const one = button('chip', `load ${text}`, () => { kept.loaded = name; keep(); drawDialog() }, text); one.setAttribute('aria-pressed', kept.loaded === name); return one }
@@ -740,6 +747,10 @@ const views = {
           round('chevron-left', 'Previous plan', () => select((picked + plans.length - 1) % plans.length), 'round'),
           h('div', { class: 'dots', 'aria-hidden': 'true' }, plans.map((_, i) => h('i', { class: i === picked ? 'on' : '' }))),
           round('chevron-right', 'Next plan', () => select((picked + 1) % plans.length), 'round')),
+        !changed() && !picked && plan.slower && h('div', { class: 'list', style: 'margin-top: 12px' }, button('item', 'slower', () => { tripSpeed = { goal: goal(), kmh: plan.slower.maxSpeedKmh }; planAgain() }, icon('turtle'),
+          h('span', { class: 'grow' }, `At most ${plan.slower.maxSpeedKmh} km/h is ${minutes(plan.slower.savedMinutes)} faster`, h('span', { class: 'muted small', style: 'display: block' }, `${minutes(plan.slower.totalMinutes)}, ${count(plan.slower.chargeStops, 'charge stop')}. Plans this trip so`)), icon('chevron-right'))),
+        !changed() && tripKmh() && h('div', { class: 'list', style: 'margin-top: 12px' }, button('item', 'no limit', () => { tripSpeed = null; planAgain() }, icon('turtle'),
+          h('span', { class: 'grow' }, `This trip with at most ${tripKmh()} km/h`), icon('x'))),
         h('div', { class: 'chips', style: 'margin-top: 12px' }, button('chip', 'chargers along', openAlong, 'Chargers on the way'), button('chip', 'share', () => openDialog(sharePage), 'Share')),
         plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
         note && message({ info: true, text: note + '.' }),

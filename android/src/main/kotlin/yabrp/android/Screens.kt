@@ -489,6 +489,7 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
             live.message?.takeIf { !live.running }?.let { Message(it, bad = true) }
             problem(plan)?.let { (title, reason) -> Message(reason, bad = true, title = title) }
             Summary(state, model)
+            if (!here && !state.changed) SpeedTips(state, plan, model)
         },
         body = {
             if (!here) PlanActions(state, model)
@@ -516,6 +517,16 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
             }
         },
     )
+}
+
+/** Slower and still sooner there, because the car charges less. One tap takes it for this trip. */
+@Composable
+private fun SpeedTips(state: AppState, plan: yabrp.shared.plan.Plan, model: Model) {
+    val tip = plan.slower
+    if (tip != null && state.alternative == null) ListBox(listOf({
+        Item(R.drawable.ic_turtle, "At most ${tip.maxSpeedKmh} km/h is ${duration(tip.savedMinutes)} faster", second = "${duration(tip.totalMinutes)}, ${if (tip.chargeStops == 1) "1 charge stop" else "${tip.chargeStops} charge stops"}. Tap to plan this trip so") { model.tripSpeed(tip.maxSpeedKmh) }
+    }))
+    state.tripKmh?.let { kmh -> ListBox(listOf({ Item(R.drawable.ic_turtle, "This trip with at most $kmh km/h", second = "Tap to take the limit away", end = R.drawable.ic_close) { model.tripSpeed(null) } })) }
 }
 
 /** The total of each plan. A swipe or the buttons go to the next one. */

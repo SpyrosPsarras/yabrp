@@ -478,6 +478,27 @@ class ScreensTest {
     }
 
     @Test
+    fun `slower and still faster is one tap, for this trip only`() {
+        name = "390-dark"
+        plan = GOOD.copy(slower = yabrp.shared.plan.SpeedTip(120, 11.0, 464.0, 8))
+        toPlan(Look.DARK)
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        text("At most 120 km/h is 11 min faster").assertIsDisplayed()
+        picture("49-speed-tip")
+        plan = GOOD
+        text("At most 120 km/h is 11 min faster").performClick()
+        text("This trip with at most 120 km/h").assertIsDisplayed()
+        fun asked() = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body).preferences.maxSpeedKmh
+        assertEquals(120.0, asked())
+        assertEquals("the setting stays", null, model.state.value.preferences.maxSpeedKmh)
+        assertEquals("another destination has no limit", null, model.state.value.copy(stops = listOf(HERE, Place("Bergen", 60.39, 5.32))).wishes.maxSpeedKmh)
+        text("This trip with at most 120 km/h").performClick()
+        app.waitForIdle()
+        app.waitUntil(10_000) { model.state.value.busy == null && model.state.value.tripKmh == null }
+        assertEquals(null, asked())
+    }
+
+    @Test
     fun `the drives of this phone`() {
         name = "390-dark"
         toPlan(Look.DARK)
