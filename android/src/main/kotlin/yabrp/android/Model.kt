@@ -128,7 +128,7 @@ class Model(
     private val expand: (String) -> List<String>,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK, map = MapKind.entries.find { it.name == store["map"] } ?: MapKind.GOOGLE))
+    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK, map = MapKind.entries.find { it.name == store["map"] } ?: MapKind.OSM))
     val state: StateFlow<AppState> = mutable
     private var job: Job? = null
     private var waitingShare: String? = null

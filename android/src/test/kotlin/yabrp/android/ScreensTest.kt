@@ -96,7 +96,9 @@ private val BAD = GOOD.copy(status = PlanStatus.INVALID, reason = "No charger wi
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], application = TestApp::class, qualifiers = "w390dp-h844dp-xhdpi")
 class ScreensTest {
-    @get:Rule val app = createAndroidComposeRule<MainActivity>()
+    /** The real map needs its native library, which is not on a build machine. So these tests use the sketch. */
+    @get:Rule(order = 0) val sketch = yabrp.android.SketchMap()
+    @get:Rule(order = 1) val app = createAndroidComposeRule<MainActivity>()
     private var plan = GOOD
     private var name = "390"
     private val server = TinyServer { asked ->

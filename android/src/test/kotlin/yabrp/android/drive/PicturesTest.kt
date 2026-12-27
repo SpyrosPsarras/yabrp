@@ -35,6 +35,7 @@ class PicturesTest {
 
     private fun open() {
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        app.model.setMap(yabrp.android.MapKind.GOOGLE)
         app.model.replace(plan)
         activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         app.model.openPlan()
