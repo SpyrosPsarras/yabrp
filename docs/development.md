@@ -260,15 +260,23 @@ structures.credit
 
 It never waits for a network. `withinM` is 8 for a road that comes from OpenStreetMap and 20 for one of Google. `along` can be left out. Then the metres are those of the line itself.
 
-Checked on 28 December 2026 against the surveyed road heights of the Norwegian road authority (NVDB), a height every 200 m. Climb in metres:
+Checked on 28 December 2026 against the surveyed road heights of the Norwegian road authority, a height every 200 m. Climb in metres, and in brackets how far the worst 5% of the heights are off:
 
 | Road | Surveyed | Terrain | `roadHeights` | Straight through tunnels and bridges | The same, following the terrain only beyond ±5 m |
 |---|---|---|---|---|---|
-| Voss to Bergen, 100 km | 761 | 5,274 | 1,411 | 1,375 | 799 |
-| E6 Vinstra to Sjoa past Kvam, 18 km | 298 | 1,032 | 330 | 326 | 255 |
-| Lysebotn to Sirdal, 35 km | 1,222 | 1,546 | 1,183 | 1,305 | 1,150 |
+| Voss to Bergen, 100 km | 774 | 5,301 (233) | 1,570 (68) | 1,406 (24) | 808 (22) |
+| E6 Vinstra to Sjoa past Kvam, 18 km | 298 | 1,037 (642) | 336 (7) | 326 (11) | 255 (16) |
+| Lysebotn to Sirdal, 35 km | 1,222 | 1,547 (18) | 1,270 (17) | 1,306 (17) | 1,150 (20) |
 
-So real tunnels fix the wrong heights: the worst 5% are off by 25 m or more between Voss and Bergen, and by 68 m with `roadHeights`. On the Lysebotn road `roadHeights` is off by 133 m there and the real tunnel by 17 m. The climb that is left over is noise of the terrain on a road cut into a mountainside, and not tunnels.
+To repeat it, with a folder that keeps what it downloads. The first run takes some minutes:
+
+```sh
+YABRP_SURVEY=$HOME/yabrp-survey ./gradlew :server:test --tests '*SurveyedRoads*' --rerun -i
+```
+
+The surveyed heights are from Statens vegvesen, Nasjonal vegdatabank (NVDB), under the [Norwegian Licence for Open Government Data](https://www.nvdb.no/en/how-to-use-nvdb/terms-of-use-of-data-in-nvdb/). The repository has none of them.
+
+The real tunnels matter where many short ones follow each other, as between Voss and Bergen. There `roadHeights` alone is off by up to 68 m. On the other two roads it is as good. The climb that is left over is mostly noise of the terrain beside a road cut into a mountainside, and not tunnels.
 
 ## Where things are set
 

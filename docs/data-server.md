@@ -94,6 +94,9 @@ Measured on 28 December 2026 with the public Overpass server:
 | Country | Tunnels | Bridges | File | Time |
 |---|---|---|---|---|
 | Norway | 1,558 | 1,308 | 60 kB | 7 minutes, 70 boxes |
+| Denmark | 32 | 344 | 5 kB | 2 minutes, 7 boxes |
+
+Sweden and Germany are not measured. The server was overloaded that day. yabrp then waits and asks again, at most four times for a box, and goes on two hours later where it stopped.
 
 ## Add a source
 
