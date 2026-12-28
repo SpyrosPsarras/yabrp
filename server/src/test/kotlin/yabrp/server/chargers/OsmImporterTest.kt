@@ -193,7 +193,7 @@ class OsmImporterTest {
 
     @Test
     fun `a busy server is a failure`() {
-        status = HttpStatusCode.GatewayTimeout
+        status = HttpStatusCode.InternalServerError
 
         assertFailsWith<IllegalStateException> { import() }
     }

@@ -1,9 +1,6 @@
 package yabrp.server.structures
 
 import io.ktor.client.HttpClient
-import io.ktor.client.request.forms.submitForm
-import io.ktor.http.parameters
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -11,12 +8,12 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.slf4j.LoggerFactory
 import yabrp.server.chargers.Borders
+import yabrp.server.chargers.Overpass
 import yabrp.server.chargers.SHARED_DATA_SERVER
 import yabrp.server.chargers.child
 import yabrp.server.chargers.overpassUrl
 import yabrp.server.chargers.setting
 import yabrp.server.chargers.text
-import yabrp.server.chargers.textOrFail
 import yabrp.server.files.FileKeeper
 import yabrp.server.files.FileStore
 import yabrp.server.files.Made
@@ -24,14 +21,11 @@ import yabrp.server.files.SharedFiles
 import yabrp.shared.geo.LatLon
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 private const val BOX_DEGREES = 2.0
 private const val SMALLEST_BOX_DEGREES = 0.5
 
-/** So many times it waits for a busy server, a minute longer each time. */
-private const val PAUSES = 3
 private const val ROADS = "^(motorway|trunk|primary|secondary|tertiary)(_link)?$"
 
 /** Tunnels and bridges change slowly, and a country costs the free Overpass server some minutes. */
@@ -55,7 +49,8 @@ fun overpassStructureKeeper(env: Map<String, String>, client: HttpClient, store:
  * Asks an Overpass server box by box, because it takes too long for a whole country. One request at a time. After a failure the boxes
  * that are done stay, so the next try is shorter.
  */
-class OverpassStructures(private val client: HttpClient, private val url: String, private val pause: suspend (kotlin.time.Duration) -> Unit = { delay(it) }) {
+class OverpassStructures(client: HttpClient, url: String, private val pause: suspend (kotlin.time.Duration) -> Unit = { delay(it) }) {
+    private val overpass = Overpass(client, url, pause)
     private val log = LoggerFactory.getLogger("yabrp.structures")
     private val done = ConcurrentHashMap<String, MutableMap<Borders.Box, List<Way>>>()
 
@@ -72,25 +67,10 @@ class OverpassStructures(private val client: HttpClient, private val url: String
     /** Overpass gave up on a box, and not because others kept it busy. */
     private class TooMuch(message: String) : Exception(message)
 
-    private suspend fun patient(box: Borders.Box): List<Way> {
-        for (minutes in 1..PAUSES) {
-            try {
-                return ask(box)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: TooMuch) {
-                throw e
-            } catch (_: Exception) { // Busy, or no connection.
-                pause(minutes.minutes)
-            }
-        }
-        return ask(box)
-    }
-
     private suspend fun ways(box: Borders.Box): List<Way> {
         val size = box.north - box.south
         return try {
-            patient(box)
+            ask(box)
         } catch (e: TooMuch) {
             check(size > SMALLEST_BOX_DEGREES) { "Overpass did not give the tunnels: ${e.message}" }
             log.info("A box of {} degrees was too much for Overpass. It gets four smaller ones", size)
@@ -109,7 +89,7 @@ class OverpassStructures(private val client: HttpClient, private val url: String
             (way[highway~"$ROADS"][tunnel][tunnel!=no];way[highway~"$ROADS"][bridge][bridge!=no];);
             out tags geom;
         """.trimIndent()
-        val reply = client.submitForm(url, parameters { append("data", query) }).textOrFail("Overpass")
+        val reply = overpass.ask(query)
         val root = Json.parseToJsonElement(reply).jsonObject
         // Overpass reports a timeout with status 200, a remark and only a part of the ways.
         root.text("remark")?.let { throw TooMuch("Overpass did not finish: $it") }

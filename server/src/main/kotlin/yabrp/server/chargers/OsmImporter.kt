@@ -1,8 +1,6 @@
 package yabrp.server.chargers
 
 import io.ktor.client.HttpClient
-import io.ktor.client.request.forms.submitForm
-import io.ktor.http.parameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -53,7 +51,7 @@ class OsmImporter(private val client: HttpClient, private val url: String, priva
             nwr[amenity=charging_station](area.country);
             out center;
         """.trimIndent()
-        val reply = client.submitForm(url, parameters { append("data", query) }).textOrFail("Overpass")
+        val reply = Overpass(client, url).ask(query)
         val chargers = parse(reply)
         check(chargers.isNotEmpty()) { "Overpass has no chargers for $country" }
         withContext(Dispatchers.IO) {
