@@ -105,9 +105,11 @@ data class Finder(
     /** Empty means every network. */
     val networks: Set<String> = emptySet(),
     val minPlugs: Int = 1,
+    /** Only chargers with something to eat a short walk away. */
+    val food: Boolean = false,
 ) {
     /** The chargers that pass the filters. One with an unknown number of plugs counts as 1. */
-    val shown get() = found?.filter { (networks.isEmpty() || it.charger.network in networks) && (it.charger.plugs ?: 1) >= minPlugs }
+    val shown get() = found?.filter { (networks.isEmpty() || it.charger.network in networks) && (it.charger.plugs ?: 1) >= minPlugs && (!food || it.charger.near.any { near -> near.kind == "food" }) }
 
     /** The networks to choose from, those with the most chargers here first. */
     val choices get() = found.orEmpty().mapNotNull { it.charger.network }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }

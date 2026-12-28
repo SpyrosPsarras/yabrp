@@ -727,6 +727,7 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                     Text("${it.powerKw.roundToInt()} kW", color = c.charge, style = Type.strong)
                     Text(listOfNotNull(plugName(it.plug), plugs(it.plugs)).joinToString(" · "), Modifier.padding(start = 6.dp), c.muted, style = Type.text)
                 }
+                NearFacts(it)
             }
             if (!stop.validStep) Message("The battery does not reach this stop with enough left.", bad = true)
             val facts = listOfNotNull(
@@ -777,7 +778,7 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                 Heading("$network in your plans")
                 NetworkChoice(network, state, model)
             }
-            charger?.let { Credits(listOf(it.attribution)) }
+            charger?.let { Credits(listOfNotNull(it.attribution, NEAR_CREDIT.takeIf { _ -> it.near.isNotEmpty() })) }
         },
         foot = if (state.busy == null && !state.changed) null else { { if (state.busy != null) Waiting(state, model) else PlanButton(state, model, "Plan again") } },
     )
