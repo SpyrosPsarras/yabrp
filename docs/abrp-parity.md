@@ -56,7 +56,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 28 | An edited stop becomes a stop of the trip, with a blue dot | free | app | Have, with a dot | | | |
 | 29 | Alternatives page: each way with all its stops and arrival times, tags such as Fewer stops and Saves energy, more on request | free | app | Have, with tags. Most are estimates and show `~` | | | |
 | 30 | Alternatives on the map with "+4 min", one tap chooses | free | app | Have. A label only where it covers no other pin | | | |
-| 31 | Restaurant, café, hotel or toilet stop: ABRP lists chargers with such a place, the extra minutes and the walk | free | app | Nothing | Everything | L | data: OpenStreetMap places |
+| 31 | Restaurant, café, hotel or toilet stop: ABRP lists chargers with such a place, the extra minutes and the walk | free | app | With `YABRP_AMENITIES=1`: food, toilets, shops and playgrounds within 400 m on the charger's page and in each list of chargers, and the filter Food nearby | A stop of its own at such a place, the extra minutes, the walk on real paths | M | |
 | 32 | Leave at a date and time. Battery at the start with 80, 90, 100% | free | app | Have, with the three chips | | | |
 | 33 | Plan options: stops, arrival battery, avoid tolls, motorways, ferries, borders, networks | free | app | Have, except borders | Avoid borders. Low value in the Nordics | S | |
 | 34 | A pale estimated road as soon as two places are known | free | app | Have, with time and distance. Not with Google as the source, where each road costs | | | |
@@ -77,8 +77,8 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 44 | "5/6" free plugs in green or red on every card and on the map | free | app | Nothing | Everything | L | data: NOBIL real time for Norway, OCPI feeds elsewhere |
 | 45 | Free plugs count in the plan, with a forecast | Premium | help | Nothing | After #44 | M | #44 |
 | 46 | Number of plugs | free | app | Have | | | |
-| 47 | Find chargers: list and map near a place. Filter for power, plugs, network, card, places, number | free | app | Have near any place, with filters for power, network and plugs | | | |
-| 48 | Charger page: plugs, hours, address, last successful charge, photos, rating, prices, places nearby | free | app | Name, network, plug, power, source | Address and hours where the source has them. Photos and ratings: see section 8 | M | data |
+| 47 | Find chargers: list and map near a place. Filter for power, plugs, network, card, places, number | free | app | Have near any place, with filters for power, network, plugs and food nearby | | | |
+| 48 | Charger page: plugs, hours, address, last successful charge, photos, rating, prices, places nearby | free | app | Name, network, plug, power, source, and with `YABRP_AMENITIES=1` places nearby | Address and hours where the source has them. Photos and ratings: see section 8 | M | data |
 | 49 | Networks: Favorite (worth a detour), Prefer (when close), Avoid (only when nothing else works) | free | app | Have, with the networks of our charger data, largest first | | | |
 | 50 | Leave out one charger in every plan | free | app | Have | | | |
 | 51 | At least so many plugs | free | app | Have | | | |

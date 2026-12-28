@@ -42,6 +42,7 @@ import yabrp.server.google.MAX_PLACES
 import yabrp.server.google.PlaceSearch
 import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.google.withoutMessage
+import yabrp.server.places.Amenities
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
@@ -135,7 +136,7 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetry: Telemetry, history: History, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant) {
+fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetry: Telemetry, history: History, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant, amenities: Amenities? = null) {
     suspend fun find(id: String?) = id?.let { withContext(Dispatchers.IO) { own.find(it) } }
     suspend fun RoutingContext.car() = find(call.parameters["id"]) ?: throw notFound("This car")
 
@@ -252,7 +253,8 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
                     chargers.chunked(200).flatMap { ensureActive(); vehicle.along(line, it, search.minKw, MAX_CHARGERS, search.unknownPower) }
                 }
             } ?: throw SourceException(SOURCE_UNAVAILABLE, "The search took too long. Search along a shorter road")
-            call.respond(found.sortedBy { it.besideM }.take(MAX_CHARGERS).sortedWith(compareBy({ it.alongM }, { it.besideM })))
+            val shown = found.sortedBy { it.besideM }.take(MAX_CHARGERS).sortedWith(compareBy({ it.alongM }, { it.besideM }))
+            call.respond(amenities?.addTo(shown) ?: shown)
         }
         get("/networks") { call.respond(chargers.networks()) }
         get("/plans/{id}") { call.respond(plans.find(call.parameters["id"]!!) ?: throw notFound("This plan")) }

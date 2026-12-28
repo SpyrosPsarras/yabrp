@@ -36,7 +36,7 @@ Measured on 28 December 2026 with NO, SE, DK, FI, NL, DE, FR, LT and GR, `-Xmx38
 
 ### Places
 
-Toilets, food, hotels and speed cameras are off. `YABRP_DATA_PLACES=1` turns them on for all countries of the list. Then the server loads the whole map of each country, one after the other, and deletes it again. Before you turn it on:
+Toilets, food, shops, playgrounds, hotels and speed cameras are off. `YABRP_DATA_PLACES=1` turns them on for all countries of the list. Then the server loads the whole map of each country, one after the other, and deletes it again. Before you turn it on:
 
 - Make the volume larger than the largest map. Norway is 1.4 GB. [Geofabrik](https://download.geofabrik.de/) shows the size of the others.
 - Give it more memory. Reading the map was only measured with `-Xmx512m`, without the other work of the server. The limit of 1 GiB is not tested for it.

@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import yabrp.shared.api.FoundCharger
+import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.PlanTotals
@@ -47,6 +48,20 @@ fun TotalFacts(stops: List<PlanStop>, totals: PlanTotals) {
         val waits = stops.sumOf { it.waitMinutes }
         if (waits >= 1) Fact(R.drawable.ic_clock, duration(waits), "Waiting")
     }
+}
+
+private val AMENITIES = mapOf(
+    "food" to (R.drawable.ic_utensils to "Food"), "toilets" to (R.drawable.ic_toilet to "Toilets"),
+    "shop" to (R.drawable.ic_shopping_basket to "Shop"), "playground" to (R.drawable.ic_toy_brick to "Playground"),
+)
+
+const val NEAR_CREDIT = "Places nearby: © OpenStreetMap contributors"
+
+/** What is a short walk from a charger, as icons with metres. Nothing when the server does not know. */
+@Composable
+fun NearFacts(charger: PlanCharger) {
+    val known = charger.near.mapNotNull { near -> AMENITIES[near.kind]?.let { (icon, label) -> Triple(icon, "${near.metres} m", label) } }
+    if (known.isNotEmpty()) FlowRow(Modifier.padding(top = 4.dp), Arrangement.spacedBy(14.dp), Arrangement.spacedBy(4.dp)) { known.forEach { (icon, text, label) -> Fact(icon, text, label) } }
 }
 
 /** What to do with a plan, in one row that scrolls to the side. */
@@ -179,7 +194,9 @@ fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): S
         summary = {
             state.error?.let { Message(it, bad = true) }
             Segments("Charger power", listOf(0 to "Any", 50 to "50 kW", 150 to "150 kW", 250 to "250 kW"), finder.minKw, model::findAtLeast)
-            if (finder.choices.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            val near = finder.found.orEmpty().any { it.charger.near.isNotEmpty() }
+            if (finder.choices.size > 1 || near) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                if (near) SignChip(R.drawable.ic_utensils, "Food nearby", finder.food) { model.filter { copy(food = !food) } }
                 Chip("2 plugs or more", finder.minPlugs == 2) { model.filter { copy(minPlugs = if (minPlugs == 2) 1 else 2) } }
                 Chip("6 or more", finder.minPlugs == 6) { model.filter { copy(minPlugs = if (minPlugs == 6) 1 else 6) } }
                 finder.choices.take(12).forEach { network -> Chip(network, network in finder.networks) { model.filter { copy(networks = if (network in networks) networks - network else networks + network) } } }
@@ -192,7 +209,10 @@ fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): S
             }
             if ((found?.size ?: 0) > MOST_ROWS) Note("$MOST_ROWS of ${found?.size}", "More power shows fewer.")
         },
-        body = { finder.found?.map { it.charger.attribution }?.distinct()?.forEach { Text(it, color = LocalColours.current.muted, style = Type.tiny) } },
+        body = {
+            val found = finder.found.orEmpty()
+            (found.map { it.charger.attribution }.distinct() + listOfNotNull(NEAR_CREDIT.takeIf { found.any { it.charger.near.isNotEmpty() } })).forEach { Text(it, color = LocalColours.current.muted, style = Type.tiny) }
+        },
     )
 }
 
@@ -208,6 +228,7 @@ private fun ChargerCard(found: FoundCharger, near: Boolean, label: String, take:
                 Text("${found.charger.powerKw.roundToInt()} kW", color = c.charge, style = Type.small)
                 Text(listOfNotNull(plugs(found.charger.plugs), if (near) "${kilometres(found.besideM)} away" else "after ${kilometres(found.alongM)}").joinToString(" · "), Modifier.padding(start = 6.dp), c.muted, style = Type.small)
             }
+            NearFacts(found.charger)
         }
         RoundButton(R.drawable.ic_add, label, tap = take)
     }

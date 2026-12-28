@@ -675,7 +675,7 @@ class ModelTest {
     }
 
     @Test
-    fun `the list of chargers has filters for network and plugs`() {
+    fun `the list of chargers has filters for network, plugs and food`() {
         fun one(id: String, network: String?, plugs: Int?) = yabrp.shared.api.FoundCharger(yabrp.shared.plan.PlanCharger(id, id, network, yabrp.shared.plan.VehiclePlug.CCS2, 150.0, "", plugs), 60.0, 10.0, 0.0, 0.0)
         val all = Finder("x", emptyList(), 1.0, found = listOf(one("a", "Mer", 4), one("b", "Kople", 2), one("c", "Mer", null), one("d", null, 8)))
         assertEquals(listOf("Mer", "Kople"), all.choices)
@@ -683,6 +683,8 @@ class ModelTest {
         assertEquals(listOf("a", "c"), all.copy(networks = setOf("Mer")).shown!!.map { it.charger.id })
         assertEquals(listOf("a"), all.copy(networks = setOf("Mer"), minPlugs = 2).shown!!.map { it.charger.id })
         assertEquals("the server is still looking", null, all.copy(found = null, minPlugs = 2).shown)
+        val eat = all.copy(found = all.found!!.mapIndexed { i, it -> if (i == 1) it.copy(charger = it.charger.copy(near = listOf(yabrp.shared.plan.Amenity("toilets", 50), yabrp.shared.plan.Amenity("food", 120)))) else it })
+        assertEquals(listOf("b"), eat.copy(food = true).shown!!.map { it.charger.id })
     }
 
     @Test

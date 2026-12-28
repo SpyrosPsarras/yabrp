@@ -13,6 +13,7 @@ import yabrp.server.chargers.RoadChargers
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.google.withoutMessage
+import yabrp.server.places.Amenities
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.Drive
 import yabrp.server.planner.ElevationSource
@@ -113,6 +114,7 @@ class Plans(
     private val metrics: Metrics = Metrics(),
     /** Null keeps no drives. */
     private val history: History? = null,
+    private val amenities: Amenities? = null,
 ) {
     private class Saved(val response: PlanResponse, val trace: PlanTrace, val vehicle: VehicleProfile, val created: Instant, @Volatile var trip: Trip?)
 
@@ -300,6 +302,7 @@ class Plans(
             throw e
         }
         val plan = planned.plan.run { copy(startsOnShip = replan?.onShip == true, note = listOfNotNull(note, this.note).joinToString(". ").ifEmpty { null }) }
+            .let { amenities?.addTo(it) ?: it }
         val durationMs = calls.passedMs()
         val trace = PlanTrace(id, created.toString(), request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction)
         // The reason can name a place, so it is only in the trace.

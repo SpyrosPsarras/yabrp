@@ -665,11 +665,19 @@ function encode(points) {
   for (const point of points) { const now = point.map(v => Math.round(v * 1e5)); now.forEach((v, i) => put(v - before[i])); before = now }
   return text
 }
+const AMENITIES = { food: ['utensils', 'Food'], toilets: ['toilet', 'Toilets'], shop: ['shopping-basket', 'Shop'], playground: ['toy-brick', 'Playground'] }
+const NEAR_CREDIT = 'Places nearby: © OpenStreetMap contributors, https://www.openstreetmap.org/copyright'
+/** What is a short walk from a charger, as icons with metres. Nothing when the server does not know. */
+const nearFacts = charger => {
+  const known = (charger.near ?? []).filter(one => AMENITIES[one.kind])
+  return known.length > 0 && h('div', { class: 'facts small' }, known.map(one => fact(AMENITIES[one.kind][0], `${one.metres} m`, AMENITIES[one.kind][1])))
+}
+const hasNear = found => (found ?? []).some(one => one.charger.near?.length)
 /** A list of chargers near [line]. [take] gets the chosen one. */
 function openChargers(title, line, withinM, take, minKw = 50, not = null) {
-  let all = null, found = null, failed = null, asking = 0, minPlugs = 1
+  let all = null, found = null, failed = null, asking = 0, minPlugs = 1, food = false
   const networks = new Set()
-  const filter = () => { found = all && all.filter(one => (!networks.size || networks.has(one.charger.network)) && (one.charger.plugs ?? 1) >= minPlugs) }
+  const filter = () => { found = all && all.filter(one => (!networks.size || networks.has(one.charger.network)) && (one.charger.plugs ?? 1) >= minPlugs && (!food || one.charger.near?.some(near => near.kind === 'food'))) }
   const near = decode(line).length === 1
   const look = async () => {
     const mine = ++asking
@@ -682,7 +690,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
     const names = {}
     for (const { charger } of all ?? []) if (charger.network) names[charger.network] = (names[charger.network] ?? 0) + 1
     const chip = (text, on, change) => { const one = button('chip', `filter ${text}`, () => { change(); filter(); drawDialog() }, text); one.setAttribute('aria-pressed', on); return one }
-    return Object.keys(names).length > 1 && h('div', { class: 'chips', style: 'margin-top: 12px' }, [2, 6].map(n => chip(`${n} plugs or more`, minPlugs === n, () => { minPlugs = minPlugs === n ? 1 : n })),
+    return (Object.keys(names).length > 1 || hasNear(all)) && h('div', { class: 'chips', style: 'margin-top: 12px' }, hasNear(all) && (() => { const one = chip('', food, () => { food = !food }); one.replaceChildren(icon('utensils'), 'Food nearby'); one.setAttribute('aria-label', 'filter Food nearby'); return one })(), [2, 6].map(n => chip(`${n} plugs or more`, minPlugs === n, () => { minPlugs = minPlugs === n ? 1 : n })),
       Object.entries(names).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([name]) => chip(name, networks.has(name), () => networks.has(name) ? networks.delete(name) : networks.add(name))))
   }
   const page = () => ({
@@ -691,10 +699,10 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
       failed ? message({ title: 'The list failed', text: failed, again: look }) : !found ? h('p', { class: 'note' }, 'Looking for chargers') : !found.length ? h('p', { class: 'note' }, all.length ? `None of the ${all.length} chargers passes your filters.` : `No charger like this within ${km(withinM)}.`)
         : found.slice(0, 80).map(one => card(h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, one.charger.network ?? one.charger.name),
           one.charger.network && one.charger.network !== one.charger.name && h('div', { class: 'muted small' }, one.charger.name),
-          h('div', { class: 'small' }, h('span', { class: 'power' }, kilowatts(one.charger)), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`))),
+          h('div', { class: 'small' }, h('span', { class: 'power' }, kilowatts(one.charger)), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`)), nearFacts(one.charger)),
         round('plus', `Use ${one.charger.name}`, () => { closeDialog(); take(one) })))),
       found?.length > 80 && h('p', { class: 'note' }, `The first 80 of ${found.length}. Choose more power to see fewer.`),
-      found?.length > 0 && credits([...new Set(found.map(one => one.charger.attribution))].join(' ')),
+      found?.length > 0 && credits([...new Set(found.map(one => one.charger.attribution)), hasNear(found) && NEAR_CREDIT].filter(Boolean).join(' ')),
     ],
   })
   openDialog(page)
@@ -974,6 +982,7 @@ const views = {
       body: [
         h('p', { class: 'title' }, stop.name),
         charger && h('p', { class: 'row', style: 'margin-top: 6px' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'muted' }, [{ CCS2: 'CCS', CHADEMO: 'CHAdeMO', TYPE2: 'Type 2' }[charger.plug], plugsOf(charger)].filter(Boolean).join(' · '))),
+        charger && nearFacts(charger),
         !stop.validStep && h('div', { style: 'margin-top: 12px' }, message({ text: 'The battery does not reach this stop with enough left.' })),
         h('dl', { class: 'grid' },
           line('Arrive', stop.arrivalPercent != null ? `${percent(stop.arrivalPercent)}, ${day(time.arrive)}` : null),
@@ -986,7 +995,7 @@ const views = {
           item('ban', 'Never use this charger', '', () => exclude(charger)),
           at > 0 && item('trash-2', 'Take it out of the trip', '', () => { kept.trip.splice(at, 1); keep(); back() })),
         charger?.network && [h('h2', {}, `${charger.network} in your plans`), networkSwitch(charger.network, () => render(true))],
-        charger && credits(charger.attribution),
+        charger && credits([charger.attribution, charger.near?.length && NEAR_CREDIT].filter(Boolean).join(' ')),
       ],
       foot: changed() ? [button('primary', 'plan', planAgain, 'Plan again')] : [],
     }
