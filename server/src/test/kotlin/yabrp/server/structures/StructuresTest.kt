@@ -120,4 +120,22 @@ class StructuresTest {
         assertFailsWith<IllegalStateException> { readStructures(writeStructures("NO", emptyList()), "NO") }
         assertFailsWith<IllegalStateException> { readStructures(writeStructures("NO", listOf(tunnel(north(60.0, 95.0)))), "NO") }
     }
+
+    @Test
+    fun `a file with far too many points is refused before it fills the memory`() {
+        fun file(tunnels: List<String>, ferry: String = "??_ibE?"): ByteArray {
+            val text = """{"format":$STRUCTURES_FORMAT,"country":"NO","licence":"a","licenceUrl":"a","credit":"a","changes":"a","tunnels":[${tunnels.joinToString(",") { "\"$it\"" }}],"bridges":[],"ferries":[{"name":"","seconds":60,"line":"$ferry"}]}"""
+            return java.io.ByteArrayOutputStream().also { out -> java.util.zip.GZIPOutputStream(out).use { it.write(text.toByteArray()) } }.toByteArray()
+        }
+        fun refused(file: ByteArray) {
+            assertTrue(file.size < 200_000, "${file.size}")
+            assertTrue("too many" in assertFailsWith<IllegalStateException> { readStructures(file, "NO") }.message!!)
+        }
+        assertEquals(1, readStructures(file(listOf("-1 ??_ibE?")), "NO").size)
+        // One point is two characters here.
+        refused(file(listOf("-1 " + "??".repeat(5_000_000))))
+        refused(file(listOf("-1 ??_ibE?"), ferry = "??".repeat(5_000_000)))
+        refused(file(List(300) { "-1 " + "??".repeat(9_000) }))
+        refused(file(List(500_000) { "-1 ????" }))
+    }
 }
