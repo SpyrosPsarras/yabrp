@@ -297,6 +297,24 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
 
+## Charging during a stay
+
+`StayCharge.kt` in `yabrp.server.planner`. A stop of the user without "charge here" and with a stay can charge at a charger a short walk away, while the user is there. The car drives to the charger, not to the door. The plan stop keeps the name of the place and gets `charger`, `walkM` (straight line), `stayMinutes` and `chargersNear` (up to 6, the best first). `Stop.chargeNear` in the request: null is automatic, `{}` is no, a charger ID (and plug) is that charger, also when the trip needs nothing.
+
+| Rule | Number |
+|---|---|
+| Stay | 20 minutes or more, from `stayMinutes` or `leaveAt`. Less leaves too little time between the walks |
+| Distance | 600 m in a straight line, about 10 minutes on foot |
+| Walk | 80 m a minute on ways 1.3 times the straight line, both ways. It adds to the stop, so the user keeps the whole stay at the place |
+| Chargers | the filters of the user, as on the road: plugs, power, plugs at the station, excluded chargers, avoided networks. Only a known power. AC counts, each plug kind of a station counts by itself |
+| Which | the first that reaches the battery % in the time, in this order: walks within 100 m are the same, then more plugs, then the slower one. Free plugs do not count |
+| When | only when it makes the trip faster by more than a minute. Then as much as the stay allows, up to the maximum charge. No overhead per stop |
+| The arrival at the charger | must keep the minimum of the stop |
+| Alternatives | charge at the charger of the plan or not at all |
+| Replan | keeps the charger that the plan chose (`stopsAhead` in `Plans.kt`), also while it charges. Without it (`without`), the place stays and another charger may come |
+
+The app and the page show the place with ⚡ power · walk, and on the stop the choice. A stop without a stay shows ⚡ and the number of chargers near it.
+
 ## Free plugs
 
 `yabrp.server.plugs`. A charger of a plan has `now`: how many of its plugs are free, broken and known, and when the source said so (`PlugsNow`). `GET /api/v1/plans/{id}/plugs` gives the newest for all chargers of a plan, by their ID. [data-server.md](data-server.md#free-plugs) has the sources.
