@@ -55,6 +55,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import yabrp.android.drive.DongleSettings
+import yabrp.android.drive.BatteryTestPage
 import yabrp.android.drive.DongleTest
 import yabrp.android.drive.LOCATION_CONSENT
 import yabrp.android.drive.driving
@@ -63,7 +64,7 @@ import yabrp.shared.plan.FixedWeather
 
 /** Pages above the map. OPTIONS and PLACE come from the bottom, the others fill the screen. */
 enum class Page(val title: String) {
-    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE_TEST("Dongle test"), OWN_CAR("Own car"),
+    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE_TEST("Dongle test"), BATTERY_TEST("Battery test"), OWN_CAR("Own car"),
 }
 
 /** The open pages, so that Back goes to the page before. */
@@ -125,7 +126,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Segments("Sound", Sound.entries.map { it to it.label }, state.sound, model::setSound)
             Heading("Your location", LOCATION_CONSENT)
             Segments("Your location", listOf(true to "Allow", false to "No"), state.location == true, model::setLocation)
-            if (LocalContext.current.driving.canDemo) ListBox(listOf({ Item(R.drawable.ic_plug_zap, "Dongle test") { pages.open(Page.DONGLE_TEST) } }))
+            if (LocalContext.current.driving.canDemo) ListBox(listOf({ Item(R.drawable.ic_plug_zap, "Dongle test") { pages.open(Page.DONGLE_TEST) } }, { Item(R.drawable.ic_zap, "Battery test") { pages.open(Page.BATTERY_TEST) } }))
             ListBox(listOf(
                 { Item(R.drawable.ic_server, "Server", value = state.server.substringAfter("://")) { pages.close(); model.openSetup() } },
                 { Item(R.drawable.ic_info, "About and data") { pages.open(Page.ABOUT) } },
@@ -227,6 +228,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.DRIVE -> state.drives.getOrNull(pages.place)?.let { record -> OneDrive(record) { pages.back(); model.forgetDrive(record) } }
 
         Page.DONGLE_TEST -> DongleTest()
+
+        Page.BATTERY_TEST -> BatteryTestPage()
 
         Page.OWN_CAR -> OwnCar(state, model, OwnCarStart.entries[pages.place], { pages.back(); pages.open(Page.OWN_CAR, OwnCarStart.EMPTY.ordinal) }, pages::back)
 

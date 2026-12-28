@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
+import yabrp.android.drive.BatteryCover
 import yabrp.android.drive.BatteryPill
 import yabrp.android.drive.DemoButton
 import yabrp.android.drive.DriveFacts
@@ -160,6 +161,7 @@ fun YabrpApp(model: Model) {
             }
         }
         if (asksLocation(state, live.running || drive.running)) LocationQuestion(model)
+        if (app.canDemo) BatteryCover(app.batteryTest)
     }
 }
 

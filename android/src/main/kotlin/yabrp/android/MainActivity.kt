@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         driving.screenShows(phone = true)
+        if (driving.canDemo) driving.batteryTest.window = java.lang.ref.WeakReference(window)
     }
 
     override fun onStop() {
