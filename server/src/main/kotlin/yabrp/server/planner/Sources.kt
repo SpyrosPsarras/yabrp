@@ -1,6 +1,7 @@
 package yabrp.server.planner
 
 import yabrp.shared.plan.Turn
+import yabrp.shared.plan.PlugsNow
 import java.time.Instant
 
 typealias LatLon = yabrp.shared.geo.LatLon
@@ -63,7 +64,15 @@ data class Weather(
 
 enum class Plug { TYPE2, CCS2, CHADEMO, OTHER }
 
-data class Connector(val plug: Plug, val powerKw: Double, val count: Int?)
+data class Connector(
+    val plug: Plug,
+    val powerKw: Double,
+    val count: Int?,
+    /** The official IDs of these plugs, when they are fast and the source has them. */
+    val ids: List<String> = emptyList(),
+    /** Which of them are free. */
+    val now: PlugsNow? = null,
+)
 
 data class Charger(
     /** Source name and source ID, for example "nobil:NOR_01234". */
@@ -90,14 +99,29 @@ interface RouteSource {
 
     /** The ferries that [route] leaves out by itself, best guess first. */
     suspend fun ferries(waypoints: List<LatLon>): List<FerryGuess> = emptyList()
+
+    /** For a car on board of a ferry: where it gets off. Null on land. Without [headingDeg] the ship goes to the port nearer to [next]. */
+    suspend fun landing(here: LatLon, headingDeg: Double?, next: LatLon): Landing? = null
 }
+
+/** A car ferry with its course on the map, from port to port. It sails both ways. [seconds] is the crossing. */
+data class FerryLine(val name: String, val line: List<LatLon>, val seconds: Double)
+
+/** The [port] that the ship gets to in so many [seconds]. */
+data class Landing(val ferry: String, val port: LatLon, val seconds: Double)
 
 interface ElevationSource {
     val credit: String? get() = null
 
     /** Metres above sea level, one value per point, in the same order. */
     suspend fun elevations(points: List<LatLon>): List<Double>
+
+    /** Where the road is not on the ground. [along] are the metres of each point. Null when nobody knows. */
+    suspend fun tunnels(line: List<LatLon>, along: List<Double>): Tunnels? = null
 }
+
+/** The tunnels and bridges of a road, in metres from its start. Not [complete] when it passes a country without data. */
+class Tunnels(val stretches: List<ClosedFloatingPointRange<Double>>, val complete: Boolean)
 
 interface WeatherSource {
     val credit: String? get() = null

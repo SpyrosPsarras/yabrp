@@ -55,6 +55,10 @@ private const val OFFER_S = 30
 
 /** After a failed call to the server. */
 private const val AGAIN_S = 60.0
+private const val LONGEST_AGAIN_S = 900.0
+
+/** The road service was at its limit when the guess came, so not so often. */
+private const val GUESS_S = 120.0
 
 /** An unanswered offer is worked out again after this much road, because the car may have passed its exit. */
 private const val OLD_OFFER_M = 8_000.0
@@ -99,6 +103,10 @@ data class DriveState(
     val seeking: Boolean = false,
     /** The car left the road, and the server works on a new one. */
     val rerouting: Boolean = false,
+    /** So many times in a row it found no road from beside the plan, for example on a ferry that the plan does not have. */
+    val noRoad: Int = 0,
+    /** The car has not been on the road of this plan yet, because the road begins beside it. */
+    val toRoad: Boolean = false,
     val speedKmh: Double? = null,
     /** The charger that the car has left, by its place in the stops of the plan. */
     val passed: Int = 0,
@@ -128,6 +136,9 @@ data class DriveState(
 
     /** What is worth telling. More battery than planned is news only when it makes the trip faster. */
     val news get() = notice?.takeIf { it.kind != NoticeKind.SURPLUS || offer != null }
+
+    /** The road service did not answer for this plan: its roads are straight lines, and there are no turns. */
+    val guess get() = plan?.plan?.estimated == true
 
     /** The driver has to choose. */
     val asks get() = offer != null || news != null
@@ -198,11 +209,12 @@ class LiveDrive(
         }
         time = 0.0
         againAt = 0.0
+        refused = 0
         // In a demo the clock of the car runs faster than that of the server.
         answerS = FIRST_ANSWER_S * if (demo) DEMO_ANSWER_TIMES else 1
         fixTime = now()
         follow(response)
-        mutable.value = DriveState(response, demo)
+        mutable.value = DriveState(response, demo, toRoad = true)
     }
 
     private fun follow(response: PlanResponse) {
@@ -245,7 +257,7 @@ class LiveDrive(
             fixTime = time
             val here = LatLon(lat, lon)
             state.position?.takeIf { distanceM(it, here) > 10 }?.let { heading = Math.toDegrees(atan2(eastM(it, here), northM(it, here))) }
-            mutable.update { it.copy(position = here, noGps = false) }
+            mutable.update { it.copy(position = here, noGps = false, toRoad = it.toRoad && it.plan?.plan?.let { plan -> onRoad(plan, here) } == false) }
         }
         refresh()
     }
@@ -280,7 +292,14 @@ class LiveDrive(
                 mutable.update { state -> state.copy(offer = null) }
             }
         }
+        // Back on a road of the plan, so the next time it is off is a new one. A guess has no road to be back on.
+        if (refused > 0 && !now.guess && status.distanceM > refusedAtM + 1_000) {
+            refused = 0
+            againAt = 0.0
+            mutable.update { it.copy(noRoad = 0) }
+        }
         if (status.offRoute) return reroute()
+        if (now.guess) reroute()
         if (notice == null || now.seeking || now.replanning) return
         if (now.offer.let { it != null && (status.distanceM > it.fromM + OLD_OFFER_M || status.distanceM > it.untilM) }) {
             asked -= notice.key
@@ -347,7 +366,7 @@ class LiveDrive(
             var message: String? = null
             val offer = try {
                 // Near the last charger there is no time for a long look ahead.
-                val answer = planAhead(plan, if ((old.urgency?.level ?: 0) > 0) THINK_S else thinkS, wish)
+                val answer = planAhead(plan, if ((old.urgency?.level ?: 0) > 0) THINK_S else thinkS, wish = wish)
                 val problem = answer?.let { problem(it.response.plan) }
                 if (problem != null && kind == null) message = "${problem.second} The old plan stays."
                 if (answer == null && kind == null) message = TOO_LATE
@@ -375,7 +394,10 @@ class LiveDrive(
         return Offer(response, after.without(before), before.without(after), minutesLeft(old, status) - (response.plan.totals?.totalMinutes ?: 0.0), untilM, status.distanceM, now(), kind, wish)
     }
 
-    /** The car left the road, so it gets a new one without a question. */
+    /**
+     * The car left the road, or the road is a guess, so it gets a new one without a question. Never a guess: that one has no turns, and it
+     * begins at the car wherever that is, so it would win against every real road.
+     */
     fun reroute() {
         val old = state.value
         val plan = old.plan ?: return
@@ -383,17 +405,25 @@ class LiveDrive(
         mutable.update { it.copy(rerouting = true) }
         scope.launch {
             val response = try {
-                planAhead(plan) { it }?.response?.takeIf { problem(it.plan) == null }
+                // The first time it asks once more, because the car has gone on. After that the server has said all it knows.
+                planAhead(plan, tries = if (refused == 0) 2 else 1) { it }?.response?.takeIf { problem(it.plan) == null && !it.plan.estimated }
             } catch (_: ServerException) {
                 null
             }
-            againAt = time + AGAIN_S
+            // A real road instead of a guess must not wait long.
+            againAt = time + if (plan.plan.estimated) GUESS_S else min(LONGEST_AGAIN_S, AGAIN_S * (1 shl min(refused, 5)))
+            refused = if (response == null) refused + 1 else 0
+            refusedAtM = old.status.distanceM
             if (response != null && state.value.plan === plan) adopt(response)
-            mutable.update { it.copy(rerouting = false) }
+            mutable.update { it.copy(rerouting = false, noRoad = refused) }
         }
     }
 
     private var againAt = 0.0
+
+    /** New roads in a row that did not fit where the car is. */
+    private var refused = 0
+    private var refusedAtM = 0.0
 
     /** Follows a new plan from here. */
     private fun adopt(response: PlanResponse) {
@@ -402,7 +432,7 @@ class LiveDrive(
         val here = old.position ?: return
         keepLesson()
         follow(response)
-        mutable.update { DriveState(response, it.demo, position = it.position, typed = it.typed, speedKmh = it.speedKmh, replanning = it.replanning, rerouting = it.rerouting) }
+        mutable.update { DriveState(response, it.demo, position = it.position, typed = it.typed, speedKmh = it.speedKmh, replanning = it.replanning, rerouting = it.rerouting, toRoad = !response.plan.startsOnShip && !onRoad(response.plan, here)) }
         // The plan starts at this battery %. Only a value of the car may count as live.
         tracker?.add(LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon, source = if (old.typed) "manual" else null))
         refresh()
@@ -467,8 +497,8 @@ class LiveDrive(
      * Plans from where the car will be. When the answer comes too late for the first new turn, it asks once more, now that it knows
      * how long the server takes. Null when that was too late too.
      */
-    private suspend fun planAhead(plan: PlanResponse, thinkS: Double = 0.0, wish: (ReplanRequest) -> ReplanRequest): Answer? {
-        repeat(2) {
+    private suspend fun planAhead(plan: PlanResponse, thinkS: Double = 0.0, tries: Int = 2, wish: (ReplanRequest) -> ReplanRequest): Answer? {
+        repeat(tries) {
             val old = state.value
             val status = old.status ?: return null
             val here = old.position ?: return null
@@ -480,6 +510,8 @@ class LiveDrive(
             val now = state.value
             val then = now.status
             if (now.plan !== plan || then == null || problem(response.plan) != null) return Answer(response, status, Double.MAX_VALUE)
+            // Nobody can miss the first turn on a ship. And a real road is better than a guess, also when the car has to drive to it first.
+            if (response.plan.startsOnShip || plan.plan.estimated && !response.plan.estimated) return Answer(response, status, Double.MAX_VALUE)
             if (ahead == 0.0) {
                 // It stands, or it is beside the road and follows whatever road it is on.
                 if ((now.speedKmh ?: 0.0) < STANDS_KMH || now.position?.let { onRoad(response.plan, it) } == true) return Answer(response, status, status.distanceM + OLD_OFFER_M)

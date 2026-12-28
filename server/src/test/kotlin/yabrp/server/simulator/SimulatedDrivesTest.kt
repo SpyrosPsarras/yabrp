@@ -11,6 +11,10 @@ import yabrp.server.planner.FakeRoutes
 import yabrp.server.planner.Weather
 import yabrp.server.planner.charger
 import yabrp.server.planner.stop
+import yabrp.server.files.FileStore
+import yabrp.server.structures.KnownTunnels
+import yabrp.server.structures.RoadStructures
+import yabrp.server.structures.STRUCTURE_FILES
 import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.Stop
 import java.nio.file.Path
@@ -132,8 +136,7 @@ class SimulatedDrivesTest {
     /** Little worse than without a correction, which is right by chance here. */
     private fun assertNoHarm(errors: Errors) {
         for ((share, more) in listOf(0.25 to 2.0, 0.5 to 1.0, 0.75 to 1.0)) {
-            // Whole and late battery points allow no better, however lucky the plain guess was. Early on a climb the delay alone makes 3.
-            assertTrue(errors.mean(share) { it.corrected } <= max(if (share == 0.25) 3.0 else 2.0, errors.mean(share) { it.plain } + more), "does harm: $errors")
+            assertTrue(errors.mean(share) { it.corrected } <= errors.mean(share) { it.plain } + more, "does harm: $errors")
         }
     }
 
@@ -144,7 +147,9 @@ class SimulatedDrivesTest {
 
     /** Design 11.4 warns from 3 points above the minimum. A point below it is within the error of the battery %. */
     private fun assertWarnings(errors: Errors) = errors.runs.forEach { run ->
-        if (run.lowest >= MINIMUM + 3) assertTrue(run.warnings.isEmpty(), "warns without a reason: ${errors.warnings()}")
+        // At the charger it can say that the planned charge is too little for this car. It ends soon after a longer charge.
+        val aboutTheCharge = run.warnings.filter { it.kmBefore > run.legKm - 1 && it.kmOn < 5 }
+        if (run.lowest >= MINIMUM + 3) assertTrue((run.warnings - aboutTheCharge.toSet()).isEmpty(), "warns without a reason: ${errors.warnings()}")
         if (run.lowest < MINIMUM - 1) assertTrue(run.warnings.any { it.kmBefore - run.lowestKm >= 10 }, "warns too late: ${errors.warnings()}")
     }
 
@@ -213,7 +218,7 @@ class SimulatedDrivesTest {
         assumeTrue(data.resolve("yabrp.db").exists(), "No data folder in $data")
         val database = Database(data.resolve("yabrp.db"))
         val sources = externalSources(database, mapOf("YABRP_SOURCES" to "dev", "YABRP_DATA_DIR" to data.toString()))
-        val world = World(sources.routes, sources.elevation, ChargerStore(database), tunnels(data))
+        val world = World(sources.routes, KnownTunnels(sources.elevation, RoadStructures(FileStore(data.resolve("files"), listOf(STRUCTURE_FILES))), 8.0), ChargerStore(database), tunnels(data))
         val oslo = Stop(59.9133, 10.739, "Oslo")
         // The wind blows against the direction of the trip.
         fun against(from: Double) = drives.map { if (it.real === headWind) it.copy(real = headWind.copy(windFromDeg = from)) else it }

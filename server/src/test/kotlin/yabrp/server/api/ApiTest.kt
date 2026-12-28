@@ -12,6 +12,7 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -170,6 +171,94 @@ class ApiTest {
             val reply = post("/chargers", chargerSearch("_p~iF~ps|U"))
             assertEquals(502, reply.status.value)
             assertContains(reply.read<ApiError>().message, "too long")
+        }
+    }
+
+    /** A new server: no chargers yet, and Norway arrives when the test says so. */
+    private fun newServer(patience: Duration, places: PlaceSearch? = null, test: suspend ApplicationTestBuilder.(arrive: () -> Unit, asked: List<String>) -> Unit) {
+        val arrives = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val halfWay = runBlocking { FakeRoutes.route(listOf(LatLon(59.9111, 10.7528), LatLon(61.1151, 10.4663))) }.points.let { it[it.size / 2] }
+        val store = ChargerStore(database)
+        val chargers = yabrp.server.chargers.RoadChargers(store, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default), 10.milliseconds, patience) {
+            asked += it
+            arrives.await()
+            store.replace(it, listOf(Charger("test:1", "Half way", halfWay, null, listOf(Connector(Plug.CCS2, 50.0, 2)), "test", "Test chargers", null)))
+        }
+        val world = externalSources(database, fake)
+        testApplication {
+            application { module(database, fake, if (places == null) world else ExternalSources(world.routes, world.elevation, world.weather, places), chargers = chargers) }
+            test({ arrives.complete(Unit) }, asked)
+        }
+    }
+
+    @Test
+    fun `the first plan in a country waits for its chargers and goes on by itself`() = newServer(patience = 20.seconds) { arrive, _ ->
+        kotlinx.coroutines.coroutineScope {
+            val plan = async { post("/plans", trip(start = 65)).read<PlanResponse>() }
+            while (client.get("/api/v1/status").read<Status>().loading.isEmpty()) delay(20)
+            assertEquals("Norway", client.get("/api/v1/status").read<Status>().loading.single().name)
+            assertFalse(plan.isCompleted)
+            arrive()
+            val made = plan.await()
+            assertEquals(PlanStatus.OK, made.plan.status, made.plan.reason)
+            assertNull(made.retryAfterS)
+        }
+        assertEquals(emptyList(), client.get("/api/v1/status").read<Status>().loading)
+    }
+
+    @Test
+    fun `a plan that waited long enough says when to ask again`() = newServer(patience = 50.milliseconds) { arrive, _ ->
+        val made = post("/plans", trip(start = 65)).read<PlanResponse>()
+        assertEquals(PlanStatus.INVALID, made.plan.status)
+        assertContains(made.plan.reason!!, "Norway")
+        assertTrue(made.retryAfterS!! in 10..150, "${made.retryAfterS}")
+        arrive()
+        // The same plan again works then, as the page does it.
+        while (client.get("/api/v1/status").read<Status>().loading.isNotEmpty()) delay(10)
+        assertEquals(PlanStatus.OK, post("/plans", trip(start = 65)).read<PlanResponse>().plan.status)
+    }
+
+    @Test
+    fun `a new server loads the country of the first search, and later only those on a road`() {
+        val places = object : PlaceSearch {
+            override suspend fun search(text: String) = listOf(Place(text, if (text == "Oslo") LatLon(59.91, 10.75) else LatLon(55.68, 12.57), null), Place("Oslo, Minnesota", LatLon(48.2, -97.1), null))
+        }
+        newServer(patience = 5.seconds, places) { arrive, asked ->
+            post("/destinations/search", """{"text":"Oslo"}""")
+            while (asked.isEmpty()) delay(10)
+            arrive()
+            while (client.get("/api/v1/status").read<Status>().chargers == 0) delay(10)
+            post("/destinations/search", """{"text":"Copenhagen"}""")
+            post("/road", """{"places":[{"lat":57.71,"lon":11.97},{"lat":57.9,"lon":12.1}]}""")
+            while (asked.size < 2) delay(10)
+            delay(50)
+            assertEquals(listOf("NO", "SE"), asked)
+        }
+    }
+
+    @Test
+    fun `free plugs are in the plan, and can be asked for again`() {
+        var free = 2
+        val feed = object : yabrp.server.plugs.LiveFeed {
+            override val sources = setOf("nobil")
+            override val countries = setOf("NO")
+            override fun snapshot() = yabrp.server.plugs.Snapshot(
+                java.time.Instant.now(), mapOf("NOR_1" to List(4) { yabrp.server.plugs.PlugStatus(if (it < free) yabrp.server.plugs.PlugState.FREE else yabrp.server.plugs.PlugState.BUSY, java.time.Instant.now()) }), byStation = true,
+            )
+        }
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val halfWay = runBlocking { FakeRoutes.route(listOf(LatLon(59.9111, 10.7528), LatLon(61.1151, 10.4663))) }.points.let { it[it.size / 2] }
+        val store = ChargerStore(database).also { it.replace("NO", listOf(Charger("nobil:NOR_1", "Half way", halfWay, null, listOf(Connector(Plug.CCS2, 50.0, 4)), "nobil", "Test chargers", null))) }
+        val chargers = yabrp.server.chargers.RoadChargers(store, scope, plugs = yabrp.server.plugs.FreePlugs(listOf(feed), yabrp.server.chargers.importClient(), scope)) { }
+        testApplication {
+            application { module(database, fake, externalSources(database, fake), chargers = chargers) }
+            val made = post("/plans", trip(start = 65)).read<PlanResponse>()
+            assertEquals(2, made.plan.stops[1].charger!!.now!!.free)
+            free = 0
+            val again = client.get("/api/v1/plans/${made.id}/plugs").read<Map<String, yabrp.shared.plan.PlugsNow>>()
+            assertEquals(0, again.getValue("nobil:NOR_1").free)
+            assertEquals(404, client.get("/api/v1/plans/none/plugs").status.value)
         }
     }
 
@@ -334,7 +423,12 @@ class ApiTest {
         // Only stations that a plan can use.
         assertEquals(1, status.chargers)
         assertTrue(status.chargerAgeS!! in 0..60)
-        assertEquals(listOf(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", CarFacts(190.0, 32.0, 35.8))), client.get("/api/v1/vehicles/catalogue").read())
+        val cars = client.get("/api/v1/vehicles/catalogue").read<List<VehicleSummary>>()
+        assertEquals(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", CarFacts(190.0, 32.0, 35.8)), cars.first())
+        val details = client.get("/api/v1/vehicles/${cars[1].id}").read<yabrp.shared.api.VehicleDetails>()
+        assertEquals(cars[1].name, details.name)
+        assertTrue(details.values.any { it.origin == yabrp.shared.plan.ValueOrigin.ESTIMATE })
+        assertEquals(404, client.get("/api/v1/vehicles/none").status.value)
     }
 
     @Test
@@ -433,7 +527,10 @@ class ApiTest {
         val google = mapOf("YABRP_GOOGLE_SERVER_KEY" to "made-up-server-key")
         val world = externalSources(database, fake)
         var id = ""
-        server(google, world) { id = post("/plans", trip()).read<PlanResponse>().id }
+        server(google, world) {
+            id = post("/plans", trip()).read<PlanResponse>().id
+            assertEquals(400, post("/plans/$id/links", "{}").status.value)
+        }
         server(google, world) { assertEquals(404, client.get("/api/v1/plans/$id").status.value) }
         assertEquals(0, database.read { db -> db.createStatement().use { it.executeQuery("SELECT count(*) FROM plan").use { row -> row.next(); row.getInt(1) } } })
     }
@@ -444,7 +541,7 @@ class ApiTest {
         var made: PlanResponse? = null
         var trace: PlanTrace? = null
         server { made = post("/plans", trip()).read(); trace = client.get("/api/v1/plans/${made!!.id}/trace").read() }
-        val car = yabrp.server.api.catalogue.first()
+        val car = yabrp.server.vehicles.catalogue.first()
         repeat(200) { store.save(yabrp.server.plans.StoredPlan(made!!.copy(id = "z%03d".format(it)), trace!!, car, 0, false)) }
         assertNull(store.find(made!!.id))
         assertEquals("z000", store.find("z000")!!.response.id)
@@ -526,6 +623,38 @@ class ApiTest {
         assertNotEquals(0, lines.size, output.toString())
         assertTrue(lines.any { "ok" in it })
         for (place in listOf("59.9", "10.75", "61.1", "Oslo", "Lillehammer")) assertFalse(place in lines.joinToString().replace(id, ""), lines.toString())
+    }
+
+    @Test
+    fun `no call writes a place into the log, also when it fails`() {
+        val output = ByteArrayOutputStream()
+        val out = System.out
+        System.setOut(PrintStream(output, true))
+        val line = Json.encodeToString(yabrp.shared.geo.encodePolyline(listOf(LatLon(60.5123, 11.0712), LatLon(61.0, 11.0712))))
+        val world = externalSources(database, fake)
+        val places = object : PlaceSearch {
+            override suspend fun search(text: String) = if (text == "Hamar") listOf(Place("Hamar, Storgata 1", LatLon(60.7945, 11.0679), null)) else error("No place near 60.7945 for $text")
+            override suspend fun at(position: LatLon) = error("Nothing at $position")
+        }
+        try {
+            server(sources = ExternalSources(world.routes, world.elevation, world.weather, places)) {
+                val plan = post("/plans", trip()).read<PlanResponse>()
+                for ((path, body) in listOf(
+                    "/destinations/search" to """{"text":"Hamar"}""", "/destinations/search" to """{"text":"Storgata"}""", "/places/at" to """{"lat":60.7945,"lon":11.0679}""",
+                    "/road" to """{"places":[{"lat":60.5123,"lon":11.0712},{"lat":60.7945,"lon":11.0679}]}""", "/chargers" to """{"vehicleId":"vw-e-golf-2019","line":$line}""",
+                    "/telemetry" to """[{"lat":60.7945,"lon":11.0679,"soc":50,"what":1},{"lat":60.7945,"soc":500}]""", "/plans/${plan.id}/links" to "{}",
+                    "/plans/${plan.id}/replan" to """{"lat":60.5123,"lon":10.6,"batteryPercent":50}""", "/plans/${plan.id}/live" to """{"samples":[{"lat":60.5123,"lon":10.6,"soc":50}]}""",
+                    "/plans" to """{"stops":[{"lat":60.7945,"lon":11.0679}],"wrong":1}""",
+                )) post(path, body)
+                client.get("/abrp/1/tlm/send?token=any&tlm=%7B%22soc%22%3A50%2C%22lat%22%3A60.7945%7D")
+                client.get("/abrp/1/tlm/send?token=any&tlm=60.7945")
+            }
+        } finally {
+            System.setOut(out)
+        }
+        val log = output.toString().lines().joinToString("\n") { it.substringAfter(' ') } // without the time, which can look like a position
+        assertContains(log, "plan ")
+        for (place in listOf("59.9", "10.75", "61.1", "60.79", "11.06", "60.51", "11.07", "Oslo", "Lillehammer", "Hamar", "Storgata")) assertFalse(place in log, "$place in\n${log.lines().filter { place in it }.take(3)}")
     }
 
     private fun withRoutes(routes: RouteSource) =

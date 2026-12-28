@@ -35,11 +35,15 @@ class ModelTest {
     private var links = { url: String -> listOf(url) }
 
     private val main = MainThread()
+    private val life = SupervisorJob()
 
     /** Holds the answer to a plan until the test lets it go. */
     private var gate = CountDownLatch(0)
 
     private var good = "good"
+
+    /** The first answers to a plan. */
+    private val answers = java.util.concurrent.ConcurrentLinkedDeque<String>()
     private val server = TinyServer { asked ->
         when {
             asked.headers["authorization"] != "Bearer $good" -> 401 to """{"code":"UNAUTHORIZED","message":"x"}"""
@@ -48,12 +52,12 @@ class ModelTest {
             "/search" in asked.line -> 200 to found
             else -> {
                 gate.await()
-                200 to Json.encodeToString(PlanResponse("p1", plan))
+                200 to (answers.poll() ?: Json.encodeToString(PlanResponse("p1", plan)))
             }
         }
     }
 
-    private fun model() = Model(store, CoroutineScope(SupervisorJob() + main),
+    private fun model() = Model(store, CoroutineScope(life + main),
         { if (it == null) MapKey.NONE else MapKey.READY }, { position }, { links(it) }, { clock })
 
     @After
@@ -296,6 +300,34 @@ class ModelTest {
     }
 
     @Test
+    fun `the first plan in a country waits for its chargers, says so and goes on by itself`() {
+        val model = ready()
+        val none = Plan(PlanStatus.NOTFOUND, stops = emptyList())
+        answers += Json.encodeToString(PlanResponse("p0", none, retryAfterS = 4))
+        status = status.dropLast(1) + ""","loading":[{"name":"Norway","sinceS":60,"aboutS":180}]}"""
+        model.plan()
+        val waits = model.waitFor { it.waitHint?.startsWith("Loading the chargers of Norway, about 2 min more.") == true }
+        assertEquals("Planning your trip", waits.busy)
+        assertNull(waits.error)
+        assertEquals("p1", model.waitFor { it.busy == null }.plan!!.id)
+        assertEquals(2, server.asked.count { "/plans" in it.line })
+    }
+
+    @Test
+    fun `cancel also ends the waiting for the chargers`() {
+        val model = ready()
+        answers += Json.encodeToString(PlanResponse("p0", Plan(PlanStatus.NOTFOUND, stops = emptyList()), retryAfterS = 600))
+        model.plan()
+        main.idle()
+        assertEquals("it waits", "Planning your trip", model.state.value.busy)
+        model.cancel()
+        main.idle()
+        assertEquals("nothing goes on", 0, life.children.count { it.isActive })
+        assertEquals(1, server.asked.count { "/plans" in it.line })
+        assertNull(model.state.value.plan)
+    }
+
+    @Test
     fun `cancel stops waiting`() {
         val model = ready()
         gate = CountDownLatch(1)
@@ -439,6 +471,18 @@ class ModelTest {
         clock += 30 * 86_400_000L
         model()
         assertFalse(saved["recent"], "63.43" in saved["recent"].orEmpty())
+    }
+
+    @Test
+    fun `a position from Google keeps its age in a trip link`() {
+        val model = connected()
+        val stops = listOf(LinkStop("Oslo", 59.91, 10.74, googleMs = 400), LinkStop("Hamar", 60.79, 11.07), LinkStop("Trondheim", 63.43, 10.4, googleMs = clock + 9_000_000_000))
+        model.share(TripLink(stops).address(server.url))
+        assertEquals("never younger than now", listOf(400L, null, clock), model.state.value.stops.map { it!!.googleMs })
+        assertEquals(listOf(400L, null, clock), readTrip(tripLink(model.state.value)!!.address(server.url))!!.stops.map { it.googleMs })
+        model.saveTrip()
+        clock += 30 * 86_400_000L
+        assertEquals(listOf(true, false, true), model().state.value.trips.single().stops.map { it!!.lost })
     }
 
     @Test

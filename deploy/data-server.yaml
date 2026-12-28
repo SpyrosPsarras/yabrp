@@ -1,0 +1,166 @@
+# The shared charger data server of yabrp in Kubernetes. docs/data-server-kubernetes.md explains each part.
+# Before you apply it, change what is marked with CHANGE. There is no secret and no real address in this file.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: yabrp-data
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+# Everything in it can be made again from the sources, so it needs no backup.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+  namespace: yabrp-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      # It uses about 20 MB today. With YABRP_DATA_PLACES=1 the map of Norway needs 1.4 GB more for some minutes.
+      storage: 3Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-server
+  namespace: yabrp-data
+  labels: {app.kubernetes.io/name: yabrp-data-server}
+spec:
+  # Never two. Each would ask the free sources, and they would hand out different files.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app.kubernetes.io/name: yabrp-data-server}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: yabrp-data-server}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: data-server
+          # CHANGE to the version that you want. Never "latest" here, or nobody knows what runs.
+          image: ghcr.io/spyrospsarras/yabrp:0.1.0
+          args: [data-server]
+          env:
+            # CHANGE to the countries that you want to serve.
+            - {name: YABRP_DATA_COUNTRIES, value: "NO,SE,DK,FI,DE,NL,FR,LT,GR"}
+            # The limit for each visitor then counts the address that the ingress saw.
+            - {name: YABRP_DATA_BEHIND_PROXY, value: "1"}
+            - {name: JAVA_OPTS, value: "-Xmx384m"}
+          envFrom:
+            # The keys YABRP_NOBIL_KEY, YABRP_NOBIL_LIVE_KEY and YABRP_OCM_KEY, each only if there is one. Works without this secret.
+            - secretRef: {name: yabrp-data-keys, optional: true}
+          ports:
+            - {name: http, containerPort: 8090}
+            - {name: metrics, containerPort: 8091}
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 800Mi}
+            # No limit for the processor: an import would only take longer.
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: data}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: data-server
+  namespace: yabrp-data
+spec:
+  selector: {app.kubernetes.io/name: yabrp-data-server}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+# For Prometheus only. The ingress must not lead here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: data-server-metrics
+  namespace: yabrp-data
+  labels: {app.kubernetes.io/name: yabrp-data-server-metrics}
+spec:
+  selector: {app.kubernetes.io/name: yabrp-data-server}
+  ports:
+    - {name: metrics, port: 8091, targetPort: metrics}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: data-server
+  namespace: yabrp-data
+spec:
+  # CHANGE to your ingress class, host and certificate.
+  ingressClassName: nginx
+  tls:
+    - hosts: [data.yabrp.example]
+      secretName: data-server-tls
+  rules:
+    - host: data.yabrp.example
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: data-server, port: {name: http}}
+---
+# In: only the ingress and Prometheus. Out: names, and HTTPS to the internet but not to your own network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: data-server
+  namespace: yabrp-data
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: yabrp-data-server}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        # CHANGE to the namespace of your ingress.
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+      ports: [{port: http}]
+    - from:
+        # CHANGE to the namespace of your Prometheus.
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+      ports: [{port: metrics}]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
+        - ipBlock:
+            cidr: ::/0
+            except: [fc00::/7, fe80::/10]
+      ports: [{port: 443, protocol: TCP}]

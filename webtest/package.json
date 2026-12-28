@@ -1,0 +1,12 @@
+{
+  "name": "yabrp-webtest",
+  "private": true,
+  "description": "Tests of the planning page in a browser, against a server with YABRP_SOURCES=fake",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "leaflet": "1.9.4"
+  }
+}

@@ -3,6 +3,7 @@ package yabrp.server.planner
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import yabrp.shared.plan.ChargeStops
+import yabrp.shared.plan.PlugsNow
 import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehiclePlug
@@ -31,6 +32,30 @@ internal class Plugged(val charger: Charger, val plug: VehiclePlug, val powerKw:
 
     /** Null when the source does not say. */
     val plugs = charger.connectors.filter { it.plug.name == plug.name }.mapNotNull { it.count }.takeIf { it.isNotEmpty() }?.sum()
+
+    /** The plugs that charge the car as fast as this one. */
+    val now = charger.connectors.find { it.plug.name == plug.name && it.powerKw == powerKw }?.now
+}
+
+/** Older news about free plugs do not change a plan. */
+private const val NEWS_MS = 15 * 60_000
+
+/** Who charges now is gone after about this time. */
+private const val CHARGE_S = 3600.0
+private const val ALL_BUSY_S = 900.0
+
+/** A broken charger can be repaired, but not soon. */
+private const val ALL_BROKEN_S = 1800.0
+private const val REPAIR_S = 6 * 3600.0
+
+/**
+ * What it costs in seconds that no plug is free, for a car that is there in [seconds] from now. An estimate. It only decides between
+ * chargers that are almost as good. The times of the plan do not have it.
+ */
+internal fun PlugsNow.wait(seconds: Double, nowMs: Long): Double = when {
+    free > 0 || nowMs - atMs > NEWS_MS || seconds < 0 -> 0.0
+    broken == known -> if (seconds < REPAIR_S) ALL_BROKEN_S else 0.0
+    else -> ALL_BUSY_S * (1 - seconds / CHARGE_S).coerceAtLeast(0.0)
 }
 
 /** A place the plan can stop at. [index] is its point on the base road. */
@@ -46,6 +71,8 @@ internal class Node(
     val chargeTo: Double? = null,
     val staySeconds: Double = 0.0,
     val leaveSeconds: Double = 0.0,
+    /** For a charger without a free plug, see [wait]. */
+    val busySeconds: Double = 0.0,
 ) {
     /** When the car leaves, if it arrives at [arrival] and could go on at [ready]. */
     fun leave(arrival: Double, ready: Double) = maxOf(ready, arrival + staySeconds, leaveSeconds)
@@ -115,7 +142,7 @@ internal class Search(
     fun stopCost(node: Node, chargeSeconds: Double) =
         if (node.plugged == null) 0.0 else nodes.indexOf(node).let { stopCost(it) + chargeSeconds * networkFactor[it] }
 
-    private fun stopCost(node: Int) = if (favorite[node]) maxOf(0.0, stopCost - FAVORITE_BONUS_S) else stopCost
+    private fun stopCost(node: Int) = nodes[node].busySeconds + if (favorite[node]) maxOf(0.0, stopCost - FAVORITE_BONUS_S) else stopCost
 
     /**
      * With [careful] above 0, after that many plans that failed on the real road, it keeps more in the battery on legs that are only

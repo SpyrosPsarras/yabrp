@@ -256,6 +256,44 @@ class DrivingTest {
         assertEquals("news", shown().single().channelId)
     }
 
+    @Test
+    fun `the screen stays on during a drive, and may go dark when the car stands for long`() {
+        assertFalse(driving.screenOn.value)
+        demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        assertTrue(driving.screenOn.value)
+        driving.paused.value = true
+        wait(9.0 * 60)
+        assertTrue("a short stop", driving.screenOn.value)
+        wait(2.0 * 60)
+        assertFalse("it stands for long", driving.screenOn.value)
+        driving.paused.value = false
+        wait(1.0)
+        assertTrue("it drives again", driving.screenOn.value)
+        driving.end()
+        wait(1.0)
+        assertFalse(driving.screenOn.value)
+    }
+
+    @Test
+    fun `with the screen off or another app in front the voice and the notification give the turns`() {
+        allow()
+        driving.screenShows(phone = true)
+        driving.begin(turning(), activity = null)
+        goTo(0.0)
+        // The voice of the phone is ready.
+        val speaker = org.robolectric.shadows.ShadowTextToSpeech.getLastTextToSpeechInstance()
+        shadowOf(speaker).onInitListener.onInit(android.speech.tts.TextToSpeech.SUCCESS)
+        driving.screenHides()
+        goTo(48.0)
+        assertTrue(LiveService.ongoing(app).extras.getCharSequence("android.title").toString(), LiveService.ongoing(app).extras.getCharSequence("android.title").toString().endsWith("km: Turn right onto E 6"))
+        assertTrue("Battery" in LiveService.ongoing(app).extras.getCharSequence("android.text").toString())
+        goTo(49.5)
+        assertTrue(shadowOf(speaker).lastSpokenText, Regex("In \\d+ metres, turn right onto E 6").matches(shadowOf(speaker).lastSpokenText))
+        goTo(49.95)
+        assertEquals("Turn right onto E 6", shadowOf(speaker).lastSpokenText)
+        assertTrue(LiveService.ongoing(app).extras.getCharSequence("android.title").toString().endsWith(" m: Turn right onto E 6"))
+    }
+
     // The car screen
 
     private fun car(): Pair<TestCarContext, DriveScreen> {

@@ -13,7 +13,8 @@ Each issue works in its own package, with tests in the same package under `src/t
 | I16 live correction, I14 telemetry | `yabrp.server.plans` | `yabrp.shared.live`, `yabrp.shared.api` (`Live.kt`) | none |
 | I8 access code | `yabrp.server` (`AccessCode.kt`) | none | none, `0001_accounts.sql` stays empty |
 | I9 vehicles | `yabrp.server.vehicles` | `yabrp.shared.vehicles` | `0002_vehicles.sql` |
-| I30 shared data server | `yabrp.server.dataserver`, and the download in `yabrp.server.chargers` | none | none |
+| I30 shared data server | `yabrp.server.dataserver` and `yabrp.server.files`, and the download in `yabrp.server.chargers` and `yabrp.server.structures` | none | none |
+| I21 free plugs | `yabrp.server.plugs` | `yabrp.shared.plan` (`PlugsNow`) | `0010_plug_ids.sql` |
 
 Files that several issues touch:
 
@@ -60,6 +61,17 @@ The free servers have limits. The road server takes one request a second and 100
 
 `GET /api/v1/plans/{id}/trace` tells why a plan came out as it did. The last 200 plans and traces are in the table `plan`, but not when Google gives the roads. What happened on the road is in memory only.
 
+### The page in a browser
+
+`webtest/` tests the page in Chromium, at a computer size and a phone size, against a server with `YABRP_SOURCES=fake`, a made-up access code and made-up chargers east of 9.6°. It needs Node 24 and a built server, and no network: Leaflet comes from `node_modules`, the map pictures are empty, and a request to anywhere else fails the test, as does an error in the console. CI runs it in the job `web`, and keeps the pictures of each test.
+
+```sh
+./gradlew :server:installDist
+cd webtest && npm ci && npx playwright install chromium && npx playwright test
+```
+
+`YABRP_SERVER_DIST` takes a server that is already built. The pictures are in `webtest/results`.
+
 ## The dongle
 
 `yabrp.android.obd` reads an e-Golf 2019 through a Vgate vLinker MC+. `DongleReader` holds the safety rules of design 11.7. Nothing else may send a request to the car.
@@ -87,6 +99,18 @@ After a real drive the app compares the whole drive with its plan, at the real s
 | Manual | the number of the user stays. A trip still corrects itself |
 
 `POST /api/v1/vehicles/{id}/shown` works out the number from the average on the display. A slow average has stops and short cold trips in it, which the model does not know, so it is unsure. The answer suggests a change only when it is 1.5 doubts away, and then a number between the two. 155 Wh/km without a speed gives 203 with a doubt of 37, so the 190 stays.
+
+## Cars
+
+`yabrp.server.vehicles.catalogue` has the e-Golf, made by hand, and the cars of `vehicles/open-ev-data.json`. `tools/cars/build.py` makes that file from a release of [open-ev-data](https://github.com/open-ev-data/open-ev-data-dataset) (CDLA-Permissive-2.0) and prints what it left out. The dataset has cars from 2023 on, only what a maker publishes, and mistakes. So the script keeps the cars that are sold in Europe, gives them the European plugs, and leaves out cars without a WLTP range, a weight or fast charging, and those with an impossible range.
+
+`GET /api/v1/vehicles/{id}` lists every value with its origin: `specification`, `open-ev-data` (nobody has checked it) or `estimate`. The consumption at 110 km/h is always an estimate:
+
+1. The force in the WLTP test follows from the usable battery and the WLTP range.
+2. Rolling follows from the weight. The rest is air, and at 110 km/h there is 2.03 times as much of it as in the test. Both numbers are set so that the e-Golf gets its 190 Wh/km.
+3. The result stays between 1.30 and 1.45 times the WLTP consumption. The e-Golf has 1.37. Without the lower limit a streamlined car comes out too good.
+
+The method knows one car only, the e-Golf. Every car that somebody has measured makes it better.
 
 ## Speed
 
@@ -154,6 +178,7 @@ The simulator is in the tests, `yabrp.server.simulator`. It drives plans with it
 mkdir -p server/build/sim-data
 cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db server/build/sim-data/
 python3 scripts/sim-tunnels.py
+cp -r ~/.local/share/yabrp-dev/structures server/build/sim-data/
 ./gradlew :server:test --tests '*SimulatedDrives*' -i
 ```
 
@@ -190,6 +215,8 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 | The server | keeps that part of the old road with its turns and asks for a road from there, in the driving direction (`ReplanRequest.aheadM`, `RoadAhead.kt`). It never keeps road past 300 m before the next stop or ferry |
 | Fits | the car is still at least 12 s and 150 m before the point where the two roads part, and the battery is within 3 points of the new plan. Off the road: within 60 m of the new one |
 | Does not fit | it asks once more by itself, now with the real answer time. After that the old plan stays and the app says so |
+| Off the road, and no answer fits | asks again after 1, 2, 4, 8 and then every 15 minutes, until the car has driven 1 km on a road of the plan |
+| On board of a ferry | a place more than 400 m from any road and near the line of a ferry of `OsrmRoutes.kt` is on the water. The plan starts at the port ahead, when the ship gets there (`Plan.startsOnShip`). Until then the battery stays, and nothing warns or asks. The port is the one in the driving direction, or without one the port nearer to the next stop. Other ferries, such as those over the fjords, come from the file of the country, with their course on the map (`RoadStructures.ferriesNear`) |
 | Accept, too late | the plan is not taken. yabrp plans again |
 
 **When the driver does nothing** the warning stays. yabrp looks for chargers of 40 kW or more within 3 km of the road ahead and names the last one that the car reaches with 3%, also on the car screen. The question comes back, with the voice and a new notification, 15 km before it, 5 km before it, and when no charger is in reach any more. Without a signal it uses the chargers of the alternatives.
@@ -238,6 +265,65 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 | `OsrmTurns.kt` (server), `drive/Turns.kt` | The turns of the road server, in words, with lanes, and Android's voice. After leaving the road the drive asks for a new plan by itself |
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
+
+## Free plugs
+
+`yabrp.server.plugs`. A charger of a plan has `now`: how many of its plugs are free, broken and known, and when the source said so (`PlugsNow`). `GET /api/v1/plans/{id}/plugs` gives the newest for all chargers of a plan, by their ID. [data-server.md](data-server.md#free-plugs) has the sources.
+
+| Rule | Number |
+|---|---|
+| Changes a plan | only news of the last 15 minutes. Up to 30 minutes it is shown |
+| All plugs in use | counts as 15 minutes of waiting for a car that is there now, and nothing for one that comes in an hour |
+| All plugs broken | counts as 30 minutes for a car that is there within 6 hours |
+
+The numbers are estimates. They decide only between chargers that are almost as good, and the times of the plan do not have them. `wait` in `Search.kt` holds them.
+
+## Links and live data for others
+
+**A link to a plan.** `POST /api/v1/plans/{id}/links` with `{"days":7,"exactStart":false}` gives `path`, which goes behind the address of the server. `GET /api/v1/links` lists the links, `DELETE /api/v1/links/{id}` takes one back. The page `shared.html` asks `/shared/plan` with the secret, which is behind the `#` and so in no log of a proxy. The database has only its SHA-256 and a copy of the plan (`SharedPlan`), made when the link is made. With Google there are no links, because its roads may not be stored.
+
+A hidden start is a square of a fixed grid. Everything inside it is left out, and the metres count only the road that is shown. A circle around the home would give its middle away after a few links, and the true length of the first leg would lead back to the door.
+
+**ABRP's format.** `GET` and `POST /abrp/1/tlm/send` and `/abrp/1/tlm/bulk` take what ABRP's [telemetry API](https://abetterrouteplanner.com/resources/api/telemetry) takes: parameters in the address, a form or JSON, also mixed. The token is the access code or the send token. Tried on 28 December 2026 with [teslamate-abrp](https://github.com/fetzu/teslamate-abrp), with a made-up car on an MQTT broker and only the address changed in its code. It has no setting for the address.
+
+## Tunnels and bridges
+
+`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner takes a height at both ends and draws a straight line between (`KnownTunnels`). The 15% rule of `RoadHeights.kt` is only for a road through a country without data yet. It also knows the car ferries: `RoadStructures.ferriesNear(place)`, see [data-server.md](data-server.md#car-ferries).
+
+```kotlin
+val found = structures.along(route.points, withinM = 8.0, along = metresOfEachPoint)
+found.stretches // Stretch(fromM, toM, kind, layer), in the order of the road
+found.missing   // countries on the road without data yet
+structures.credit
+```
+
+It never waits for a network. `withinM` is 8 for a road that comes from OpenStreetMap and 20 for one of Google. `along` can be left out. Then the metres are those of the line itself.
+
+Checked on 28 December 2026 against the surveyed road heights of the Norwegian road authority, a height every 200 m. Climb in metres, and in brackets how far the worst 5% of the heights are off:
+
+| Road | Surveyed | Terrain | `roadHeights` | Straight through tunnels and bridges | The same, following the terrain only beyond ±5 m |
+|---|---|---|---|---|---|
+| Voss to Bergen, 100 km | 774 | 5,301 (233) | 1,570 (68) | 1,406 (24) | 808 (22) |
+| E6 Vinstra to Sjoa past Kvam, 18 km | 298 | 1,037 (642) | 336 (7) | 326 (11) | 255 (16) |
+| Lysebotn to Sirdal, 35 km | 1,222 | 1,547 (18) | 1,270 (17) | 1,306 (17) | 1,150 (20) |
+
+To repeat it, with a folder that keeps what it downloads. The first run takes some minutes:
+
+```sh
+YABRP_SURVEY=$HOME/yabrp-survey ./gradlew :server:test --tests '*SurveyedRoads*' --rerun -i
+```
+
+The surveyed heights are from Statens vegvesen, Nasjonal vegdatabank (NVDB), under the [Norwegian Licence for Open Government Data](https://www.nvdb.no/en/how-to-use-nvdb/terms-of-use-of-data-in-nvdb/). The repository has none of them.
+
+The real tunnels matter where many short ones follow each other, as between Voss and Bergen. There `roadHeights` alone is off by up to 68 m. On the other two roads it is as good. The climb that is left over is mostly noise of the terrain beside a road cut into a mountainside, and not tunnels.
+
+That noise belongs to the height every 200 m of this check. The planner takes one every 800 m, and there the tunnels are enough. A dead band alone is not, and on top of the tunnels it hides real climbs. Climb in metres, the mean of four positions of the samples. "Hidden" is the most energy that the plan misses between any two places, in battery points of the e-Golf, for the worst position:
+
+| Road | Surveyed | 15% rule: climb, hidden | 15% rule and ±5 m | Tunnels | Tunnels and ±5 m |
+|---|---|---|---|---|---|
+| Voss to Bergen | 761 | 1,335, 2.2 | 1,086, 2.4 | 741, 1.1 | 501, 1.8 |
+| E6 past Kvam | 298 | 303, 1.0 | 264, 1.1 | 271, 0.3 | 233, 0.5 |
+| Lysebotn to Sirdal | 1,222 | 1,097, 3.6 | 1,026, 3.6 | 1,111, 1.3 | 1,037, 1.6 |
 
 ## Where things are set
 

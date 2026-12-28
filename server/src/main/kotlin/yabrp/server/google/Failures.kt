@@ -20,3 +20,6 @@ internal suspend fun <T> orFail(source: String, code: String = SOURCE_UNAVAILABL
     } catch (e: Exception) {
         throw SourceException(code, "$source did not give a usable answer (${e::class.simpleName})")
     }
+
+/** The same error for the log, with its kind and place in the code. Its message can hold an address, a position or a key. */
+internal fun Throwable.withoutMessage(): Throwable = Exception(javaClass.name, cause?.withoutMessage()).also { it.stackTrace = stackTrace }

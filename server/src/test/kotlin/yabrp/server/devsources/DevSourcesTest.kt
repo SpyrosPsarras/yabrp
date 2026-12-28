@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.testTimeSource
 import org.junit.jupiter.api.io.TempDir
 import yabrp.server.google.Place
+import yabrp.server.planner.FerryLine
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteStep
@@ -35,6 +36,40 @@ class DevSourcesTest {
     private val oslo = LatLon(59.9111, 10.7528)
     private val trondheim = LatLon(63.4305, 10.3951)
     private val middle = LatLon(61.0, 10.5)
+
+    @Test
+    fun `far from a road and near the line of a ferry is on board, and the ship gets to the port ahead`() {
+        // Made-up places between Horten and Moss.
+        val here = LatLon(59.415, 10.57)
+        val (west, east) = LatLon(59.27, 10.41) to LatLon(59.28, 11.11)
+        fun ferry(metres: Int) = OsrmRoutes(http("""{"code":"Ok","waypoints":[{"distance":$metres,"location":[10.5,59.4]}]}"""))
+        fun landing(heading: Double?, next: LatLon, metres: Int = 2_400) = runBlocking { ferry(metres).landing(here, heading, next) }
+
+        assertEquals(LatLon(59.43, 10.65), landing(95.0, west)!!.port)
+        assertEquals(LatLon(59.42, 10.49), landing(-80.0, east)!!.port)
+        // Without a direction the trip tells it.
+        assertEquals(LatLon(59.43, 10.65), landing(null, east)!!.port)
+        assertEquals(35 * 60 / 2.0, landing(null, east)!!.seconds, 200.0)
+        assertEquals("Moss - Horten", landing(null, east)!!.ferry)
+        assertEquals(null, landing(95.0, east, metres = 60), "on an island or in the queue at the port")
+        requests.clear()
+        assertEquals(null, runBlocking { ferry(3_000).landing(LatLon(61.0, 9.0), 95.0, east) }, "in the mountains")
+        assertTrue(requests.isEmpty(), "no request away from the sea")
+    }
+
+    @Test
+    fun `a ferry over a fjord is known from the map`() {
+        // A made-up line with a bend.
+        val fjord = FerryLine("A - B", listOf(LatLon(61.00, 6.00), LatLon(61.03, 6.03), LatLon(61.03, 6.10)), 1_200.0)
+        fun landing(here: LatLon, heading: Double?) = runBlocking {
+            OsrmRoutes(http("""{"code":"Ok","waypoints":[{"distance":900,"location":[6.0,61.0]}]}""")) { listOf(fjord) }.landing(here, heading, LatLon(61.0, 7.0))
+        }
+
+        assertEquals(LatLon(61.03, 6.10), landing(LatLon(61.03, 6.05), 90.0)!!.port)
+        assertEquals(LatLon(61.00, 6.00), landing(LatLon(61.03, 6.05), 250.0)!!.port)
+        assertTrue(landing(LatLon(61.03, 6.05), null)!!.seconds in 300.0..700.0)
+        assertEquals(null, landing(LatLon(61.08, 6.05), 90.0), "5 km beside its course")
+    }
 
     @Test
     fun `an OSRM route becomes legs and steps, with one line through all of them`() {
