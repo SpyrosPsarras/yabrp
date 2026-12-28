@@ -60,14 +60,18 @@ val PlanFerry.minutes get() = boardingMinutes + crossingMinutes
 val PlanStop.roadMinutes get() = driveMinutes - ferries.sumOf { it.minutes }
 val PlanStop.roadM get() = distanceM - ferries.sumOf { it.distanceM }
 
+/** The car charges a short walk from a place of the user, during the stay. Then the stop is that place, with [PlanStop.charger]. */
+val PlanStop.chargesNear get() = walkM != null
+
 /** When the car arrives at each stop and leaves it. The extra time of a charge stop is what the total has more than driving and charging. */
 fun schedule(stops: List<PlanStop>, totals: PlanTotals, start: Long): List<Pair<Long, Long>> {
-    val extra = (totals.totalMinutes - totals.driveMinutes - totals.chargeMinutes - stops.sumOf { it.waitMinutes }) / stops.count { it.charger != null }.coerceAtLeast(1)
+    // During a stay the car is parked anyway.
+    val extra = (totals.totalMinutes - totals.driveMinutes - totals.chargeMinutes - stops.sumOf { it.waitMinutes }) / stops.count { it.charger != null && !it.chargesNear }.coerceAtLeast(1)
     var time = start.toDouble()
     return stops.map { stop ->
         time += stop.driveMinutes * 60_000
         val arrive = time.toLong()
-        if (stop.charger != null) time += (stop.chargeMinutes + extra) * 60_000
+        if (stop.charger != null) time += (stop.chargeMinutes + if (stop.chargesNear) 0.0 else extra) * 60_000
         time += stop.waitMinutes * 60_000
         arrive to time.toLong()
     }

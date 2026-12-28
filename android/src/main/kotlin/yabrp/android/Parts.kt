@@ -205,9 +205,13 @@ fun Chip(text: String, on: Boolean = false, tap: () -> Unit) {
 
 /** A chip with an icon. It does something, or it is a choice that is [on]. */
 @Composable
-fun SignChip(@DrawableRes icon: Int, text: String, on: Boolean = false, tap: () -> Unit) {
+fun SignChip(@DrawableRes icon: Int, text: String, on: Boolean = false, label: String? = null, tap: () -> Unit) {
     val c = LocalColours.current
-    Row(Modifier.heightIn(44.dp).clip(PILL).background(if (on) c.accent else c.control).clickable(role = Role.Button, onClick = tap).padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    Row(
+        Modifier.heightIn(44.dp).clip(PILL).background(if (on) c.accent else c.control).clickable(role = Role.Button, onClick = tap)
+            .then(if (label == null) Modifier else Modifier.semantics(mergeDescendants = true) { contentDescription = label }).padding(horizontal = 14.dp),
+        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+    ) {
         Sign(icon, if (on) c.onAccent else c.text, 18.dp)
         Text(text, color = if (on) c.onAccent else c.text, style = Type.text, maxLines = 1)
     }

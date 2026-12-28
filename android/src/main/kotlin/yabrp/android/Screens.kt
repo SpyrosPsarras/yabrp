@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -102,6 +103,7 @@ import yabrp.android.drive.sceneKey
 import yabrp.shared.api.SearchResult
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
+import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
@@ -591,18 +593,24 @@ private fun StopList(stops: List<PlanStop>, times: List<Pair<Long, Long>>?, star
         val time = times?.get(i)?.let { clock(if (i == 0) it.second else it.first, start) }.orEmpty()
         CardBox(color = if (stop.validStep) c.card else c.badSoft, tap = { open(i) }) {
             val charger = stop.charger
-            if (charger == null) {
+            if (charger == null || stop.chargesNear) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Sign(stopIcon(stops, i))
                     Text(stop.name.substringBefore(',').ifBlank { "Unnamed place" }, Modifier.weight(1f), c.text, style = Type.strong)
                     if (edited(i)) Dot()
                     Text(time, color = c.muted, style = Type.text)
                 }
-                Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                    Sign(R.drawable.ic_battery_medium)
-                    Text(level(stop.arrivalPercent ?: stop.departurePercent), color = c.text, style = Type.strong)
-                    if (stop.waitMinutes >= 1) Text("stay ${duration(stop.waitMinutes)}", color = c.muted, style = Type.text)
+                // With large text the stay goes below the battery, whole.
+                FlowRow(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.align(Alignment.CenterVertically), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                        Sign(if (charger == null) R.drawable.ic_battery_medium else R.drawable.ic_battery_charging)
+                        Text(if (charger == null) level(stop.arrivalPercent ?: stop.departurePercent) else "${level(stop.arrivalPercent)} to ${level(stop.departurePercent)}", color = c.text, style = Type.strong)
+                    }
+                    val stay = stop.stayMinutes ?: stop.waitMinutes
+                    if (stay >= 1) Text("stay ${duration(stay)}", Modifier.align(Alignment.CenterVertically), c.muted, style = Type.text)
+                    else if (stop.chargersNear.isNotEmpty() && i in 1 until stops.lastIndex) NearHint(stop.chargersNear.size) { open(i) }
                 }
+                if (charger != null) Box(Modifier.padding(top = 6.dp)) { NearCharge(charger, stop.walkM ?: 0) }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Sign(R.drawable.ic_zap, c.charge)
@@ -718,11 +726,13 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
     val stops = state.shownStops
     val stop = stops.getOrNull(state.chosenStop) ?: return planPage(state, Drive(), live, model, PageStack())
     val charger = stop.charger
+    // A place of the user where the car charges nearby is still that place.
+    val own = charger?.takeIf { !stop.chargesNear }
     val totals = state.alternative?.totals ?: state.plan?.plan?.totals
     val time = totals?.let { schedule(stops, it, state.planStart)[state.chosenStop] }
     return SheetPage(
         "stop ${state.chosenStop}",
-        head = { TopRow(charger?.network ?: stop.name.substringBefore(','), null, { RoundButton(R.drawable.ic_close, "Close this stop") { model.back() } }) },
+        head = { TopRow(own?.network ?: stop.name.substringBefore(','), null, { RoundButton(R.drawable.ic_close, "Close this stop") { model.back() } }) },
         summary = {
             val c = LocalColours.current
             Text(stop.name, color = c.text, style = Type.large)
@@ -732,6 +742,7 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                     Text("${it.powerKw.roundToInt()} kW", color = c.charge, style = Type.strong)
                     Text(listOfNotNull(plugName(it.plug), plugs(it.plugs)).joinToString(" · "), Modifier.padding(start = 6.dp), c.muted, style = Type.text)
                 }
+                stop.walkM?.let { metres -> Fact(R.drawable.ic_footprints, "$metres m · ${it.network ?: it.name}", "Walk") }
                 NearFacts(it)
             }
             if (!stop.validStep) Message("Battery too low here.\nThe battery does not reach this stop with enough left.", bad = true)
@@ -757,12 +768,13 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                 // The car stands, or a passenger has the phone. Only the next stop, because every later one can still change.
                 if (live.ahead.firstOrNull()?.index == i && i < stops.lastIndex) {
                     var wish by remember(stop.name) { mutableStateOf(StopWish()) }
-                    StopWishes(wish, charger != null, stop, time?.second) { change -> wish = wish.change() }
+                    StopWishes(wish, own != null, stop, time?.second) { change -> wish = wish.change() }
                     if (!wish.empty) WideButton("Plan the rest with this", main = true, icon = R.drawable.ic_route) {
                         driving.live.goTo(
                             Stop(
-                                stop.lat, stop.lon, stop.name, chargeHere = charger != null, minArrivalPercent = wish.arrive?.toDouble(), chargeToPercent = wish.chargeTo?.toDouble(),
+                                stop.lat, stop.lon, stop.name, chargeHere = own != null, minArrivalPercent = wish.arrive?.toDouble(), chargeToPercent = wish.chargeTo?.toDouble(),
                                 leaveAt = wish.leaveAt?.let(kotlin.time.Instant::fromEpochMilliseconds), stayMinutes = wish.stay?.toDouble(),
+                                chargeNear = charger?.takeIf { own == null }?.let { ChargeNear(it.id, it.plug) },
                             ),
                         )
                         model.openNavigation()
@@ -772,10 +784,12 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
             }
             if (i in 1 until stops.lastIndex) {
                 val at = state.placeOf(i)
-                StopWishes(at?.let { state.stops[it]?.wish } ?: StopWish(), charger != null, stop, time?.second) { change -> model.wish(i, change) }
-                if (charger != null) ListBox(listOfNotNull(
+                val wish = at?.let { state.stops[it]?.wish } ?: StopWish()
+                StopWishes(wish, own != null, stop, time?.second) { change -> model.wish(i, change) }
+                if (own == null) ChargeNearChoice(stop, wish) { change -> model.wish(i, change) }
+                if (own != null) ListBox(listOfNotNull(
                     { Item(R.drawable.ic_replace, "Use another charger here") { model.openReplace(i) } },
-                    { Item(R.drawable.ic_ban, "Never use this charger", end = null) { model.exclude(charger) } },
+                    { Item(R.drawable.ic_ban, "Never use this charger", end = null) { model.exclude(own) } },
                     if (at != null) ({ Item(R.drawable.ic_trash_2, "Take it out of the trip", end = null) { model.removeStop(at); model.back() } }) else null,
                 ))
             }

@@ -11,16 +11,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import yabrp.shared.api.FoundCharger
+import yabrp.shared.plan.ChargeNear
+import yabrp.shared.plan.NearbyCharger
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
@@ -181,6 +188,58 @@ fun StopWishes(wish: StopWish, charges: Boolean, planned: PlanStop?, leaves: Lon
         if (charges) Note("Charging is in this time.")
     }
 }
+
+// ---- Charging near a stop
+
+const val NEAR_INFO = "While you stay 20 minutes or more, yabrp can charge the car at a charger up to 600 m away, " +
+    "when that makes the trip faster. The walk both ways counts in the time. Only chargers with a known power that fit your filters."
+
+/** A charger near a place: power and walk, as icons with numbers. */
+@Composable
+fun NearCharge(charger: PlanCharger, metres: Int) = Row(Modifier.semantics(mergeDescendants = true) { }, Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+    val c = LocalColours.current
+    Sign(R.drawable.ic_zap, c.charge, 18.dp)
+    Text("${charger.powerKw.roundToInt()} kW", color = c.charge, style = Type.strong, maxLines = 1)
+    Text("·", Modifier.padding(horizontal = 2.dp), c.muted, style = Type.text)
+    Sign(R.drawable.ic_footprints, c.muted, 18.dp, "Walk")
+    Text("$metres m", color = c.muted, style = Type.text, maxLines = 1)
+}
+
+/** As planned, no charge, or one of the chargers near a stop of the user. A charger needs a stay, so it gets one. */
+@Composable
+fun ChargeNearChoice(planned: PlanStop, wish: StopWish, change: (StopWish.() -> StopWish) -> Unit) {
+    if (planned.chargersNear.isEmpty()) return
+    val c = LocalColours.current
+    val no = ChargeNear()
+    Heading("Charge nearby", NEAR_INFO)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Chip("As planned", wish.chargeNear == null) { change { copy(chargeNear = null) } }
+        SignChip(R.drawable.ic_ban, "No charge", wish.chargeNear == no) { change { copy(chargeNear = no) } }
+    }
+    fun NearbyCharger.used() = wish.chargeNear?.let { it.chargerId == charger.id && it.plug in setOf(null, charger.plug) }
+        ?: (planned.chargesNear && planned.charger?.id == charger.id && planned.charger?.plug == charger.plug)
+    ListBox(planned.chargersNear.map { near ->
+        {
+            val on = near.used()
+            Row(
+                Modifier.fillMaxWidth().heightIn(48.dp).selectable(on, role = Role.RadioButton) {
+                    change { copy(chargeNear = ChargeNear(near.charger.id, near.charger.plug), stay = stay ?: if (leaveAt == null) 45 else null) }
+                }.padding(14.dp, 8.dp),
+                Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    NearCharge(near.charger, near.metres)
+                    Text(listOfNotNull(near.charger.network, near.charger.name).distinct().joinToString(", "), color = c.muted, style = Type.small, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (on) Sign(R.drawable.ic_check, c.accent)
+            }
+        }
+    })
+}
+
+/** On the card of a stop without a stay: chargers are near. A tap opens the stop, where the stay is chosen. */
+@Composable
+fun NearHint(count: Int, tap: () -> Unit) = SignChip(R.drawable.ic_zap, "$count", tap = tap, label = "$count chargers near. Choose a stay")
 
 // ---- Chargers in a list
 

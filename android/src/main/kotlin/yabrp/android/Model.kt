@@ -25,6 +25,7 @@ import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.nearest
+import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.car.CarSettings
 import yabrp.shared.car.CarValues
@@ -82,6 +83,8 @@ data class StopWish(
     val leaveAt: Long? = null,
     /** Minutes. */
     val stay: Int? = null,
+    /** Charging a short walk away during the stay. */
+    val chargeNear: ChargeNear? = null,
 ) {
     val empty get() = this == NONE
 
@@ -254,9 +257,9 @@ data class AppState(
     /** The place of the trip that is the stop [index] of the shown plan. Null for a charger that the planner chose. */
     fun placeOf(index: Int): Int? {
         val stop = shownStops.getOrNull(index) ?: return null
-        stop.charger?.let { charger -> return stops.indexOfFirst { it?.charger?.id == charger.id }.takeIf { it >= 0 } }
+        stop.charger?.takeIf { !stop.chargesNear }?.let { charger -> return stops.indexOfFirst { it?.charger?.id == charger.id }.takeIf { it >= 0 } }
         // The trip can already have chargers that this plan does not know.
-        val nth = shownStops.take(index).count { it.charger == null }
+        val nth = shownStops.take(index).count { it.charger == null || it.chargesNear }
         return stops.indices.filter { stops[it]?.charger == null }.getOrNull(nth)
     }
 
@@ -452,7 +455,7 @@ class Model(
 
     /** The form shows the trip of the plan, without the chargers that yabrp chose. */
     private fun AppState.withPlan(response: PlanResponse, saved: List<Place?>?): AppState {
-        val places = saved ?: response.plan.stops.filter { it.charger == null }.map { if (it.name == HERE.label) HERE else Place(it.name, it.lat, it.lon) }
+        val places = saved ?: response.plan.stops.filter { it.charger == null || it.chargesNear }.map { if (it.name == HERE.label) HERE else Place(it.name, it.lat, it.lon) }
         val battery = response.plan.stops.firstOrNull()?.departurePercent?.roundToInt()
         return copy(plan = response, stops = if (places.size < 2) stops else places, battery = battery ?: this.battery)
     }
@@ -713,7 +716,7 @@ class Model(
                 val wish = it.wish.takeIf { _ -> i in 1 until last } ?: StopWish()
                 Stop(
                     it.lat ?: here!!.first, it.lon ?: here!!.second, it.label, it.placeId, chargeHere = it.charger != null && i in 1 until last,
-                    wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(),
+                    wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(), wish.chargeNear,
                 )
             }
             show(now, planned(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues)))
@@ -735,10 +738,15 @@ class Model(
         work("Checking this plan", SLOW) {
             val request = PlanRequest(
                 stops.mapIndexed { i, it ->
-                    val wish = now.placeOf(i)?.let { at -> now.stops[at]?.wish }?.takeIf { i in 1 until stops.lastIndex } ?: StopWish()
+                    val place = now.placeOf(i)?.let { at -> now.stops[at] }
+                    val wish = place?.wish?.takeIf { i in 1 until stops.lastIndex } ?: StopWish()
+                    // The place itself, and the charger near it that this plan used.
+                    val near = it.charger?.takeIf { _ -> it.chargesNear }
                     Stop(
-                        it.lat, it.lon, it.name, chargeHere = it.charger != null, minArrivalPercent = wish.arrive?.toDouble(), chargeToPercent = wish.chargeTo?.toDouble(),
+                        place?.lat?.takeIf { near != null } ?: it.lat, place?.lon?.takeIf { near != null } ?: it.lon, it.name, chargeHere = it.charger != null && near == null,
+                        minArrivalPercent = wish.arrive?.toDouble(), chargeToPercent = wish.chargeTo?.toDouble(),
                         leaveAt = wish.leaveAt?.let(Instant::fromEpochMilliseconds), stayMinutes = wish.stay?.toDouble(),
+                        chargeNear = near?.let { c -> ChargeNear(c.id, c.plug) } ?: wish.chargeNear,
                     )
                 },
                 stops.first().departurePercent ?: now.battery.toDouble(),
