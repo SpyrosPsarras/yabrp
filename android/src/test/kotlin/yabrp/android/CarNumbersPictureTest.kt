@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.Json
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -72,8 +73,9 @@ class CarNumbersPictureTest {
         override fun get(name: String) = saved[name]
         override fun set(name: String, value: String?) { if (value == null) saved -= name else saved[name] = value }
     }
-    private val model = Model(store, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), { MapKey.NONE }, { null }, { listOf(it) }, { 1_798_000_000_000 })
+    private val model = Model(store, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), { MapKey.NONE }, { null }, { listOf(it) }, { 1_798_000_000_000 })
 
+    @Before fun answers() = app.registerIdlingResource(NoCalls)
     @After fun stop() = server.close()
 
     private fun picture(name: String) {
@@ -115,7 +117,7 @@ class CarNumbersPictureTest {
         app.onNodeWithText("What your car shows").performScrollTo().performClick()
         app.onAllNodes(hasSetTextAction())[0].performTextInput("155")
         app.onNodeWithText("Work it out").performScrollTo().performClick()
-        app.waitUntil(10_000) { app.onAllNodesWithText("OK").fetchSemanticsNodes().isNotEmpty() }
+        app.onNodeWithText("OK").assertExists()
         assertTrue(app.onAllNodesWithText("Use", substring = true).fetchSemanticsNodes().isEmpty())
         assertEquals(155.0, Json.decodeFromString<yabrp.shared.api.ShownAverage>(server.asked.last { "/shown" in it.line }.body).whPerKm, 0.0)
         picture("car-numbers-shown-light")
@@ -130,7 +132,6 @@ class CarNumbersPictureTest {
         app.onNodeWithText("What your car shows").performScrollTo().performClick()
         app.onAllNodes(hasSetTextAction())[0].performTextInput("19,0")
         app.onNodeWithText("Work it out").performScrollTo().performClick()
-        app.waitUntil(10_000) { app.onAllNodesWithText("Use 22.8 kWh/100 km").fetchSemanticsNodes().isNotEmpty() }
         app.onNodeWithText("Use 22.8 kWh/100 km").performScrollTo().performClick()
         assertEquals(228.0, model.state.value.car.values().referenceWhPerKm!!, 0.0)
     }

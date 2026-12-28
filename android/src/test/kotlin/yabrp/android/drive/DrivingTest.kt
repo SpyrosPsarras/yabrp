@@ -33,9 +33,11 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import yabrp.android.App
+import yabrp.android.Calls
 import yabrp.android.CarMap
 import yabrp.android.CarSession
 import yabrp.android.Store
+import yabrp.android.network
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.VehicleSummary
@@ -43,6 +45,10 @@ import java.time.Duration
 
 /** The app after the first set-up, without a server that answers. */
 class DriveApp : App() {
+    init {
+        network = Calls
+    }
+
     private val saved = mutableMapOf<String, String?>(
         "server" to "http://127.0.0.1:1", "vehicle" to Json.encodeToString(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019")),
     )
@@ -53,7 +59,26 @@ class DriveApp : App() {
     }
 }
 
-fun wait(seconds: Double) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis((seconds * 1000).toLong()))
+/** Lets every answer of the network arrive, without moving the clock of the test. */
+fun settle() {
+    val main = shadowOf(Looper.getMainLooper())
+    do {
+        main.idle()
+        Calls.await()
+    } while (!main.isIdle)
+}
+
+/** Moves the clock of the test in small steps. An answer takes none of its time, however slow the machine is. */
+fun wait(seconds: Double) {
+    var left = (seconds * 1000).toLong()
+    while (left > 0) {
+        settle()
+        val step = minOf(left, 250)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(step))
+        left -= step
+    }
+    settle()
+}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = DriveApp::class)

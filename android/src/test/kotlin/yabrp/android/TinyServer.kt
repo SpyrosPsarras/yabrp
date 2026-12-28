@@ -13,6 +13,10 @@ class TinyServer(private val answer: (Asked) -> Pair<Int, String>) : AutoCloseab
     val asked = CopyOnWriteArrayList<Asked>()
     val url = "http://127.0.0.1:${socket.localPort}"
 
+    init {
+        network = Calls
+    }
+
     private val worker = thread(isDaemon = true) {
         while (!socket.isClosed) runCatching {
             socket.accept().use { client ->

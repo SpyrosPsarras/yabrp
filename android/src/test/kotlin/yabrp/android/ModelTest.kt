@@ -1,8 +1,6 @@
 package yabrp.android
 
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -21,9 +19,7 @@ import yabrp.shared.car.CarValues
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanTotals
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.CoroutineContext
+import java.util.concurrent.CountDownLatch
 
 class ModelTest {
     private val saved = mutableMapOf<String, String>()
@@ -38,13 +34,11 @@ class ModelTest {
     private var clock = 1_000L
     private var links = { url: String -> listOf(url) }
 
-    /** The thread of the test is the main thread, as in the app. Answers of the server wait for it and never run beside the test. */
-    private val main = object : CoroutineDispatcher() {
-        val waiting = LinkedBlockingQueue<Runnable>()
-        private val thread = Thread.currentThread()
-        override fun isDispatchNeeded(context: CoroutineContext) = Thread.currentThread() !== thread
-        override fun dispatch(context: CoroutineContext, block: Runnable) = waiting.put(block)
-    }
+    private val main = MainThread()
+    private val life = SupervisorJob()
+
+    /** Holds the answer to a plan until the test lets it go. */
+    private var gate = CountDownLatch(0)
 
     private var good = "good"
 
@@ -56,23 +50,31 @@ class ModelTest {
             "/status" in asked.line -> 200 to status
             "/vehicles" in asked.line -> 200 to """[{"id":"e-golf","name":"e-Golf"}]"""
             "/search" in asked.line -> 200 to found
-            else -> 200 to (answers.poll() ?: Json.encodeToString(PlanResponse("p1", plan)))
+            else -> {
+                gate.await()
+                200 to (answers.poll() ?: Json.encodeToString(PlanResponse("p1", plan)))
+            }
         }
     }
 
-    private fun model() = Model(store, CoroutineScope(SupervisorJob() + main),
+    private fun model() = Model(store, CoroutineScope(life + main),
         { if (it == null) MapKey.NONE else MapKey.READY }, { position }, { links(it) }, { clock })
 
     @After
-    fun stop() = server.close()
+    fun stop() {
+        gate.countDown()
+        server.close()
+    }
 
-    /** Runs what waits for the main thread until the state is as asked. */
-    private fun Model.waitFor(what: (AppState) -> Boolean = { it.busy == null }): AppState {
-        val end = System.nanoTime() + 30_000_000_000
-        while (!what(state.value)) {
-            val next = main.waiting.poll(end - System.nanoTime(), TimeUnit.NANOSECONDS) ?: throw AssertionError("Still waiting. ${state.value.copy(plan = null)}")
-            next.run()
-        }
+    /** Until every answer is there. */
+    private fun Model.waitFor(): AppState {
+        main.idle()
+        assertNull(state.value.busy)
+        return state.value
+    }
+
+    private fun Model.waitFor(what: (AppState) -> Boolean): AppState {
+        main.until({ what(state.value) }) { state.value.copy(plan = null) }
         return state.value
     }
 
@@ -314,11 +316,13 @@ class ModelTest {
     @Test
     fun `cancel also ends the waiting for the chargers`() {
         val model = ready()
-        answers += Json.encodeToString(PlanResponse("p0", Plan(PlanStatus.NOTFOUND, stops = emptyList()), retryAfterS = 1))
+        answers += Json.encodeToString(PlanResponse("p0", Plan(PlanStatus.NOTFOUND, stops = emptyList()), retryAfterS = 600))
         model.plan()
-        runBlocking { withTimeout(5_000) { while (server.asked.none { "/plans" in it.line }) kotlinx.coroutines.delay(10) } }
+        main.idle()
+        assertEquals("it waits", "Planning your trip", model.state.value.busy)
         model.cancel()
-        Thread.sleep(1_500)
+        main.idle()
+        assertEquals("nothing goes on", 0, life.children.count { it.isActive })
         assertEquals(1, server.asked.count { "/plans" in it.line })
         assertNull(model.state.value.plan)
     }
@@ -326,11 +330,15 @@ class ModelTest {
     @Test
     fun `cancel stops waiting`() {
         val model = ready()
+        gate = CountDownLatch(1)
         model.plan()
         model.cancel()
         assertNull(model.state.value.busy)
-        Thread.sleep(200)
+        // The answer comes after the cancel.
+        gate.countDown()
+        main.idle()
         assertEquals(Screen.FORM, model.state.value.screen)
+        assertNull(model.state.value.plan)
     }
 
     @Test

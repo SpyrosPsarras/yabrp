@@ -1,5 +1,6 @@
 package yabrp.android
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -30,6 +31,9 @@ import java.net.URL
 
 // A newer server may send fields that this app does not know.
 val json = Json { ignoreUnknownKeys = true }
+
+/** Where calls to the network wait for their answer. The tests put their own here, which knows when none is on its way. */
+internal var network: CoroutineDispatcher = Dispatchers.IO
 
 /** [message] is for the user. [code] is UNREACHABLE, NOT_YABRP or a code of the server. */
 class ServerException(val code: String, message: String) : Exception(message)
@@ -66,7 +70,7 @@ class YabrpClient(private val server: String, private val code: String, private 
     suspend fun telemetry(samples: List<LiveSample>): TelemetryReply = call("telemetry", json.encodeToString(samples))
 
     private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000, method: String = "POST"): T {
-        val (status, text) = withContext(Dispatchers.IO) { send(path, body, timeoutMs, method) }
+        val (status, text) = withContext(network) { send(path, body, timeoutMs, method) }
         refused(status == 401)
         if (status == 401) throw ServerException("UNAUTHORIZED", if (code.isEmpty()) "This server needs its access code. $FIND_CODE" else "This is not the access code of your server. Compare it letter by letter. Capitals and lines do not matter. $FIND_CODE")
         if (status == 429 && "TOO_MANY_TRIES" in text) throw ServerException("TOO_MANY_TRIES", "This is not the access code of your server, and too many wrong ones came from this network. The right one works at once. $FIND_CODE")

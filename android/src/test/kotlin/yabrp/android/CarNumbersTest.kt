@@ -1,11 +1,7 @@
 package yabrp.android
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -45,9 +41,8 @@ class CarNumbersTest {
         override fun set(name: String, value: String?) { if (value == null) saved -= name else saved[name] = value }
     }
     private var clock = 1_000_000L
-    private fun model() = Model(store, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), { MapKey.NONE }, { null }, { listOf(it) }, { clock })
-    private fun Model.waitFor(what: (AppState) -> Boolean) = runBlocking { withTimeout(10_000) { state.first(what) } }
-    private fun waitServer(what: (CarSettings) -> Boolean) { repeat(200) { if (!what(onServer)) Thread.sleep(20) }; assertTrue("$onServer", what(onServer)) }
+    private val main = MainThread()
+    private fun model() = Model(store, CoroutineScope(SupervisorJob() + main), { MapKey.NONE }, { null }, { listOf(it) }, { clock })
 
     @After fun stop() = server.close()
 
@@ -78,7 +73,8 @@ class CarNumbersTest {
         model.changeCar { battery(28.0, facts, changedMs) }
         assertEquals(CarValues(210.0, 28.0), model.state.value.car.values())
         assertEquals(CarValues(210.0, 28.0), model.state.value.trip.car)
-        waitServer { it.values() == CarValues(210.0, 28.0) }
+        main.idle()
+        assertEquals(CarValues(210.0, 28.0), onServer.values())
         assertEquals(CarValues(210.0, 28.0), model().state.value.car.values())
     }
 
@@ -86,11 +82,12 @@ class CarNumbersTest {
     fun `the newer numbers of the web page win, and without a server the own ones stay`() {
         onServer = CarSettings(automatic = false, referenceWhPerKm = 222.0, changedMs = clock + 5)
         val model = model().apply { refresh() }
-        model.waitFor { it.car.values().referenceWhPerKm == 222.0 }
+        main.idle()
+        assertEquals(222.0, model.state.value.car.values().referenceWhPerKm!!, 0.0)
         answers = false
         clock += 10_000
         model.changeCar { copy(referenceWhPerKm = 200.0) }
-        Thread.sleep(200)
+        main.idle()
         assertEquals(200.0, model.state.value.car.values().referenceWhPerKm!!, 0.0)
     }
 
@@ -110,7 +107,7 @@ class CarNumbersTest {
     private fun drive(demo: Boolean = false, weather: Boolean = true, toKm: Double = 95.0): List<Triple<Lesson, Double, Double>> {
         val taught = mutableListOf<Triple<Lesson, Double, Double>>()
         val plan = roadPlan().run { copy(plan = plan.copy(weatherIncluded = weather, referenceWhPerKm = 190.0)) }
-        val live = LiveDrive(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), { YabrpClient("http://127.0.0.1:1", "") }, { "x" }, {}, onLesson = { lesson, reference, battery -> taught += Triple(lesson, reference, battery) })
+        val live = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient("http://127.0.0.1:1", "") }, { "x" }, {}, onLesson = { lesson, reference, battery -> taught += Triple(lesson, reference, battery) })
         live.start(plan, demo)
         val car = DemoDrive(plan.plan, DemoKind.MORE_USE, 1_000.0)
         while ((live.state.value.status?.distanceM ?: 0.0) < toKm * 1000) live.add(car.next() ?: break)
