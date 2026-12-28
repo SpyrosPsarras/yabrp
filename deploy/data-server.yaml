@@ -17,7 +17,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      # It uses about 20 MB today. Making the places of a country later needs 1.4 GB for some minutes.
+      # It uses about 20 MB today. With YABRP_DATA_PLACES=1 the map of Norway needs 1.4 GB more for some minutes.
       storage: 3Gi
 ---
 apiVersion: apps/v1
