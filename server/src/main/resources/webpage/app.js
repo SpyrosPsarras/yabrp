@@ -704,7 +704,7 @@ const views = {
       low: 390 + 49 * kept.trip.length, title: 'Your trip', head: [round('arrow-left', 'Back', back), heading('Your trip'), optionsButton()], body: [body],
       foot: planning
         ? [h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Planning'), h('span', { id: 'passed', class: 'muted', 'aria-hidden': 'true' })),
-          h('div', { class: 'busy' }), h('p', { class: 'note', style: 'margin: -4px 0 12px' }, 'A new long trip can take over a minute.'), button('secondary', 'plan', () => planning.abort(), icon('x'), 'Cancel')]
+          h('div', { class: 'busy' }), h('p', { id: 'waits', class: 'note', role: 'status', style: 'margin: -4px 0 12px' }, 'A new long trip can take over a minute.'), button('secondary', 'plan', () => planning.abort(), icon('x'), 'Cancel')]
         : [button('primary', 'plan', plan, 'Plan')],
     }
   },
@@ -1144,6 +1144,17 @@ function planAgain() {
   plan()
 }
 
+const pause = (seconds, signal) => new Promise((resolve, reject) => {
+  const timer = setTimeout(resolve, seconds * 1000)
+  signal.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Cancelled', 'AbortError')) }, { once: true })
+})
+/** What the server loads for the first time, in words. Empty when nothing. */
+function loadingText(loading) {
+  if (!loading?.length) return ''
+  const left = Math.max(...loading.map(one => one.aboutS - one.sinceS))
+  return `Loading the chargers of ${loading.map(one => one.name).join(' and ')}, ${left > 15 ? `about ${left < 90 ? `${Math.round(left / 10) * 10} seconds` : minutes(left / 60)} more` : 'almost done'}. This happens once for each country, and the plan goes on by itself.`
+}
+
 async function plan() {
   const missing = kept.trip.findIndex(place => !place)
   if (missing >= 0) return go('search', missing)
@@ -1153,8 +1164,18 @@ async function plan() {
   sheet.set(false)
   say('Planning. This can take over a minute.')
   const ticking = setInterval(() => { if ($('passed')) $('passed').textContent = `${Math.round((Date.now() - began) / 1000)} s` }, 500)
+  const telling = setInterval(async () => {
+    const text = loadingText((await api('/status', undefined, mine.signal).catch(() => null))?.loading)
+    if (text && $('waits') && $('waits').textContent !== text) $('waits').textContent = text
+  }, 4000)
   try {
-    const { plan } = await api('/plans', asked, mine.signal)
+    let reply = await api('/plans', asked, mine.signal)
+    // The chargers of a country are still on their way. Asks again when they should be there.
+    for (let tries = 0; reply.retryAfterS && reply.plan.status !== 'ok' && tries < 5; tries++) {
+      await pause(reply.retryAfterS, mine.signal)
+      reply = await api('/plans', asked, mine.signal)
+    }
+    const { plan } = reply
     planning = null
     if (plan.stops.length) {
       result = { plan, plans: [plan, ...plan.alternatives], asked: JSON.stringify(asked), start: asked.departure ? Date.parse(asked.departure) : Date.now() }
@@ -1173,6 +1194,7 @@ async function plan() {
     else problem = { title: 'The plan failed', text: error.message }
   } finally {
     clearInterval(ticking)
+    clearInterval(telling)
   }
   if (view === 'edit') { render(); if (problem && phone.matches) sheet.set(true) }
 }

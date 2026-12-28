@@ -45,7 +45,7 @@ import java.nio.file.Path
 import java.time.Instant
 import kotlin.system.exitProcess
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import yabrp.server.chargers.main as importChargers
 import yabrp.server.dataserver.main as dataServer
 
@@ -134,8 +134,8 @@ fun Application.module(
     database: Database,
     env: Map<String, String> = System.getenv(),
     sources: ExternalSources = externalSources(database, env),
-    // The free test servers can make a plan wait a minute for its turn.
-    timeLimit: Duration = 2.minutes,
+    // The free servers can make a plan wait a minute for its turn, and the first chargers of a country up to 110 seconds. The app waits 180.
+    timeLimit: Duration = 170.seconds,
     clock: () -> Instant = Instant::now,
     chargers: ChargerSource = ChargerStore(database),
     code: AccessCode? = if (env.setting("YABRP_TOKEN") == null) null else AccessCode.of(env, Path.of("")),

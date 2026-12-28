@@ -12,6 +12,7 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -170,6 +171,65 @@ class ApiTest {
             val reply = post("/chargers", chargerSearch("_p~iF~ps|U"))
             assertEquals(502, reply.status.value)
             assertContains(reply.read<ApiError>().message, "too long")
+        }
+    }
+
+    /** A new server: no chargers yet, and Norway arrives when the test says so. */
+    private fun newServer(patience: Duration, places: PlaceSearch? = null, test: suspend ApplicationTestBuilder.(arrive: () -> Unit, asked: List<String>) -> Unit) {
+        val arrives = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val store = ChargerStore(database)
+        val chargers = yabrp.server.chargers.RoadChargers(store, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default), 10.milliseconds, patience) {
+            asked += it
+            arrives.await()
+            store.replace(it, listOf(Charger("test:1", "Half way", LatLon(60.527, 10.85), null, listOf(Connector(Plug.CCS2, 50.0, 2)), "test", "Test chargers", null)))
+        }
+        val world = externalSources(database, fake)
+        testApplication {
+            application { module(database, fake, if (places == null) world else ExternalSources(world.routes, world.elevation, world.weather, places), chargers = chargers) }
+            test({ arrives.complete(Unit) }, asked)
+        }
+    }
+
+    @Test
+    fun `the first plan in a country waits for its chargers and goes on by itself`() = newServer(patience = 20.seconds) { arrive, _ ->
+        kotlinx.coroutines.coroutineScope {
+            val plan = async { post("/plans", trip(start = 40)).read<PlanResponse>() }
+            while (client.get("/api/v1/status").read<Status>().loading.isEmpty()) delay(20)
+            assertEquals("Norway", client.get("/api/v1/status").read<Status>().loading.single().name)
+            assertFalse(plan.isCompleted)
+            arrive()
+            val made = plan.await()
+            assertEquals(PlanStatus.OK, made.plan.status, made.plan.reason)
+            assertNull(made.retryAfterS)
+        }
+        assertEquals(emptyList(), client.get("/api/v1/status").read<Status>().loading)
+    }
+
+    @Test
+    fun `a plan that waited long enough says when to ask again`() = newServer(patience = 50.milliseconds) { arrive, _ ->
+        val made = post("/plans", trip(start = 40)).read<PlanResponse>()
+        assertEquals(PlanStatus.INVALID, made.plan.status)
+        assertContains(made.plan.reason!!, "Norway")
+        assertTrue(made.retryAfterS!! in 10..150, "${made.retryAfterS}")
+        arrive()
+    }
+
+    @Test
+    fun `a new server loads the country of the first search, and later only those on a road`() {
+        val places = object : PlaceSearch {
+            override suspend fun search(text: String) = listOf(Place(text, if (text == "Oslo") LatLon(59.91, 10.75) else LatLon(55.68, 12.57), null), Place("Oslo, Minnesota", LatLon(48.2, -97.1), null))
+        }
+        newServer(patience = 5.seconds, places) { arrive, asked ->
+            post("/destinations/search", """{"text":"Oslo"}""")
+            while (asked.isEmpty()) delay(10)
+            arrive()
+            while (client.get("/api/v1/status").read<Status>().chargers == 0) delay(10)
+            post("/destinations/search", """{"text":"Copenhagen"}""")
+            post("/road", """{"places":[{"lat":57.71,"lon":11.97},{"lat":57.9,"lon":12.1}]}""")
+            while (asked.size < 2) delay(10)
+            delay(50)
+            assertEquals(listOf("NO", "SE"), asked)
         }
     }
 

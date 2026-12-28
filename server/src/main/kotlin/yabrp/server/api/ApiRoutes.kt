@@ -35,6 +35,7 @@ import yabrp.server.Guesses
 import yabrp.server.Metrics
 import yabrp.server.VERSION
 import yabrp.server.chargers.ChargerStore
+import yabrp.server.chargers.RoadChargers
 import yabrp.server.google.MAX_PLACES
 import yabrp.server.google.PlaceSearch
 import yabrp.server.google.SOURCE_UNAVAILABLE
@@ -149,7 +150,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
         get("/status") {
             val (count, imported) = chargers.summary()
             val age = imported?.let { (Instant.now().epochSecond - it.epochSecond).coerceAtLeast(0) }
-            call.respond(Status(VERSION, sourcesName, count, age, androidKey))
+            call.respond(Status(VERSION, sourcesName, count, age, androidKey, (near as? RoadChargers)?.loading().orEmpty()))
         }
         get("/vehicles/catalogue") { call.respond(catalogue.map { VehicleSummary(it.id, it.name, it.facts) }) }
         get("/vehicles/{id}/settings") { call.respond(cars.get(car().id)) }
@@ -172,7 +173,10 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
         post("/destinations/search") {
             val text = read<SearchRequest>().text.trim()
             if (text.isEmpty() || text.length > MAX_SEARCH_TEXT) throw badRequest("The search text must have 1 to $MAX_SEARCH_TEXT characters")
-            call.respond(places.search(text).take(MAX_PLACES).map { SearchResult(it.address, it.position.lat, it.position.lon, it.placeId) })
+            val found = places.search(text).take(MAX_PLACES)
+            // A new server starts to load where its user searches first. Later the road says it better.
+            if (near is RoadChargers && found.isNotEmpty() && chargers.countries().isEmpty() && near.loading().isEmpty()) near.prepare(listOf(found.first().position))
+            call.respond(found.map { SearchResult(it.address, it.position.lat, it.position.lon, it.placeId) })
         }
         post("/plans") {
             val request = read<PlanRequest>()
@@ -190,6 +194,8 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             // The first step of a plan asks for the same road. At Google every question costs, also for a trip that nobody plans.
             if (sourcesName == "google") throw badRequest("This server shows the road only with a plan, because Google counts every road")
             val route = roads.route(ask.places.map { LatLon(it.lat, it.lon) }, RouteOptions(avoidTolls = ask.avoidTolls, avoidHighways = ask.avoidHighways, avoidFerries = ask.avoidFerries))
+            // The plan comes next, and it needs them.
+            (near as? RoadChargers)?.prepare(route.points)
             call.respond(RoadReply(encodePolyline(route.points), route.legs.sumOf { it.distanceM }, route.legs.sumOf { it.durationS } / 60))
         }
         post("/chargers") {
