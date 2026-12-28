@@ -436,7 +436,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
             if (wayIn <= ON_ROAD_M) return end.also { goneFixes = 0 }
             val onWayOut = line.nearest(position, end, line.lastIndex).distanceM <= ON_ROAD_M
             if (!onWayOut) return end
-            if (distanceM(position, at(stop)) < GONE_M) {
+            val toStop = distanceM(position, at(stop))
+            if (toStop < GONE_M) {
                 goneFixes = 0
                 past = fixTime != null
                 return end
@@ -447,7 +448,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
                 reached = false
                 continue
             }
-            if (++goneFixes < GONE_FIXES) {
+            // No wrong position is on the road of the plan that far away.
+            if (++goneFixes < GONE_FIXES && toStop < 5 * GONE_M) {
                 past = true
                 return end
             }
