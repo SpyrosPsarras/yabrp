@@ -95,6 +95,9 @@ interface RouteSource {
     suspend fun landing(here: LatLon, headingDeg: Double?, next: LatLon): Landing? = null
 }
 
+/** A car ferry with its course on the map, from port to port. It sails both ways. [seconds] is the crossing. */
+data class FerryLine(val name: String, val line: List<LatLon>, val seconds: Double)
+
 /** The [port] that the ship gets to in so many [seconds]. */
 data class Landing(val ferry: String, val port: LatLon, val seconds: Double)
 

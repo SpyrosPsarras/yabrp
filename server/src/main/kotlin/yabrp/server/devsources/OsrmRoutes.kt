@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.google.orFail
 import yabrp.server.planner.FerryGuess
+import yabrp.server.planner.FerryLine
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Landing
 import yabrp.server.planner.Pace
@@ -22,6 +23,7 @@ import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
 import yabrp.server.planner.headingDeg
 import yabrp.shared.geo.decodePolyline
+import yabrp.shared.geo.nearest
 import java.nio.file.Path
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -52,6 +54,9 @@ private const val ON_WATER_M = 400.0
 /** Ships sail around islands, so the way over a place beside the line may be this much longer. */
 private const val BESIDE_LINE = 1.1
 private const val BESIDE_LINE_M = 2_000.0
+
+/** The course of a ferry on the map is close to the real one. */
+private const val BESIDE_COURSE_M = 1_500.0
 
 /** A port of OSRM and one of this list are the same within this. */
 private const val SAME_PORT_M = 10_000
@@ -93,7 +98,13 @@ private val ferries = listOf(
  * the application together. One household stays below that, all of them together may not.
  * https://fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/
  */
-class OsrmRoutes(http: HttpClient, cache: Path? = null, own: String? = null) : RouteSource {
+class OsrmRoutes(
+    http: HttpClient,
+    cache: Path? = null,
+    own: String? = null,
+    /** The ferries near a place, from the map. The sea lines of this file count too. */
+    private val ferryLines: suspend (LatLon) -> List<FerryLine> = { emptyList() },
+) : RouteSource {
     override val credit = "Roads: © OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright. " +
         "Report a mistake on https://www.openstreetmap.org/fixthemap. Routing: OSRM${if (own == null) " server of FOSSGIS" else ""}"
     private val url = own?.trimEnd('/') ?: PUBLIC
@@ -140,15 +151,19 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null, own: String? = null) : R
 
     /** OSRM moves a place on the water to the nearest road, which can be on an island or behind the ship. */
     override suspend fun landing(here: LatLon, headingDeg: Double?, next: LatLon): Landing? {
-        val ways = ferries.filter { distanceM(it.from, here) + distanceM(here, it.to) < BESIDE_LINE * distanceM(it.from, it.to) + BESIDE_LINE_M }.flatMap { listOf(it, it.back()) }
+        class Way(val name: String, val from: LatLon, val to: LatLon, val seconds: Double)
+        val seas = ferries.filter { distanceM(it.from, here) + distanceM(here, it.to) < BESIDE_LINE * distanceM(it.from, it.to) + BESIDE_LINE_M }
+            .map { Way(it.name, it.from, it.to, it.crossing * 60.0) }
+        val mapped = ferryLines(here).filter { it.line.size > 1 && it.line.nearest(here).distanceM < BESIDE_COURSE_M }.map { Way(it.name, it.line.first(), it.line.last(), it.seconds) }
+        val ways = (mapped + seas).flatMap { listOf(it, Way(it.name, it.to, it.from, it.seconds)) }
         if (ways.isEmpty()) return null
         val reply = server.get("$url/nearest/v1/driving/${here.lon},${here.lat}?number=1")
         val toRoad = orFail(NAME) { metres(reply.getValue("waypoints").jsonArray.first().jsonObject) }
         if (toRoad < ON_WATER_M) return null
-        fun off(ferry: Ferry) = if (headingDeg == null) distanceM(ferry.to, next) else abs((headingDeg(here, ferry.to) - headingDeg + 540).mod(360.0) - 180)
+        fun off(ferry: Way) = if (headingDeg == null) distanceM(ferry.to, next) else abs((headingDeg(here, ferry.to) - headingDeg + 540).mod(360.0) - 180)
         return ways.minBy(::off).let { ferry ->
             val left = distanceM(here, ferry.to)
-            Landing(ferry.name, ferry.to, ferry.crossing * 60 * left / (left + distanceM(ferry.from, here)))
+            Landing(ferry.name, ferry.to, ferry.seconds * left / (left + distanceM(ferry.from, here)))
         }
     }
 
