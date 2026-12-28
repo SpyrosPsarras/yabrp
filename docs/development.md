@@ -13,7 +13,7 @@ Each issue works in its own package, with tests in the same package under `src/t
 | I16 live correction, I14 telemetry | `yabrp.server.plans` | `yabrp.shared.live`, `yabrp.shared.api` (`Live.kt`) | none |
 | I8 access code | `yabrp.server` (`AccessCode.kt`) | none | none, `0001_accounts.sql` stays empty |
 | I9 vehicles | `yabrp.server.vehicles` | `yabrp.shared.vehicles` | `0002_vehicles.sql` |
-| I30 shared data server | `yabrp.server.dataserver`, and the download in `yabrp.server.chargers` | none | none |
+| I30 shared data server | `yabrp.server.dataserver`, and the download in `yabrp.server.chargers` and `yabrp.server.structures` | none | none |
 
 Files that several issues touch:
 
@@ -200,6 +200,29 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 | `OsrmTurns.kt` (server), `drive/Turns.kt` | The turns of the road server, in words, with lanes, and Android's voice. After leaving the road the drive asks for a new plan by itself |
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
+
+## Tunnels and bridges
+
+`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner does not use it yet.
+
+```kotlin
+val found = structures.along(route.points, withinM = 8.0, along = metresOfEachPoint)
+found.stretches // Stretch(fromM, toM, kind, layer), in the order of the road
+found.missing   // countries on the road without data yet
+structures.credit
+```
+
+It never waits for a network. `withinM` is 8 for a road that comes from OpenStreetMap and 20 for one of Google. `along` can be left out. Then the metres are those of the line itself.
+
+Checked on 28 December 2026 against the surveyed road heights of the Norwegian road authority (NVDB), a height every 200 m. Climb in metres:
+
+| Road | Surveyed | Terrain | `roadHeights` | Straight through tunnels and bridges | The same, following the terrain only beyond ±5 m |
+|---|---|---|---|---|---|
+| Voss to Bergen, 100 km | 761 | 5,274 | 1,411 | 1,375 | 799 |
+| E6 Vinstra to Sjoa past Kvam, 18 km | 298 | 1,032 | 330 | 326 | 255 |
+| Lysebotn to Sirdal, 35 km | 1,222 | 1,546 | 1,183 | 1,305 | 1,150 |
+
+So real tunnels fix the wrong heights: the worst 5% are off by 25 m or more between Voss and Bergen, and by 68 m with `roadHeights`. On the Lysebotn road `roadHeights` is off by 133 m there and the real tunnel by 17 m. The climb that is left over is noise of the terrain on a road cut into a mountainside, and not tunnels.
 
 ## Where things are set
 

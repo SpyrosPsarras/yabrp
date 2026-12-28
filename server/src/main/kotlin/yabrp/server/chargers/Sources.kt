@@ -44,11 +44,12 @@ val sources = listOf(
         OcmImporter(access.client, key, access.forSharing)
     },
     Source("osm", null, null, "ODbL 1.0", "https://opendatacommons.org/licenses/odbl/1-0/", OSM_CREDIT) { access, _ ->
-        // Its terms allow use by apps without a key. It has Europe only.
-        val url = access.env.setting("YABRP_OVERPASS_URL") ?: "https://ovp.dresel.systems/api/interpreter"
-        OsmImporter(access.client, url, access.dataDir.resolve("charger-cache"))
+        OsmImporter(access.client, overpassUrl(access.env), access.dataDir.resolve("charger-cache"))
     },
 )
+
+/** Its terms allow use by apps without a key. It has Europe only. */
+internal fun overpassUrl(env: Map<String, String>) = env.setting("YABRP_OVERPASS_URL") ?: "https://ovp.dresel.systems/api/interpreter"
 
 /** The best source with a key for [country]. Null when there is none. */
 fun keyedSource(country: String, env: Map<String, String>): Source? = sources.find {

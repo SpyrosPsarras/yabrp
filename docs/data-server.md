@@ -75,11 +75,25 @@ If you run a data server for others, you publish the data. Read the licences in 
 |---|---|
 | `/v1/countries.json` | The list of countries, each with source, licence, credit, time of the last good import, stations, size and SHA-256 |
 | `/v1/chargers/NO.json.gz` | All chargers of one country, with the licence and the credit |
+| `/v1/structures.json` | The countries that have their tunnels and bridges, each with time, number, size and SHA-256, and once for all the licence and credit |
+| `/v1/structures/NO.json.gz` | The tunnels and long bridges of the main roads of one country |
 | `/healthz` | The program runs |
 
 Both files have an `ETag`. A request with `If-None-Match` gets HTTP 304 when nothing changed. A yabrp server does not need it: it compares the SHA-256 in the list with its last file and asks for nothing more when they match.
 
 One address can take 30 MB in 10 minutes, and each request counts as at least 0.5 MB, so 60 requests. All visitors together can take 100 MB a minute. Above that the answer is HTTP 429.
+
+## Tunnels and bridges
+
+The heights that yabrp uses are those of the terrain, which has a mountain above a tunnel and a valley below a bridge. So the data server also has the tunnels and bridges of 100 m or more on motorway to tertiary roads, from OpenStreetMap (ODbL 1.0). Each has its line, exact to 2 m, and its layer. It asks the Overpass server box by box, one request at a time, once a month for each country of `YABRP_DATA_COUNTRIES`. The files are in `structures` in the data folder. If a country suddenly has less than half of its structures, the old file stays. Delete it to accept the change.
+
+A yabrp server takes these files for each country that it has chargers for. Without a data server it asks Overpass itself, after the chargers.
+
+Measured on 28 December 2026 with the public Overpass server:
+
+| Country | Tunnels | Bridges | File | Time |
+|---|---|---|---|---|
+| Norway | 1,558 | 1,308 | 60 kB | 7 minutes, 70 boxes |
 
 ## Add a source
 

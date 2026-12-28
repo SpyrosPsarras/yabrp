@@ -3,6 +3,9 @@ package yabrp.server.chargers
 import yabrp.shared.geo.decodePolyline
 import yabrp.server.planner.LatLon
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /** Two points of the line in this many metres are enough to find every country that matters. */
 private const val EVERY_M = 2_000.0
@@ -49,6 +52,26 @@ object Borders {
             here?.let { countries += it.country }
         }
         return countries
+    }
+
+    fun at(place: LatLon): String? = areas.find { place in it }?.country
+
+    data class Box(val south: Double, val west: Double, val north: Double, val east: Double)
+
+    /** Boxes of [degrees] on a fixed grid that cover the country, with some of the land and sea around it. */
+    fun boxes(country: String, degrees: Double): List<Box> {
+        val cells = sortedSetOf(compareBy<Pair<Int, Int>>({ it.first }, { it.second }))
+        fun cell(lat: Double, lon: Double) = floor(lat / degrees).toInt() to floor(lon / degrees).toInt()
+        for (area in areas) {
+            if (area.country != country) continue
+            for ((a, b) in area.points.zipWithNext()) {
+                val parts = ceil(maxOf(abs(b.lat - a.lat), abs(b.lon - a.lon)) / degrees * 4).toInt().coerceAtLeast(1)
+                for (i in 0..parts) cells += cell(a.lat + (b.lat - a.lat) * i / parts, a.lon + (b.lon - a.lon) * i / parts)
+            }
+            val (first, last) = cell(area.south, area.west) to cell(area.north, area.east)
+            for (y in first.first..last.first) for (x in first.second..last.second) if (LatLon((y + 0.5) * degrees, (x + 0.5) * degrees) in area) cells += y to x
+        }
+        return cells.map { (y, x) -> Box(y * degrees, x * degrees, (y + 1) * degrees, (x + 1) * degrees) }
     }
 
     fun name(country: String): String = Locale.of("", country).getDisplayCountry(Locale.ENGLISH)

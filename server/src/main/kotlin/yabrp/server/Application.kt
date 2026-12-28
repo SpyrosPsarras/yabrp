@@ -38,6 +38,8 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.PlanStore
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
+import yabrp.server.structures.RoadStructures
+import yabrp.server.structures.structureSource
 import yabrp.shared.Health
 import java.nio.file.Path
 import java.time.Instant
@@ -87,6 +89,9 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     background.launch { refreshChargers(env, dataDir, store, client) }
     val chargers = RoadChargers(store, background) { loadCountry(it, env, client, dataDir, store) }
+    // After the chargers of a country, its tunnels and bridges.
+    val structures = RoadStructures(dataDir.resolve("structures"), structureSource(env, client))
+    background.launch { structures.keepFresh { store.countries().keys } }
     val port = listenPort(env)
     val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, chargers = chargers, code = code) }
     server.monitor.subscribe(ServerReady) { println(welcome(port, code)) }
