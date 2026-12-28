@@ -1,0 +1,316 @@
+package yabrp.server.plans
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import org.slf4j.LoggerFactory
+import yabrp.server.Metrics
+import yabrp.server.google.ExternalSources
+import yabrp.server.google.SOURCE_UNAVAILABLE
+import yabrp.server.planner.ChargerSource
+import yabrp.server.planner.Drive
+import yabrp.server.planner.ElevationSource
+import yabrp.server.planner.LatLon
+import yabrp.server.planner.Planned
+import yabrp.server.planner.Planner
+import yabrp.server.planner.Replan
+import yabrp.server.planner.RouteOptions
+import yabrp.server.planner.RouteSource
+import yabrp.server.planner.SourceException
+import yabrp.server.planner.WeatherSource
+import yabrp.shared.api.LiveReply
+import yabrp.shared.api.LiveRequest
+import yabrp.shared.api.LiveSample
+import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.ReplanRequest
+import yabrp.shared.live.LiveStep
+import yabrp.shared.live.StepKind
+import yabrp.shared.live.TripTracker
+import yabrp.shared.live.after
+import yabrp.shared.plan.Correction
+import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.Stop
+import yabrp.shared.plan.StopKind
+import yabrp.shared.plan.VehicleProfile
+import java.sql.SQLException
+import java.time.Duration
+import java.time.Instant
+import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+import kotlin.time.toKotlinInstant
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
+
+internal const val KEPT_PLANS = 200
+private val KEPT_TRIPS = Duration.ofHours(24)
+
+/** A trip of 1,000 km has 1,400 corrections. */
+private const val MAX_STEPS = 5_000
+private val WEATHER_EVERY = Duration.ofMinutes(30)
+private val WEATHER_LIMIT = 10.seconds
+private const val AT_STOP_M = 200.0
+
+internal fun Instant.seconds() = toEpochMilli() / 1000.0
+
+/** Why a plan came out as it did. Design 12.1, without the parts that the prototype does not have. */
+@Serializable
+data class PlanTrace(
+    val id: String,
+    val created: String,
+    val request: PlanRequest,
+    val sources: String,
+    val calls: List<TracedCall>,
+    val stops: List<PlanStop>,
+    val status: PlanStatus,
+    val code: String?,
+    val reason: String?,
+    val durationMs: Long,
+    /** The plan this one goes on from, and what the trip had taught until then. */
+    val replanOf: String? = null,
+    val correction: Correction = Correction.NONE,
+    /** What happened on the road. */
+    val live: List<LiveStep> = emptyList(),
+)
+
+/** [result] starts with ok, is an error code, or is "stopped" at the time limit. */
+@Serializable
+data class TracedCall(val source: String, val startMs: Long, val durationMs: Long, val result: String)
+
+/** Live samples came for a plan that cannot be followed. */
+class NoLiveTrip(message: String) : Exception(message)
+
+/** Makes plans and keeps the last ones with their traces, in memory and in the [store]. */
+// shortcut: what happened on the road (LiveStep) and the learned correction are in memory only. The phone has the correction too.
+class Plans(
+    private val sources: ExternalSources,
+    private val sourcesName: String,
+    private val chargers: ChargerSource,
+    private val timeLimit: kotlin.time.Duration,
+    private val clock: () -> Instant = Instant::now,
+    /** Null when plans may not be written to disk. */
+    private val store: PlanStore? = null,
+    private val metrics: Metrics = Metrics(),
+) {
+    private class Saved(val response: PlanResponse, val trace: PlanTrace, val vehicle: VehicleProfile, val created: Instant, @Volatile var trip: Trip?)
+
+    /** A plan the car drives. Use it under its [lock]. After a restart it has no [drive], so a replan asks for the road again. */
+    private inner class Trip(private val id: String, plan: Plan, val drive: Drive?, var weatherAt: Instant) {
+        val lock = Mutex()
+        val steps = CopyOnWriteArrayList<LiveStep>()
+        val tracker = TripTracker(plan) { note(it) }
+
+        /** The road with each forecast so far. The first is the one of the plan. */
+        val profiles = mutableListOf(plan.profile!!)
+
+        fun note(step: LiveStep) {
+            if (steps.size < MAX_STEPS) steps += step
+            // A notice can name a stop, so its text is only in the trace.
+            val detail = step.notice?.name?.lowercase() ?: step.detail
+            log.info(
+                "trip {} {} at {} m, battery {}, expected {}, driving {}, speed {}, trust {}: {}", id, step.kind.name.lowercase(), step.distanceM.toInt(),
+                *listOf(step.batteryPercent, step.expectedPercent, step.correction.driving, step.correction.speed, step.correction.trust).map { "%.2f".format(Locale.ROOT, it) }.toTypedArray(),
+                detail,
+            )
+        }
+
+        suspend fun newWeather() {
+            if (drive == null) return
+            weatherAt = clock()
+            val result = try {
+                withTimeoutOrNull(WEATHER_LIMIT) { drive.refresh(sources.weather, profiles.last(), tracker.distanceM, weatherAt) }
+            } catch (e: SourceException) {
+                log.info("trip {} weather {}", id, e.code)
+                return
+            }
+            if (result == null) return log.info("trip {} weather took too long", id)
+            profiles += result
+            tracker.use(result)
+        }
+    }
+
+    private val log = LoggerFactory.getLogger("yabrp.server.plans")
+    private val saved = Collections.synchronizedMap(object : LinkedHashMap<String, Saved>() {
+        override fun removeEldestEntry(eldest: Map.Entry<String, Saved>) = size > KEPT_PLANS
+    })
+
+    private suspend fun saved(id: String): Saved? = saved[id] ?: store?.let { withContext(Dispatchers.IO) { it.find(id) } }?.let {
+        val created = Instant.ofEpochMilli(it.createdMs)
+        val back = Saved(it.response, it.trace, it.vehicle, created, if (it.followed) Trip(id, it.response.plan, null, created) else null)
+        saved.putIfAbsent(id, back) ?: back
+    }
+
+    suspend fun find(id: String) = saved(id)?.response
+
+    suspend fun trace(id: String) = saved(id)?.let { it.trace.copy(live = it.trip?.steps?.toList().orEmpty()) }
+
+    /** Null when the plan does not exist. */
+    suspend fun live(id: String, request: LiveRequest): LiveReply? {
+        val trip = trip(saved(id) ?: return null)
+        return trip.lock.withLock {
+            val now = clock()
+            val dropped = request.samples.count { it.isAhead(now) || !trip.tracker.add(it.copy(utc = it.utc ?: now.seconds())) }
+            if (Duration.between(trip.weatherAt, now) >= WEATHER_EVERY && !trip.tracker.isOffRoute) trip.newWeather()
+            val version = trip.profiles.lastIndex
+            LiveReply(
+                id, trip.tracker.status(), trip.tracker.takeEnded(), dropped, version,
+                if (request.profileVersion == version) null else trip.profiles.last(),
+            )
+        }
+    }
+
+    /** Plans the rest of the trip from here. Null when the plan does not exist. */
+    suspend fun replan(id: String, request: ReplanRequest): PlanResponse? {
+        val old = saved(id) ?: return null
+        val trip = trip(old)
+        val now = clock()
+        val (rest, replan, start) = trip.lock.withLock {
+            val tracker = trip.tracker
+            tracker.add(LiveSample(now.seconds(), request.batteryPercent, lat = request.lat, lon = request.lon))
+            val driven = request.distanceM ?: tracker.distanceM
+            // The planner asks for the weather too. This call tells how much of the correction was weather.
+            trip.newWeather()
+            val learned = request.correction?.let { given ->
+                trip.profiles.getOrNull(request.profileVersion)?.let { given.after(it, trip.profiles.last(), driven) } ?: given
+            } ?: tracker.correction
+            // On board, the car can only go on from the other port.
+            val landing = trip.drive?.landing(driven)
+            val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
+            val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
+            Triple(listOf(here) + listOfNotNull(request.via) + stopsAhead(old, driven, request) + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
+        }
+        val wishes = old.trace.request.preferences
+        val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + request.without))
+        val response = create(plan, old.vehicle, replan, id)
+        trip.lock.withLock {
+            val status = trip.tracker.status()
+            trip.note(
+                LiveStep(
+                    now.seconds(), StepKind.REPLAN, status.distanceM, request.batteryPercent, status.expectedPercent, replan.correction,
+                    detail = "new plan ${response.id}, ${response.plan.status.name.lowercase()}, ${rest.size - 1} stops of the user left",
+                ),
+            )
+        }
+        return response
+    }
+
+    /** The user's stops between here and the destination. */
+    private fun stopsAhead(old: Saved, drivenM: Double, request: ReplanRequest): List<Stop> {
+        val stops = old.trace.request.stops
+        val along = old.response.plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
+        val planned = old.response.plan.stops.zip(along).filter { (stop, _) -> stop.kind == StopKind.STOP }
+        return stops.subList(1, stops.lastIndex).zip(planned).filter { (stop, there) ->
+            val (visit, at) = there
+            // At a charger it may still have to charge.
+            val charges = stop.chargeHere && request.batteryPercent < (visit.departurePercent ?: 0.0) - 5
+            if (visit.charger?.id in request.without) return@filter false
+            at > drivenM + if (charges) -AT_STOP_M else AT_STOP_M
+        }.map { it.first }
+    }
+
+    private fun trip(plan: Saved): Trip {
+        // Design 8.5: roads and speeds of Google stay in memory for 24 hours at most.
+        dropOldTrips()
+        return plan.trip ?: throw NoLiveTrip("This plan has no checked road, or it is older than 24 hours. Make a new plan")
+    }
+
+    private fun dropOldTrips() {
+        val limit = clock().minus(KEPT_TRIPS)
+        synchronized(saved) { saved.values.forEach { if (it.created < limit) it.trip = null } }
+    }
+
+    @OptIn(ExperimentalUuidApi::class)
+    suspend fun create(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, replanOf: String? = null): PlanResponse {
+        dropOldTrips()
+        val id = Uuid.generateV7().toString()
+        val created = clock()
+        val calls = Calls(id)
+        val planner = Planner(calls.Routes(), calls.Elevation(), calls.Weather(), calls.Chargers())
+        val bestSoFar = AtomicReference<Planned>()
+        val planned = try {
+            withTimeoutOrNull(timeLimit) { withContext(Dispatchers.Default) { planner.planned(request, vehicle, replan, bestSoFar::set) } }
+                ?: bestSoFar.get()
+                ?: Planned(Plan(PlanStatus.ERROR, code = SOURCE_UNAVAILABLE, reason = "Planning took too long, more than $timeLimit. Try again later"), null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.error("plan {} failed", id, e)
+            throw e
+        }
+        val plan = planned.plan.copy(startsOnShip = replan?.onShip == true)
+        val durationMs = calls.passedMs()
+        val trace = PlanTrace(id, created.toString(), request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction)
+        // The reason can name a place, so it is only in the trace.
+        log.info("plan {} {} {} stops={} calls={} ms={}", id, plan.status.name.lowercase(), plan.code ?: "-", plan.stops.size, trace.calls.size, durationMs)
+        val trip = planned.drive?.let { Trip(id, plan, it, created) }
+        metrics.add("yabrp_plans_total", "status", plan.status.name.lowercase())
+        metrics.add("yabrp_plan_seconds_sum", amount = durationMs / 1000.0)
+        metrics.add("yabrp_plan_seconds_count")
+        val response = PlanResponse(id, plan)
+        saved[id] = Saved(response, trace, vehicle, created, trip)
+        try {
+            store?.let { withContext(Dispatchers.IO) { it.save(StoredPlan(response, trace, vehicle, created.toEpochMilli(), trip != null)) } }
+        } catch (e: SQLException) { // A full disk. The user still gets the plan.
+            log.error("plan {} is not stored", id, e)
+        }
+        return response
+    }
+
+    /** Passes everything on to the sources and writes down how each call went, without places. */
+    private inner class Calls(private val id: String) {
+        private val start = TimeSource.Monotonic.markNow()
+        val done = CopyOnWriteArrayList<TracedCall>()
+
+        fun passedMs() = start.elapsedNow().inWholeMilliseconds
+
+        private suspend fun <T> call(source: String, ask: suspend () -> T, describe: (T) -> String): T {
+            val startMs = passedMs()
+            var result = "stopped"
+            try {
+                return ask().also { result = "ok, ${describe(it)}" }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                result = (e as? SourceException)?.code ?: e.javaClass.simpleName
+                throw e
+            } finally {
+                val call = TracedCall(source, startMs, passedMs() - startMs, result)
+                done += call
+                metrics.add("yabrp_source_calls_total", "source", source, "result", result.substringBefore(','))
+                log.info("plan {} {} {} ms={}", id, source, result, call.durationMs)
+            }
+        }
+
+        inner class Routes : RouteSource by sources.routes {
+            override suspend fun route(waypoints: List<LatLon>, options: RouteOptions) =
+                call("routes", { sources.routes.route(waypoints, options) }) { route ->
+                    "${route.legs.size} legs, ${route.legs.sumOf { it.steps.size }} steps, ${route.legs.sumOf { it.distanceM }.toInt() / 1000} km"
+                }
+        }
+
+        inner class Elevation : ElevationSource by sources.elevation {
+            override suspend fun elevations(points: List<LatLon>) =
+                call("elevation", { sources.elevation.elevations(points) }) { "${it.size} heights" }
+        }
+
+        inner class Weather : WeatherSource by sources.weather {
+            override suspend fun weather(points: List<LatLon>, times: List<Instant>) =
+                call("weather", { sources.weather.weather(points, times) }) { "${it.size} forecasts" }
+        }
+
+        inner class Chargers : ChargerSource by chargers {
+            override suspend fun near(line: List<LatLon>, distanceM: Double) =
+                call("chargers", { chargers.near(line, distanceM) }) { "${it.size} stations" }
+        }
+    }
+}

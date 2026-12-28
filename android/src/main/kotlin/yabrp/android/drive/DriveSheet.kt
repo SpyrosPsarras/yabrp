@@ -1,0 +1,412 @@
+package yabrp.android.drive
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import yabrp.android.Badge
+import yabrp.android.Between
+import yabrp.android.CardBox
+import yabrp.android.Drive
+import yabrp.android.Heading
+import yabrp.android.Item
+import yabrp.android.ListBox
+import yabrp.android.LocalColours
+import yabrp.android.Message
+import yabrp.android.Model
+import yabrp.android.Note
+import yabrp.android.R
+import yabrp.android.RoundButton
+import yabrp.android.Segments
+import yabrp.android.SheetPage
+import yabrp.android.Sign
+import yabrp.android.Sound
+import yabrp.android.Stand
+import yabrp.android.Type
+import yabrp.android.WideButton
+import yabrp.android.clock
+import yabrp.android.difference
+import yabrp.android.duration
+import yabrp.android.fullName
+import yabrp.android.kilometres
+import yabrp.android.obd.DongleState
+import yabrp.android.percent
+import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.Stop
+import kotlin.math.roundToInt
+
+private val BIG = Type.title.copy(fontSize = 40.sp, lineHeight = 46.sp)
+private val HEAD = Type.title.copy(fontSize = 24.sp, lineHeight = 30.sp)
+
+/** The sheet of a drive: on the way, a question, or at the charger. In the order of docs/ui.md. */
+fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): SheetPage = when {
+    !live.running -> SheetPage("drive", first = Stand.LOW, head = { Text(turns.message ?: "", color = LocalColours.current.text, style = Type.title) })
+    live.asks -> questionPage(live)
+    live.atCharger && live.aboard == null -> chargingPage(live, sound, model)
+    // On a ferry, at the end and before the first position there is no next stop to count down to.
+    live.status == null || live.aboard != null || live.arrived || live.ahead.isEmpty() -> SheetPage(
+        "drive", first = Stand.LOW,
+        head = { Between { Text(driveTitle(live), color = LocalColours.current.text, style = Type.title); if (live.demo) Badge("Demo") } },
+        summary = { Trouble(live); DriveFacts(live) },
+        body = { Rest(live, sound, model) },
+    )
+    else -> SheetPage(
+        "drive", first = Stand.LOW,
+        head = { OnTheWay(live) },
+        summary = { Trouble(live) },
+        body = { Rest(live, sound, model) },
+    )
+}
+
+/** What the driver looks at: when, how far, and with how much battery. */
+@Composable
+private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
+    val c = LocalColours.current
+    val next = live.ahead.first()
+    val stop = live.plan!!.plan.stops[next.index]
+    val facts = facts(live)
+    // Also after Ignore, as long as the battery does not last.
+    if (live.low != null) live.slowerText()?.let { Slower(it, Modifier.padding(bottom = 8.dp)) }
+    if (live.rerouting) return@Column Grey()
+    val minutes = live.minutesToNext()
+    val now = System.currentTimeMillis()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(duration(minutes), Modifier.weight(1f), c.text, style = BIG)
+        if (live.demo) Badge("Demo")
+    }
+    Text("${clock(now + (minutes * 60_000).toLong(), now)} · ${kilometres(facts.roadM)}", color = c.muted, style = Type.title)
+    Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Sign(facts.icon, if (stop.charger != null) c.charge else c.text)
+        Text(stop.charger?.network ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = Type.large, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, description = "Battery on arrival")
+        Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = Type.large)
+    }
+    facts.then?.takeIf { it.startsWith(FERRY_FIRST) || live.atPort }?.let { Text(it, Modifier.padding(top = 6.dp), c.text, style = Type.text) }
+}
+
+@Composable
+private fun Slower(text: String, modifier: Modifier = Modifier) = Row(
+    modifier.fillMaxWidth().background(LocalColours.current.badSoft, RoundedCornerShape(12.dp)).padding(12.dp, 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+) {
+    Sign(R.drawable.ic_turtle, LocalColours.current.bad)
+    Text(text, color = LocalColours.current.text, style = Type.strong)
+}
+
+/** Stands in for numbers that are on their way. */
+@Composable
+private fun Grey() = Column(Modifier.semantics { contentDescription = "Looking for a new road" }, Arrangement.spacedBy(10.dp)) {
+    val c = LocalColours.current
+    for ((wide, high) in listOf(0.45f to 38, 0.35f to 20, 1f to 20)) Box(Modifier.fillMaxWidth(wide).height(high.dp).background(c.control, CircleShape))
+}
+
+@Composable
+private fun Trouble(live: DriveState) {
+    val driving = LocalContext.current.driving
+    val dongle by driving.dongle.state.collectAsState()
+    val away by driving.turnedAway.collectAsState()
+    val waits by driving.waits.collectAsState()
+    val charge by driving.chargeQuestion.collectAsState()
+    charge?.let { AskCharge(it) }
+    // A tap that does nothing needs a reason, and the passenger a way on.
+    if (away || waits != null) Message(listOfNotNull(waits?.let { "$it waits until the car stands." }, "While the car moves there is only the drive.").joinToString(" ")) {
+        WideButton("I am not driving") { driving.passenger.value = true }
+    }
+    live.message?.let { text -> Message(text) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
+    UrgencyLine(live)
+    if (live.demo) DemoPause()
+    if (live.noGps) Note("No GPS signal. The numbers wait for the next position.")
+    // At a charger and on a ferry the car is off, so silence is normal. Without a chosen dongle there is nothing to retry.
+    val quiet = live.demo || live.atCharger || live.atPort || driving.dongle.chosen == null
+    if (!quiet && dongle == DongleState.Checking) Note("Asking the car for the battery")
+    (dongle as? DongleState.Stopped)?.takeIf { !quiet }?.let { stopped -> Message(stopped.reason.text) { WideButton("Retry") { driving.dongle.retry() } } }
+}
+
+/** What the driver finds when the sheet goes up. */
+@Composable
+private fun ColumnScope.Rest(live: DriveState, sound: Sound, model: Model) {
+    val driving = LocalContext.current.driving
+    StopsAhead(live, model)
+    if (live.aboard == null && live.status != null) BatteryRow(live)
+    live.reason?.takeIf { live.aboard == null && !live.arrived }?.let { Note(it.replaceFirstChar(Char::uppercase) + ".") }
+    val moves = (live.speedKmh ?: 0.0) >= STANDS_KMH
+    val others = live.others()
+    if (others.isNotEmpty()) {
+        Heading("Charge somewhere else")
+        ListBox(others.map { way ->
+            { Item(R.drawable.ic_split, fullName(way.stop), value = difference(way.minutes), second = "${way.stop.charger!!.powerKw.roundToInt()} kW") { driving.live.goTo(way.asStop()) } }
+        })
+    }
+    ListBox(listOf(
+        { Item(R.drawable.ic_zap, "Chargers ahead") { model.openAlong(live.plan) } },
+        { Item(R.drawable.ic_add, "Add stop", second = "Stop the car first".takeIf { moves }, end = R.drawable.ic_chevron_right.takeIf { !moves }) { if (!moves) model.openSearch(1) } },
+        { Item(R.drawable.ic_route, if (live.replanning) "Planning" else "Plan again from here", end = null, tap = driving.live::replan) },
+    ))
+    Heading("Sound")
+    Segments("Sound", Sound.entries.map { it to it.label }, sound, model::setSound)
+    WideButton("End", danger = true, tap = driving::end)
+}
+
+/** The way to it is worked out when the driver taps, and comes as a question. */
+fun OtherWay.asStop() = Stop(stop.lat, stop.lon, stop.name, chargeHere = true)
+
+@Composable
+private fun StopsAhead(live: DriveState, model: Model) {
+    val plan = live.plan!!.plan
+    val status = live.status ?: return
+    val times = legs(plan, status, live.passed)
+    val now = System.currentTimeMillis()
+    var at = 0.0
+    ListBox(live.ahead.mapIndexed { i, ahead ->
+        val stop = plan.stops[ahead.index]
+        at += times[i].first
+        val arrive = clock(now + (at * 60_000).toLong(), now)
+        at += times[i].second
+        val battery = if (stop.charger != null) "${percent(ahead.arrivalPercent)} to ${percent(stop.departurePercent ?: 0.0)} · ${duration(stop.chargeMinutes)}" else percent(ahead.arrivalPercent)
+        val icon = if (stop.charger != null) R.drawable.ic_zap else if (ahead.index == plan.stops.lastIndex) R.drawable.ic_flag else R.drawable.ic_map_pin
+        val row: @Composable () -> Unit = { Item(icon, stop.name.substringBefore(','), value = arrive, second = battery) { model.openStop(ahead.index, live.plan) } }
+        row
+    })
+}
+
+/** The battery now. Without the car's own value the driver corrects it with one tap for each point. */
+@Composable
+private fun BatteryRow(live: DriveState) {
+    val c = LocalColours.current
+    val driving = LocalContext.current.driving
+    val status = live.status!!
+    val now = status.batteryPercent.roundToInt()
+    var typed by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(typed) {
+        val value = typed ?: return@LaunchedEffect
+        // After the last tap, because each value teaches yabrp something.
+        delay(1_200)
+        driving.live.type(value)
+        typed = null
+    }
+    val shown = typed ?: now
+    CardBox {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            val mine = !status.batteryLive || live.typed
+            if (mine) RoundButton(R.drawable.ic_minus, "Battery one lower") { typed = (shown - 1).coerceAtLeast(0) }
+            Box(Modifier.weight(1f).height(48.dp).clip(CircleShape).background(c.control), Alignment.Center) {
+                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(shown / 100f).height(48.dp).background(if (live.low != null) c.bad else c.charge))
+                Text("$shown%", Modifier.background(c.card, CircleShape).padding(12.dp, 2.dp), c.text, style = Type.title)
+            }
+            if (mine) RoundButton(R.drawable.ic_add, "Battery one higher") { typed = (shown + 1).coerceAtMost(100) }
+        }
+        Text("Battery now, " + (driving.chargeQuestion.collectAsState().value?.source ?: batterySource(status, live.typed)), Modifier.padding(top = 8.dp), c.muted, style = Type.small)
+    }
+}
+
+// ---- A question
+
+private fun questionPage(live: DriveState): SheetPage {
+    val offer = live.offer
+    val notice = live.notice
+    val low = live.low != null && (offer == null || offer.lowBattery)
+    return SheetPage(
+        "question", first = Stand.LOW,
+        head = {
+            val c = LocalColours.current
+            Row(Modifier.semantics { heading(); liveRegion = LiveRegionMode.Assertive }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Sign(if (low) R.drawable.ic_triangle_alert else if (offer != null && offer.savedMinutes < 0) R.drawable.ic_route else R.drawable.ic_clock, if (low) c.bad else c.accent, 28.dp)
+                Text(questionTitle(live), Modifier.weight(1f), c.text, style = HEAD)
+                if (live.demo) Badge("Demo")
+            }
+        },
+        summary = {
+            val c = LocalColours.current
+            if (offer == null) {
+                if (live.seeking) {
+                    Text("Looking for a charger", color = c.text, style = Type.text)
+                    LinearProgressIndicator(Modifier.fillMaxWidth(), c.accent, c.control)
+                } else live.status?.let { Text(offlineAdvice(live.plan!!.plan, it), color = c.text, style = Type.text) }
+            } else {
+                Change(offer.added, offer.removed)
+                val next = offer.response.plan.stops.getOrNull(1)
+                val note = offer.response.plan.note?.takeIf { it != live.plan?.plan?.note }
+                next?.let { Text("Then ${it.name.substringBefore(',')} with ${percent(it.arrivalPercent ?: 0.0)}, ${arrival(offer)}", color = c.muted, style = Type.text) }
+                note?.let { Text("$it.", color = c.text, style = Type.small) }
+            }
+            if (low) UrgencyLine(live)
+            if (low && (offer != null || live.seeking)) live.slowerText()?.let { Slower("Or: ${it.replaceFirstChar(Char::lowercase)}") }
+        },
+        foot = {
+            val driving = LocalContext.current.driving
+            WideButton("Accept", Modifier.heightIn(56.dp), main = true, enabled = offer != null, tap = driving.live::accept)
+            WideButton("Ignore", Modifier.heightIn(56.dp), tap = driving.live::ignore)
+            if (live.demo) DemoPause()
+        },
+    )
+}
+
+private fun arrival(offer: Offer): String {
+    val now = System.currentTimeMillis()
+    return "at the destination ${clock(now + ((offer.response.plan.totals?.totalMinutes ?: 0.0) * 60_000).toLong(), now)}"
+}
+
+fun questionTitle(live: DriveState): String {
+    val offer = live.offer
+    val low = live.notice?.takeIf { offer == null || offer.lowBattery }
+    return when {
+        low != null -> headline(low) + (live.plan?.plan?.stops?.getOrNull(low.stopIndex ?: -1)?.let { (if (headline(low).startsWith("Not")) " for " else " at ") + it.name.substringBefore(',') } ?: "")
+        offer == null -> ""
+        offer.savedMinutes.roundToInt() == 0 -> "Another charger, same time"
+        offer.savedMinutes > 0 -> "Save ${duration(offer.savedMinutes)}"
+        else -> "${duration(-offer.savedMinutes)} longer"
+    }
+}
+
+/** Which chargers come and go, with a sign for each and not only a colour. */
+@Composable
+private fun Change(added: List<PlanStop>, removed: List<PlanStop>) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val c = LocalColours.current
+    @Composable fun line(icon: Int, color: Color, text: String, sign: String) = Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Sign(icon, color, 22.dp, sign)
+        Text(text, color = c.text, style = Type.strong)
+    }
+    // More than two of each do not fit into a glance.
+    fun more(all: List<PlanStop>) = if (all.size > 2) " and ${all.size - 1} more" else ""
+    fun few(all: List<PlanStop>) = if (all.size > 2) all.take(1) else all
+    few(added).forEach { line(R.drawable.ic_circle_plus, c.charge, "${fullName(it)}, ${duration(it.chargeMinutes)}${more(added)}", "New") }
+    few(removed).forEach { line(R.drawable.ic_circle_minus, c.bad, fullName(it) + more(removed), "No longer") }
+    if (added.isEmpty() && removed.isEmpty()) Text("The same chargers, with other charging times", color = c.text, style = Type.strong)
+}
+
+// ---- At the charger
+
+private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPage {
+    val stop = live.plan!!.plan.stops[live.ahead.first().index]
+    val status = live.status!!
+    val target = stop.departurePercent ?: 0.0
+    return SheetPage(
+        "charging", first = Stand.LOW,
+        head = {
+            val c = LocalColours.current
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Sign(R.drawable.ic_zap, c.charge, 28.dp)
+                Text(if (live.charging) "Charging" else driveTitle(live), Modifier.weight(1f).semantics { heading() }, c.text, style = Type.title.copy(fontSize = 28.sp, lineHeight = 34.sp))
+                if (live.demo) Badge("Demo")
+            }
+        },
+        summary = {
+            val c = LocalColours.current
+            val left = live.chargeMinutesLeft()
+            Trouble(live)
+            Between {
+                Text(percent(status.batteryPercent), color = c.text, style = HEAD)
+                Text(if (left < 0.5) "Ready to go" else if (live.charging) "about ${duration(left)} left" else "${duration(left)} planned", color = c.text, style = Type.large)
+            }
+            ChargeBar(status.batteryPercent, target)
+            Between {
+                Text(batterySource(status, live.typed), color = c.muted, style = Type.small)
+                Text("Charge to ${percent(target)}", color = c.text, style = Type.strong)
+            }
+            live.ahead.getOrNull(1)?.let { Note("Next: ${it.name.substringBefore(',')}, ${kilometres(it.distanceM)}. The view changes when you drive away.") }
+        },
+        body = {
+            val driving = LocalContext.current.driving
+            val c = LocalColours.current
+            CardBox {
+                Text(fullName(stop), color = c.text, style = Type.strong)
+                Text(listOfNotNull("${stop.charger?.powerKw?.roundToInt()} kW", yabrp.android.plugs(stop.charger?.plugs)).joinToString(", "), Modifier.padding(top = 4.dp, bottom = 10.dp), c.muted, style = Type.small)
+                WideButton(if (live.seeking) "Looking for a charger" else "Use another charger", icon = R.drawable.ic_replace, enabled = !live.seeking) { stop.charger?.let { driving.live.without(it.id) } }
+            }
+            Rest(live, sound, model)
+        },
+    )
+}
+
+/** The battery now, and with stripes the part that is not needed. */
+@Composable
+private fun ChargeBar(now: Double, target: Double) {
+    val c = LocalColours.current
+    Canvas(Modifier.fillMaxWidth().height(40.dp).clip(CircleShape).semantics { contentDescription = "Battery ${percent(now)}, charge to ${percent(target)}" }) {
+        drawRect(c.control)
+        val end = (size.width * target / 100).toFloat()
+        val step = 10.dp.toPx()
+        var x = end
+        while (x < size.width + size.height) {
+            drawLine(c.muted.copy(alpha = 0.5f), Offset(maxOf(x, end), if (x - size.height < end) minOf(size.height, x - end) else size.height), Offset(x, 0f), 2.dp.toPx())
+            x += step
+        }
+        drawRect(c.charge, size = Size((size.width * now / 100).toFloat(), size.height))
+        drawRect(c.text, Offset(end - 1.5.dp.toPx(), 0f), Size(3.dp.toPx(), size.height))
+    }
+}
+
+// ---- On the map
+
+/** The battery now, always in sight. The dot is full when the car itself says it. */
+@Composable
+fun BatteryPill(live: DriveState) {
+    val status = live.status ?: return
+    val c = LocalColours.current
+    val source = batterySource(status, live.typed)
+    Pill(Modifier.semantics(mergeDescendants = true) { contentDescription = "Battery now ${percent(status.batteryPercent)}, $source" }) {
+        Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.charge, 24.dp)
+        Text(percent(status.batteryPercent), color = c.text, style = Type.title)
+        Box(Modifier.padding(start = 2.dp).background(if (status.batteryLive && !live.typed) c.charge else c.muted, CircleShape).padding(4.dp))
+    }
+}
+
+/** No internet. The phone goes on by itself, only a new plan has to wait. */
+@Composable
+fun OfflinePill() {
+    val c = LocalColours.current
+    Pill(Modifier.semantics(mergeDescendants = true) { }) {
+        Box(Modifier.size(10.dp).background(c.bad, CircleShape))
+        Text("Offline", color = c.text, style = Type.strong)
+    }
+}
+
+@Composable
+fun SpeedPill(live: DriveState) {
+    val speed = live.speedKmh ?: return
+    val c = LocalColours.current
+    Pill(Modifier.semantics(mergeDescendants = true) { }) {
+        Text("${speed.roundToInt()}", color = c.text, style = Type.title)
+        Text("km/h", color = c.muted, style = Type.small)
+    }
+}
+
+@Composable
+private fun Pill(modifier: Modifier, content: @Composable () -> Unit) = Row(
+    Modifier.shadow(6.dp, CircleShape).background(LocalColours.current.card, CircleShape).heightIn(48.dp).padding(horizontal = 14.dp).then(modifier), Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+) { content() }

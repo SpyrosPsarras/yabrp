@@ -1,0 +1,459 @@
+package yabrp.android.drive
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationManager
+import android.os.Looper
+import androidx.car.app.HandshakeInfo
+import androidx.car.app.navigation.model.MessageInfo
+import androidx.car.app.navigation.model.NavigationTemplate
+import androidx.car.app.ScreenManager
+import androidx.car.app.testing.ScreenController
+import androidx.car.app.testing.SessionController
+import androidx.car.app.testing.TestCarContext
+import androidx.car.app.versioning.CarAppApiLevels
+import androidx.lifecycle.Lifecycle
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import yabrp.shared.plan.Turn
+import androidx.car.app.testing.navigation.TestNavigationManager
+import androidx.car.app.notification.CarAppExtender
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import yabrp.android.App
+import yabrp.android.CarMap
+import yabrp.android.CarSession
+import yabrp.android.Store
+import yabrp.shared.api.NoticeKind
+import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.VehicleSummary
+import java.time.Duration
+
+/** The app after the first set-up, without a server that answers. */
+class DriveApp : App() {
+    private val saved = mutableMapOf<String, String?>(
+        "server" to "http://127.0.0.1:1", "vehicle" to Json.encodeToString(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019")),
+    )
+
+    override fun newStore() = object : Store {
+        override fun get(name: String) = saved[name]
+        override fun set(name: String, value: String?) { saved[name] = value }
+    }
+}
+
+fun wait(seconds: Double) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis((seconds * 1000).toLong()))
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = DriveApp::class)
+class DrivingTest {
+    private val app = RuntimeEnvironment.getApplication() as DriveApp
+    private val driving = app.driving
+    private val state get() = driving.live.state.value
+    private val gps = shadowOf(app.getSystemService(LocationManager::class.java))
+    private val notes = shadowOf(app.getSystemService(NotificationManager::class.java))
+
+    @After
+    fun end() {
+        driving.end()
+        wait(1.0)
+    }
+
+    private fun allow() = shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+
+    private fun goTo(km: Double) {
+        val here = at(km)
+        gps.simulateLocation(Location("fused").apply { latitude = here.lat; longitude = here.lon; accuracy = 5f; speed = 25f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+        gps.simulateLocation(Location("gps").apply { latitude = here.lat; longitude = here.lon; accuracy = 5f; speed = 25f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+        wait(6.0)
+    }
+
+    private fun demoUntil(kind: DemoKind, plan: PlanResponse = roadPlan(chargerKm = 150, endKm = 200), until: (DriveState) -> Boolean) {
+        driving.demo(plan, kind, times = 100)
+        repeat(2_000) { if (!until(state)) wait(0.25) }
+        assertTrue("$state", until(state))
+    }
+
+    @Test
+    fun `without the location there is no drive, and it says why`() {
+        driving.begin(roadPlan(), activity = null)
+        assertFalse(state.running)
+        assertTrue("location" in state.message!!)
+    }
+
+    @Test
+    fun `an approximate location is too little for a drive`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        driving.begin(roadPlan(), activity = null)
+        assertFalse(state.running)
+        assertTrue("precise" in state.message!!)
+    }
+
+    @Test
+    fun `location switched off on the phone is said at once`() {
+        allow()
+        gps.setLocationEnabled(false)
+        driving.begin(roadPlan(), activity = null)
+        assertFalse(state.running)
+        assertTrue("switched off" in state.message!!)
+    }
+
+    @Test
+    fun `there is one icon in the app list`() {
+        val icons = app.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName), 0)
+        assertEquals(listOf("yabrp.android.MainActivity"), icons.map { it.activityInfo.name })
+    }
+
+    @Test
+    fun `a drive without a Google key follows GPS and keeps yabrp alive`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        wait(0.1)
+        assertTrue(state.running)
+        val started = shadowOf(app).nextStartedService
+        assertEquals(LiveService::class.java.name, started.component!!.className)
+        val service = Robolectric.buildService(LiveService::class.java, started).create().startCommand(0, 1)
+        val shown = shadowOf(service.get())
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION, service.get().foregroundServiceType)
+        assertTrue("Charger A" in shown.lastForegroundNotification.extras.getCharSequence("android.text").toString())
+        goTo(0.0)
+        goTo(1.0)
+        assertEquals(1_000.0, state.status!!.distanceM, 30.0)
+        assertFalse(state.status!!.batteryLive)
+        assertEquals("the plan form gets the estimate", state.status!!.batteryPercent, app.model.state.value.carBattery!!.percent, 0.1)
+
+        // The button in the notification.
+        service.get().onStartCommand(Intent("yabrp.STOP"), 0, 2)
+        wait(1.0)
+        assertFalse(state.running)
+        assertTrue(shown.isStoppedBySelf)
+        val place = driving.live.state.value
+        goTo(2.0)
+        assertEquals("GPS is off", place, driving.live.state.value)
+        service.destroy()
+    }
+
+    @Test
+    fun `no GPS is said after a minute`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        wait(1.0)
+        assertFalse(state.noGps)
+    }
+
+    @Test
+    fun `a demo keeps away from GPS and the dongle, and sends nothing`() {
+        allow()
+        demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 30_000 }
+        assertTrue(driving.dongle.blocked)
+        val before = state.position!!.lat
+        goTo(100.0)
+        assertEquals("GPS does not reach a demo", before, state.position!!.lat, 0.2)
+        assertNull("the start battery of the next plan stays", app.model.state.value.carBattery)
+        driving.end()
+        wait(1.0)
+        assertFalse(driving.dongle.blocked)
+    }
+
+    @Test
+    fun `another trip on the plan page stays there when the drive ends`() {
+        val mine = roadPlan()
+        app.model.replace(mine)
+        demoUntil(DemoKind.NORMAL, mine) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        app.model.replace(mine.copy(id = "another trip"))
+        driving.end()
+        wait(1.0)
+        assertEquals("another trip", app.model.state.value.plan!!.id)
+    }
+
+    @Test
+    fun `the demo drives on during a warning, slower, and only Pause stops it`() {
+        demoUntil(DemoKind.MORE_USE) { it.notice?.kind == NoticeKind.LOW_ARRIVAL }
+        val place = state.status!!.distanceM
+        wait(10.0)
+        val driven = state.status!!.distanceM - place
+        // 5x: 10 seconds are 50 seconds of a car at 90 km/h.
+        assertTrue("$driven", driven in 1_000.0..1_500.0)
+        driving.paused.value = true
+        wait(1.0)
+        val stopped = state.status!!.distanceM
+        wait(10.0)
+        assertEquals(stopped, state.status!!.distanceM, 0.0)
+        driving.paused.value = false
+        driving.live.ignore()
+        wait(4.0)
+        assertTrue("fast again", state.status!!.distanceM - stopped > 4_000)
+    }
+
+    private fun shown() = notes.allNotifications.filter { it.channelId != "drive" }
+
+    @Test
+    fun `a warning is a notification only while another app is in front, once`() {
+        allow()
+        driving.screenShows(phone = false)
+        demoUntil(DemoKind.MORE_USE) { it.notice != null }
+        assertEquals(emptyList<Any>(), shown())
+        driving.screenHides()
+        wait(1.0)
+        assertEquals("seen on the screen already", emptyList<Any>(), shown())
+        driving.end()
+        wait(1.0)
+
+        demoUntil(DemoKind.MORE_USE) { it.notice != null }
+        val note = shown().single()
+        assertEquals("warnings", note.channelId)
+        assertTrue("Charger A" in note.extras.getCharSequence("android.text").toString())
+        assertTrue(Regex("Arrive with only \\d+%").matches(note.extras.getCharSequence("android.title").toString()))
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, app.getSystemService(NotificationManager::class.java).getNotificationChannel("warnings").importance)
+        driving.screenShows(phone = false)
+        assertEquals("gone when yabrp comes to the front", emptyList<Any>(), shown())
+        driving.screenHides()
+    }
+
+    @Test
+    fun `a lost dongle is quiet news, once`() {
+        allow()
+        demoUntil(DemoKind.LOST_DONGLE, roadPlan()) { it.liveLost }
+        wait(5.0)
+        assertEquals("news", shown().single().channelId)
+    }
+
+    // The car screen
+
+    private fun car(): Pair<TestCarContext, DriveScreen> {
+        val car = TestCarContext.createCarContext(app)
+        car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+        return car to DriveScreen(car, CarMap(car))
+    }
+
+    @Test
+    fun `the car shows battery, next charger and arrival without Google`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 50_000 }
+        val template = car().second.onGetTemplate() as NavigationTemplate
+        val info = template.navigationInfo as MessageInfo
+        assertTrue("${info.title}", Regex("Demo\\. Battery \\d+%, live").matches(info.title.toString()))
+        assertTrue("${info.text}", Regex("Arrive \\d+%, plan 43%").matches(info.text.toString()))
+        assertEquals(listOf("Replan", "End"), template.actionStrip!!.actions.map { it.title.toString() })
+        assertTrue(Regex("\\d+% at Charger A").matches(template.destinationTravelEstimate!!.tripText.toString()))
+    }
+
+    @Test
+    fun `a car screen that opens during a drive shows the drive`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        val car = TestCarContext.createCarContext(app)
+        car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+        val controller = SessionController(CarSession(), car, Intent()).moveToState(Lifecycle.State.STARTED)
+        wait(1.0)
+        assertTrue(car.getCarService(ScreenManager::class.java).top is DriveScreen)
+        driving.end()
+        wait(1.0)
+        assertFalse(car.getCarService(ScreenManager::class.java).top is DriveScreen)
+        controller.moveToState(Lifecycle.State.DESTROYED)
+    }
+
+    private fun turning() = roadPlan().run { copy(plan = plan.copy(turns = listOf(Turn(50_000.0, "Turn right onto E 6", "turn", "right"), Turn(180_000.0, "You have arrived", "arrive")))) }
+
+    @Test
+    fun `with our own turns the car knows that yabrp navigates, and another app can take over and give back`() {
+        val car = TestCarContext.createCarContext(app)
+        car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+        val host = car.getCarService(TestNavigationManager::class.java)
+        val controller = SessionController(CarSession(), car, Intent()).moveToState(Lifecycle.State.STARTED)
+        demoUntil(DemoKind.NORMAL, turning()) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        assertEquals(1, host.navigationStartedCount)
+        val trip = host.tripsSent.last()
+        assertEquals("Turn right onto E 6", trip.steps.single().cue.toString())
+        assertEquals("Charger A", trip.destinations.single().name.toString())
+        val note = LiveService.ongoing(app)
+        assertEquals("navigation", note.category)
+        assertEquals("Turn right onto E 6", CarAppExtender(note).contentText.toString())
+        assertTrue(CarAppExtender(note).contentTitle.toString(), CarAppExtender(note).contentTitle!!.endsWith(" km"))
+
+        // Another app starts to navigate.
+        host.navigationManagerCallback!!.onStopNavigation()
+        wait(1.0)
+        val sent = host.tripsSent.size
+        wait(3.0)
+        assertEquals("nothing more for the display of the car", sent, host.tripsSent.size)
+        assertNull(driving.turn.value)
+        assertTrue("the drive with its battery goes on", state.running)
+        assertNull(LiveService.ongoing(app).category)
+        val screen = car.getCarService(ScreenManager::class.java).top as DriveScreen
+        val template = screen.onGetTemplate() as NavigationTemplate
+        assertEquals("Another app gives the turns", (template.navigationInfo as MessageInfo).title.toString())
+        assertEquals(listOf("Replan", "Give turns", "End"), template.actionStrip!!.actions.map { it.title.toString() })
+
+        driving.takeTurns()
+        wait(2.0)
+        assertEquals(2, host.navigationStartedCount)
+        assertTrue(host.tripsSent.size > sent)
+        assertEquals("the host ended the first time by itself", 0, host.navigationEndedCount)
+        driving.end()
+        wait(1.0)
+        assertEquals(1, host.navigationEndedCount)
+        controller.moveToState(Lifecycle.State.DESTROYED)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `with a Google key yabrp still gives its own turns`() {
+        allow()
+        val state = app.model.javaClass.getDeclaredField("mutable").apply { isAccessible = true }.get(app.model) as kotlinx.coroutines.flow.MutableStateFlow<yabrp.android.AppState>
+        val before = state.value
+        state.value = before.copy(mapKey = yabrp.android.MapKey.READY)
+        driving.begin(turning(), activity = null)
+        goTo(0.0)
+        goTo(1.0)
+        assertTrue(driving.guiding.value)
+        assertEquals("Turn right onto E 6", driving.turn.value!!.turn!!.text)
+        assertFalse(yabrp.android.Guidance.state.value.running)
+        driving.end()
+        state.value = before
+    }
+
+    @Test
+    fun `a request to navigate opens yabrp in the car, also when it was closed`() {
+        for ((link, screen) in listOf("geo:61.1,10.4?q=Lillehammer" to yabrp.android.PlanScreen::class, "geo:0,0?q=Lillehammer" to yabrp.android.SearchScreen::class, "geo:0,0" to yabrp.android.HomeScreen::class)) {
+            val car = TestCarContext.createCarContext(app)
+            car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+            val ask = Intent(yabrp.android.CAR_NAVIGATE, android.net.Uri.parse(link))
+            val controller = SessionController(CarSession(), car, ask).moveToState(Lifecycle.State.RESUMED)
+            wait(1.0)
+            assertEquals(link, screen, car.getCarService(ScreenManager::class.java).top::class)
+            controller.moveToState(Lifecycle.State.DESTROYED)
+        }
+    }
+
+    @Test
+    fun `a test drive of the car needs no permission and no debug build`() {
+        val car = TestCarContext.createCarContext(app)
+        car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+        val controller = SessionController(CarSession(), car, Intent()).moveToState(Lifecycle.State.STARTED)
+        car.getCarService(TestNavigationManager::class.java).navigationManagerCallback!!.onAutoDriveEnabled()
+        driving.begin(turning(), activity = null)
+        repeat(100) { wait(0.25) }
+        assertTrue((state.status?.distanceM ?: 0.0) > 500)
+        driving.end()
+        controller.moveToState(Lifecycle.State.DESTROYED)
+        assertFalse(driving.autoDrive)
+    }
+
+    @Test
+    fun `a charger without a battery value is a question and not a charge`() {
+        demoUntil(DemoKind.LOST_DONGLE, roadPlan(chargerKm = 60, endKm = 160)) { driving.chargeQuestion.value != null }
+        driving.paused.value = true
+        val question = driving.chargeQuestion.value!!
+        val low = state.status!!.batteryPercent
+        assertTrue("$low, planned ${question.plannedPercent}", low < question.plannedPercent - 5 && question.batteryPercent <= state.plan!!.plan.stops[1].arrivalPercent!! + 1)
+        driving.charged(question.suggestion)
+        assertNull(driving.chargeQuestion.value)
+        // The road since the charger is taken off.
+        assertTrue("${state.status!!.batteryPercent}", state.status!!.batteryPercent in question.plannedPercent - 5..question.plannedPercent)
+        assertNull(state.unseenCharge)
+        val now = state.status!!.batteryPercent
+        driving.charged(20)
+        assertEquals("no question, so no answer", now, state.status!!.batteryPercent, 0.01)
+    }
+
+    @Test
+    fun `the car asks whether it charged, with one tap for the plan and a page for another number`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        driving.paused.value = true
+        val question = ChargeQuestion("Charger A, Hamar", 21.4, 80.0)
+        assertTrue(state.status!!.batteryPercent > 21.4)
+        val (car, screen) = car()
+        val alert = chargeAlert(3, question, driving) { }
+        assertEquals("Did you charge to 80%?", alert.title.toString())
+        assertEquals("Until you answer, yabrp counts with 21%", alert.subtitle.toString())
+        assertEquals(listOf("Yes", "Other"), alert.actions.map { it.title.toString() })
+        driving.chargeQuestion.value = question
+        assertTrue("the question stays when the alert is gone", "Charged?" in (screen.onGetTemplate() as NavigationTemplate).actionStrip!!.actions.map { it.title.toString() })
+        fun rows(page: ChargeScreen) = (page.onGetTemplate() as androidx.car.app.model.ListTemplate).singleList!!.items.map { it as androidx.car.app.model.Row }
+        fun tap(row: androidx.car.app.model.Row) = row.onClickDelegate!!.sendClick(object : androidx.car.app.OnDoneCallback {})
+        val page = ChargeScreen(car, question)
+        assertEquals(listOf("Yes, I charged", "I did not charge"), rows(page).take(2).map { it.title.toString() })
+        tap(rows(page)[3])
+        assertEquals("To 75%", rows(page)[0].texts[0].toString())
+        tap(rows(page)[0])
+        assertNull(driving.chargeQuestion.value)
+        assertEquals(75.0, state.status!!.batteryPercent, 0.6)
+    }
+
+    @Test
+    fun `the answer about the charge also counts at the destination`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { it.arrived }
+        wait(2.0)
+        val now = state.status!!.batteryPercent
+        driving.chargeQuestion.value = ChargeQuestion("Charger A", now, 80.0)
+        driving.charged(80)
+        assertEquals(80.0, state.status!!.batteryPercent, 0.6)
+    }
+
+    @Test
+    fun `at the charger that comes first, and it says charging only when somebody knows it`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { it.atCharger }
+        wait(2.0)
+        driving.paused.value = true
+        val target = yabrp.android.percent(state.plan!!.plan.stops[1].departurePercent!!)
+        assertEquals("At the charger, charge to $target", carText(state).title)
+        assertTrue(carText(state).text, "Battery" in carText(state).text)
+        val offer = Offer(roadPlan(chargerKm = 60, endKm = 120).copy(id = "p2"), emptyList(), emptyList(), -12.0, untilM = 1e9, fromM = 0.0, sinceUtc = 0.0, null)
+        val asked = carText(state.copy(offer = offer))
+        assertTrue(asked.title, asked.title.startsWith("At the charger, "))
+        assertEquals("12 min longer. Charge longer at the same chargers", asked.text)
+        val now = state.status!!.batteryPercent.toInt()
+        driving.live.type(now)
+        assertFalse("the same value is no charge", state.charging)
+        driving.live.type(now + 5)
+        assertTrue(carText(state).title, carText(state).title.startsWith("Charging, "))
+        assertTrue(carText(state.copy(offer = offer)).title.startsWith("Charging, "))
+    }
+
+    @Test
+    fun `the card says why there are no numbers yet, and when the trip is over`() {
+        val waiting = DriveState(roadPlan())
+        assertEquals("Waiting for GPS", carText(waiting).title)
+        demoUntil(DemoKind.NORMAL, roadPlan()) { it.arrived }
+        assertEquals("You have arrived", carText(state).title)
+        assertEquals(listOf("Done"), (car().second.onGetTemplate() as NavigationTemplate).actionStrip!!.actions.map { it.title.toString() })
+        assertEquals("No GPS signal", carText(DriveState(roadPlan(), status = state.status, noGps = true)).title)
+    }
+
+    @Test
+    fun `the car asks and warns until the driver answers`() {
+        val screen = car().second
+        val controller = ScreenController(screen).moveToState(Lifecycle.State.STARTED)
+        demoUntil(DemoKind.MORE_USE) { it.notice != null }
+        wait(0.5)
+        // The test host does not keep alerts, so this checks what goes to it.
+        assertTrue(screen.question(state).title.toString(), Regex("Arrive with only \\d+% at Charger A").matches(screen.question(state).title.toString()))
+        val offer = Offer(roadPlan(chargerKm = 60, endKm = 120).copy(id = "p2"), listOf(state.plan!!.plan.stops[1].copy(name = "Charger B")), emptyList(), -12.0, untilM = 1e9, fromM = 0.0, sinceUtc = 0.0, NoticeKind.LOW_ARRIVAL)
+        val alert = screen.question(state.copy(offer = offer))
+        assertEquals("Add Charger B, 30 min", alert.subtitle.toString())
+        val advice = screen.message(offlineAdvice(state.plan!!.plan, state.status!!))
+        assertEquals("No connection to your server, so no new plan", advice.title.toString())
+        assertTrue(advice.subtitle.toString(), "Stay under" in advice.subtitle.toString())
+        assertEquals(listOf("Accept", "Ignore"), alert.actions.map { it.title.toString() })
+        // The alert goes away after 10 seconds. The card keeps the warning until the driver answers.
+        val template = screen.onGetTemplate() as NavigationTemplate
+        assertTrue((template.navigationInfo as MessageInfo).title.toString().startsWith("Arrive with only"))
+        assertEquals(listOf("Replan", "Ignore", "End"), template.actionStrip!!.actions.map { it.title.toString() })
+        driving.live.ignore()
+        val after = (screen.onGetTemplate() as NavigationTemplate).navigationInfo as MessageInfo
+        assertTrue("the battery is still too low", after.title.toString().startsWith("Arrive with only"))
+        assertTrue(after.text.toString(), "Stay under" in after.text.toString())
+        assertEquals(listOf("Replan", "End"), (screen.onGetTemplate() as NavigationTemplate).actionStrip!!.actions.map { it.title.toString() })
+        controller.moveToState(Lifecycle.State.DESTROYED)
+    }
+}

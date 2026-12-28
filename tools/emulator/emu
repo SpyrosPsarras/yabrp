@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Android emulator in a Proxmox container. See README.md.
+set -euo pipefail
+
+env_file=${EMU_ENV:-$HOME/.config/yabrp/emulator.env}
+[[ ! -r $env_file ]] || . "$env_file"
+avd=${EMU_AVD:-phone}
+case $avd in
+  phone) port=5555 ;;
+  car) port=5557 ;;
+  *) echo "EMU_AVD must be phone or car" >&2; exit 64 ;;
+esac
+# Not 5555 to 5585 here: a local adb server scans those ports and would list the device twice.
+serial=127.0.0.1:1$port
+console=emulator-$((port - 1))
+adb=$(command -v adb || echo "${ANDROID_HOME:-$HOME/.local/sdk/android}/platform-tools/adb")
+
+usage() { sed -n '/^```text/,/^```/p' "$(dirname "$0")/README.md" | grep -v '```' >&2; exit 64; }
+number() { [[ $1 =~ ^-?[0-9]+(\.[0-9]+)?$ ]] || { echo "not a number: $1" >&2; exit 64; }; }
+# remote <root|emu> <script> [args...]: run a script in the container. Stdin goes to the script.
+remote() {
+  : "${EMU_SSH:?set it in $env_file}" "${EMU_CT:?set it in $env_file}" "${EMU_HOST:?set it in $env_file}"
+  local user=$1; shift
+  ssh "$EMU_SSH" "$(printf '%q ' pct exec "$EMU_CT" -- runuser -u "$user" -- bash -c "$@")"
+}
+
+cmd=${1:-}; shift || true
+case $cmd in
+  start)
+    remote root '
+      avd=$1 port=$2 host=$3 console=$4 cold=$5
+      nft list table inet adb >/dev/null || { echo "the adb firewall is not loaded" >&2; exit 1; }
+      adb="runuser -u emu -- /home/emu/sdk/platform-tools/adb"
+      if ! pgrep -f "qemu-system.* -avd $avd " >/dev/null; then
+        cd /home/emu
+        ANDROID_HOME=/home/emu/sdk HOME=/home/emu setsid runuser -u emu -- sdk/emulator/emulator -avd "$avd" -port $((port - 1)) \
+          -no-window -no-audio -no-boot-anim -gpu swiftshader -no-snapshot-save $cold >"/home/emu/$avd.log" 2>&1 </dev/null &
+      fi
+      if ! pgrep -f "socat TCP4-LISTEN:$port," >/dev/null; then
+        setsid socat "TCP4-LISTEN:$port,bind=$host,reuseaddr,fork" "TCP4:127.0.0.1:$port" >/dev/null 2>&1 </dev/null &
+      fi
+      for _ in $(seq 600); do
+        [ "$($adb -s "$console" shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ] && exit 0
+        sleep 0.3
+      done
+      tail -n 5 "/home/emu/$avd.log" >&2; exit 1' start "$avd" "$port" "$EMU_HOST" "$console" "$([[ ${1:-} != --cold ]] || echo -no-snapshot-load)"
+    echo "$avd is running" ;;
+  stop)
+    remote root '
+      pkill -f "socat TCP4-LISTEN:$2,"
+      runuser -u emu -- /home/emu/sdk/platform-tools/adb -s "$3" emu kill >/dev/null 2>&1
+      for _ in $(seq 40); do pgrep -f "qemu-system.* -avd $1 " >/dev/null || break; sleep 0.5; done
+      pkill -9 -f "qemu-system.* -avd $1 "
+      pgrep qemu-system >/dev/null || pkill -u emu
+      free -m | sed -n 2p' stop "$avd" "$port" "$console" ;;
+  save) remote emu '~/sdk/platform-tools/adb -s "$1" emu avd snapshot save default_boot' save "$console" ;;
+  status)
+    remote root 'pgrep -a qemu-system | grep -o -- "-avd [a-z]*" || echo "no emulator is running"; free -m | sed -n 1,2p'
+    "$adb" devices ;;
+  connect)
+    : "${EMU_SSH:?set it in $env_file}" "${EMU_HOST:?set it in $env_file}"
+    forward=127.0.0.1:1$port:$EMU_HOST:$port
+    pgrep -f -- "-L $forward" >/dev/null ||
+      ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L "$forward" "$EMU_SSH" >/dev/null 2>&1
+    "$adb" disconnect "$serial" >/dev/null 2>&1 || true
+    "$adb" connect "$serial"
+    timeout 15 "$adb" -s "$serial" wait-for-device ||
+      { echo "not ready. If it is unauthorized, accept the key on the screen: see README.md" >&2; "$adb" devices >&2; exit 1; } ;;
+  install) "$adb" -s "$serial" install -r -g "${1:?APK path}" ;;
+  shot)
+    # The car has several displays, and without an ID screencap writes a warning into the PNG.
+    display=$("$adb" -s "$serial" shell dumpsys SurfaceFlinger --display-id | awk '/HWC display 0/ {print $2}')
+    "$adb" -s "$serial" exec-out screencap -p -d "$display" >"${1:?PNG path}"
+    [[ $(head -c 4 "$1" | tail -c 3) == PNG ]] || { echo "screencap did not return a PNG" >&2; exit 1; }
+    echo "$1" ;;
+  gps)
+    number "${1:?latitude}"; number "${2:?longitude}"
+    remote emu '~/sdk/platform-tools/adb -s "$1" emu geo fix "$2" "$3"' gps "$console" "$2" "$1" ;;
+  track)
+    number "${2:-1}"
+    python3 -c '
+import sys, xml.etree.ElementTree as ET
+points = [e for e in ET.parse(sys.argv[1]).iter() if e.tag.split("}")[-1] in ("trkpt", "rtept")]
+if not points: sys.exit("no trkpt or rtept in the file")
+for p in points: print(float(p.get("lon")), float(p.get("lat")))' "${1:?GPX path}" |
+      remote emu 'while read -r lon lat; do ~/sdk/platform-tools/adb -s "$1" emu geo fix "$lon" "$lat" </dev/null >/dev/null || exit 1; sleep "$2"; done' track "$console" "${2:-1}" ;;
+  adb) exec "$adb" -s "$serial" "$@" ;;
+  *) usage ;;
+esac

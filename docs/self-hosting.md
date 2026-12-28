@@ -1,0 +1,184 @@
+# Run your own yabrp server
+
+yabrp needs a small server that is always on: an old laptop, a mini PC, a NAS or a Raspberry Pi 4 or 5 with a 64-bit system. It needs [Docker](https://docs.docker.com/engine/install/), 1 GB of free memory and 2 GB of free disk. With the chargers of Norway and one long trip it used 340 MB of memory at most. One server is for one person.
+
+There are two ways, Docker Compose and one `docker run` command. Both give the same server.
+
+## Start it
+
+### With Docker Compose
+
+```sh
+mkdir yabrp && cd yabrp
+curl -fLO https://raw.githubusercontent.com/SpyrosPsarras/yabrp/main/compose.yaml
+docker compose up -d
+docker compose logs yabrp
+```
+
+### With docker run
+
+```sh
+docker run -d --name yabrp --restart unless-stopped -p 8080:8080 -v yabrp_data:/data \
+  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges ghcr.io/spyrospsarras/yabrp
+docker logs yabrp
+```
+
+In the rest of this page, write `docker exec yabrp` where it says `docker compose exec yabrp`.
+
+### The address and the code
+
+After some seconds the log shows this. If it does not yet, ask for the log again.
+
+```
+yabrp runs. Type this in the app, or open the address in a browser:
+
+  Address      http://ADDRESS-OF-THIS-COMPUTER:8080
+  Access code  abcd-efgh-jkmn
+```
+
+The server cannot see its own address from inside Docker. On Linux `hostname -I` shows it, and it is the first number, for example `192.168.1.10`. Then the address is `http://192.168.1.10:8080`.
+
+Type both in the app, under Server address and Access code. The phone must be on the same network. Or open the address in a browser and plan a trip there. Capitals and the lines in the code do not matter.
+
+The first trip in a country needs its chargers, and yabrp loads them then. That took two to three minutes for Norway when we measured it. Until they are there, the plan says so. Plan again after some minutes.
+
+## The access code
+
+Phone, car and browser use the same code. Nothing works without it, except the empty web page and `/healthz`.
+
+```sh
+docker compose exec yabrp yabrp code        # shows it
+docker compose exec yabrp yabrp new-code    # makes a new one, and the old one stops at once
+```
+
+The first log holds the code, because you need it there. Who can read that log can use the server, so make a new code if the log goes to somebody else.
+
+Your code always works, whatever others try. After 10 different wrong codes in 10 minutes, an address only hears that it was too many.
+
+## Update
+
+Make a backup first. Then, in the folder with `compose.yaml`:
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+With `docker run`, the data is safe in the volume `yabrp_data`: run `docker pull ghcr.io/spyrospsarras/yabrp`, then `docker rm -f yabrp`, then the long command from above again.
+
+## Backup
+
+Everything of yours is in one database: your last 200 plans, with the places in them, and the numbers of your car. The first command writes a safe copy while the server runs, and the second one brings it into the folder where you are. Keep that file on another machine, and keep it private. Your settings are in `.env`, so copy that too.
+
+```sh
+docker compose exec yabrp yabrp backup
+docker compose cp yabrp:/data/backup.db .
+```
+
+To put a copy back, also on a new machine after `docker compose up -d`:
+
+```sh
+docker compose stop yabrp
+docker compose run --rm -T --entrypoint sh yabrp -c "rm -f /data/yabrp.db-*; cat > /data/yabrp.db" < backup.db
+docker compose up -d
+```
+
+The copy does not hold the access code, so a new machine has a new one. With `docker run`, copy it out with `docker cp yabrp:/data/backup.db .`.
+
+## Use it away from home
+
+The app sends your code only through HTTPS or inside your home network. So for the road you need one of these.
+
+**Tailscale** is the easy one. It opens nothing to the internet. Install [Tailscale](https://tailscale.com/download) on the server and on the phone, with the same account, and run this on the server:
+
+```sh
+sudo tailscale serve --bg 8080
+```
+
+The first time it gives a link to switch on HTTPS. Then it shows an address such as `https://my-server.tail1234.ts.net`. Type that in the app. Tailscale must be on while you drive.
+
+**An own domain** puts the server on the internet, where only the code protects it. Point the domain at your home, forward the ports 80 and 443 of your router to the server, and write this in a file named `.env` next to `compose.yaml`:
+
+```
+YABRP_DOMAIN=yabrp.example.org
+COMPOSE_PROFILES=domain
+```
+
+After `docker compose up -d`, Caddy gets a certificate by itself and the address is `https://yabrp.example.org`. Port 8080 then answers only on the server itself, so use the domain at home too. Without a domain, never forward port 8080 in your router: it has no HTTPS.
+
+## Settings
+
+You need none. Settings go into the file `.env` next to `compose.yaml`, one on each line, and `docker compose up -d` applies them. With `docker run`, add `--env-file .env`.
+
+| Setting | Effect |
+|---|---|
+| `YABRP_PORT` | Another port than 8080 on your computer. Only with Compose. The log still says 8080. With `docker run`, change the first number of `-p 8080:8080` |
+| `YABRP_TOKEN` | Your own access code, 12 characters or more. yabrp then makes none |
+| `YABRP_NOBIL_KEY`, `YABRP_OCM_KEY` | Better charger data, see below |
+| `YABRP_CHARGER_COUNTRIES` | Countries to load at the start and not with the first trip, for example `NO,SE` |
+| `YABRP_OSRM_URL`, `YABRP_PHOTON_URL` | Your own road server and place search, see below |
+| `YABRP_GOOGLE_SERVER_KEY` | Roads with traffic, heights and place search from Google, instead of the free services. Google wants a billing account. Then plans do not survive a restart, because Google does not allow storing its data |
+| `YABRP_GOOGLE_ANDROID_KEY` | Google's map and navigation in the app |
+| `YABRP_BEHIND_PROXY=1` | Only behind your own reverse proxy with HTTPS, and only when nobody can reach port 8080 past it. Without it, all visitors count as one when the server counts wrong codes. With the `domain` profile it is set for you |
+
+## Where the data comes from
+
+Without a key, yabrp uses services that others run for free. It names itself to them, keeps their answers, and stays below their limits. Checked on 27 December 2026:
+
+| For | Service | What its terms allow | What yabrp does |
+|---|---|---|---|
+| Roads and turns | [OSRM of FOSSGIS](https://fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/) | Requests of people, 10 a minute on average, **for all users of an application together** | At most 1 a second and 100 in 10 minutes. Keeps roads for 30 days |
+| Places | [Photon of Komoot](https://photon.komoot.io/) | "Please be fair". Its [project page](https://github.com/komoot/photon#demo-server) says very occasional searches | At most 1 a second |
+| Weather | [Open-Meteo](https://open-meteo.com/en/terms) | Not commercial, below 10,000 places a day | 20 places for each plan, at most 9,000 a day |
+| Heights | [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) | Open data, with credit | Keeps up to 500 MB |
+| Map in the browser | [OpenStreetMap](https://operations.osmfoundation.org/policies/tiles/) | Normal viewing, with credit | Your browser loads it, not the server |
+| Map in the app | [OpenFreeMap](https://openfreemap.org/) | No limit | The phone loads it, not the server |
+| Chargers | Official registers of Germany, the Netherlands and France. [Overpass of Christian Dresel](https://ovp.dresel.systems/) for the rest of Europe | "Fair" use | Each country once a day |
+
+None of them promises to be there tomorrow. For a trip now and then they are enough. **If you plan every day, run your own road server and place search**: the limit of the road server counts everybody who uses yabrp, and FOSSGIS may block yabrp when we are too many. The others can stay.
+
+Chargers will later come from a shared yabrp data server. It has no address yet. Until then your server gets them from the sources in the table, without any setting. That Overpass server has Europe only at the address that yabrp uses. For the rest of the world, get a free [Open Charge Map key](https://openchargemap.org/site/develop/api) and set `YABRP_OCM_KEY`. A [NOBIL key](https://info.nobil.no/api) gives better data for Norway and Sweden. [data-server.md](data-server.md) has all charger settings.
+
+## Your own road server and place search
+
+Both are in the same `compose.yaml`, switched off. This in `.env` switches them on for Norway:
+
+```
+COMPOSE_PROFILES=roads,places
+YABRP_OSRM_URL=http://roads:5000
+YABRP_PHOTON_URL=http://places:2322
+```
+
+Then `docker compose up -d`. `docker compose logs -f roads places` shows how far they are. The first start takes from half an hour to many hours. Until it is done, plans fail.
+
+For another region, add these. The map is a file from [Geofabrik](https://download.geofabrik.de/), and the region a name from the [list of the place search](https://github.com/rtuszik/photon-docker#available-regions). `db` is for regions with a ready index and is faster.
+
+```
+YABRP_ROADS_MAP=https://download.geofabrik.de/europe-latest.osm.pbf
+YABRP_PLACES_REGION=europe
+YABRP_PLACES_MODE=db
+```
+
+A trip that leaves the region finds no road, so take Europe if you drive abroad. If you use the `domain` profile too, name all of them: `COMPOSE_PROFILES=domain,roads,places`.
+
+| | Norway | Europe |
+|---|---|---|
+| Road server, memory for the first start | 9 GB | 230 GB |
+| Road server, memory after that | 3 GB | 70 GB |
+| Road server, disk | 8 GB | 200 GB |
+| Place search, disk | 2 GB | 50 GB, and 35 GB more during the first start |
+| Place search, memory | 2 GB | 32 GB |
+
+These are calculated, not measured. The road server's are [OSRM's figures for the whole world](https://github.com/Project-OSRM/osrm-backend/wiki/Disk-and-Memory-Requirements), by the size of the map. The place search's are [Photon's](https://github.com/komoot/photon#requirements), by the size of the download, and the 2 GB for Norway is a guess. Europe is too much for a machine at home. For most people that means the free road server, or one country of their own.
+
+To get a newer map, delete the old one: `docker compose rm -sf roads`, `docker volume rm yabrp_roads`, `docker compose up -d`.
+
+## When something is wrong
+
+| You see | Do this |
+|---|---|
+| The app cannot reach the server | Open the address in the phone's browser. If that fails too, the phone is on another network, the address is wrong, or a firewall blocks port 8080 |
+| Too many wrong access codes | Compare the code with that of `yabrp code`. The right one works at once |
+| "allows only a few requests" | The free road server had enough of you. Wait as long as it says |
+| Anything else | `docker compose logs yabrp` says why. It holds no places and, after the first start, no code |
+
+`docker compose ps` says `healthy` when the server answers. For Prometheus there is `/metrics` on port 8081 of the container. It has no code, so Compose does not publish it. Add yabrp to the Docker network of your Prometheus, and never publish the port.
