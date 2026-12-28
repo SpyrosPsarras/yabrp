@@ -54,7 +54,7 @@ function show(plan) {
     }
     L.circleMarker([stop.lat, stop.lon], { radius: 8, weight: 3, color: '#fff', fillColor: stop.charger ? '#0c746b' : colour, fillOpacity: 1 }).bindTooltip(h('span', {}, stop.name)).addTo(map)
   })
-  map.fitBounds(L.latLngBounds([...lines.flat(), ...plan.stops.map(stop => [stop.lat, stop.lon])]), { paddingTopLeft: [wide ? 440 : 20, wide ? 20 : 70], paddingBottomRight: [20, wide ? 20 : innerHeight * .55 + 20] })
+  map.fitBounds(L.latLngBounds([...lines.flat(), ...plan.stops.map(stop => [stop.lat, stop.lon])]), { paddingTopLeft: [wide ? 440 : 20, wide ? 20 : 70], paddingBottomRight: [20, wide ? 20 : innerHeight * .55 + 20], animate: false })
 }
 
 const secret = location.hash.slice(1)
