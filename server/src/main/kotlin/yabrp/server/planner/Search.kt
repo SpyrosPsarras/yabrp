@@ -40,12 +40,15 @@ internal class Node(
     val position: LatLon,
     val index: Int,
     val plugged: Plugged? = null,
-    val detour: Detour = Detour.NONE,
+    /** A guess, until the route source has told the real one. */
+    var detour: Detour = Detour.NONE,
     /** What the user wants at this stop. Seconds count from the start of the trip. */
     val minArrival: Double? = null,
     val chargeTo: Double? = null,
     val staySeconds: Double = 0.0,
     val leaveSeconds: Double = 0.0,
+    /** Where the part of the trip between two stops of the user begins, because a road can pass a charger there and back. */
+    val section: Int = 0,
 ) {
     /** When the car leaves, if it arrives at [arrival] and could go on at [ready]. */
     fun leave(arrival: Double, ready: Double) = maxOf(ready, arrival + staySeconds, leaveSeconds)

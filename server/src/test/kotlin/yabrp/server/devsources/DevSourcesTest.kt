@@ -17,6 +17,8 @@ import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
+import yabrp.server.planner.RoadDetour
+import yabrp.server.planner.Passing
 import yabrp.shared.geo.encodePolyline
 import java.nio.file.Path
 import kotlin.test.Test
@@ -35,6 +37,17 @@ class DevSourcesTest {
     private val oslo = LatLon(59.9111, 10.7528)
     private val trondheim = LatLon(63.4305, 10.3951)
     private val middle = LatLon(61.0, 10.5)
+
+    @Test
+    fun `one road through some places tells how much longer each of them makes it`() {
+        fun leg(metres: Int, seconds: Int) = """{"distance":$metres,"duration":$seconds}"""
+        val legs = listOf(leg(9_000, 300), leg(16_000, 500), leg(3_000, 100), leg(10_000, 400), leg(9_900, 300)).joinToString()
+        val source = OsrmRoutes(http("""{"code":"Ok","routes":[{"legs":[$legs]}]}"""))
+        val detours = runBlocking { source.detours(listOf(Passing(oslo, middle, trondheim, 20_000.0, 500.0), Passing(middle, oslo, trondheim, 20_000.0, 600.0))) }
+
+        assertEquals(listOf(RoadDetour(5_000.0, 800 * 0.85 - 500), RoadDetour(0.0, 0.0)), detours)
+        assertTrue("/route/v1/driving/10.7528,59.9111;10.5,61.0;10.3951,63.4305;10.5,61.0;" in requests.single().url.toString())
+    }
 
     @Test
     fun `an OSRM route becomes legs and steps, with one line through all of them`() {
