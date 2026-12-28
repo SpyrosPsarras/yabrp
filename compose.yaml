@@ -1,0 +1,77 @@
+# yabrp, see docs/self-hosting.md. Settings go into a file named .env next to this one. Without it everything has a default.
+name: yabrp
+
+services:
+  yabrp:
+    image: ghcr.io/spyrospsarras/yabrp:latest
+    ports:
+      - "${YABRP_PORT:-8080}:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      YABRP_PORT: "8080"
+      YABRP_BEHIND_PROXY: "${YABRP_DOMAIN:+1}"
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  # Optional: your own domain with HTTPS. Needs YABRP_DOMAIN and COMPOSE_PROFILES=domain in .env.
+  caddy:
+    profiles: [domain]
+    image: caddy:2-alpine
+    command: caddy reverse-proxy --from "${YABRP_DOMAIN:-}" --to yabrp:8080
+    ports: ["80:80", "443:443"]
+    volumes:
+      - caddy:/data
+    restart: unless-stopped
+
+  # Optional: your own road server. Needs COMPOSE_PROFILES=roads and YABRP_OSRM_URL=http://roads:5000 in .env.
+  roads-map:
+    profiles: [roads]
+    image: ghcr.io/spyrospsarras/yabrp:latest
+    user: "0:0"
+    entrypoint: ["sh", "-c"]
+    command: ['[ -f /roads/map.osm.pbf ] || { wget -O /roads/part "$$MAP" && mv /roads/part /roads/map.osm.pbf; }']
+    environment:
+      MAP: "${YABRP_ROADS_MAP:-https://download.geofabrik.de/europe/norway-latest.osm.pbf}"
+    healthcheck:
+      disable: true
+    volumes:
+      - roads:/roads
+  roads:
+    profiles: [roads]
+    image: ghcr.io/project-osrm/osrm-backend:v26.4.0
+    depends_on:
+      roads-map:
+        condition: service_completed_successfully
+    working_dir: /roads
+    # The first start works out the map. That takes long and needs the most memory.
+    entrypoint: ["sh", "-c"]
+    command: ["[ -f ready ] || { osrm-extract -p /opt/car.lua map.osm.pbf && osrm-partition map.osrm && osrm-customize map.osrm && touch ready; } && exec osrm-routed --algorithm mld map.osrm"]
+    volumes:
+      - roads:/roads
+    restart: unless-stopped
+
+  # Optional: your own place search. Needs COMPOSE_PROFILES=places and YABRP_PHOTON_URL=http://places:2322 in .env.
+  places:
+    profiles: [places]
+    image: ghcr.io/rtuszik/photon-docker:2.5.0
+    environment:
+      REGION: "${YABRP_PLACES_REGION:-norway}"
+      # Only some countries have a ready index. The others are built here from a smaller download.
+      IMPORT_MODE: "${YABRP_PLACES_MODE:-jsonl}"
+      LANGUAGES: en
+    volumes:
+      - places:/photon/data
+    restart: unless-stopped
+
+volumes:
+  data:
+  caddy:
+  roads:
+  places:

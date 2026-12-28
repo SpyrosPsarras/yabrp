@@ -6,7 +6,7 @@ It serves whole countries. It never sees a route, a position or a battery level.
 
 ## What a yabrp server does with it
 
-Without any key, a yabrp server gets its chargers from the shared data server. These settings change that:
+The shared data server has no address yet. Until then a yabrp server without `YABRP_DATA_URL` works as with `YABRP_CHARGER_SOURCE=open`, so it needs no setting. The table says what holds once there is an address:
 
 | Setting | Effect |
 |---|---|
@@ -36,27 +36,29 @@ If a download fails or looks wrong, the old chargers stay and the log says why.
 
 Port 8090 is for the public, behind a reverse proxy with HTTPS. Port 8091 has `/metrics` for Prometheus. Never publish 8091.
 
-There is no container image yet (issue I7). With it, the service looks like this:
+It is the image of the yabrp server with another command:
 
 ```yaml
 services:
   data-server:
-    image: ghcr.io/<owner>/yabrp:1
+    image: ghcr.io/spyrospsarras/yabrp:latest
     command: ["data-server"]
     env_file: .env          # the keys, never in this file
     environment:
       YABRP_DATA_COUNTRIES: NO,SE
       YABRP_DATA_BEHIND_PROXY: "1"
       JAVA_OPTS: -Xmx384m
-    user: "1000:1000"
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 640m
-    volumes: ["./data:/data"]
+    volumes: ["data:/data"]
     expose: ["8090"]        # the reverse proxy reaches it, the internet does not
     restart: unless-stopped
+
+volumes:
+  data:
 ```
 
 Turn off the access log of the reverse proxy for this address, or keep it for a few days at most. The data server itself logs no requests.
