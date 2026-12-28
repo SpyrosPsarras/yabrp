@@ -6,9 +6,16 @@ import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.PlanRequest
 
-/** A saved plan. The ID also finds its trace. */
+/**
+ * A saved plan. The ID also finds its trace. [retryAfterS] is there when the server still loads the chargers of a country on the road:
+ * ask for the same plan again after so many seconds.
+ */
 @Serializable
-data class PlanResponse(val id: String, val plan: Plan)
+data class PlanResponse(val id: String, val plan: Plan, val retryAfterS: Int? = null)
+
+/** The server loads the chargers of this country since [sinceS] seconds. That takes [aboutS] seconds. */
+@Serializable
+data class LoadingCountry(val name: String, val sinceS: Long, val aboutS: Long)
 
 @Serializable
 data class SearchRequest(val text: String)
@@ -122,4 +129,6 @@ data class Status(
     val chargerAgeS: Long? = null,
     /** The key for the map and navigation in the app. Null when the server has none. */
     val androidKey: String? = null,
+    /** The countries whose chargers are on their way for the first time. A plan that needs them waits. */
+    val loading: List<LoadingCountry> = emptyList(),
 )
