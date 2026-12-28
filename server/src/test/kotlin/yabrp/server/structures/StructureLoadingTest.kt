@@ -16,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir
 import yabrp.server.chargers.Borders
 import yabrp.server.dataserver.CountryFiles
 import yabrp.server.dataserver.dataServer
+import yabrp.server.osm.SharedFiles
 import yabrp.shared.geo.LatLon
 import java.nio.file.Path
 import java.time.Duration
@@ -130,7 +131,7 @@ class StructureLoadingTest {
     fun `a data server hands them out, and a yabrp server takes them only once`() = testApplication {
         val served = RoadStructures(dir.resolve("server")) { writeStructures("LU", OverpassStructures(overpass, "http://overpass").structures("LU")) }
         served.load("LU")
-        application { dataServer(CountryFiles(dir.resolve("chargers"), listOf("LU")), structures = served) }
+        application { dataServer(CountryFiles(dir.resolve("chargers"), listOf("LU")), osm = mapOf("structures" to served)) }
         assertContains(client.get("/v1/structures.json").bodyAsText(), "ODbL")
         assertEquals(HttpStatusCode.NotFound, client.get("/v1/structures/NO.json.gz").status)
 
@@ -140,7 +141,7 @@ class StructureLoadingTest {
             val reply = client.get(request.url.encodedPath)
             if (reply.status == HttpStatusCode.OK) respond(reply.bodyAsBytes()) else respondError(reply.status)
         })
-        val source = SharedStructures(http, "http://data")
+        val source = SharedFiles(http, "http://data", "structures")
         val mine = RoadStructures(dir.resolve("mine")) { source.file(it, bytes(it)) }
         repeat(2) { mine.load("LU") }
 

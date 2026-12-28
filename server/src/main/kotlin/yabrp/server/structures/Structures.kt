@@ -40,7 +40,7 @@ private const val SAME_WAY = 0.866
 private const val PART_M = 5_000.0
 
 /** A structure with the box around it. The line stays packed, because a trip needs few of a country's thousands. */
-internal class Packed(val structure: () -> Structure, val south: Double, val north: Double, val west: Double, val east: Double)
+class Packed(val structure: () -> Structure, val south: Double, val north: Double, val west: Double, val east: Double)
 
 internal fun List<LatLon>.lengthM() = zipWithNext(::distanceM).sum()
 

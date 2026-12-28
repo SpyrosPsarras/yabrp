@@ -38,6 +38,9 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.PlanStore
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
+import yabrp.server.osm.SharedFiles
+import yabrp.server.osm.sharedServer
+import yabrp.server.places.Places
 import yabrp.server.structures.RoadStructures
 import yabrp.server.structures.structureSource
 import yabrp.shared.Health
@@ -95,6 +98,10 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     // After the chargers of a country, its tunnels and bridges.
     val structures = RoadStructures(dataDir.resolve("structures"), structureSource(env, client))
     background.launch { structures.keepFresh { store.countries().keys } }
+    // Only from a data server, where the file of a country is small. Else the user has to ask for them with import-places.
+    val shared = sharedServer(env)
+    val places = Places(dataDir.resolve("places")) { SharedFiles(client, checkNotNull(shared), "places").file(it, bytes(it)) }
+    background.launch { places.keepFresh { if (shared == null) emptySet() else store.countries().keys } }
     val port = listenPort(env)
     val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, chargers = chargers, code = code) }
     server.monitor.subscribe(ServerReady) { println(welcome(port, code)) }

@@ -18,7 +18,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.slf4j.LoggerFactory
 import yabrp.server.chargers.importClient
+import yabrp.server.osm.OsmFiles
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
@@ -46,32 +48,34 @@ fun main(args: Array<String>) {
         exitProcess(2)
     }
     val dataDir = Path.of(System.getenv("YABRP_DATA_DIR") ?: "/data")
-    val store = PlaceStore(dataDir.resolve("places.db"))
     val failed = importClient().use { client ->
+        val files = Places(dataDir.resolve("places"), geofabrikPlaces(client, dataDir) { println(it) })
         countries.filter { country ->
-            runCatching { runBlocking { println(importPlaces(country, client, dataDir, store) { println("$country: $it") }) } }
+            runCatching { runBlocking { files.load(country) } }
                 .onFailure { System.err.println("$country: import failed, the old places stay. ${it.message ?: it.javaClass.simpleName}") }.isFailure
         }
     }
     if (failed.isNotEmpty()) exitProcess(1)
 }
 
-/** Loads the map of a country, keeps the places that yabrp shows, and deletes the map. Returns a line for the user. */
-suspend fun importPlaces(country: String, client: HttpClient, dataDir: Path, store: PlaceStore, say: (String) -> Unit): String {
+private val log = LoggerFactory.getLogger("yabrp.places")
+
+/** Loads the map of a country from Geofabrik, keeps the places that yabrp shows, and deletes the map. */
+fun geofabrikPlaces(client: HttpClient, dataDir: Path, say: (String) -> Unit = log::info): suspend OsmFiles<*>.(String) -> ByteArray = { country ->
     val url = checkNotNull(mapFile(client.get(FILES).run { check(status.isSuccess()) { "Geofabrik answered with HTTP status ${status.value}" }; bodyAsText() }, country)) { "Geofabrik has no map of $country" }
     dataDir.createDirectories()
     val map = dataDir.resolve("map-$country.osm.pbf")
     try {
         val start = TimeSource.Monotonic.markNow()
-        load(client, url, map, say)
+        load(client, url, map) { say("$country: $it") }
         val loaded = start.elapsedNow()
-        say("Reading it")
+        val size = map.fileSize()
         val places = withContext(Dispatchers.IO) { places(map) }
         check(places.isNotEmpty()) { "The map has no places" }
-        val size = map.fileSize()
-        withContext(Dispatchers.IO) { store.replace(country, places) }
         val counts = places.groupingBy { it.kind }.eachCount().toSortedMap().entries.joinToString { (kind, count) -> "$count ${kind.name.lowercase().replace('_', ' ')}" }
-        return "$country: $counts. Loaded ${size / MB} MB in ${loaded.inWholeSeconds} s, read in ${(start.elapsedNow() - loaded).inWholeSeconds} s. places.db has ${store.file.fileSize() / 1000} kB"
+        writePlaces(country, places).also {
+            say("$country: $counts. Loaded ${size / MB} MB in ${loaded.inWholeSeconds} s, read in ${(start.elapsedNow() - loaded).inWholeSeconds} s. ${it.size / 1000} kB stay")
+        }
     } finally {
         map.deleteIfExists()
     }
@@ -105,7 +109,7 @@ internal fun places(map: Path): List<OsmPlace> {
     readOsm(map, tagged = { thing ->
         for (kind in kinds(thing.tags)) {
             val camera = kind == PlaceKind.SPEED_CAMERA
-            val place = OsmPlace("${if (thing.way) "way" else "node"}/${thing.id}", kind, thing.tags["name"], thing.lat, thing.lon, thing.tags["maxspeed"].takeIf { camera }, thing.tags["direction"].takeIf { camera })
+            val place = OsmPlace(kind, thing.lat, thing.lon, thing.tags["name"], thing.tags["maxspeed"].takeIf { camera }, thing.tags["direction"].takeIf { camera })
             if (thing.way) buildings += thing.firstNode to place else found += place
         }
     })

@@ -2,35 +2,28 @@ package yabrp.server.structures
 
 import io.ktor.client.HttpClient
 import io.ktor.client.request.forms.submitForm
-import io.ktor.client.request.prepareGet
-import io.ktor.client.statement.bodyAsChannel
-import io.ktor.http.isSuccess
 import io.ktor.http.parameters
-import io.ktor.utils.io.readBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.slf4j.LoggerFactory
 import yabrp.server.chargers.Borders
-import yabrp.server.chargers.SHARED_DATA_SERVER
 import yabrp.server.chargers.child
-import yabrp.server.chargers.fileJson
 import yabrp.server.chargers.overpassUrl
-import yabrp.server.chargers.setting
-import yabrp.server.chargers.sha256
 import yabrp.server.chargers.text
 import yabrp.server.chargers.textOrFail
+import yabrp.server.osm.OsmFiles
+import yabrp.server.osm.SharedFiles
+import yabrp.server.osm.sharedServer
 import yabrp.shared.geo.LatLon
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
-private const val MAX_LIST_BYTES = 1_000_000
 private const val BOX_DEGREES = 2.0
 private const val SMALLEST_BOX_DEGREES = 0.5
 
@@ -39,14 +32,13 @@ private const val PAUSES = 3
 private const val ROADS = "^(motorway|trunk|primary|secondary|tertiary)(_link)?$"
 
 /** Like the chargers: the data server when there is one, unless YABRP_CHARGER_SOURCE says otherwise, and else OpenStreetMap. */
-fun structureSource(env: Map<String, String>, client: HttpClient): suspend RoadStructures.(String) -> ByteArray {
-    val url = (env.setting("YABRP_DATA_URL") ?: SHARED_DATA_SERVER).takeIf { env.setting("YABRP_CHARGER_SOURCE") in listOf(null, "shared") }
-    if (url != null) return SharedStructures(client, url).let { shared -> { country -> shared.file(country, bytes(country)) } }
-    return overpassStructures(env, client)
+fun structureSource(env: Map<String, String>, client: HttpClient): suspend OsmFiles<*>.(String) -> ByteArray {
+    val url = sharedServer(env) ?: return overpassStructures(env, client)
+    return SharedFiles(client, url, "structures").let { shared -> { country -> shared.file(country, bytes(country)) } }
 }
 
 /** Straight from OpenStreetMap, as the data server does it. */
-fun overpassStructures(env: Map<String, String>, client: HttpClient): suspend RoadStructures.(String) -> ByteArray =
+fun overpassStructures(env: Map<String, String>, client: HttpClient): suspend OsmFiles<*>.(String) -> ByteArray =
     OverpassStructures(client, overpassUrl(env)).let { osm -> { country -> writeStructures(country, osm.structures(country)) } }
 
 /**
@@ -120,27 +112,5 @@ class OverpassStructures(private val client: HttpClient, private val url: String
             (point as? JsonObject)?.let { LatLon(it.text("lat")?.toDoubleOrNull() ?: return@let null, it.text("lon")?.toDoubleOrNull() ?: return@let null) }
         }
         return Way(tags.text("tunnel"), tags.text("bridge"), tags.text("layer")?.toIntOrNull(), line).takeIf { line.size > 1 }
-    }
-}
-
-/** A yabrp data server. It sees only the country. */
-class SharedStructures(private val client: HttpClient, address: String) {
-    private val url = address.trimEnd('/')
-
-    /** Gives back the [known] file when the server has the same one. */
-    suspend fun file(country: String, known: ByteArray?): ByteArray {
-        val list = fileJson.decodeFromString<StructureList>(get("structures.json", MAX_LIST_BYTES).decodeToString())
-        val entry = checkNotNull(list.countries.find { it.country == country }) { "$url has no tunnels for $country" }
-        if (known != null && sha256(known) == entry.sha256) return known
-        check(entry.size <= MAX_STRUCTURES_BYTES) { "The tunnels of $country are too large" }
-        val bytes = get("structures/$country.json.gz", entry.size)
-        check(sha256(bytes) == entry.sha256) { "The file with the tunnels of $country has a wrong checksum" }
-        return bytes
-    }
-
-    /** Reads at most one byte more than [limit], so a wrong server cannot fill the memory. */
-    private suspend fun get(path: String, limit: Int): ByteArray = client.prepareGet("$url/v1/$path").execute { reply ->
-        check(reply.status.isSuccess()) { "$url answered with HTTP status ${reply.status.value}" }
-        reply.bodyAsChannel().readBuffer(limit + 1L).readByteArray()
     }
 }

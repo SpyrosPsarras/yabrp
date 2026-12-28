@@ -33,8 +33,10 @@ import kotlinx.serialization.json.Json
 import yabrp.server.chargers.countries
 import yabrp.server.chargers.importClient
 import yabrp.server.chargers.setting
+import yabrp.server.osm.OsmFiles
+import yabrp.server.places.Places
+import yabrp.server.places.geofabrikPlaces
 import yabrp.server.structures.RoadStructures
-import yabrp.server.structures.StructureList
 import yabrp.server.structures.overpassStructures
 import yabrp.server.visitor
 import java.nio.file.Path
@@ -66,7 +68,11 @@ fun main() {
     val client = importClient()
     val imports = Imports(files, env, client, dataDir)
     val structures = RoadStructures(dataDir.resolve("structures"), overpassStructures(env, client))
-    CoroutineScope(Dispatchers.IO).launch { structures.keepFresh { countries.toSet() } }
+    val kinds = mutableMapOf<String, OsmFiles<*>>("structures" to structures)
+    // Not by itself, because it loads the whole map of each country.
+    if (env.setting("YABRP_DATA_PLACES") == "1") kinds["places"] = Places(dataDir.resolve("places"), geofabrikPlaces(client, dataDir))
+    // One kind after the other would leave the second one waiting for a day.
+    for (files in kinds.values) CoroutineScope(Dispatchers.IO).launch { files.keepFresh { countries.toSet() } }
     CoroutineScope(Dispatchers.IO).launch {
         while (true) {
             imports.importDue()
@@ -89,7 +95,7 @@ fun main() {
             responseWriteTimeoutSeconds = 60
         },
     ) {
-        dataServer(files, env.setting("YABRP_DATA_BEHIND_PROXY") == "1", Metrics(imports.failures), structures = structures)
+        dataServer(files, env.setting("YABRP_DATA_BEHIND_PROXY") == "1", Metrics(imports.failures), osm = kinds)
     }.start(wait = true)
 }
 
@@ -99,12 +105,12 @@ fun Application.dataServer(
     behindProxy: Boolean = false,
     metrics: Metrics = Metrics(),
     kilobytesPerMinute: Int = 100_000,
-    structures: RoadStructures? = null,
+    osm: Map<String, OsmFiles<*>> = emptyMap(),
 ) {
     fun kilobytes(call: ApplicationCall): Int {
         val path = call.request.path()
         val name = path.substringAfterLast('/')
-        val bytes = if ("/structures/" in path) structures?.bytes(name.removeSuffix(".json.gz")) else files.file(name)?.bytes
+        val bytes = osm[path.substringBeforeLast('/').substringAfterLast('/')]?.bytes(name.removeSuffix(".json.gz")) ?: files.file(name)?.bytes
         return (bytes?.size ?: 0) / 1_000
     }
 
@@ -134,10 +140,12 @@ fun Application.dataServer(
                     val file = files.file(call.parameters["file"].orEmpty())
                     if (file == null) call.respond(HttpStatusCode.NotFound) else call.send(file, ContentType.Application.GZip)
                 }
-                get("/v1/structures.json") { call.send(Published(Json.encodeToString(structures?.list ?: StructureList(emptyList())).toByteArray()), ContentType.Application.Json) }
-                get("/v1/structures/{file}") {
-                    val bytes = structures?.bytes(call.parameters["file"].orEmpty().removeSuffix(".json.gz"))
-                    if (bytes == null) call.respond(HttpStatusCode.NotFound) else call.send(Published(bytes), ContentType.Application.GZip)
+                for ((kind, countries) in osm) {
+                    get("/v1/$kind.json") { call.send(Published(Json.encodeToString(countries.list).toByteArray()), ContentType.Application.Json) }
+                    get("/v1/$kind/{file}") {
+                        val bytes = countries.bytes(call.parameters["file"].orEmpty().removeSuffix(".json.gz"))
+                        if (bytes == null) call.respond(HttpStatusCode.NotFound) else call.send(Published(bytes), ContentType.Application.GZip)
+                    }
                 }
             }
         }
