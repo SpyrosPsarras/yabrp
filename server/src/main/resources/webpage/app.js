@@ -130,6 +130,7 @@ const facts = () => cars.find(car => car.id === kept.car)?.facts
 const carValues = () => ({
   referenceWhPerKm: (numbers.automatic ? numbers.learned?.referenceWhPerKm : numbers.referenceWhPerKm) ?? null,
   usableKwh: numbers.usableKwh ?? (numbers.automatic ? numbers.learned?.usableKwh : null) ?? null,
+  chargeFactor: numbers.charge && numbers.charge.factor !== 1 ? numbers.charge.factor : null,
 })
 // What the car carries now, on top of its own numbers. The drives go on teaching those of the bare car. The app has the same.
 const load = () => kept.loads.find(one => one.name === kept.loaded)
@@ -215,6 +216,11 @@ function numbersCards() {
     card(slider('Usable', size, { min: car.usableKwh / 2, max: car.grossKwh, step: 0.1, text: v => `${+v.toFixed(1)} kWh` }, value => setBattery(value, false)),
       h('p', { class: 'note' }, `The profile says ${car.usableKwh} kWh. Without a dongle the drives teach only the consumption, because a smaller battery and a thirstier car look the same.`),
       numbers.usableKwh != null && button('secondary', 'back to the default battery', () => setBattery(null, true), 'Back to the default')),
+    h('h2', {}, 'Charging speed'),
+    card(h('p', { class: 'title', style: 'margin-bottom: 4px' }, `${Math.round((numbers.charge?.factor ?? 1) * 100)}% of the profile`),
+      h('p', { class: 'small' }, numbers.charge ? `Learned from ${count(numbers.charge.charges, 'charge')}, since ${day(numbers.charge.sinceMs)}.` : 'Nothing learned yet.'),
+      h('p', { class: 'note' }, 'The server compares fast charges with the power your car tells, warm and below 80%. A slower charge moves it by at most 5%, a faster one by 2% and only after two of them.'),
+      numbers.charge && button('secondary', 'reset the charging speed', () => setNumbers({ charge: null }), 'Reset')),
   ]
 }
 
@@ -339,7 +345,8 @@ const settingsPage = () => ({
       item('car', 'Vehicle', '', () => openDialog(vehiclePage)),
       item('zap', 'Charging', '', () => openDialog(chargingPage)),
       item('route', 'Routing', '', () => openDialog(routingPage))),
-    h('div', { class: 'list' }, item('monitor', 'Appearance', { dark: 'Dark', light: 'Light', device: 'Device' }[kept.look], () => openDialog(lookPage))),
+    h('div', { class: 'list' }, item('monitor', 'Appearance', { dark: 'Dark', light: 'Light', device: 'Device' }[kept.look], () => openDialog(lookPage)),
+      item('history', 'Your drives', '', openDrives)),
     h('div', { class: 'list' }, item('info', 'About and data', '', () => openDialog(aboutPage))),
   ],
 })
@@ -451,6 +458,34 @@ const aboutPage = () => ({
     button('secondary', 'forget', () => { localStorage.removeItem('yabrp'); localStorage.removeItem('yabrpCode'); location.reload() }, icon('trash-2'), 'Forget them'),
   ],
 })
+// ---- Drives that the server followed, with what the plan expected
+
+const when = s => new Date(s * 1000).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+const against = n => `${n >= 0 ? '+' : ''}${Math.round(n)} ${Math.abs(Math.round(n)) === 1 ? 'point' : 'points'}`
+async function openDrives() {
+  const drives = await api('/drives').catch(error => ({ failed: error.message }))
+  openDialog(() => ({
+    title: 'Your drives', side: true, content: drives.failed ? message({ title: 'The drives are missing', text: drives.failed })
+      : !drives.length ? h('p', { class: 'note' }, 'Each drive with the app is here afterwards, with its battery against the plan. A demo is not.')
+      : [h('div', { class: 'list' }, drives.map(drive => item('route', `${shortName(drive.from)} to ${shortName(drive.to)}, ${when(drive.startUtc)}`, against(drive.endPercent - drive.endExpectedPercent), () => openDrive(drive.id)))),
+        h('p', { class: 'note' }, 'The number is the battery at the end against the plan. The server keeps a drive a year and the live values 30 days, without any position. They are in its backup.'),
+        button('secondary', 'forget all drives', async () => { if (!confirm('Forget all drives and live values?')) return; await api('/drives', undefined, undefined, 'DELETE').catch(() => {}); pages.pop(); openDrives() }, icon('trash-2'), 'Forget all drives and live values')],
+  }))
+}
+async function openDrive(id) {
+  const details = await api(`/drives/${encodeURIComponent(id)}`).catch(error => ({ failed: error.message }))
+  openDialog(() => details.failed ? { title: 'Drive', side: true, content: message({ title: 'The drive is missing', text: details.failed }) } : {
+    title: `${shortName(details.drive.from)} to ${shortName(details.drive.to)}`, side: true, content: [
+      h('p', { class: 'note' }, `${when(details.drive.startUtc)}, ${km(details.drive.metres)}.`),
+      h('dl', { class: 'grid' }, [['Battery', `${percent(details.drive.startPercent)} to ${percent(details.drive.endPercent)}`], ['Against the plan', against(details.drive.endPercent - details.drive.endExpectedPercent)]]
+        .map(([name, value]) => h('div', {}, h('dt', {}, name), h('dd', {}, value)))),
+      h('h2', {}, 'Battery against the plan'),
+      details.points.length > 1 && batteryChart(details.points.map(p => ({ distanceM: p.metres, percent: p.percent })), null, details.points.map(p => ({ distanceM: p.metres, percent: p.expectedPercent }))),
+      h('p', { class: 'note' }, 'The full line is your car, the dashed one what the plan expected. After a replan the new plan starts at the real battery.'),
+      button('secondary', 'forget this drive', async () => { await api(`/drives/${encodeURIComponent(id)}`, undefined, undefined, 'DELETE').catch(() => {}); pages.pop(); pages.pop(); openDrives() }, icon('trash-2'), 'Forget this drive'),
+    ],
+  })
+}
 const networksPage = () => {
   const { favoriteNetworks, preferredNetworks, avoidedNetworks } = kept.settings
   const names = [...new Set([...kept.networks, ...favoriteNetworks, ...preferredNetworks, ...avoidedNetworks])]
@@ -942,16 +977,20 @@ function chart() {
   let passed = 0
   // An alternative has no battery line, so this one is straight between its stops.
   const line = picked ? stops.flatMap(stop => { passed += stop.distanceM; return [stop.arrivalPercent, stop.departurePercent].filter(p => p != null).map(p => ({ distanceM: passed, percent: p })) }) : result.plan.battery
+  return batteryChart(line, JSON.parse(result.asked).preferences.minArrivalChargerPercent)
+}
+/** [floor] is a red dashed line, [planned] a dashed line of what a plan expected. */
+function batteryChart(line, floor, planned) {
   const width = phone.matches ? 380 : Math.max(420, innerWidth - 570), height = 170, left = 40, bottom = 24, top = 8, right = 8, end = line.at(-1).distanceM || 1
   const x = m => left + m / end * (width - left - right), y = p => height - bottom - p / 100 * (height - bottom - top)
   const points = line.map(p => `${x(p.distanceM).toFixed(1)},${y(p.percent).toFixed(1)}`).join(' ')
   const label = `Battery from ${percent(line[0].percent)} to ${percent(line.at(-1).percent)}, lowest ${percent(Math.min(...line.map(p => p.percent)))}`
   const svg = drawing('svg', { class: 'chart', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': label })
   for (const p of [0, 25, 50, 75, 100]) svg.append(drawing('line', { class: 'rule', x1: left, x2: width - right, y1: y(p), y2: y(p) }), drawing('text', { x: left - 6, y: y(p) + 4, 'text-anchor': 'end' }, p + '%'))
-  const floor = y(JSON.parse(result.asked).preferences.minArrivalChargerPercent)
-  svg.append(drawing('line', { class: 'floor', x1: left, x2: width - right, y1: floor, y2: floor }))
+  if (floor != null) svg.append(drawing('line', { class: 'floor', x1: left, x2: width - right, y1: y(floor), y2: y(floor) }))
   for (const part of [0, .25, .5, .75, 1]) svg.append(drawing('text', { x: x(end * part), y: height - 6, 'text-anchor': part === 1 ? 'end' : part ? 'middle' : 'start' }, km(end * part)))
   svg.append(drawing('polygon', { class: 'under', points: `${x(0)},${y(0)} ${points} ${x(end)},${y(0)}` }), drawing('polyline', { class: 'curve', points }))
+  if (planned) svg.append(drawing('polyline', { class: 'planned', points: planned.map(p => `${x(p.distanceM).toFixed(1)},${y(p.percent).toFixed(1)}`).join(' ') }))
   return svg
 }
 
