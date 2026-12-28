@@ -564,6 +564,21 @@ class ScreensTest {
     }.also { app.waitForIdle() }
 
     @Test
+    @Config(qualifiers = "w360dp-h740dp-xhdpi")
+    fun `near a place where the driver stays, the card has the place, the power and the walk`() {
+        org.robolectric.Shadows.shadowOf(app.activity.application).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS)
+        plan = yabrp.android.drive.nearPlan().plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 190.0))
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.begin(model.state.value.plan!!, app.activity) }
+        for (i in 0..8) moves(97.5 + i * 0.25)
+        app.waitForIdle()
+        picture("54-charge-near-a-place")
+        app.onNodeWithContentDescription("Charge here. Mall, Town", substring = true).assertIsDisplayed()
+        text("Mall").assertIsDisplayed()
+        text("350 m").assertIsDisplayed()
+    }
+
+    @Test
     fun `while the car moves there is only the drive`() {
         name = "390-dark"
         org.robolectric.Shadows.shadowOf(app.activity.application).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS)
