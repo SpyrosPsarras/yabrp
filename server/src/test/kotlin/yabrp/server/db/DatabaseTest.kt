@@ -127,6 +127,21 @@ class DatabaseTest {
         assertEquals(migrationFiles.size, version())
     }
 
+    @Test
+    fun `a database of the first release comes up to date and keeps its data`() {
+        // Version 0.1.0.
+        val released = listOf("0001_accounts.sql", "0002_vehicles.sql", "0003_chargers.sql", "0004_google_usage.sql", "0005_charger_import.sql", "0006_car_settings.sql", "0007_charger_age.sql", "0008_plans.sql")
+        assertEquals(released, migrationFiles.take(released.size))
+        database.migrate(released.map { Database::class.java.getResource("/migrations/$it")!!.readText() })
+        database.execute("INSERT INTO car_settings (vehicle_id, changed_ms, settings) VALUES ('vw-e-golf-2019', 1, '{}')")
+
+        database.migrate()
+
+        assertEquals(migrationFiles.size, version())
+        assertEquals(1, count("car_settings"))
+        assertEquals(0, count("own_car"))
+    }
+
     private fun Connection.execute(sql: String) = createStatement().use { it.executeUpdate(sql) }
 
     private fun Database.execute(sql: String) = transaction { it.execute(sql) }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import yabrp.shared.api.ApiError
+import yabrp.shared.api.CarNumbers
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.RoadReply
@@ -51,6 +52,11 @@ class YabrpClient(private val server: String, private val code: String, private 
     suspend fun carSettings(vehicleId: String, settings: CarSettings): CarSettings = call("vehicles/$vehicleId/settings", json.encodeToString(settings), method = "PUT")
     suspend fun shown(vehicleId: String, average: ShownAverage): ShownReply = call("vehicles/$vehicleId/shown", json.encodeToString(average))
 
+    /** Own cars. A new one gets its ID from the server. */
+    suspend fun addCar(numbers: CarNumbers): VehicleSummary = call("vehicles", json.encodeToString(numbers))
+    suspend fun changeCar(vehicleId: String, numbers: CarNumbers): VehicleSummary = call("vehicles/$vehicleId", json.encodeToString(numbers), method = "PUT")
+    suspend fun deleteCar(vehicleId: String): Unit = call("vehicles/$vehicleId", method = "DELETE")
+
     /** What is at this position. */
     suspend fun at(position: Position): SearchResult = call("places/at", json.encodeToString(position))
 
@@ -72,6 +78,7 @@ class YabrpClient(private val server: String, private val code: String, private 
     private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000, method: String = "POST"): T {
         val (status, text) = withContext(network) { send(path, body, timeoutMs, method) }
         refused(status == 401)
+        if (status == 204 && T::class == Unit::class) return Unit as T
         if (status == 401) throw ServerException("UNAUTHORIZED", if (code.isEmpty()) "This server needs its access code.\n$FIND_CODE" else "This is not the access code of your server.\nCompare it letter by letter. Capitals and lines do not matter. $FIND_CODE")
         if (status == 429 && "TOO_MANY_TRIES" in text) throw ServerException("TOO_MANY_TRIES", "Too many wrong codes from this network.\nThe right one works at once. $FIND_CODE")
         val answer = runCatching { json.decodeFromString<T>(text) }
@@ -92,6 +99,7 @@ class YabrpClient(private val server: String, private val code: String, private 
             connection.readTimeout = timeoutMs
             connection.setRequestProperty("Accept", "application/json")
             if (code.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer $code")
+            if (method == "DELETE") connection.requestMethod = method
             if (body != null) {
                 connection.requestMethod = method
                 connection.doOutput = true

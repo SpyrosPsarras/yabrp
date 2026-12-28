@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import yabrp.android.drive.DriveRecord
+import yabrp.shared.api.CarNumbers
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.Network
@@ -568,6 +569,25 @@ class Model(
         set { copy(screen = if (screen == Screen.CAR) Screen.HOME else screen, vehicle = vehicle, car = savedCar(vehicle), error = null) }
         syncCar()
         waitingShare?.let { waitingShare = null; share(it) }
+    }
+
+    /** Makes an own car, or changes the one with [vehicleId], and chooses it. */
+    fun saveCar(vehicleId: String?, numbers: CarNumbers, done: () -> Unit) = work("Saving the car") {
+        val car = if (vehicleId == null) client().addCar(numbers) else client().changeCar(vehicleId, numbers)
+        val vehicles = client().vehicles()
+        set { copy(vehicles = vehicles) }
+        chooseCar(car)
+        done()
+    }
+
+    /** Old plans keep a copy of the car on the server. */
+    fun deleteCar(vehicleId: String, done: () -> Unit) = work("Deleting the car") {
+        client().deleteCar(vehicleId)
+        val vehicles = client().vehicles()
+        store["car $vehicleId"] = null
+        if (state.value.vehicle?.id == vehicleId) store["vehicle"] = null
+        set { if (vehicle?.id == vehicleId) copy(vehicles = vehicles, vehicle = null, car = CarSettings()) else copy(vehicles = vehicles) }
+        done()
     }
 
     fun openForm() = set { copy(screen = Screen.FORM, error = null, notice = null) }

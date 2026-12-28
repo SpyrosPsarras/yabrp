@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import yabrp.server.abrp.abrpRoutes
 import yabrp.server.api.apiRoutes
@@ -60,6 +61,7 @@ import kotlin.time.Duration.Companion.seconds
 import yabrp.server.chargers.main as importChargers
 import yabrp.server.dataserver.main as dataServer
 import yabrp.server.places.main as importPlaces
+import yabrp.server.vehicles.OwnCars
 
 const val VERSION = "0.1"
 
@@ -179,11 +181,15 @@ fun Application.module(
     val history = History(database, clock)
     val plans = Plans(sources, sourcesName, chargers, timeLimit, clock, if (sourcesName == "google") null else PlanStore(database), metrics, history)
     val cars = CarSettingsStore(database)
-    val telemetry = Telemetry(clock, history) { learnCharge(it, plans.lastVehicle() ?: cars.newestVehicle(), cars, clock().toEpochMilli()) }
+    val own = OwnCars(database)
+    val telemetry = Telemetry(clock, history) { charge ->
+        val car = withContext(Dispatchers.IO) { (plans.lastVehicle() ?: cars.newestVehicle())?.let(own::find) }
+        if (car != null) learnCharge(charge, car, cars, clock().toEpochMilli())
+    }
     routing {
         get("/healthz") { call.respond(Health("ok")) }
         apiRoutes(
-            plans, cars, telemetry, history, sources.places, ChargerStore(database), chargers, sources.routes, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"),
+            plans, cars, own, telemetry, history, sources.places, ChargerStore(database), chargers, sources.routes, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"),
             code, behindProxy, metrics, timeLimit, if (sourcesName == "google") null else LinkStore(database), clock,
         )
         abrpRoutes(telemetry, { token -> code == null || code.matches(token) || sending?.matches(token) == true }, behindProxy, metrics)

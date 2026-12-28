@@ -84,7 +84,7 @@ With `docker run`, the data is safe in the volume `yabrp_data`: run `docker pull
 
 ## Backup
 
-Everything of yours is in one database: your last 200 plans, with the places in them, and the numbers of your car. The first command writes a safe copy while the server runs, and the second one brings it into the folder where you are. Keep that file on another machine, and keep it private. Your settings are in `.env`, so copy that too.
+Everything of yours is in one database: your last 200 plans, with the places in them, your own cars and the numbers of your car. The first command writes a safe copy while the server runs, and the second one brings it into the folder where you are. Keep that file on another machine, and keep it private. Your settings are in `.env`, so copy that too.
 
 ```sh
 docker compose exec yabrp yabrp backup

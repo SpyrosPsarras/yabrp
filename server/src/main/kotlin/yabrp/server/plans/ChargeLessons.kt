@@ -3,7 +3,6 @@ package yabrp.server.plans
 import org.slf4j.LoggerFactory
 import yabrp.server.planner.curve
 import yabrp.server.planner.kwAt
-import yabrp.server.vehicles.catalogue
 import yabrp.shared.plan.VehicleProfile
 import java.util.Locale
 import kotlin.math.min
@@ -43,9 +42,8 @@ fun chargeSeen(charge: List<Kept>, car: VehicleProfile): Double? {
 
 private val log = LoggerFactory.getLogger("yabrp.server.charging")
 
-/** Teaches the settings of the car [vehicleId] what one [charge] showed. */
-suspend fun learnCharge(charge: List<Kept>, vehicleId: String?, cars: CarSettingsStore, nowMs: Long) {
-    val car = catalogue.find { it.id == vehicleId } ?: return
+/** Teaches the settings of [car] what one [charge] showed. */
+suspend fun learnCharge(charge: List<Kept>, car: VehicleProfile, cars: CarSettingsStore, nowMs: Long) {
     val seen = chargeSeen(charge, car) ?: return log.info("charge of {} samples says too little", charge.size)
     val after = cars.put(car.id, cars.get(car.id).learnCharge(seen, nowMs))
     log.info("charge of {} samples went {} times the curve, the factor is now {}", charge.size, "%.3f".format(Locale.ROOT, seen), "%.3f".format(Locale.ROOT, after.charge?.factor ?: 1.0))
