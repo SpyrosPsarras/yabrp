@@ -9,9 +9,9 @@ Google checks an app for Android Auto by hand against its [car app quality](http
 | NF-1 turn by turn | Own turns from the road server | Car |
 | NF-2 only the map on the map | Turns, lanes and arrival are in the template | Car |
 | NF-3 turn notifications | With arrow and distance, as a banner in the last 300 m while another page is open | Car, Test |
-| NF-4 next turn for the display behind the wheel | Turn, distance, next stop | Test |
-| NF-5 quiet when another app navigates | No turns, no voice, no display. The battery goes on. "Give turns" takes them back | Test |
-| NF-6 "navigate to" from other apps | Words, positions, add a stop, directions, end, mute. The rest says that it cannot | Car, Test |
+| NF-4 next turn for the display behind the wheel | Turn, distance, next stop, with the shapes that a display can draw itself | Car, as data |
+| NF-5 quiet when another app navigates | No turns, no voice, no display. The battery goes on. "Give turns" takes them back | Car, with a second copy of yabrp as the other app |
+| NF-6 "navigate to" from other apps | Words, positions, add a stop, directions, end, mute. The rest says that it cannot. Also when yabrp was closed | Car, Test |
 | NF-7 test drive | A simulated drive at 5x along the plan | Test |
 | VC-1 Assistant and Gemini | Through NF-6 | No |
 | DD-1 the voice channel for navigation | Only turns. Warnings use the channel for notifications | Test only of the text |
@@ -23,7 +23,7 @@ Google checks an app for Android Auto by hand against its [car app quality](http
 
 ## What is open
 
-1. **Try it in a real car**: voice and warnings over the speakers, the display behind the wheel, another navigation app taking over, the Assistant, a drive that starts with the phone locked in a pocket. Android may refuse the service of a drive when yabrp was never open on the phone. The car then says so.
+1. **Try it in a real car**: voice and warnings over the speakers, the display behind the wheel, the Assistant, and above all **a drive that starts with the phone locked in a pocket**. On the emulated phone Android refused the service that keeps GPS on, when a drive started in the background. The car then says "Open yabrp on the phone once". After that the drive goes on with the phone locked (tried with a GPS track). Android Auto may give the app more rights than this test had. If not, this needs a solution before a release.
 2. **Long planning.** A reviewer can see a minute of waiting as a fault of DR-3. A trip of the review should be a short one, or the server must answer with a first plan sooner.
 3. **A server for the reviewer.** Without one yabrp shows only its first page. Google asks for a login or a test address in the Play Console.
 4. **For Play itself:** the final app ID (design Q4), our own signature key, a privacy policy, the data safety form, and the forms for precise location and for the two kinds of foreground service, with a short video.

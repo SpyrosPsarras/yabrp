@@ -204,12 +204,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         val busy = combine(trip, reading) { running, reads -> running to reads }.distinctUntilChanged()
         scope.launch {
             busy.collectLatest { (running, reads) ->
-                val types = (if (reads && dongle.mayConnect) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0) or
-                    (if (running && app.mayLocate) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
-                // Without the service Android could stop the reading at any time, with a request on its way.
-                val alive = LiveService.run(app, types)
-                if (!alive && reads) dongle.stop()
-                trouble.value = if (alive || !running) null else "Android may stop this drive when yabrp is not on the screen. Open yabrp on the phone once, when you are parked."
+                keepAlive(running, reads)
                 while (running || reads) {
                     delay(30_000)
                     live.flush()
@@ -227,11 +222,23 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         }
     }
 
+    /** Android starts the service only while a yabrp screen shows on the phone, or from the car. Without it a drive stops when the phone sleeps. */
+    private fun keepAlive(running: Boolean, reads: Boolean) {
+        val types = (if (reads && dongle.mayConnect) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0) or
+            (if (running && app.mayLocate) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+        val alive = LiveService.run(app, types)
+        // Without the service Android could stop the reading at any time, with a request on its way.
+        if (!alive && reads) dongle.stop()
+        trouble.value = if (alive || !running) null else "Android may stop this drive when yabrp is not on the screen. Open yabrp on the phone once, when you are parked."
+    }
+
     /** A yabrp screen shows. On the phone that also checks the dongle (design 11.7, rule 1). */
     fun screenShows(phone: Boolean) {
         visible++
         notifier.show(live.state.value, true)
         if (phone) dongle.open()
+        // The drive began in the car with the phone locked, and now Android allows the service.
+        if (phone && trouble.value != null) keepAlive(live.state.value.running, dongle.state.value == DongleState.Reading)
     }
 
     fun screenHides() {
