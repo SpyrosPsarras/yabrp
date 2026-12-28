@@ -34,6 +34,7 @@ import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.Position
 import yabrp.shared.api.RoadRequest
 import yabrp.shared.geo.LatLon
+import kotlin.math.roundToInt
 import kotlin.math.max
 import kotlin.math.min
 
@@ -138,9 +139,13 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
      * left the charger. An answer can come much later, so what the car used since then goes off.
      */
     fun charged(percent: Int?) {
-        if (chargeQuestion.value == null) return
+        val question = chargeQuestion.value ?: return
         chargeQuestion.value = null
-        if (percent != null) live.charged(percent)
+        if (percent == null) return
+        // The tracker knows the road since the charger, also when the battery shown has been at 0% for a while.
+        if (live.state.value.unseenCharge != null) return live.charged(percent)
+        val now = live.state.value.status?.batteryPercent ?: return
+        live.type((percent - (question.batteryPercent - now).coerceAtLeast(0.0)).roundToInt().coerceIn(0, 100))
     }
 
     /** Another navigation app took over: no turns, no voice and nothing for the car's own display. */

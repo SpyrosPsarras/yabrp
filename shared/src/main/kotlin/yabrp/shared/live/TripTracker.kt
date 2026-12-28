@@ -252,7 +252,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     val unseenCharge get() = silentStop?.takeIf { along > stopM[it] + AT_STOP_M }
 
     /** What is in the battery now, if the car left the stop of [unseenCharge] with [percent]. */
-    fun afterCharge(percent: Double) = unseenCharge?.let { percent(wh(percent) - road.between(stopM[it], along).wh(correction)) } ?: percent
+    fun afterCharge(percent: Double) = unseenCharge?.let { percent(after(wh(percent), stopM[it], along)) } ?: percent
 
     /** The battery is a guess after a time in which the car was silent, so the next value of the car counts as it is. */
     private var guessed = false
@@ -485,7 +485,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         val heating = part.heatWh * seconds / max(part.seconds, 1.0)
         val expected = battery - driving * driven - part.hillWh - heating
         // On a ferry nothing moves the car, and in a full battery regeneration is lost.
-        if (driven <= 0 || expected > fullWh) return level()
+        val kept = after(battery, markM, along) { driving * it.drivingWh(realSpeed) + it.hillWh + it.heatWh * seconds / max(part.seconds, 1.0) }
+        if (driven <= 0 || kept < expected - 1) return level()
 
         val before = battery
         book.add(soc!!, metres, driven, part.hillWh, heating, time)
@@ -532,8 +533,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         val part = road.between(markM, along)
         // Much longer than the drive takes means that the car stood somewhere, switched off.
         val running = min(time - markTime, part.seconds * 1.5 + GAP_S)
-        val heating = if (part.seconds > 0) part.heatWh * running / part.seconds else 0.0
-        return min(fullWh, battery - driving * part.drivingWh(speed) - part.hillWh - heating)
+        val heating = if (part.seconds > 0) running / part.seconds else 0.0
+        return after(battery, markM, along) { driving * it.drivingWh(speed) + it.hillWh + it.heatWh * heating }
     }
 
     /** The battery is at its [lowest] at the place [lowestM]. The careful values count [CLIMB_CARE] too. They decide about warnings, and the driver sees the others. */
@@ -613,7 +614,14 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private fun limit(minimum: Double, planned: Double) = max(minimum, min(minimum + LOW_MARGIN, planned - LOW_BELOW_PLAN))
 
     /** The battery % at a place ahead without charging. Below zero it is what is missing. */
-    fun percentAt(distanceM: Double) = (estimateWh() - road.between(along, max(along, distanceM)).wh(correction)) / fullWh * 100
+    fun percentAt(distanceM: Double) = after(estimateWh(), along, max(along, distanceM)) / fullWh * 100
+
+    /** What is left of [startWh] after a part of the road. A full battery takes nothing on a descent, so it counts piece by piece. */
+    private fun after(startWh: Double, fromM: Double, toM: Double, use: (Part) -> Double = { it.wh(correction) }): Double {
+        var left = startWh
+        road.walk(fromM, toM) { left = min(fullWh, left - use(it)) }
+        return left
+    }
 
     /** A stop counts as next until the car is well past it, because it charges there. */
     private fun nextStop() = (1..plan.stops.lastIndex).firstOrNull { stopM[it] > along - AT_STOP_M } ?: plan.stops.lastIndex
