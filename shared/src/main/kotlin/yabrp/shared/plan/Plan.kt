@@ -1,0 +1,159 @@
+package yabrp.shared.plan
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class Plan(
+    val status: PlanStatus,
+    /** The error code of design 8.6. Only for [PlanStatus.ERROR]. */
+    val code: String? = null,
+    /** Why the plan is not ok, for the user. */
+    val reason: String? = null,
+    val stops: List<PlanStop> = emptyList(),
+    val totals: PlanTotals? = null,
+    /** The road to the chargers is a guess, no route source has checked it. */
+    val estimated: Boolean = false,
+    /** The road as an encoded polyline with 5 decimals. */
+    val polyline: String = "",
+    val battery: List<BatteryPoint> = emptyList(),
+    /** The next best plans, best first. Their numbers are estimates. */
+    val alternatives: List<PlanAlternative> = emptyList(),
+    val weatherIncluded: Boolean = false,
+    /** The roads, heights, weather and charger data to credit. */
+    val sources: List<String> = emptyList(),
+    /** For following the battery while driving. Null when there is no road through the stops. */
+    val profile: EnergyProfile? = null,
+    /** What an earlier part of the trip taught. It is in the battery % of this plan, not in [profile]. */
+    val correction: Correction = Correction.NONE,
+    /** The consumption at 110 km/h that this plan counts with: the user's number or that of the profile. Null from an old server. */
+    val referenceWhPerKm: Double? = null,
+    /** Something the driver must know, for example what the plan had to guess. */
+    val note: String? = null,
+    /** Made on board of a ferry, so it starts at the port where the car gets off. Until then the car is not off the route. */
+    val startsOnShip: Boolean = false,
+    /** Null when a lower top speed does not make the trip clearly faster. */
+    val slower: SpeedTip? = null,
+    /** Where to turn, when the route source may tell. Google's may not (design F12). */
+    val turns: List<Turn> = emptyList(),
+)
+
+/** With [maxSpeedKmh] as the maximum speed of the preferences the whole trip is faster, because the car charges less. */
+@Serializable
+data class SpeedTip(val maxSpeedKmh: Int, val savedMinutes: Double, val totalMinutes: Double, val chargeStops: Int)
+
+/** A turn at [lineM] metres along the drawn line of the plan. */
+@Serializable
+data class Turn(
+    val lineM: Double,
+    /** A whole sentence for the voice, without a full stop. */
+    val text: String,
+    /** OSRM's words: "turn", "roundabout", "arrive", and "slight left", "straight". */
+    val type: String,
+    val modifier: String? = null,
+    val exit: Int? = null,
+    val lanes: List<TurnLane> = emptyList(),
+)
+
+@Serializable
+data class TurnLane(val directions: List<String>, val good: Boolean)
+
+@Serializable
+enum class PlanStatus {
+    @SerialName("ok") OK,
+    @SerialName("invalid") INVALID,
+    @SerialName("notfound") NOTFOUND,
+    @SerialName("error") ERROR,
+}
+
+@Serializable
+enum class StopKind {
+    @SerialName("origin") ORIGIN,
+    @SerialName("stop") STOP,
+    @SerialName("charger") CHARGER,
+    @SerialName("destination") DESTINATION,
+}
+
+/** A stop and the drive to it from the stop before. */
+@Serializable
+data class PlanStop(
+    val kind: StopKind,
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val distanceM: Double,
+    val driveMinutes: Double,
+    /** Null at the origin. */
+    val arrivalPercent: Double? = null,
+    /** Null at the destination. */
+    val departurePercent: Double? = null,
+    val chargeMinutes: Double = 0.0,
+    /** The time that the user wants to stay longer than the charging takes. */
+    val waitMinutes: Double = 0.0,
+    /** False when the drive to this stop fails. */
+    val validStep: Boolean = true,
+    val charger: PlanCharger? = null,
+    /** The user's minimum battery % for arriving here. Null at the origin. */
+    val minimumPercent: Double? = null,
+    /** On the drive to this stop. Its distance and time include them. */
+    val ferries: List<PlanFerry> = emptyList(),
+)
+
+/** A ferry or a car train. Nobody knows its timetable here, and the battery stays as it is on board. */
+@Serializable
+data class PlanFerry(
+    /** The two ports. Null when the route source does not tell. */
+    val name: String?,
+    val crossingMinutes: Double,
+    /** From the time to be there until it leaves. 0 when nobody knows. */
+    val boardingMinutes: Double,
+    val distanceM: Double,
+    /** From the stop before to the port. */
+    val afterM: Double,
+    val afterMinutes: Double,
+    val batteryPercent: Double,
+    val fromLat: Double,
+    val fromLon: Double,
+    val toLat: Double,
+    val toLon: Double,
+)
+
+@Serializable
+data class PlanCharger(
+    val id: String,
+    val name: String,
+    val network: String?,
+    val plug: VehiclePlug,
+    val powerKw: Double,
+    val attribution: String,
+    /** How many of these plugs the station has. Null when the source does not say. */
+    val plugs: Int? = null,
+)
+
+@Serializable
+data class PlanTotals(
+    val distanceM: Double,
+    val driveMinutes: Double,
+    val chargeMinutes: Double,
+    /** Driving, charging, the overhead of each charge stop, and waiting. */
+    val totalMinutes: Double,
+    /** What the drive takes from the battery. */
+    val energyWh: Double = 0.0,
+)
+
+@Serializable
+data class BatteryPoint(val distanceM: Double, val percent: Double)
+
+@Serializable
+data class PlanAlternative(
+    val stops: List<PlanStop>,
+    val totals: PlanTotals,
+    /** What makes it different, for the user, for example "Without ferry". Null when it only has other chargers. */
+    val name: String? = null,
+    /** False when a route source has checked the road. */
+    val estimated: Boolean = true,
+    /** Null when it is about the road of the plan. */
+    val polyline: String? = null,
+    /** Replaces the note of the plan when [estimated] is false. */
+    val note: String? = null,
+)

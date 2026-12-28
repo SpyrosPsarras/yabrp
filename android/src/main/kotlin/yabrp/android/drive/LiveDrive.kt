@@ -1,0 +1,588 @@
+package yabrp.android.drive
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import yabrp.android.ServerException
+import yabrp.android.YabrpClient
+import yabrp.android.problem
+import yabrp.shared.api.ChargerSearch
+import yabrp.shared.api.LiveSample
+import yabrp.shared.api.LiveStatus
+import yabrp.shared.api.Notice
+import yabrp.shared.api.NoticeKind
+import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.ReplanRequest
+import yabrp.shared.car.CarValues
+import yabrp.shared.car.Lesson
+import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.decodePolyline
+import yabrp.shared.geo.distanceM
+import yabrp.shared.geo.eastM
+import yabrp.shared.geo.encodePolyline
+import yabrp.shared.geo.northM
+import yabrp.shared.live.TripTracker
+import yabrp.shared.plan.EnergyProfile
+import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.Preferences
+import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.Stop
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.atan2
+
+private const val NO_GPS_S = 60
+
+/** So many points more at a charger are a charge, and not a rounded value. */
+private const val FILLS_POINTS = 2.0
+private const val LIVE_LOST_S = 600
+private const val ARRIVED_M = 200.0
+private const val END_AFTER_ARRIVAL_S = 1_800
+
+/** After Dismiss, a warning comes back when the arrival gets this much worse. */
+private const val WORSE_POINTS = 5.0
+
+/** A plan that saves less time is not worth a question. */
+private const val WORTH_MINUTES = 3.0
+
+/** A question that can wait goes away by itself. */
+private const val OFFER_S = 30
+
+/** After a failed call to the server. */
+private const val AGAIN_S = 60.0
+
+/** An unanswered offer is worked out again after this much road, because the car may have passed its exit. */
+private const val OLD_OFFER_M = 8_000.0
+
+/** Faster than this the car is not at a charger, also when it is next to one. */
+internal const val STANDS_KMH = 10.0
+
+private val LOW = setOf(NoticeKind.LOW_ARRIVAL, NoticeKind.LOW_ON_THE_WAY)
+
+/** Another plan for the rest of the trip, worked out before the driver is asked. */
+data class Offer(
+    val response: PlanResponse,
+    /** Chargers that it adds and that it leaves out. */
+    val added: List<PlanStop>,
+    val removed: List<PlanStop>,
+    /** Against the plan that runs. Below zero it takes longer. */
+    val savedMinutes: Double,
+    /** From here on the road, in metres of the plan that runs, it is too late to take it. */
+    val untilM: Double,
+    /** Where the car was. */
+    val fromM: Double,
+    val sinceUtc: Double,
+    /** Null when the driver asked for another charger. */
+    val kind: NoticeKind?,
+    val wish: (ReplanRequest) -> ReplanRequest = { it },
+)
+
+data class DriveState(
+    /** The plan that the car follows. Null without a trip. */
+    val plan: PlanResponse? = null,
+    val demo: Boolean = false,
+    /** Null before the first position or battery value. */
+    val status: LiveStatus? = null,
+    val position: LatLon? = null,
+    /** Why the next arrival is not as planned. */
+    val reason: String? = null,
+    /** The warning or the good news that the driver has not answered yet. */
+    val notice: Notice? = null,
+    /** The answer to [notice], or to a wish of the driver. */
+    val offer: Offer? = null,
+    /** The server works on an offer. */
+    val seeking: Boolean = false,
+    /** The car left the road, and the server works on a new one. */
+    val rerouting: Boolean = false,
+    val speedKmh: Double? = null,
+    /** The charger that the car has left, by its place in the stops of the plan. */
+    val passed: Int = 0,
+    /** What came out of a replan, or what to do without one. */
+    val message: String? = null,
+    val replanning: Boolean = false,
+    val noGps: Boolean = false,
+    /** The car has said nothing for 10 minutes, but did before. */
+    val liveLost: Boolean = false,
+    val arrived: Boolean = false,
+    /** The last battery value came from the driver, not from the car. */
+    val typed: Boolean = false,
+    /** The car or the driver said at this charger that the battery fills. Standing there is not enough. */
+    val filling: Boolean = false,
+    /** The charge stop that the car has left without a battery value since. Only the driver knows whether it charged. */
+    val unseenCharge: Int? = null,
+    /** Only with a low battery. */
+    val urgency: Urgency? = null,
+) {
+    val running get() = plan != null
+
+    /** The stops ahead. A charger that the car just left is not one of them. */
+    val ahead get() = status?.stops.orEmpty().filter { it.index > passed }
+
+    /** The battery does not last, also when the driver dismissed the question. */
+    val low get() = status?.notices?.firstOrNull { it.kind in LOW }
+
+    /** What is worth telling. More battery than planned is news only when it makes the trip faster. */
+    val news get() = notice?.takeIf { it.kind != NoticeKind.SURPLUS || offer != null }
+
+    /** The driver has to choose. */
+    val asks get() = offer != null || news != null
+}
+
+/**
+ * The trip on the phone (design 11.3 and 11.4). It gets positions and battery values, and works without a signal. It knows nothing
+ * of Android. Use it from one thread.
+ */
+class LiveDrive(
+    private val scope: CoroutineScope,
+    private val client: () -> YabrpClient,
+    private val vehicleId: () -> String?,
+    /** A replan made a new plan. */
+    private val onPlan: (PlanResponse) -> Unit,
+    /** For a plan from here when the server has forgotten the old one. */
+    private val wishes: () -> Pair<Preferences, CarValues> = { Preferences() to CarValues() },
+    /** What a real drive taught about the car, with the consumption and the battery in kWh that its plans had. */
+    private val onLesson: (Lesson, Double, Double) -> Unit = { _, _, _ -> },
+    private val now: () -> Double = { System.currentTimeMillis() / 1000.0 },
+) {
+    private val mutable = MutableStateFlow(DriveState())
+    val state: StateFlow<DriveState> = mutable
+
+    private val outbox = Outbox()
+
+    /** The lowest battery value at this charger, and on the road the last one. */
+    private var lowestSoc = 100.0
+    private var tracker: TripTracker? = null
+    private var profile: EnergyProfile? = null
+    private var profileVersion = 0
+    private var forecast = ""
+
+    /** The dismissed warnings, with the arrival at that moment. */
+    private val ignored = mutableMapOf<Triple<NoticeKind, Int?, Double>, Double>()
+
+    /** The warnings that the server has an answer for, or not to ask again before that time. */
+    private val asked = mutableMapOf<Triple<NoticeKind, Int?, Double>, Double>()
+    private var stoodAt = 0
+    private var time = 0.0
+    private var fixTime = 0.0
+    private var arrivedAt: Double? = null
+
+    /** What the plans before the last replan taught. */
+    private var lesson = Lesson()
+
+    /** Only from a real car on a checked road with a forecast. Otherwise nobody knows whether it was the car or the wind. */
+    private fun keepLesson() {
+        val now = state.value
+        val plan = now.plan?.plan ?: return
+        if (!now.demo && plan.weatherIncluded && !plan.estimated) tracker?.let { lesson += it.lesson() }
+    }
+
+    private fun teach() {
+        keepLesson()
+        val plan = state.value.plan?.plan
+        val reference = plan?.referenceWhPerKm
+        val battery = plan?.profile?.batteryWh
+        if (reference != null && battery != null && lesson.metres > 0) onLesson(lesson, reference, battery / 1000)
+        lesson = Lesson()
+    }
+
+    fun start(response: PlanResponse, demo: Boolean = false) {
+        teach()
+        if (response.plan.profile == null || response.plan.status != PlanStatus.OK) {
+            mutable.value = DriveState(message = "yabrp has no road for this plan, so it cannot follow it. Plan the trip again.")
+            return
+        }
+        time = 0.0
+        againAt = 0.0
+        // In a demo the clock of the car runs faster than that of the server.
+        answerS = FIRST_ANSWER_S * if (demo) DEMO_ANSWER_TIMES else 1
+        fixTime = now()
+        follow(response)
+        mutable.value = DriveState(response, demo)
+    }
+
+    private fun follow(response: PlanResponse) {
+        tracker = TripTracker(response.plan)
+        profile = response.plan.profile
+        profileVersion = 0
+        forecast = forecastChange(null, null)
+        ignored.clear()
+        asked.clear()
+        nearby = beside(response.plan)
+        nearbyUntil = -1.0
+        stoodAt = 0
+        arrivedAt = null
+    }
+
+    /** A drive that cannot start, with the reason. */
+    fun refuse(reason: String) = mutable.update { if (it.running) it else DriveState(message = reason) }
+
+    fun stop() {
+        teach()
+        tracker = null
+        mutable.value = DriveState()
+    }
+
+    /** A position, a battery value, or both. Without a trip it only goes to the server. */
+    fun add(sample: LiveSample) {
+        val state = state.value
+        if (!state.demo) outbox.add(state.plan?.id, sample)
+        val tracker = tracker ?: return
+        if (!tracker.add(sample)) return
+        time = sample.utc ?: time
+        sample.speed?.let { speed -> mutable.update { it.copy(speedKmh = speed) } }
+        if (sample.soc != null) mutable.update { it.copy(typed = sample.source == "manual") }
+        val lowest = min(sample.soc ?: 100.0, if (state.atCharger) lowestSoc else 100.0)
+        if (sample.soc != null) lowestSoc = lowest
+        val rose = state.atCharger && sample.soc.let { it != null && it >= lowest + FILLS_POINTS }
+        mutable.update { it.copy(filling = state.atCharger && sample.isCharging != 0 && (it.filling || rose || sample.isCharging == 1)) }
+        val (lat, lon) = sample.lat to sample.lon
+        if (lat != null && lon != null) {
+            fixTime = time
+            val here = LatLon(lat, lon)
+            state.position?.takeIf { distanceM(it, here) > 10 }?.let { heading = Math.toDegrees(atan2(eastM(it, here), northM(it, here))) }
+            mutable.update { it.copy(position = here, noGps = false) }
+        }
+        refresh()
+    }
+
+    private fun refresh() {
+        val status = tracker?.status() ?: return
+        val open = status.notices.filter { notice -> notice.kind != NoticeKind.OFF_ROUTE && ignored[notice.key].let { it == null || status.arrival(notice) < it - WORSE_POINTS } }
+        // It got worse, so the old answer does not count.
+        open.forEach { if (ignored.remove(it.key) != null) asked -= it.key }
+        val last = status.stops.singleOrNull()
+        if (last != null && last.distanceM < ARRIVED_M && arrivedAt == null) arrivedAt = status.utc
+        mutable.update {
+            it.copy(
+                status = status,
+                reason = status.why?.let { why -> reason(why, forecast) },
+                // On a ferry nobody can do anything about it. It comes back after the port.
+                notice = (open.firstOrNull { notice -> notice.kind != NoticeKind.SURPLUS } ?: open.firstOrNull()).takeIf { _ -> it.copy(status = status).atPort.not() },
+                // The dongle is silent at a charger, because yabrp does not ask a car that charges, and on a ferry the car is off.
+                liveLost = (status.batteryAgeS ?: 0) > LIVE_LOST_S && it.copy(status = status).run { !atCharger && !atPort && !typed },
+                arrived = arrivedAt != null,
+                unseenCharge = tracker?.unseenCharge,
+            )
+        }
+        leave(status)
+        if (hurry(status)) return refresh()
+        val now = state.value
+        val notice = now.notice
+        // The warning is over, so its offer is too. After a ferry the same warning comes back, and then it needs a new one.
+        now.offer?.let {
+            if (it.kind != null && notice?.kind != it.kind) {
+                asked.clear()
+                mutable.update { state -> state.copy(offer = null) }
+            }
+        }
+        if (status.offRoute) return reroute()
+        if (notice == null || now.seeking || now.replanning) return
+        if (now.offer.let { it != null && (status.distanceM > it.fromM + OLD_OFFER_M || status.distanceM > it.untilM) }) {
+            asked -= notice.key
+            thinkS = min(thinkS * 2, LONGEST_THINK_S)
+            mutable.update { it.copy(offer = null) }
+        }
+        if (time >= (asked[notice.key] ?: 0.0)) seek(notice.kind, notice.key)
+    }
+
+    /** The arrival at the stop of the warning. Below zero it is what is missing. */
+    private fun LiveStatus.arrival(notice: Notice) =
+        (if (notice.kind == NoticeKind.LOW_ON_THE_WAY) notice.percent else stops.find { it.index == notice.stopIndex }?.let { it.arrivalPercent - it.missingPercent }) ?: 100.0
+
+    /** Charging ends when the car drives away, not with a tap. */
+    private fun leave(status: LiveStatus) {
+        val now = state.value
+        val stop = status.stops.firstOrNull() ?: return
+        if (now.copy(passed = 0).atCharger) {
+            stoodAt = stop.index
+            val target = now.plan?.plan?.stops?.getOrNull(stop.index)?.departurePercent ?: 0.0
+            // It only changed the place, or it came back.
+            if (now.passed == stop.index && status.batteryPercent < target - WORSE_POINTS && now.speedKmh == 0.0) mutable.update { it.copy(passed = 0) }
+        } else if (stoodAt == stop.index && now.passed != stop.index && stop.distanceM < AT_STOP_M) mutable.update { it.copy(passed = stop.index) }
+    }
+
+    private val Notice.key get() = Triple(kind, stopIndex, sinceUtc)
+
+    /** The driver does not want it. The warning comes back when the arrival gets clearly worse, or after it ended and started again. */
+    fun ignore() {
+        val now = state.value
+        now.notice?.let { ignored[it.key] = now.status?.arrival(it) ?: 0.0 }
+        mutable.update { it.copy(offer = null) }
+        refresh()
+    }
+
+    fun accept() {
+        val offer = state.value.offer ?: return
+        val old = state.value.plan ?: return
+        if ((state.value.status?.distanceM ?: 0.0) > offer.untilM) {
+            // The exit is behind the car. The same wish gets a new answer.
+            mutable.update { it.copy(offer = null, message = "That exit is behind you. yabrp plans again.") }
+            asked.clear()
+            return if (offer.kind == null) seek(null, wish = offer.wish) else refresh()
+        }
+        adopt(offer.response)
+        // Only what the driver does not know yet.
+        val note = offer.response.plan.note?.takeIf { it != old.plan.note }
+        mutable.update { it.copy(message = note?.let { text -> "$text." }) }
+    }
+
+    /** Asks for a plan without the charger [id]. */
+    fun without(id: String) = seek(null) { it.copy(without = setOf(id)) }
+
+    fun goTo(place: Stop) = seek(null) { it.copy(via = place) }
+
+    /** Works out the rest of the trip and shows it as a question. */
+    private fun seek(kind: NoticeKind?, key: Triple<NoticeKind, Int?, Double>? = null, wish: (ReplanRequest) -> ReplanRequest = { it }) {
+        val old = state.value
+        val plan = old.plan ?: return
+        if (old.status == null || old.position == null || old.seeking) return
+        key?.let { asked[it] = Double.MAX_VALUE }
+        mutable.update { it.copy(seeking = true) }
+        scope.launch {
+            var message: String? = null
+            val offer = try {
+                // Near the last charger there is no time for a long look ahead.
+                val answer = planAhead(plan, if ((old.urgency?.level ?: 0) > 0) THINK_S else thinkS, wish)
+                val problem = answer?.let { problem(it.response.plan) }
+                if (problem != null && kind == null) message = "${problem.second} The old plan stays."
+                if (answer == null && kind == null) message = TOO_LATE
+                if (answer != null && problem == null) offer(plan.plan, answer, kind, wish) else null
+            } catch (e: ServerException) {
+                if (kind == null) message = if (e.code == "UNREACHABLE") "No connection to your server. The old plan stays." else e.message
+                null
+            }
+            // No plan works from here. A few minutes later one may.
+            if (offer == null) key?.let { asked[it] = time + AGAIN_S }
+            // The trip ended, or it has another plan now.
+            if (state.value.plan !== plan) return@launch mutable.update { it.copy(seeking = false) }
+            val good = offer != null && (kind != NoticeKind.SURPLUS || offer.savedMinutes >= WORTH_MINUTES)
+            mutable.update { it.copy(seeking = false, offer = if (good) offer else it.offer, message = message ?: it.message) }
+            // More battery than planned is no question when nothing gets faster.
+            if (kind == NoticeKind.SURPLUS && offer != null && !good) ignore() else refresh()
+        }
+    }
+
+    private fun offer(old: Plan, answer: Answer, kind: NoticeKind?, wish: (ReplanRequest) -> ReplanRequest): Offer {
+        val (response, status, untilM) = answer
+        val before = status.stops.filter { it.index > state.value.passed }.map { old.stops[it.index] }.filter { it.charger != null }
+        val after = response.plan.stops.filter { it.charger != null }
+        fun List<PlanStop>.without(others: List<PlanStop>) = filter { stop -> others.none { it.charger!!.id == stop.charger!!.id } }
+        return Offer(response, after.without(before), before.without(after), minutesLeft(old, status) - (response.plan.totals?.totalMinutes ?: 0.0), untilM, status.distanceM, now(), kind, wish)
+    }
+
+    /** The car left the road, so it gets a new one without a question. */
+    fun reroute() {
+        val old = state.value
+        val plan = old.plan ?: return
+        if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < againAt) return
+        mutable.update { it.copy(rerouting = true) }
+        scope.launch {
+            val response = try {
+                planAhead(plan) { it }?.response?.takeIf { problem(it.plan) == null }
+            } catch (_: ServerException) {
+                null
+            }
+            againAt = time + AGAIN_S
+            if (response != null && state.value.plan === plan) adopt(response)
+            mutable.update { it.copy(rerouting = false) }
+        }
+    }
+
+    private var againAt = 0.0
+
+    /** Follows a new plan from here. */
+    private fun adopt(response: PlanResponse) {
+        val old = state.value
+        val status = old.status ?: return
+        val here = old.position ?: return
+        keepLesson()
+        follow(response)
+        mutable.update { DriveState(response, it.demo, position = it.position, typed = it.typed, speedKmh = it.speedKmh, replanning = it.replanning, rerouting = it.rerouting) }
+        // The plan starts at this battery %. Only a value of the car may count as live.
+        tracker?.add(LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon, source = if (old.typed) "manual" else null))
+        refresh()
+        onPlan(response)
+    }
+
+    /** The driver read the battery on the dashboard. */
+    fun type(percent: Int) {
+        val state = state.value
+        add(LiveSample(if (state.demo) time else now(), percent.toDouble(), lat = state.position?.lat, lon = state.position?.lon, source = "manual"))
+    }
+
+    /** The car left the stop of [DriveState.unseenCharge] with this much, and has driven on since. */
+    fun charged(percent: Int) = type((tracker?.afterCharge(percent.toDouble()) ?: percent.toDouble()).roundToInt())
+
+    fun clearMessage() = mutable.update { it.copy(message = null) }
+
+    /** Call it every few seconds with the time now. */
+    fun tick(utc: Double) {
+        if (!state.value.running) return
+        if (arrivedAt.let { it != null && utc - it > END_AFTER_ARRIVAL_S }) return stop()
+        state.value.offer?.let { if (it.kind == NoticeKind.SURPLUS && now() - it.sinceUtc > OFFER_S) ignore() }
+        if (!state.value.demo) mutable.update { it.copy(noGps = utc - fixTime > NO_GPS_S && !it.atPort) }
+    }
+
+    fun replan() {
+        val old = state.value
+        val plan = old.plan ?: return
+        val status = old.status
+        val here = old.position
+        if (old.replanning) return
+        if (status == null || here == null) return mutable.update { it.copy(message = "No position yet, so there is nothing to plan from. Wait for GPS.") }
+        mutable.update { it.copy(replanning = true, message = null) }
+        scope.launch {
+            val message = try {
+                val answer = planAhead(plan) { it }
+                val response = answer?.response
+                val problem = response?.let { problem(it.plan) }
+                when {
+                    state.value.plan !== plan -> null // The trip ended while the server was thinking.
+                    response == null -> TOO_LATE
+                    problem != null -> "${problem.second} The old plan stays."
+                    else -> {
+                        adopt(response)
+                        "New plan. " + nextStop(response.plan) + response.plan.note?.takeIf { it != plan.plan.note }?.let { " $it." }.orEmpty()
+                    }
+                }
+            } catch (e: ServerException) {
+                if (e.code == "UNREACHABLE") offlineAdvice(plan.plan, status) else e.message
+            }
+            if (message != null) mutable.update { it.copy(message = message, replanning = false) }
+        }
+    }
+
+    /** A new plan that the car can still take, and where it was asked for. [untilM] is infinite when the plan does not work. */
+    private data class Answer(val response: PlanResponse, val status: LiveStatus, val untilM: Double)
+
+    /** How long the last answer took, by the clock of the car. */
+    private var answerS = FIRST_ANSWER_S
+
+    /**
+     * Plans from where the car will be. When the answer comes too late for the first new turn, it asks once more, now that it knows
+     * how long the server takes. Null when that was too late too.
+     */
+    private suspend fun planAhead(plan: PlanResponse, thinkS: Double = 0.0, wish: (ReplanRequest) -> ReplanRequest): Answer? {
+        repeat(2) {
+            val old = state.value
+            val status = old.status ?: return null
+            val here = old.position ?: return null
+            val since = time
+            val ahead = if (status.offRoute || lostRoad(old)) 0.0 else leadM(old.speedKmh, answerS, thinkS)
+            val heading = heading.takeIf { ahead == 0.0 && (old.speedKmh ?: 0.0) >= STANDS_KMH }
+            val response = plan(plan, status, here) { request -> wish(request.copy(aheadM = ahead, headingDeg = heading)) }
+            answerS = max(1.0, time - since)
+            val now = state.value
+            val then = now.status
+            if (now.plan !== plan || then == null || problem(response.plan) != null) return Answer(response, status, Double.MAX_VALUE)
+            if (ahead == 0.0) {
+                // It stands, or it is beside the road and follows whatever road it is on.
+                if ((now.speedKmh ?: 0.0) < STANDS_KMH || now.position?.let { onRoad(response.plan, it) } == true) return Answer(response, status, status.distanceM + OLD_OFFER_M)
+            } else if (!then.offRoute && !lostRoad(now)) {
+                lastChanceM(plan.plan, response.plan, then.distanceM - status.distanceM, now.speedKmh ?: 0.0, then.batteryPercent)?.let { return Answer(response, status, status.distanceM + it) }
+            }
+        }
+        return null
+    }
+
+    private var thinkS = THINK_S
+    private var heading: Double? = null
+
+    /** Beside the road of the plan, but not yet the kilometre of [LiveStatus.offRoute]. */
+    private fun lostRoad(now: DriveState) = now.rerouting
+
+    /** The places to charge beside the road ahead, and up to where they are known. */
+    private var nearby = emptyList<Beside>()
+    private var nearbyUntil = -1.0
+    private var looking = false
+
+    /** With a low battery: how bad is it, and which charger is the last one in reach. The question comes back when it gets worse. */
+    private fun hurry(status: LiveStatus): Boolean {
+        val now = state.value
+        val low = now.low
+        if (low == null) {
+            thinkS = THINK_S
+            if (now.urgency != null) mutable.update { it.copy(urgency = null) }
+            return false
+        }
+        val tracker = tracker ?: return false
+        val stop = status.stops.find { it.index == low.stopIndex } ?: return false
+        if (nearbyUntil < status.distanceM && !looking) look(status, stop.distanceM)
+        val batteryWh = profile?.batteryWh ?: return false
+        val new = urgency(status, stop.index, nearby, nearbyUntil >= status.distanceM, now.urgency?.level ?: 0, BESIDE_WH_PER_M / batteryWh * 100, tracker::percentAt)
+        val worse = (new?.level ?: 0) > (now.urgency?.level ?: 0)
+        mutable.update { it.copy(urgency = new) }
+        return worse && ignored.remove(low.key) != null
+    }
+
+    private fun look(status: LiveStatus, ahead: Double) {
+        val plan = state.value.plan ?: return
+        val vehicle = vehicleId() ?: return
+        looking = true
+        scope.launch {
+            val (start, line) = part(plan.plan, status.distanceM, status.distanceM + ahead)
+            val found = try {
+                client().chargers(ChargerSearch(vehicle, encodePolyline(line), withinM = 3_000.0, minKw = 40.0))
+            } catch (_: ServerException) {
+                null
+            }
+            looking = false
+            if (state.value.plan !== plan) return@launch
+            // Without a signal it tries again a few km further on.
+            nearbyUntil = status.distanceM + if (found == null) 5_000.0 else ahead
+            if (found != null) nearby = beside(found, start) + beside(plan.plan)
+        }
+    }
+
+    private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, wish: (ReplanRequest) -> ReplanRequest = { it }): PlanResponse {
+        val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
+        try {
+            return client().replan(old.id, asked)
+        } catch (e: ServerException) {
+            // The server keeps plans in memory, so it forgets them when it restarts.
+            val vehicle = vehicleId()
+            if (e.code !in FORGOTTEN || vehicle == null) throw e
+            val rest = old.plan.stops.withIndex().filter { (i, stop) -> stop.charger == null && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
+            val (preferences, car) = wishes()
+            // What the driver just chose is in the new plan too: the place to go to first, and the chargers to leave out.
+            return client().plan(
+                PlanRequest(
+                    listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(asked.via) + rest.map { (_, stop) -> Stop(stop.lat, stop.lon, stop.name) }, status.batteryPercent, vehicle,
+                    preferences = preferences.copy(excludedChargers = preferences.excludedChargers + asked.without), car = car,
+                ),
+            )
+        }
+    }
+
+    /** Sends what waits. Call it every 30 seconds, and when a trip ends. */
+    suspend fun flush() {
+        val reply = outbox.send(client(), profileVersion) ?: return
+        val new = reply.profile
+        if (reply.planId != state.value.plan?.id || new == null) return
+        forecast = forecastChange(profile, new)
+        profile = new
+        profileVersion = reply.profileVersion
+        tracker?.use(new)
+        refresh()
+    }
+}
+
+private const val TOO_LATE = "The car was past the first new turn before the plan came, two times. The old plan stays. Tap again."
+private const val BESIDE_WH_PER_M = 0.2
+
+/** The road of a plan between two places, with a point about every 200 m, and where its first point is. */
+private fun part(plan: Plan, fromM: Double, toM: Double): Pair<Double, List<LatLon>> {
+    val line = decodePolyline(plan.polyline)
+    val along = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+    val scale = (plan.profile?.distanceM?.sum() ?: 1) / max(along.last(), 1.0)
+    var last = -1_000.0
+    val points = line.indices.filter { i -> (along[i] * scale in fromM..toM && along[i] - last >= 200).also { if (it) last = along[i] } }.ifEmpty { listOf(line.lastIndex) }
+    return along[points.first()] * scale to points.map(line::get)
+}
+
+val FORGOTTEN = setOf("NOT_FOUND", "NO_LIVE")

@@ -5,7 +5,7 @@ Date: 2026-12-25. Revised the same day: search, storage, free-tier caps, price t
 
 ## How to read this
 
-- `D1`..`D9` are the owner's decisions. This document does not reopen them. D9 is new, see below.
+- `D1`..`D10` are the owner's decisions. This document does not reopen them. D9 and D10 are new, see below.
 - `N1`..`N7` are the navigation questions settled in 3.6.
 - `P1`..`Pn` are proposed choices made by the design author. Each has one line of reasoning. Reject any of them by code.
 - `F1`..`Fn` are findings from re-checking sources on 2026-12-25 and 2026-12-26.
@@ -16,6 +16,8 @@ Date: 2026-12-25. Revised the same day: search, storage, free-tier caps, price t
 
 D9, 2026-12-26, in the owner's words: "i want only one app to be open in my phone and on the android auto". Directions run inside yabrp, on the phone and in Android Auto. Driving never depends on the Google Maps app being open. D9 replaces the part of D6 that sent directions to Google Maps.
 
+D10, 2026-12-26, in the owner's words: "do it like holyarrs. i dont want to be charged, so whoever is using the mobile app only without self hosting, wont work, but whoever wants to self host and does not want to create nobil keys or any other keys we might add in the future i want to have the same experience as holyarrs and serve them on their behalf on our servers." So a self-hosted server gets its charger data from the project's shared data server, with no key and no sign-up. An own key or an own data server can replace it. The phone app never talks to the shared server, and does not work without a yabrp server. Google stays out of it: every self-hoster keeps their own Google key. Section 6.8 has the design.
+
 Nothing here is legal advice. Where Google's terms matter, the text quotes them and links them. The owner must read those clauses himself.
 
 ## Short version
@@ -25,7 +27,7 @@ yabrp plans EV trips with charge stops on a Google map and navigates them turn b
 What the user gets:
 
 - S0: nothing yet. The owner tests Google's Navigation SDK on the car screen, the key set at runtime, route tokens and sharing in a throwaway Play app (I1).
-- S1, S2: a self-hosted server that plans from `curl`, with setup page, users, metrics and traces.
+- S1, S2: a self-hosted server that plans from `curl`, with setup page, users, metrics and traces. Charger data comes from the project's shared data server, without a key (D10).
 - S3: plans and turn-by-turn on the phone. Search, share from Google Maps, edit stops, then Navigate.
 - S4: the same in Android Auto. Plan view, then turn-by-turn on the car screen with the plan's charge stops and battery %. One app.
 - S5: live battery from the e-Golf dongle as soon as the app opens, or from HTTP tools. Warnings show inside yabrp's navigation screen when a stop looks unreachable.
@@ -41,7 +43,7 @@ What it does not do, and why:
 - After 29 days a plan loses its route line, and stops from search or share lose their coordinates. Google allows 30 days of caching (9.1).
 - The dongle never reads in the background on its own. It sends one check when yabrp opens on the phone or in the car, reads only while the car is on and not charging, and stops at the first sign of off. An Android Auto connection alone starts nothing (11.7).
 
-A self-hoster needs a machine with Docker and about 1 GB RAM, a Google Cloud billing account with one server key and one Android key, and Tailscale or a domain for HTTPS. Google costs nothing only if no other project on the same billing account uses Routes, Elevation, Geocoding or the Navigation SDK (F23).
+A self-hoster needs a machine with Docker and about 1 GB RAM, a Google Cloud billing account with one server key and one Android key, and Tailscale or a domain for HTTPS. Google's are the only keys they need (D10). Google costs nothing only if no other project on the same billing account uses Routes, Elevation, Geocoding or the Navigation SDK (F23).
 
 Choices most worth your attention:
 
@@ -53,8 +55,9 @@ Choices most worth your attention:
 - P66 to P68: Navigation SDK inside yabrp, the self-hoster's Android key set at runtime, route tokens from the server.
 - P70, P72: the car app becomes a navigation app. Battery and warnings show inside its navigation screen.
 - P2: replan only after a tap until S6. P63: I1 uses a throwaway Play app.
+- P76 to P80: the shared data server serves whole countries only, logs no requests, and is never trusted blindly.
 
-Open questions: Q4 (app ID, after R14), Q7 (public name, after R14), Q10 (public release on the pre-GA car SDK, before S7). Q1 to Q3 and Q5 follow the proposed answers. Q6, Q8, Q9 and Q11 are closed.
+Open questions: Q4 (app ID, after R14), Q7 (public name, after R14), Q10 (public release on the pre-GA car SDK, before S7), Q12 (where the shared data server runs), Q13 (tell NOBIL about it). Q1 to Q3 and Q5 follow the proposed answers. Q6, Q8, Q9 and Q11 are closed.
 
 What you must do, and when:
 
@@ -63,6 +66,7 @@ What you must do, and when:
 3. Before the public Play app: run the R14 check, then answer Q4 (app ID), Q7 and Q10.
 4. S3 to S5: phone, car and dongle checklists in I11, I12, I13, I15, I16, I28, I29. Navigation drive tests need a passenger to run the phone. The I15 alarm and 12 V tests need a safe time and place. They include opening yabrp next to the locked car.
 5. S7: Play Console release, privacy policy, demo server (I20).
+6. Before others self-host: choose where the shared data server runs and its address (Q12), then keep it running (I31).
 
 ## 1. Intent
 
@@ -87,7 +91,7 @@ ABRP plans EV trips with charge stops. Its best parts sit behind a subscription:
 2. A routing engine or map data on the server (D5).
 3. iOS, CarPlay, Apple Watch.
 4. Android Automotive OS apps built into cars. See F4.
-5. A hosted service run by the project for the public. The demo server in S7 exists only for Play review.
+5. A hosted yabrp for people who do not self-host. The demo server in S7 exists only for Play review. The shared data server (D10) gives charger data to self-hosted servers. It plans nothing and has no users.
 6. ABRP's 1,400+ measured vehicle models and paid car-maker cloud links. Section 4 gives the reason for each.
 
 ### 1.4 Anti-goals
@@ -173,6 +177,10 @@ Reported by earlier research, not re-checked: internal testing has no car review
 - **F17.** ABRP's [telemetry API](https://abetterrouteplanner.com/resources/api/telemetry) (OpenAPI 3.0.3, server `https://api.iternio.com/1`), re-checked. `/tlm/send` takes `token` and `tlm` (one point as JSON). "All endpoints accept HTTP GET or POST. Parameters are URL-encoded, in the query string (GET) or the body (POST), or sent as a JSON body." The app key goes in `api_key` or in an `Authorization` header with the `APIKEY` scheme. `/tlm/bulk` takes `{"data":[{"token":..., "tlm_list":[...]}]}`. "Nothing is strictly required". The first nine fields "are high priority": `utc` (seconds), `soc` ("The value shown on the dashboard is preferred"), `power` ("Positive is output, negative is input (charging)"), `speed` (km/h), `lat`, `lon`, `is_charging`, `is_dcfc`, `is_parked`. Others include `voltage`, `current` ("Positive is output, negative is input"), `odometer`, `soh`, `batt_temp`, `ext_temp`, `elevation`, `heading`, `capacity`, `car_model`. "The ideal rate is one point every 5 seconds." Consumption calibration "needs at least `speed`, `power` and `is_charging` every 10 seconds or faster". Replies are HTTP 200 with `status` and optional `errors`; HTTP codes signal only serious errors.
 - **F18.** Open geocoders. The public Nominatim server allows "an absolute maximum of 1 request per second" summed over all users of one application, and bans "Auto-complete search" ([usage policy](https://operations.osmfoundation.org/policies/nominatim/)). Every yabrp server would count as one application. Running Nominatim yourself needs "a minimum of 2GB of RAM" and a planet import needs "at least 1TB" of disk ([installation](https://nominatim.org/release-docs/latest/admin/Installation/)). The main Overpass server says use in apps that only read OSM data "is strongly discouraged" ([Overpass API wiki](https://wiki.openstreetmap.org/wiki/Overpass_API)). Geofabrik country extracts on 2026-12-25: Norway 1.3 GB, Greece 328 MB, Germany 4.6 GB ([Geofabrik Europe](https://download.geofabrik.de/europe.html)).
 - **F19.** OpenStreetMap tags fixed speed cameras as `highway=speed_camera` ([wiki](https://wiki.openstreetmap.org/wiki/Tag:highway%3Dspeed_camera)). German law §23(1c) StVO: a driver must not operate a device meant to show traffic enforcement, and on multi-purpose devices "dürfen die entsprechenden Gerätefunktionen nicht verwendet werden" ([gesetze-im-internet.de](https://www.gesetze-im-internet.de/stvo_2013/__23.html)). Other countries have their own rules, not checked here.
+- **F36.** NOBIL's API terms ([documentation, revision 2026-08-16](https://info.nobil.no/images/API_NOBIL_Documentation_v3_20260816.pdf), page 2): the API "is intended for internal use only and for integration into systems where the data undergoes further processing". "End users must not have direct access to API calls, responses, or keys." "Data from the API must be processed, cached, or wrapped in an intermediate service before being made available to end users." "Violation of these terms may result in immediate termination of API access." The full export is `datadump.php` with `countrycode` and an optional `fromdate`. Replies name "Creative Commons 4.0 Unported License" as the rights. A station can carry `Contact_info`, `User_comment` and the names of the people who edited it.
+- **F37.** Open Charge Map's [reference data](https://github.com/openchargemap/ocm-export/blob/main/data/referencedata.json), read 2026-12-26, has a licence text and an `IsOpenDataLicensed` flag per data provider. The flag alone is not safe: it is set for a provider under "Attribution-NonCommercial-ShareAlike 3.0", and for two with only "Public Data redistributed by agreement" and "General public data".
+- **F38.** [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) for whoever publishes a database made from OpenStreetMap: keep it under ODbL (4.4), include the licence or its address and keep the notices (4.2), and offer the whole derived database in a machine readable form, free of charge on the internet (4.6). A collection of separate databases does not have to be ODbL as a whole (4.5a).
+- **F39.** [HolyArrs](https://github.com/HolyArrs/HolyArrs) gives each install its own metadata server by default, with no key. `HOLYARRS_METADATA_MODE` switches to own keys, `HOLYARRS_METADATA_URL` to another server, and a page lists what the install sends ([metadata](https://github.com/HolyArrs/HolyArrs/blob/main/docs/library/metadata.md)). yabrp copies this behaviour, without the install token and the install count. HolyArrs is AGPL-3.0, so yabrp copies no code or text.
 
 ### 3.5 If Google objects later (R4)
 
@@ -183,7 +191,7 @@ The owner accepted R4 on 2026-12-26. yabrp builds on the readings below and asks
 | G1 | Step `distanceMeters` and `staticDuration` feed the energy model while a Google map shows yabrp's results (EEA §20.1 bans using "steps ... With any Map") | Drop steps from the field mask. Speed = leg distance / leg `duration`. Raise the default minimum arrival % by 5 points until R8 measures the error. Ferry segments get driving energy | I3, I5, I25 |
 | G2 | The server holds Google's leg and step values and elevation in memory for one active trip, at most 24 hours (8.5) | Drop all Google values when a plan request ends. Every replan is a full plan: 2 to 4 Routes and 2 to 6 Elevation calls, still under the guard (6.7) | I6, I16 |
 | G3 | yabrp's own numbers computed from Google durations and distances are kept as long as the user wants (P46) | Per-leg times, distances, energy and battery % move into the Google cache and expire after 29 days (P58). Old plans show stops with "Replan to see times and battery" | I6, I11, I17, I18 |
-| G4 | The pre-GA Navigation SDK support for Android Auto (`NavigationViewForAuto`) may run in a phone app projected to the car (F3) | The car screen keeps `NavigationTemplate`, but fills it from the Navigation SDK's turn-by-turn data feed, which is not marked pre-GA, and draws a plain Google map with yabrp's route line on the car surface, as Google documents for Maps SDK maps in Android Auto (3.2). Guidance still runs in yabrp on the phone. I1 check 2 tests this path too | I29 |
+| G4 | The pre-GA Navigation SDK support for Android Auto (`NavigationViewForAuto`) may run in a phone app projected to the car (F3) | The car screen keeps `NavigationTemplate`, but fills it from the Navigation SDK's turn-by-turn data feed, and draws a plain Google map with yabrp's route line on the car surface, as Google documents for Maps SDK maps in Android Auto (3.2). Guidance still runs in yabrp on the phone. I1 check 2 tests this path too. The feed is not free of preview status: the [Navigator reference](https://developers.google.com/maps/documentation/navigation/android-sdk/reference/com/google/android/libraries/navigation/Navigator) marks `registerServiceForNavUpdates` "Preview feature", while the feed's guide page has no such mark. So G4 avoids the preview car view, not every preview part | I29 |
 
 This covers only these four points. Everything else stays as strict as before: the 29-day expiry (P58), no Routes step text next to a map, the spending guard (6.7), and shared coordinates treated as Google content (P65).
 
@@ -250,7 +258,7 @@ How yabrp meets §6.5(a). The Navigation SDK only guides. yabrp's own value is t
 
 - The Navigation SDK replaces the Maps SDK. Both cannot be in one app (F31). Every map in yabrp comes from the Navigation SDK's bundled Maps SDK. Maps Compose draws the plan map, with `play-services-maps` excluded. The navigation screen hosts `NavigationView` through `AndroidView`, not through the experimental delegate.
 - Minimum Android 7 (API 24), target API 36, 2 GB RAM, Play services. App size is not documented. I1 check 11 records the spike's download size.
-- yabrp turns off Bluetooth beacon snapping and removes the merged `BLUETOOTH_SCAN` permission, to keep Play's permission review small (R5). If tunnels need it, it can come back.
+- The SDK's manifest adds `BLUETOOTH_SCAN`, `ACCESS_BACKGROUND_LOCATION` and `RECEIVE_BOOT_COMPLETED`. yabrp removes all three, to keep Play's permission review small (R5). Background location would need a Play declaration, and yabrp uses location only while in use. yabrp also turns off Bluetooth beacon snapping. If tunnels need it, `BLUETOOTH_SCAN` can come back.
 - First run adds Google's navigation terms dialog (`showTermsAndConditionsDialog`), after login and before the first navigation (5.2, P71). A user who declines can plan but not navigate.
 
 **N6. Battery and chargers on both screens (P72).**
@@ -313,7 +321,7 @@ Detailed steps are in section 6.2. In short:
 1. Create a Google Cloud project, enable 5 APIs, make one server key and one Android key, set daily quotas.
 2. Put both keys in `.env` and run `docker compose up -d`.
 3. Open the setup link that the log prints, from a browser on the home network. Create the admin account.
-4. The setup page checks the server key and starts the charger import. The app checks the Android key at its first start and reports back (6.6).
+4. The setup page checks the server key and starts the charger import from the shared data server. That needs no key (D10). The app checks the Android key at its first start and reports back (6.6).
 
 ```
 yabrp setup                                     server v0.3.0
@@ -330,8 +338,8 @@ Monthly guard            Routes Pro 0 / 4500   Elevation 0 / 4500
                          Geocoding 0 / 9000    Navigation 0 / 900
 
 Charger data
-  Open Charge Map        importing NO, SE ... 41%
-  NOBIL                  waiting for key
+  Shared data server     NO 2831 stations, SE importing ...
+  Own keys               none, not needed
 Public address           https://yabrp.example.net   reachable: not tested
 --------------------------------------------------------------
 [Add a user]  -> shows a QR code with server address + invite code
@@ -488,7 +496,7 @@ Navigation view, `NavigationTemplate`:
 - Opening yabrp's car screen starts the dongle check, the same as opening the phone app (11.7). If the car is off or charging, the plan view says "Car off or charging. No live battery." with [Retry].
 - Replan uses current position and battery.
 - If another navigation app starts guidance, Android Auto tells yabrp to stop (NF-5). yabrp stops guidance and voice and keeps the plan. Navigate starts guidance again.
-- Trip text and `Alert` need car API level 5 (F33), so the app declares that as its minimum car API level (17).
+- Trip text and `Alert` need car API level 5 (F33), so the app declares that as its minimum car API level (17). `MapWithContentTemplate` needs level 7 (`@RequiresCarApi(7)` in Car App Library 1.8.0). On a host with level 5 or 6 the plan view is the same list without a map.
 
 ### 5.7 Drive and replan
 
@@ -532,7 +540,7 @@ Navigation view, `NavigationTemplate`:
 
 One container: `yabrp`, from `ghcr.io/<owner>/yabrp` (P3: GitHub's registry fits a GitHub project and is free for public images). Images for amd64 and arm64, so it runs on a Raspberry Pi 4 or 5.
 
-Inside it: the API server, the planner, the admin pages, the charger importer on a timer, and SQLite in `/data`.
+Inside it: the API server, the planner, the admin pages, the charger importer on a timer, and SQLite in `/data`. The same image runs the shared data server when it is started with `data-server` (6.8). A self-hoster does not need that.
 
 No database container, no Redis, no queue (P4: one household has one writer; SQLite with a nightly snapshot covers it).
 
@@ -549,7 +557,7 @@ You need a machine with Docker and about 1 GB of free RAM (P5: estimate for a JV
    4. Under Google Maps Platform > Quotas, set daily caps: Routes 150, Elevation 150, Geocoding 300, Navigation SDK 30 (P6). Even in a 31-day month with every call billed, that is 150 × 31 = 4,650 under the 5,000 free Pro calls, and 300 × 31 = 9,300 under the 10,000 free Essentials calls (F13), and 30 × 31 = 930 under the 1,000 free navigation destinations (F28). The server's key checks, 4 a day per API, count inside these caps. If the console offers no daily cap for an API, the server's own daily guard (6.7) still holds the same numbers. Google refreshes daily quotas at midnight Pacific time (F23). For the Navigation SDK the docs do not say whether the quota counts requests or destinations. If it counts requests, 30 a day is a loose backstop, and the server guard (6.7) is the tight one.
    5. Google counts the free amounts per billing account, across all its projects (F23). If another project on the same billing account already uses Routes, Elevation, Geocoding or the Navigation SDK, lower these caps and the server's monthly guards (6.7) by that use. The server cannot see other projects. Without that, the zero-cost promise does not hold.
    6. Set a budget alert at 1 USD. It covers the whole billing account.
-2. Optional: register at Open Charge Map and copy your API key (whether it is required is unconfirmed, R11). For Norway, request a NOBIL API key ([NOBIL API](https://info.nobil.no/api)).
+2. Charger data needs nothing. It comes from the shared data server (D10, 6.8). Optional: use your own Open Charge Map or NOBIL key instead ([NOBIL API](https://info.nobil.no/api)).
 3. On the server:
    ```sh
    mkdir yabrp && cd yabrp
@@ -607,10 +615,11 @@ Two recipes in the guide, Tailscale first (P12, proposed answer to Q2: it opens 
 
 ### 6.5 Charger data refresh
 
-- First import at setup for the countries in `YABRP_CHARGER_COUNTRIES`.
-- Then daily at 03:00 local time, fetching only changes since the last run if the source supports it (Open Charge Map's change filter is unverified, R11).
+- A trip loads the countries on its road that are missing, so nobody has to know about a setting. The borders are a small file of Natural Earth. The plan waits up to 20 seconds, and otherwise says which country it has no data for. `YABRP_CHARGER_COUNTRIES` can load countries before the first trip.
+- Then all loaded countries once a day, counted from the start of the server plus up to an hour at random, so that all households do not ask at the same moment. After a failure it tries again within 1 to 2 hours.
 - The admin page shows source, row count, last success and last error. A metric exposes data age (section 12).
-- Sources at v1: Open Charge Map everywhere, plus NOBIL for Norway and Sweden when a NOBIL key is set (P13, following the proposed answer to Q5). When both list the same charger, NOBIL wins in Norway (P13).
+- Sources at v1: the shared data server for every country, or a source with an own key. A NOBIL key covers Norway and Sweden, an Open Charge Map key every country. When both are set, NOBIL wins in its two countries (P13). A country always has one source, so no charger is listed twice.
+- `YABRP_CHARGER_SOURCE` forces a choice: `shared`, `own` (the shared server is never asked) or `osm`. `YABRP_DATA_URL` points to another data server. All settings are in [docs/data-server.md](../../data-server.md).
 - If an import fails, yabrp keeps the old data and shows "Charger data is 4 days old".
 
 ### 6.6 Keys and how the user learns a key is wrong
@@ -619,8 +628,9 @@ Two recipes in the guide, Tailscale first (P12, proposed answer to Q2: it opens 
 |---|---|---|---|
 | Google server key: Routes, Elevation, Geocoding | `.env` on the server | Self-hoster | Never |
 | Google Android key: Navigation SDK, Maps SDK for Android | `.env` on the server, restricted to the yabrp package, the Play signing certificate and those two APIs. Sent to the app at login (P67) | Self-hoster. 1,000 navigation destinations free a month (F28). Maps without a map ID are free (F13, F23) | Yes, by design. Android restrictions limit it to the yabrp app |
-| Open Charge Map key | `.env`, optional | Free | Never |
-| NOBIL key | `.env`, for Norway and Sweden | Free | Never |
+| Open Charge Map key | `.env`, optional. Not needed with the shared data server | Free | Never |
+| NOBIL key | `.env`, optional, for Norway and Sweden. Not needed with the shared data server | Free | Never |
+| The project's own NOBIL and Open Charge Map keys | Only on the shared data server. No self-hoster and no app ever gets them (D10) | Free. The project pays for the server | Never |
 | Google browser key, web planner only (S6) | `.env`, restricted to the server's address | Self-hoster, 10,000 free map loads a month | Only to the web planner page |
 
 - At startup and every 6 hours, the server makes one small call per Google API and records the result: OK, key invalid, API not enabled, billing disabled, quota exceeded, IP not allowed. It stores the time of the last check, so restarts do not add checks: at most 4 a day per API, 124 in a 31-day month (P53). The Routes check is a two-point route without traffic, so it bills Essentials, not Pro. Each check counts in the guard and the daily quota.
@@ -652,6 +662,51 @@ Each user also has a rate limit of 30 plans an hour (P15: stops a stolen account
 
 The Google Cloud quotas from step 1.4 are the real backstop. The guard is the readable one.
 
+### 6.8 The shared data server (D10)
+
+The project runs one data server on the internet. It holds the keys, imports each source once a day and serves the result to every yabrp server. Settings, a compose example and the addresses are in [docs/data-server.md](../../data-server.md).
+
+```
+ NOBIL, Open Charge Map, OpenStreetMap
+        | once a day, with the project's keys
+ +------v-------------------+   HTTPS, whole countries   +---------------------+         +-------+
+ | Shared data server       | -------------------------> | Self-hoster's yabrp | <-----> | Phone |
+ | import, clean, 1 file    |   list + NO.json.gz ...    | check, then SQLite  |         +-------+
+ | per country              |                            +---------------------+
+ +--------------------------+
+```
+
+How it works:
+
+- It is the yabrp server program with the argument `data-server` (P76). It uses no database.
+- `/v1/countries.json` lists the countries with source, licence, credit, time of the last good import, number of stations, size and SHA-256. `/v1/chargers/NO.json.gz` is one country. Nothing else can be asked for (P77). So the server cannot learn where someone drives.
+- A yabrp server reads the list once a day. It downloads a country only when its SHA-256 changed. Other clients can use the `ETag`.
+- The data is in yabrp's own format: ID, name, position, network, plugs, power, number of plugs, time of the last change and credit. Contact fields, comments, editor names and addresses are never read into it. A name or network text with an email address or 8 or more digits in a row, such as a phone number, is dropped (P78). A person's name in the owner field of a station cannot be recognised. Look for it in the first real NOBIL import (I30).
+- If an import fails, the last good file stays, also after a restart. An import with less than half of the stations of the day before counts as failed.
+- The yabrp server trusts nothing (P79). It limits the size before and after unpacking. It checks the SHA-256, format version, country, every number, text and ID, and the number of stations. Only then it replaces the country, in one transaction. Otherwise the old chargers stay. The SHA-256 comes from the same server as the file, so it finds damage, not an attacker. HTTPS protects the way. Someone who takes over the data server could send plausible wrong chargers, but no code and nothing outside the charger table.
+- A new keyed source is one importer and one entry in `Sources.kt`. Both programs read that list.
+
+Which source a country gets on the data server: NOBIL for Norway and Sweden, then Open Charge Map, each only when the project has its key. Otherwise OpenStreetMap (P80). OpenStreetMap is worth serving: it works today without a key, and one import a day replaces one per household on a free Overpass server. It is a stopgap for small countries. Norway and Sweden work. Germany timed out after 3 minutes on 2026-12-26. Large countries need Open Charge Map or country extracts (P51).
+
+What the shared server sees: the public IP address of the yabrp server, the time, the countries it asks for, and the program name and version. It sees no account, no install ID, no position, no route and no car. It logs only its own imports. For the rate limit it keeps addresses in memory for some minutes. The reverse proxy in front of it sees the same, so its access log must be off or short. The countries can hint at a holiday abroad. A self-hoster who does not want that uses own keys or an own data server.
+
+Protection: 30 MB per address in 10 minutes and 60 requests at most, 100 MB a minute for everyone together, then HTTP 429. No input except the country and the version. The container runs as non-root, read-only except `/data`. Metrics are on a separate port that is not published.
+
+Traffic, measured on 2026-12-26 with OpenStreetMap data: Norway 2,831 stations, 89 kB. Sweden 3,731 stations, 104 kB. The list for both is under 1 kB. If both files change every day, 1,000 installs with both countries take 0.2 GB a day and 6 GB a month, in 3,000 requests a day. Real NOBIL files can be larger. The server used under 300 MB of memory with `-Xmx384m`. A full NOBIL export was not tested, because there is no key yet.
+
+What a self-hoster notices when it goes wrong:
+
+| Case | What happens | What the self-hoster notices |
+|---|---|---|
+| The shared server is down | The old chargers stay. The yabrp server tries again every 1 to 2 hours | Plans work as before. The log says so, and the data gets older on the admin page (I7). A new install has no chargers and says "There are no chargers yet" |
+| Someone abuses it | The address limit stops one visitor, the total limit protects the line | Nothing, or HTTP 429 and a later try |
+| NOBIL ends the access | The last good file stays while the project looks for a solution. Without the key, Norway and Sweden switch to Open Charge Map or OpenStreetMap at the next import | Old data, then other stations, and other credit in the charger details. An own NOBIL key brings NOBIL back |
+| The project stops running it | Like down, but for good | The chargers get old. An own key, `YABRP_CHARGER_SOURCE=osm` or an own data server fixes it with one setting |
+
+A gap for I7: the yabrp server knows when it last asked, but does not store how old the data on the shared server is. The list has that time as `imported`. The status and admin page must show it, or a source that stopped stays hidden.
+
+Later: live charger status (I21), not in this version. The design would stay the same. The data server keeps one connection to NOBIL's real-time stream, which sends `nobilId`, `evseUId` and `status` for each change, and holds the latest status in memory. It serves one small file per country, for example `/v1/status/NO.json.gz`, made new every minute or so. The yabrp server asks for the whole country, never for the stations on a route. It must ask on a fixed schedule and not only during a trip, because otherwise the server learns when someone drives. That is far more traffic than one file a day, so it is a setting that is off by default. The charger file then needs the `evseUId` of each connector. Check the terms of the real-time product first. They are separate from F36.
+
 ## 7. Architecture
 
 ### 7.1 Parts
@@ -665,8 +720,8 @@ The Google Cloud quotas from step 1.4 are the real backstop. The guard is the re
  | Live data: dongle, GPS |               | Google client + guard        |---> Routes, Elevation,
  +-----------+------------+               | Weather client               |     Geocoding (server key)
              |                            | Charger importer             |---> Open-Meteo
-             | Bluetooth Classic          | Admin pages (HTML)           |---> Open Charge Map, NOBIL
-     OBD dongle in car                    | SQLite /data                 |
+             | Bluetooth Classic          | Admin pages (HTML)           |---> Shared data server (6.8), or
+     OBD dongle in car                    | SQLite /data                 |     own keys: Open Charge Map, NOBIL
                                           +--------------^---------------+
                                                          | HTTP telemetry, native and ABRP format
                                                  other tools, e.g. bridges
@@ -728,7 +783,7 @@ D6 said the owner probably owns the app's map key. Navigation changes that: a ke
 - Start battery %: live, typed, or the last known value with its age.
 - Vehicle: usable battery kWh, battery health %, reference consumption Wh/km at 110 km/h, charge curve, plug types, max AC and DC kW, mass.
 - Load: extra mass for passengers, cargo, trailer.
-- Preferences: minimum arrival % at chargers (default 10%), at destination (default 15%), maximum charge % (default 80%), charge-stop setting Optimal, Fewer or Fewest, minimum charger power, plug filter, preferred and avoided networks, overhead per stop (default 5 min), speed factor (default 100% of traffic speed), max speed, avoid tolls, highways, ferries. (P24: defaults are close to ABRP's published ideas and easy to change.)
+- Preferences: minimum arrival % at chargers (default 10%), at destination (default 10%), maximum charge % (default 100%), charge-stop setting Optimal, Fewer or Fewest, minimum charger power, plug filter, preferred and avoided networks, overhead per stop (default 5 min), speed factor (default 100% of traffic speed), max speed, avoid tolls, highways, ferries. (P24: the battery limits are ABRP's own defaults, read on its website 8.0.5 on 2026-12-26, because yabrp should feel like ABRP.)
 - Locked stops from editing.
 
 ### 8.2 Consumption model
@@ -751,7 +806,7 @@ F_grade = m * g * slope
 - `eta_drive`, `eta_regen`, `f_rain`, the aux table and the split live in the vehicle profile file, so S6 can fit them.
 - Battery health % scales usable kWh.
 - `P_regen_max` caps regeneration power. It lives in the vehicle profile. Default: the car's peak DC charge power, 40 kW for the e-Golf (P55: less regeneration means lower predicted battery, so a low guess errs on the safe side until S6 learns the real value).
-- Ferry and car-train segments (maneuver `FERRY` or `FERRY_TRAIN`, F15) use only `P_aux` while the car waits, no driving energy. Full ferry handling, with crossing times and waits, is I25.
+- Ferry and car-train segments (maneuver `FERRY` or `FERRY_TRAIN`, F15) use no energy, because the car is off on board. Full ferry handling, with crossing times and waits, is I25.
 
 Battery walk (P55). The planner tests every leg by walking its segments in order:
 
@@ -782,17 +837,18 @@ e-Golf 2019 profile: hand-made file `vehicles/vw-e-golf-2019.json` in the repo (
 | Reference consumption at 110 km/h | 190 Wh/km | Our rounded estimate | ev-database estimates 188 Wh/km in mild weather and 237 at -10 °C ([ev-database](https://ev-database.org/car/1087/Volkswagen-e-Golf), no licence stated) |
 | Aux table | Generic default | Estimate | Compare winter drives with the 237 Wh/km cold estimate |
 | Charge curve | Default shape, knee 75%, peak 40 kW | Our rounded estimate | The published curve shows 40 to 43 kW up to 74%, 24 kW at 80%, 16 kW at 90%, 2 kW at 99% ([evkx](https://evkx.net/models/volkswagen/golf/e-golf_35.8_kwh/chargingcurve/), no licence or data source stated) |
-| Plausible pack voltage and current | 200 to 400 V, -200 to 200 A | From ev-obd-pids (Apache-2.0) | ev-database lists 325 V nominal |
+| Plausible pack voltage and current | 200 to 400 V, -400 to 400 A | Voltage from ev-obd-pids (Apache-2.0). Current is our estimate: its limit of 200 A would drop real values, because the 100 kW motor takes over 300 A at 325 V | ev-database lists 325 V nominal |
 
 ### 8.4 Stop selection
 
+0. **Ferry or road.** When a ferry can be on the way, steps 1 to 9 run twice, with and without it. The faster whole trip wins, charging and boarding included, and the other one is the alternative "Without ferry" or "With the ferry ...". A ferry is a step of its own with its ports, crossing and boarding time. The plan does not know timetables and says so. Google puts ferries into its route by itself, so there the second run only asks for the way without. The test road server leaves most ferries out, so `OsrmRoutes.kt` has a short list of lines that run. "Avoid ferries" skips all this.
 1. **Base route.** One Routes call from origin to destination through the user's stops, TRAFFIC_AWARE (Pro SKU, F5). User stops are normal waypoints, so each ends a leg (F26). At most 25 user stops fit one call, and the app accepts no more. The field mask asks only for the route polyline, each leg's `distanceMeters`, `duration` and `staticDuration`, and each step's `distanceMeters`, `staticDuration`, `polyline` and maneuver. It never asks for tolls or traffic on polylines, which bill Enterprise (F14). A test checks the field mask. Segment speed comes from the steps (P47): step distance / step `staticDuration`, scaled by the leg's `staticDuration` / `duration` so traffic slows the whole leg. What this loses against per-interval traffic: a jam is spread over its whole leg instead of sitting where it is, and speed changes inside a long motorway step are averaged. Leg times stay right. Energy is slightly off, because air drag grows with the square of speed. R8 measures how much.
 2. **Elevation.** Elevation API with path sampling along the polyline, up to 512 samples per call, one call per 400 km or so. Kept in memory only (F1).
-3. **Weather.** One Open-Meteo call with up to 20 points along the route at the forecast hour of passing.
+3. **Weather.** One Open-Meteo call with up to 20 points along the route at the forecast hour of passing, with a guess for the charging before it.
 4. **Energy profile.** Run the model over the whole route. Gives energy per segment, which the battery walk (8.2) uses.
 5. **Candidates.** Query SQLite for chargers within 5 km of the polyline that pass the filters (P28: 5 km keeps detours short and the candidate list small; configurable). For each, record distance along the route, straight-line offset, and the section it sits in. A section is the part of the route between two user stops.
 6. **Detour estimate, no Google calls.** Extra distance = 2 × offset × 1.4. Extra time at 50 km/h, extra energy from the model at 50 km/h on flat road (P29: cheap estimate; step 8 checks the chosen ones with real routing).
-7. **Search (P56).** A shortest-time search over states (node, arrival % in 1% steps). Nodes are the origin, candidate chargers, user stops and the destination.
+7. **Search (P56).** A car that can charge fast uses AC sockets only when it gets nowhere without them. The search looks only as far as the battery reaches. A shortest-time search over states (node, arrival % in 1% steps). Nodes are the origin, candidate chargers, user stops and the destination.
    - From a node in section k, the search may go to a later candidate in section k or to the user stop or destination that ends section k, never past it. So every user stop is visited, in the user's order.
    - A user stop with "charge here" is a forced charger node. Any other user stop adds no charge, and the battery carries over.
    - From each charger state, try departure % values in 5% steps up to max charge.
@@ -804,8 +860,9 @@ e-Golf 2019 profile: hand-made file `vehicles/vw-e-golf-2019.json` in the repo (
    3. The legs that changed are walked again (8.2) with real distances, speeds and elevation.
    4. If every leg passes and no arrival dropped more than 3 points below its estimate, the plan is `ok`.
    5. Otherwise the real values replace the estimates for the verified legs and the search runs again. It can raise the departure % at the stop before a failing leg and keep that charger. It drops a charger only when no departure % up to max charge makes its legs pass. Then verify runs again.
-   6. At most 2 retries. If any leg fails after the last verify, the plan is `invalid`, with that leg marked and the real numbers. yabrp never returns `ok` for a plan whose last verify did not pass.
-9. **Alternatives.** The search keeps the best 3 solutions that differ in at least one stop. Their numbers use estimated detours and say so. Choosing one runs step 8 for it.
+   6. Each verify also corrects the guesses for all other chargers, because the search picks what looks best and so its guesses are mostly too kind. The next search prefers the checked legs. When another plan then looks more than a minute faster than a valid one, it is verified too.
+   7. At most 2 retries, 7 on a trip over 600 km. Of the ways with and without a ferry, one that is 10% behind stops with its first valid plan. The best valid plan of all verifies counts, also when the time limit ends the planning. If there is none and any leg fails after the last verify, the plan is `invalid`, with that leg marked and the real numbers. yabrp never returns `ok` for a plan that no verify has passed.
+9. **Alternatives.** The search keeps the best 3 solutions that differ in at least one stop. Their numbers use estimated detours and say so. One that looks more than a minute faster than the checked plan is left out, because nobody knows whether it is. Choosing one runs step 8 for it.
 10. **Swap options** in stop editing come from step 7 states. Showing them costs no calls. Choosing one runs step 8.
 
 ### 8.5 Google calls per plan
@@ -814,15 +871,15 @@ e-Golf 2019 profile: hand-made file `vehicles/vw-e-golf-2019.json` in the repo (
 |---|---|---|
 | Routes, base | Pro | 1 |
 | Elevation, base route | Pro | 1 to 3 |
-| Routes, verify | Pro | 1 to 3: 1, plus up to 2 retries. Each verify needs one more call for every further 25 waypoints |
+| Routes, verify | Pro | 1 to 3: 1, plus up to 2 retries, or up to 8 over 600 km. Each verify needs one more call for every further 25 waypoints |
 | Elevation, new road in verify | Pro | 0 to 3: usually 1 per verify |
 | Geocoding, only when searching or resolving a shared address | Essentials | 1 per search |
 | Routes, navigation start (N3) | Pro | 0 or 1: none when a token from a verify younger than 5 minutes exists |
 | Navigation Request, in the app (F28) | Enterprise | 1 per destination in the token: user stops, chargers and the destination |
 
-Typical plan: 2 Routes calls and 2 Elevation calls. Worst case with at most 25 waypoints: 4 Routes and 6 Elevation calls. 30 trips a month with a plan and 2 replans each is 90 plans. Even at the worst case that is 360 Routes and 540 Elevation calls, plus 30 navigation starts: 390 Routes calls, far under the monthly guard of 4,500 (6.7). The same month bills 90 to 300 navigation destinations, under the guard of 900 (N2). The daily guard of 146 allows about 36 worst-case plans a day on one server. One user at the rate limit of 30 plans an hour can reach it. Then the guard stops planning for the day; nothing is billed.
+A trip with a ferry is planned twice (8.4 step 0), so it takes up to twice these calls. Typical plan: 2 Routes calls and 2 Elevation calls. Worst case with at most 25 waypoints: 4 Routes and 6 Elevation calls. A trip of 1,600 km has 2,000 height samples, so 4 Elevation calls for the base route, and with a ferry the second run adds as many. A trip of 1,100 km with a ferry and 1,600 km without made 12 Routes calls and would make 12 Elevation calls, measured on 2026-12-26 with the test servers. So the daily guard of 146 allows about 12 of them. The worst case is more than twice that, with 8 verifies each way and more than 25 stops. Open-Meteo counts 20 points a run, 40 with a ferry, for 1,600 km one point every 80 km, about one an hour. Its free 10,000 a day are enough for 250 such plans. A replan typically costs 2 Routes calls and 0 or 1 Elevation call, because it knows the heights of the old road. When no charger keeps the minimum, it verifies up to 3 times more, so its worst case under 600 km is 7 Routes and 9 Elevation calls. A trip that could use a ferry doubles that. 30 trips a month with a plan and 2 replans each is 90 plans. Even at the worst case without ferries that is 540 Routes and 720 Elevation calls, plus 30 navigation starts: 570 Routes calls, far under the monthly guard of 4,500 (6.7). The same month bills 90 to 300 navigation destinations, under the guard of 900 (N2). The daily guard of 146 allows about 36 worst-case plans a day on one server. One user at the rate limit of 30 plans an hour can reach it. Then the guard stops planning for the day; nothing is billed.
 
-The server holds an active trip in memory: route geometry, Google's leg and step values, elevation, weather and the search state. It drops them when the trip ends, or 24 hours after the plan, whichever comes first. A server restart drops them too, and the next replan starts from step 1. If the driver is still on the route, a replan runs steps 4 to 9 from the current position with zero base calls: 1 to 3 verify calls and 0 to 3 Elevation calls. Nothing from Google except the route line and Google-origin stop coordinates is written to disk, and those expire (F12, P58). Route tokens stay in memory and are dropped once the app has used them (N7). Whether in-memory reuse counts as caching is part of R4. G2 in 3.5 is the fallback.
+The server holds an active trip in memory: route geometry, Google's leg and step values, elevation, weather and the search state. It drops them when the trip ends, or 24 hours after the plan, whichever comes first. A server restart drops them too, and the next replan starts from step 1. A replan runs steps 1 to 9 from the current position: 1 base call, because the road from there can differ, and 1 to 6 verify calls. It asks for heights only where the road is new. Nothing from Google except the route line and Google-origin stop coordinates is written to disk, and those expire (F12, P58). Route tokens stay in memory and are dropped once the app has used them (N7). Whether in-memory reuse counts as caching is part of R4. G2 in 3.5 is the fallback.
 
 ### 8.6 Errors and no-route cases
 
@@ -833,9 +890,9 @@ Plan status follows ABRP's idea:
 | `ok` | All legs valid | The plan |
 | `invalid` | Best found plan fails on a leg, including after the last verify (8.4 step 8) | Plan with the failing leg in red and why: "No charger within range between km 210 and 340" |
 | `notfound` | Nothing close to a plan | Reason and a hint, for example "Start battery 4% is below your minimum 10%" |
-| `error` | External failure | The exact cause: `GOOGLE_KEY_REJECTED`, `GOOGLE_API_DISABLED`, `GOOGLE_GUARD_LIMIT`, `GOOGLE_NO_ROUTE`, `CHARGER_DATA_EMPTY` for an unimported country, `WEATHER_UNAVAILABLE` |
+| `error` | External failure | The exact cause: `GOOGLE_KEY_REJECTED`, `GOOGLE_API_DISABLED`, `GOOGLE_GUARD_LIMIT`, `GOOGLE_NO_ROUTE`, `WEATHER_UNAVAILABLE` |
 
-Weather failure is not fatal. The plan runs with 15 °C and no wind and says "weather not included".
+Weather failure is not fatal. The plan runs with a cold day for the place and the month, 3 °C under the mean of 1991 to 2020, and a head wind of 1.5 m/s at the car. That covers about four days in five. A note says so.
 
 ### 8.7 How accuracy is checked
 
@@ -848,7 +905,7 @@ Weather failure is not fatal. The plan runs with 15 °C and no wind and says "we
 
 ### 9.1 What is stored
 
-All in SQLite in `/data` on the self-hoster's server. Nothing goes to the project or the owner. The rule (P46): store the route line for 29 days and yabrp's own numbers as long as the user wants. Never store Google's durations, distances, steps, maneuvers or raw responses.
+All in SQLite in `/data` on the self-hoster's server. None of it goes to the project or the owner. The shared data server sees only which countries an IP address downloads (6.8). The rule (P46): store the route line for 29 days and yabrp's own numbers as long as the user wants. Never store Google's durations, distances, steps, maneuvers or raw responses.
 
 | Data | Contents | Kept | Notes |
 |---|---|---|---|
@@ -862,7 +919,8 @@ All in SQLite in `/data` on the self-hoster's server. Nothing goes to the projec
 | Elevation | Never on disk | Memory during a plan or active trip | F1 |
 | Route tokens | Never on disk, on the server or the phone | Memory until the app has started guidance with them | No caching permission (N7) |
 | Navigation SDK data | Times, distances, steps, road-snapped positions | Never stored. Memory while shown | The SDK allows 30 days for lat/lng (F34). yabrp needs none of it (P73) |
-| Chargers | Source, source ID, licence, attribution, position, plugs, power, network, updated time | Replaced on import | |
+| Chargers | Source, source ID, licence, attribution, position, plugs, power, network, updated time | Replaced on import | The last downloaded file of each country stays in `/data/charger-cache`, so an unchanged country is not downloaded again |
+| On the shared data server | One cleaned file per country. The last OpenStreetMap reply for a day | Replaced on import | No user data, no request log (6.8) |
 | OSM extras, S8 | Amenities near chargers, speed cameras | Replaced on import | ODbL, P51 |
 | Telemetry samples | The fields of 11.2. Positions come from Android's location API, not the Navigation SDK (P73). Samples read outside a trip have no position (11.3) | 30 days, configurable | P33: long enough to learn, short enough to limit exposure |
 | Trip and charge summaries | Distance, energy, start and end %, curve points, no route trace | Until deleted | Feeds S6 learning without keeping where you drove |
@@ -883,9 +941,15 @@ Users can delete their own plans, trips and telemetry in the app. Deleting a use
 | Source | Licence | What yabrp does |
 |---|---|---|
 | Google Navigation SDK with its bundled Maps SDK, Routes, Elevation, Geocoding | Google terms | The SDK shows Google's attribution. Google's NOTICE and LICENSES texts sit in the app's legal screen (F31). No Routes step text or Geocoding text on our map |
-| Open Charge Map | Own contributions CC BY 4.0. Imported data keeps its provider's licence | Show "Open Charge Map" and the data provider for each charger in the details sheet |
-| NOBIL | CC BY 4.0 (earlier research, not re-checked) | Same, attribution in charger details |
+| Open Charge Map | Own contributions CC BY 4.0. Imported data keeps its provider's licence | Show "Open Charge Map" and the data provider for each charger in the details sheet. The shared data server passes on only stations whose provider is marked as open data and names CC BY, CC0 or the Open Government Licence. Non-commercial, share-alike, no-derivatives and unclear ones stay out (F37). An own key gets all of them |
+| NOBIL | CC BY 4.0 (F36: the replies say "Creative Commons 4.0 Unported License") | Same, attribution in charger details. The shared data server serves it cleaned, with credit, licence address and a note that yabrp changed it. That is the "intermediate service" of NOBIL's terms (F36, Q13) |
+| OpenStreetMap, chargers on the shared data server | ODbL | The country file is a derived database. It stays under ODbL, names the licence and the credit inside the file, and anyone can download it whole (F38). One file never mixes OpenStreetMap with another source |
 | OpenStreetMap, S8 | ODbL | Attribution. Data stays on the self-hoster's server. No dumps in the repo |
+| Bundesnetzagentur, Ladesäulenregister (Germany) | CC BY 4.0, "Bundesnetzagentur.de" as the credit, read on [its page](https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenkarte/start.html) on 2026-12-26 | Credit in charger details. Served on the shared data server |
+| NDW, charging point locations (Netherlands) | CC0 1.0, from the search result of [its terms](https://docs.ndw.nu/algemeen/data-gebruiksvoorwaarden/). The page itself did not answer on 2026-12-26, so read it again before the data server serves it to others | Credit in charger details |
+| Base nationale des IRVE, data.gouv.fr (France) | Licence Ouverte (`fr-lo` in the API of data.gouv.fr, 2026-12-26) | Credit in charger details. Contact fields are never read |
+| Natural Earth, country borders | Public domain | Simplified, in the repo |
+| NCEP/NCAR Reanalysis, NOAA PSL, mean temperatures | Public, asks for a credit | Rounded, in the repo. Credit in a plan that uses it |
 | Greek official registry | Licence not found | Not used until a licence is found (Q5) |
 | open-ev-data | CDLA-Permissive-2.0 | Bundle the derived catalogue with the licence text and a notice |
 | Open-Meteo | Data CC BY 4.0, free API non-commercial | Attribution in plan details. yabrp is non-commercial |
@@ -924,6 +988,12 @@ An "About and data sources" screen in the app and on the admin page lists all of
 - Retention from 9.1.
 - yabrp sends location only to the user's own server. During guidance the Navigation SDK routes from the phone's position, so Google receives it, under the terms the user accepted in the navigation terms dialog (N5, Q11). The consent screen says so.
 - No third-party crash or analytics SDK (P37: no Firebase Crashlytics or similar; Play Console vitals report crashes without location).
+
+### 10.4 The shared data server
+
+- It holds the project's NOBIL and Open Charge Map keys. The NOBIL key travels in the form body, the Open Charge Map key in a header, never in an address. Error messages leave out the key and the text of a reply. A test looks for the key and for contact details in the files, the log, the metrics and on the disk.
+- It has no users, no login and no personal data. What it sees about its visitors is in 6.8.
+- Limits, container settings and the checks on the receiving side are in 6.8.
 
 ## 11. Live data
 
@@ -976,6 +1046,7 @@ The ABRP-format endpoint (P54):
 - Live service (P60). One foreground service with a visible notification. It has two jobs, each with its own service type:
   - Dongle reading, type `connectedDevice` (F27). It starts when yabrp opens with a paired dongle and the check of 11.7 passes. It keeps running while the car reports on, also when the phone screen is off or another app is in front, and stops by the rules of 11.7. The notification shows the live battery % and a [Stop] button.
   - Trip, type `location`. Only a tap on Navigate, in the phone app or on yabrp's car screen, adds it. Trip and guidance start and end together (5.7). The trip reads GPS, holds the active plan and checks for warnings (11.4). Ending a trip does not stop the dongle reading.
+  - Without a Google key the button says Start drive, and the trip runs alone. Then yabrp does not tell Android Auto that it navigates, so another app may give the turns.
 - The Navigation SDK needs its own foreground service during guidance. yabrp shares one notification with it through the SDK's `ForegroundServiceManager`, which exists for this: "clients ... share a persistent notification by using a common notification id" ([ForegroundServiceManager](https://developers.google.com/maps/documentation/navigation/android-sdk/reference/com/google/android/libraries/navigation/ForegroundServiceManager)). So the driver sees one yabrp notification.
 - What D9 simplifies: yabrp stays open through the drive, so "Start drive" and Navigate become one tap, and the special cases for Google Maps in front are gone. What it does not simplify: Android's background start rules are the same. The phone is often locked in the car, so the services still need a visible yabrp screen to start.
 - Start rules (F25, F27). The service starts only from a visible yabrp screen: yabrp opened or brought to the front on the phone, yabrp's car screen opened, or a tap on either. Never at boot, from an Android Auto connection alone, from a server message or from a timer. On the phone this is allowed, because an open activity is a visible state. Location permission stays "while in use", and the location type is added only by a tap while a yabrp screen is visible.
@@ -984,7 +1055,7 @@ The ABRP-format endpoint (P54):
 - The dongle reader runs inside the live service, only inside the gates of 11.7. One round reads battery %, voltage, current and charging state every 5 seconds. Temperatures and odometer are read every 60 seconds, capacity once per drive (P38: matches ABRP's ideal rate and its 10-second need for calibration; OVMS polls voltage, current and speed about once a second on the e-Up, and EVNotify sends 8 requests then pauses 3 seconds, so 5 seconds is gentler than both).
 - Power in kW = voltage in V × current in A / 1000. With current positive out of the battery (11.2), driving gives positive power, regeneration gives negative power with `is_charging` 0, and charging gives negative power with `is_charging` 1. Tests cover all three signs from e-Golf raw replies (13.1).
 - The phone uses samples at once for the car screen, and uploads them in batches every 30 seconds. If offline, it queues them and sends later.
-- Android permissions: Bluetooth connect, location while in use, notifications, foreground service types for connected device and location. Location is used only during a trip. The Navigation SDK's merged `BLUETOOTH_SCAN` permission is removed (N5). Play policy review of these is R5.
+- Android permissions: Bluetooth connect, location while in use, notifications, foreground service types for connected device and location. Location is used only during a trip. yabrp removes `BLUETOOTH_SCAN`, `ACCESS_BACKGROUND_LOCATION` and `RECEIVE_BOOT_COMPLETED`, which the Navigation SDK adds (N5). Play policy review of these is R5.
 
 ### 11.4 How it corrects the plan
 
@@ -1001,23 +1072,28 @@ The correction code lives in the `shared` module (P64). During a trip, the phone
 - The battery % switches to "estimate" and shows the age of the last live value.
 - The estimate continues from the last live % using the plan's consumption with the trip factor.
 - When the reader has stopped (11.7), it does not try again in the background. The car screen and the phone show "Live battery stopped: car off or charging" with [Retry]. Opening yabrp or bringing it to the front also tries again, within the limits of 11.7. During a trip, a tap on the "live data lost" notification below opens yabrp, which counts as opening. Nothing blocks the plan or the car screen.
+- Without live values the driver can type what the dashboard shows. It counts at once, says "typed by you", and teaches the consumption like a value of the car. A typed value more than 10 points from the estimate only moves the battery. So a drive without a dongle also gets better on the way.
+- yabrp asks for one permission at a time, each with its reason before Android's own question. Without the precise location there is no drive, because an approximate one is up to 3 km off. Without notifications a drive works, and only the warnings outside yabrp are missing.
+- While the car charges, nothing asks it (11.7). The estimate then rises at the planned charge speed, up to the planned battery %. After charging, a tap on Continue asks the dongle again. The first value of the car replaces the estimate.
+- When the server cannot be reached, Replan says what the phone knows: how much slower to drive, or a charger of another way to charge that is on the road before the next stop.
 - After 10 minutes without data, yabrp's battery panel says so. If another app is in front, the phone also shows one notification on the default-importance channel (5.7), not repeated.
 
 ### 11.6 e-Golf 2019 over the dongle
 
 Verdict: probably works. One owner read battery %, pack voltage and current from a parked 2019 e-Golf with a vLinker USB adapter ([egolf-battery-report](https://github.com/cheshirekow/egolf-battery-report), no licence, reference only). EVNotify reads the same values over a Bluetooth ELM327 dongle. Nobody was found using the vLinker MC+ on this car, and no confirmed reading from a moving 2019 car was found. R7 and I15 settle it.
 
-- Link: Bluetooth Classic, serial port profile. BLE identifiers are unconfirmed. Assume one app at a time, so ABRP's own app cannot use the dongle at the same time.
+- Link: Bluetooth Classic, serial port profile. The dongle also speaks Low Energy: service `18F0`, notify `2AF0`, write `2AF1`. An ESP32 reads this car that way. Classic stays the choice on Android. Vgate says to pair `vLinker MC` or `vLinker MC-Android` there, with code 1234, and not `vLinker MC-IOS` ([Vgate](https://www.vgatemall.com/products-detail/i-5/)). A paired Classic device needs no scan, so yabrp needs no `BLUETOOTH_SCAN` (N5).
+- Assume one connection at a time, over Classic and Low Energy together. The ESP32's notes say that a connected phone locks it out. Vgate does not document it, so I15 tests it. If both do get through, their commands mix. The reader stops at the first answer that it did not ask for.
 - Protocol `ATSP6` (11-bit, 500 kbit/s). Battery controller: send to `7E5`, reply from `7ED`. In the formulas, A is the first byte after the identifier, then B, C, D.
 
 | Request | Value | Formula | Confidence |
 |---|---|---|---|
-| `22 028C` | Gross battery % | A / 2.5 | High, 4 sources |
-| from `028C` | Dashboard % | Sources disagree: (A/2.5 - 8) / 0.88, or A/2.5 × 51/46 - 6.4, or (A - 16) / 2.24. At A = 25 (gross 10%) they give 2.3, 4.7 and 4.0. Calibrate in the car. On the related e-Up, `22 1DD0` sent to `765` gives the dashboard value; test that too | Low until calibrated |
+| `22 028C` | Gross battery % | A / 2.5 | High, 4 sources. The owner's car answered `B4` on 2026-11-15, 73.4% with the second formula below, while it showed 73 |
+| from `028C` | Dashboard % | Sources disagree: (A/2.5 - 8) / 0.88, or A/2.5 × 51/46 - 6.4, or (A - 16) / 2.24. At A = 25 (gross 10%) they give 2.3, 4.7 and 4.0. The reader uses the second one until then, because it matched the owner's car once. Calibrate in the car. On the related e-Up, `22 1DD0` sent to `765` gives the dashboard value; test that too | Low until calibrated |
 | `22 1E3B` | Pack voltage | (A × 256 + B) / 4 V | High, 4 sources |
 | `22 1E3D` | Pack current | (A × 256 + B - 2044) / 4 A, charging positive. The reader flips the sign for 11.2 | High on 2044, 3 of 4 sources |
 | `22 1E0E`, `22 1E0F` | Max and min battery temperature | signed 16-bit / 64 °C | Medium, 2 sources |
-| `22 7448` | Charging state | 6 = DC. Sources differ on the AC values. OVMS comments 0 standby, 1 HV active, 2 balancing, 3 and 4 external charging | Medium |
+| `22 7448` | Charging state | 6 = DC. Sources differ on the AC values. OVMS names 0 standby, 1 HV active, 2 balancing, 3 and 4 external charging, 5 error, 6 DC charging, 7 initializing | Medium |
 | `22 74CB` | Capacity | first 16 bits × 0.01 Ah, against 111 Ah new | Medium, 1 source |
 | `22 02BD` | Odometer | B × 65536 + C × 256 + D km | High, 3 sources |
 
@@ -1031,24 +1107,26 @@ Verdict: probably works. One owner read battery %, pack voltage and current from
 One owner's alarm went off while a dongle polled with the car locked and AC charging ([EVNotify issue 224](https://github.com/EVNotify/EVNotify/issues/224)). The 12 V battery charges only while the high-voltage system is active. With the ignition off, the car reported -6%. So the reader follows these gates (P49, P61):
 
 1. Start on open. With a paired dongle, the reader starts its check when yabrp opens or comes back to the front on the phone, when yabrp's car screen opens (11.3), or on a tap on [Retry]. Never from an Android Auto connection alone: a connection shows that the phone projects to the screen, not that the ignition is on or the car is unlocked. Never at boot, from a timer or from a server message. There is no background retry loop.
-2. Check first. The reader connects over Bluetooth and sets up the dongle with AT commands. These go to the dongle, not to the car. It sets the protocol by hand (`ATSP6`, or the 29-bit one of F21), never by automatic search, because the search sends frames to the car. Then it sends one request, `22 7448`, with no retry. If the battery controller reports HV active without charging, reading starts at once and the live battery % shows after the first round. Any other reply, or none, stops the reader. It lets go of Bluetooth and shows "Car off or charging. No live battery." with [Retry].
-3. Hold-off. After a check that found the car off, charging or silent, opening yabrp or bringing it to the front sends no new check for 2 minutes. [Retry] always sends one. So switching apps next to a locked car sends at most one request every 2 minutes, plus one per Retry tap.
+   One exception (owner, 2026-12-26): when the last check could not reach the dongle, or another device used it, the reader tries once more by itself after 1 km of driving during a trip. That is 1 km in a straight line from the place of the failed check, with the last 6 fixes good to 30 m, each with a driving speed that fits the way between them. GPS next to a parked car wanders, and its steps must never add up to a request (review of 2026-12-27, F1). Reason: a sensor at home or another phone can hold the dongle, and it lets go when the car has left. A driver must not tap a phone while driving, and a car that has driven 1 km is on, unlocked and not charging, so the alarm and the 12 V battery are not at risk. If that try fails, there is no other one until the dongle worked again, yabrp is opened, or the driver taps [Retry].
+2. Check first. The reader connects over Bluetooth and sets up the dongle with AT commands. These go to the dongle, not to the car. It sets the protocol by hand (`ATSP6`, or the 29-bit one of F21), never by automatic search, because the search sends frames to the car. Every set-up command must get its `OK`, or the reader stops. Then it asks the dongle for the car's 12 V with `ATRV`. The dongle measures that itself, so the car gets nothing. At 12.8 V or less the car is off, and the reader stops without any request. The owner's car gives 12.2 to 12.7 V when it is off, and 13.0 to 15.0 V when it is on or charging. `ATRV` cannot replace the next step, because a car that charges also has a high 12 V. Above 12.8 V the reader sends one request, `22 7448`, with no retry. If the battery controller reports HV active without charging, reading starts at once and the live battery % shows after the first round. Any other reply, or none, stops the reader. It lets go of Bluetooth and shows "Car off or charging. No live battery." with [Retry].
+3. Hold-off. After a check that found the car off, charging or silent, also by its 12 V, opening yabrp or bringing it to the front sends no new check for 2 minutes. [Retry] always sends one. So switching apps next to a locked car sends at most one request every 2 minutes, plus one per Retry tap.
 4. Every round reads `22 7448` first. The reader stops at the first of these:
    - `22 7448` does not report HV active without charging;
-   - a request gets no answer, after one retry;
+   - a request gets no answer, after one retry, with at most one retry in two rounds;
+   - the dongle gives an answer that yabrp did not ask for, reports a protocol search, or stops answering. Then another device uses it or it lost its settings, and there is no retry;
    - the Bluetooth link drops;
    - Android Auto disconnects, when it was connected when the reader started;
    - the user taps [Stop] in the notification.
    After a stop, only rule 1 starts it again.
 5. Standing still slows the reader, it does not stop it. After 10 minutes without movement, it reads one round every 60 seconds instead of every 5. It goes back to 5 seconds as soon as movement starts. During a trip, movement comes from GPS. Outside a trip yabrp uses no location, so 10 minutes with an unchanged battery % count as standing still. Each slow round still starts with `22 7448`, so a car switched off in a queue or on a ferry stops the reader at once. A driver who keeps the car on needs no tap. After a ferry with the car off, opening yabrp or tapping the "live data lost" notification starts it again (11.5).
-6. Bound. A full round is at most 8 requests (4 fast values, and on the slow round 2 temperatures, odometer and capacity). Once the car switches off, the reader sends at most the rest of the current round, one more `22 7448` and its retry: at most 9 requests, within about 10 seconds, or about 60 seconds when standing still. A check while the car is off, locked or charging sends 1 request. A test with a fake dongle checks these bounds (13.1).
+6. Bound. A full round is at most 8 requests (4 fast values, and on the slow round 2 temperatures, odometer and capacity). Once the car switches off, the reader sends at most the rest of the current round, one more `22 7448` and its retry: at most 9 requests, within about 10 seconds, or about 60 seconds when standing still. A check sends no request while the car is off with 12.8 V or less, and 1 request while it charges. Reading takes 51 requests a minute, and 7 a minute when standing still. A test with a fake dongle checks these bounds (13.1).
 7. No charging is polled in v1, AC or DC. The check and every round stop the reader when `22 7448` reports charging, until the I15 owner tests show that polling during DC charging is safe.
-8. It rejects impossible values: battery % outside 0 to 100, voltage outside the profile range, current beyond the profile limit, or a battery % jump of more than 5 points between rounds.
+8. It rejects impossible values: battery % outside 0 to 100, voltage outside the profile range, current beyond the profile limit, or a battery % jump of more than 5 points between rounds. A car that was just switched off can answer `028C` with a placeholder: `00` is -6% and `FE` is 106%. A rejected value is left out of the sample. The other values stay.
 9. It lets go of the Bluetooth link when it stops, so the dongle can sleep.
 
-Added risk. Before the third revision, a request reached the car only after a tap to start a trip. Now anyone who opens yabrp near the locked car, for example at home while it charges, sends one request to it. The hold-off keeps that to one request every 2 minutes, plus one per Retry tap. I15 step 5 tests exactly this case. If it sets off the alarm, the check goes back to a Retry tap only (R15).
+Added risk. Before the third revision, a request reached the car only after a tap to start a trip. Now anyone who opens yabrp near the locked car while it charges sends one request to it. Near a car that is off, the 12 V check prevents that. The hold-off keeps that to one request every 2 minutes, plus one per Retry tap. I15 step 5 tests exactly this case. If it sets off the alarm, the check goes back to a Retry tap only (R15).
 
-Not guaranteed until I15 tests it in the car: that `22 7448` reports the HV state correctly on the 2019 e-Golf; that the single check sent to a locked or charging car does not set off the alarm; that the AT setup with a fixed protocol sends nothing to the car; that 1 to 9 requests to a car that has just been switched off or locked do not set off the alarm or keep the car awake; that the dongle sleeps once the reader lets go. The slow rounds of rule 5 rely on `22 7448` being right, because no time limit stops them while the car reports on. The dongle stays powered from the OBD port even when yabrp sends nothing. Until I15 steps 5 and 6 pass, the pairing screen and the guide say: unplug the dongle before you leave the car locked and charging.
+Not guaranteed until I15 tests it in the car: that `22 7448` reports the HV state correctly on the 2019 e-Golf; that the single check sent to a locked or charging car does not set off the alarm; that the AT setup with a fixed protocol sends nothing to the car; that the 12 V stays above 12.8 V whenever the car is on; that 1 to 9 requests to a car that has just been switched off or locked do not set off the alarm or keep the car awake; that the dongle sleeps once the reader lets go. The slow rounds of rule 5 rely on `22 7448` being right, because no time limit stops them while the car reports on. The dongle stays powered from the OBD port even when yabrp sends nothing. Until I15 steps 5 and 6 pass, the pairing screen and the guide say: unplug the dongle before you leave the car locked and charging.
 
 Because charging is not polled, S6 learns the charge curve from the battery % read before and after each charge and the charge time, not from a live curve. If I15 shows that polling with the car on during DC charging is safe, the reader can log the real curve.
 
@@ -1090,6 +1168,7 @@ On the private metrics port:
 - `yabrp_charger_data_age_seconds{source}`, `yabrp_chargers{source}`
 - `yabrp_telemetry_samples_total{source}`, `yabrp_telemetry_rejected_total{source,reason}`, `yabrp_live_sessions`
 - `yabrp_arrival_error_points` histogram, from real trips
+- On the shared data server only: `yabrp_data_requests_total{status}`, `yabrp_data_sent_bytes_total`, `yabrp_data_import_failures_total`, `yabrp_data_stations{country,source}`, `yabrp_data_age_seconds{country,source}`. None has an address
 - `yabrp_navigation_destinations_total`, `yabrp_route_token_status_total{status}`, `yabrp_android_key_errors_total{error}`
 
 ### 12.4 Health
@@ -1120,7 +1199,7 @@ On the private metrics port:
 - Security tests: the server key never in output, the Android key only in the two allowed replies, auth required where it should be, rate limits, admin cookies on both ports (10.2). The admin's view of another user's trace holds no hidden field (12.1).
 - ABRP endpoint tests: the example requests from ABRP's spec (GET query, form POST, JSON body, bulk) give the same stored samples (F17).
 - Android: JVM unit tests for view models and the share parser. Car screens with `androidx.car.app:app-testing`, which runs screens without a car host: plan view, navigation view, `Alert`, the stop on `onStopNavigation` (NF-5), and test drive mode (NF-7). The Navigation SDK sits behind one small interface in the app, so these tests use a fake navigator. Compose UI tests on an emulator if a runner can host one. Heavy builds go to the offload runners.
-- Dongle reader: parser and gate tests against recorded responses from the owner's car, including the -6% ignition-off case. Recordings must not contain positions. Power sign tests for driving, regeneration and charging (11.3), from recorded replies. The charging case uses a constructed reply until I15 step 7 records a real one, because v1 does not poll while charging. A fake dongle checks that no request goes out from an Android Auto connection alone, at boot or from a timer. It checks that opening the app sends exactly one `22 7448`, and that after a reply other than HV on nothing more goes out until a Retry tap, or an open after the 2-minute hold-off. It also checks that each stop rule of 11.7 stops the reader, that 10 minutes standing still slows rounds to 60 seconds without stopping them, and the request bounds after the car switches off. A test checks that samples read outside a trip carry no position (11.3).
+- Dongle reader: parser and gate tests against recorded responses from the owner's car, including the -6% ignition-off case. Recordings must not contain positions. Power sign tests for driving, regeneration and charging (11.3), from recorded replies. The charging case uses a constructed reply until I15 step 7 records a real one, because v1 does not poll while charging. A fake dongle checks that no request goes out from an Android Auto connection alone, at boot or from a timer. It checks that opening the app sends nothing to a car with a low 12 V and exactly one `22 7448` otherwise, and that after a reply other than HV on nothing more goes out until a Retry tap, or an open after the 2-minute hold-off. It also checks that each stop rule of 11.7 stops the reader, that 10 minutes standing still slows rounds to 60 seconds without stopping them, and the request bounds after the car switches off. A test checks that samples read outside a trip carry no position (11.3).
 - Share-in parser: tests built from the examples I1 records, with public places, not anyone's home.
 
 ### 13.2 What only the owner can test
@@ -1148,7 +1227,7 @@ Each issue that needs him lists his steps as a checklist, so he can run them in 
 | R7 | e-Golf battery % cannot be read reliably over the vLinker MC+, or the dashboard conversion stays off by more than 2 points | Live data for e-Golf drops to typed values. HTTP endpoints still work | I15 owner tests: read in the car at about 10%, 50% and 90% and compare with the dashboard; 10 minutes while driving |
 | R8 | Planner with estimated curve, hand-made profile and step-derived speeds (P47) is too far off | More weight on S6 learning before trusting plans | 5 real trips, arrival error per stop (8.7). Compare arrival error on legs with and without traffic delay |
 | R9 | Calls per plan, navigation destinations or prices make households pay | Cut traffic-aware calls, or make traffic optional | Read call counts from traces after 2 weeks of use. Re-check the price list |
-| R10 | Google objects to the pre-GA Navigation SDK in a car app projected from the phone (F3), or ends that preview | G4 (3.5): the car screen uses GA parts of the same SDK, still inside yabrp. If even G4 is refused, the car shows the plan view and guidance runs on the phone, still in yabrp | No test settles a reading of terms. Accepted on the same terms as R4: nothing goes to Google support. At each SDK upgrade, check whether the Android Auto page still says pre-GA |
+| R10 | Google objects to the pre-GA Navigation SDK in a car app projected from the phone (F3), or ends that preview | G4 (3.5): the car screen uses a plain map and the turn feed of the same SDK, still inside yabrp. The feed is marked preview too (3.5), so G4 may fall with it. If even G4 is refused, the car shows the plan view and guidance runs on the phone, still in yabrp | No test settles a reading of terms. Accepted on the same terms as R4: nothing goes to Google support. At each SDK upgrade, check whether the Android Auto page still says pre-GA |
 | R11 | Open Charge Map needs a key, rate-limits imports, or has poor coverage in target countries | Lean more on NOBIL in Norway, add OSM charge points elsewhere | I4: full import for Norway, Sweden and Greece, count chargers, compare with NOBIL and with what the owner knows |
 | R12 | Self-hosters cannot get HTTPS working | Self-hosting fails anti-goal 1 | Someone who has not seen the project follows the guide on a clean machine |
 | R13 | New personal Play account needs 12 testers for 14 days | Production release waits | Only matters for S7. Internal testing does not need it |
@@ -1158,6 +1237,10 @@ Each issue that needs him lists his steps as a checklist, so he can run them in 
 | R17 | A car heads-up notification does not show while another car app is in front, or opening yabrp's car screen cannot start the `connectedDevice` service, or a tap on Navigate there cannot start guidance with the location type (F24, F25, F27) | Warnings wait for yabrp's navigation view and show on the phone. The car screen asks the driver to open yabrp on the phone once, which starts the dongle reading and lets Navigate start the trip | I1 checks 9 and 10 |
 | R18 | Route tokens from the server's project do not work with the Android key, or the SDK often reports the token as not applied (F30) | Guidance still goes to yabrp's stops, maybe on other roads, and yabrp offers a replan. If tokens fail completely, the app passes the ordered stops to `setDestinations` instead. Same billing, still counted by the server, but the roads may differ from the plan | I1 check 5. Token status in traces (12.1) |
 | R19 | Navigation billing differs from the docs: `setDestinationsWithToken`, `continueToNextDestination` or reroutes bill differently, or the Cloud quota counts requests instead of destinations (F28) | The guard counts those calls too, and the limits in 6.2 and 6.7 change | I1 check 6: compare the next day's Cloud billing with the calls sent |
+| R20 | The shared data server is down for long, or the owner stops running it | New installs have no chargers. Others keep old data. One setting switches to own keys, OpenStreetMap or an own data server (6.8) | Stop the server for a day and check a running and a new install (I31) |
+| R21 | NOBIL ends the project's access, or reads its terms so that serving other people's servers is not allowed (F36) | Remove the key. Norway and Sweden switch to Open Charge Map or OpenStreetMap, with worse data. Self-hosters can use an own NOBIL key | Tell NOBIL what the key is for and keep the answer (Q13) |
+| R22 | Abuse or success makes the shared server cost money | Lower the limits, or put a cache in front of it. The files allow caching for an hour | Watch `yabrp_data_sent_bytes_total` for a month (I31) |
+| R23 | Someone takes over the shared data server and sends wrong chargers | The checks stop damaged and impossible data, not plausible lies. Sign the files with a key that is not on the server | No test. Look at it again when more than a few households depend on it |
 
 ## 15. Delivery
 
@@ -1169,7 +1252,7 @@ Each stage is useful on its own. The last column says what the owner's car and p
 |---|---|---|---|
 | S0 | Risks R1 to R3, R17, R18 and R19 settled, and the technical side of R10 | I1 | Nothing new. He knows whether Navigation SDK guidance works on his car screen |
 | S1 | A plan from `curl` with a user token, against a server with fake or real Google | I2, I3, I4, I5, I6, I8, I9 | Nothing new. Plans exist as JSON |
-| S2 | A self-hosted server with setup, admin, metrics, trace viewer | I7, I17 | Nothing new. The server runs at home |
+| S2 | A self-hosted server with setup, admin, metrics, trace viewer. The shared data server runs, so charger data needs no key | I7, I17, I30, I31 | Nothing new. The server runs at home |
 | S3 | Plans and turn-by-turn on the phone: search, share-in, edit stops, navigate with the plan's charge stops. Battery typed in | I10, I11, I12, I28 | The phone in a holder plans and navigates the trip in one app. Android Auto does not show yabrp yet |
 | S4 | Android Auto: plan view and turn-by-turn on the car screen, with charger pins and arrival %. Battery typed in or estimated | I13, I29 | The car screen plans and navigates in yabrp. One app on phone and car. First usable car product |
 | S5 | Live battery from the dongle and from HTTP, correction, replan prompts and warnings in the navigation views | I14, I15, I16, I19 | Live battery % on the car screen, and a warning with Replan when a charger looks out of reach |
@@ -1211,6 +1294,8 @@ Each stage is useful on its own. The last column says what the owner's car and p
 | I27 | Retired with S9 (D9). Its work is in I1, I28 and I29 | none | none |
 | I28 | Phone navigation: Navigation SDK on the runtime Android key (P67), `/navigate` with route tokens (N3), yabrp panel on `NavigationView`, arrival and Continue at chargers, input lock while moving (P75), token and key reports | I1, I6, I10, I11 | Yes: I28 drive check below |
 | I29 | Car navigation: `NavigationTemplate` with `NavigationViewForAuto`, or G4 if I1 says so; travel estimate with battery, `Alert`, the car duties of N4, `geo:` intents | I13, I28 | Yes: I29 car checklist below |
+| I30 | Shared data server and the download on the yabrp server (6.8), then a check of the first real NOBIL and Open Charge Map imports: fields, size, memory, names of people | I4 | Yes: put the NOBIL key in the secret store |
+| I31 | Run the shared data server: address in `SHARED_DATA_SERVER`, HTTPS, alerts on data age, the R20 test | I7, I30 | Yes: Q12, Q13 |
 
 Each issue gets one agent thread (D8). Each issue states its acceptance checks, the test command an agent runs, and the owner's checklist if it needs one.
 
@@ -1262,7 +1347,7 @@ I15 owner checklist (settles R7 and R15):
 4. Compare `028C` with the dashboard at about 10%, 50% and 90%. Note all three conversion results and the e-Up request `22 1DD0` to `765`. Pick the formula, or fit a line, that matches.
 5. **Warning: the next test may set off the car alarm. Do it at home, with the key at hand, at a time it will not disturb anyone.** Check the car and dashboard for alarms and warnings after each part.
    1. Lock the car while it AC charges, with yabrp closed. Stand next to the car and open yabrp on the phone. The log must show exactly 1 request and "Car off or charging". Bring yabrp to the front 3 times within 2 minutes: no new request. Tap Retry once: 1 request.
-   2. Repeat part 1 with the car off and locked, not charging.
+   2. Repeat part 1 with the car off and locked, not charging. The log must show 0 requests and a 12 V of 12.8 or less.
    3. With the car on and the reader running, plug in the AC charger, then lock the car. Check that the reader stopped and sent at most 9 requests after the plug-in.
    4. Switch the car off during a trip and check the same.
    5. Connect Android Auto without opening yabrp on the phone or on the car screen. If Android Auto opens yabrp's car screen by itself, do not touch it. The log must show no requests.
@@ -1278,6 +1363,7 @@ I15 owner checklist (settles R7 and R15):
 - I28 needs I1, I6, I10 and I11. I13 needs I1 and I11, and runs in parallel with I28. I29 follows I13 and I28.
 - I14 needs I8 and I9 and runs in parallel with all of S3 and S4.
 - I15 needs I10 and I14. I16 needs I6, I15, I28 and I29. I19 needs only I14.
+- I30 needs only I4. I31 needs I7 for the image, and must be done before anyone outside the household self-hosts.
 - S8 issues start after S3 and run in parallel with S4 to S7. They do not block the public release.
 
 I1 is throwaway. Its code lives on a branch that is never merged. Its findings go into `docs/spikes/2026-xx-car-navigation-key-share.md` without personal places.
@@ -1294,12 +1380,13 @@ I1 is throwaway. Its code lives on a branch that is never merged. Its findings g
 - Charger and map data stay outside the repo. Self-hosters' servers download them, and the licences in 9.2 apply there.
 - Google's Navigation SDK is proprietary and used under Google's terms. The app shows Google's NOTICE and LICENSES texts (F31). It is a dependency, not code in the repo.
 - Ferrostar (BSD) is not used (N1).
+- HolyArrs is AGPL-3.0 (F39). yabrp follows its idea of a default data server. Copy nothing.
 - An MIT licence allows anyone to publish a copy of the app. The owner's Play listing is his alone. Self-hosters' Android keys are restricted to the yabrp package and its Play signing certificate, so a fork needs its own package name and its own keys.
 
 ## 17. Left to the builder
 
 - Exact module and package layout inside each Gradle module.
-- Exact Android min SDK, at least API 24 for the Navigation SDK (F31), chosen against Car App Library 1.8.0 and Bluetooth permission needs. Target API 36. Minimum car API level 5, for trip text and `Alert` (F33).
+- Exact Android min SDK, at least API 24 for the Navigation SDK (F31), chosen against Car App Library 1.8.0 and Bluetooth permission needs. Target API 36. Minimum car API level 5, for trip text and `Alert` (F33). The map in the plan view needs level 7 (5.6).
 - Exact SQL schema, following 9.1.
 - UI details beyond the sketches, following Material 3.
 - Tuning constants marked P in section 8, within the issue that owns them, recorded in the trace.
@@ -1321,7 +1408,7 @@ I1 is throwaway. Its code lives on a branch that is never merged. Its findings g
 | P10 | Nightly `VACUUM INTO`, keep 7 |
 | P11 | App refuses `http://` outside the LAN |
 | P12 | Two HTTPS recipes: Tailscale first, then Caddy |
-| P13 | Open Charge Map plus NOBIL at v1; NOBIL wins in Norway |
+| P13 | Open Charge Map plus NOBIL at v1; NOBIL wins in Norway and Sweden. Both reach self-hosters through the shared data server unless they set an own key (D10) |
 | P14 | Hard daily and monthly Google guard per SKU, under the free amounts |
 | P15 | 30 plans an hour per user |
 | P16 | Kotlin and Ktor on the server |
@@ -1384,6 +1471,11 @@ I1 is throwaway. Its code lives on a branch that is never merged. Its findings g
 | P73 | Telemetry positions from Android's location API, never from the Navigation SDK; nothing from the SDK is stored |
 | P74 | "Export to Google Maps" stays as an optional export in the plan menu, never part of driving |
 | P75 | While navigating and moving, the phone offers only the navigation view and big buttons; search and editing wait for a stop |
+| P76 | The shared data server is the same program and image, started with `data-server` |
+| P77 | It serves whole countries only, logs no requests and has no install ID |
+| P78 | Cleaned data in yabrp's own format; texts with an email address or phone number are dropped |
+| P79 | The yabrp server checks size, SHA-256, format and every value before it replaces a country, and keeps the old data otherwise |
+| P80 | OpenStreetMap is served for countries without a keyed source, in files of its own under ODbL |
 
 P51 detail: the server downloads the country extract weekly, keeps only amenities within 300 m of a charger and `highway=speed_camera` nodes, and deletes the download. Norway is 1.3 GB, Germany 4.6 GB (F18), so it is opt-in. The public Overpass server is not an option (F18). I23 checks Geofabrik's download terms.
 
@@ -1402,3 +1494,5 @@ Ordered by how much the answer changes what gets built. "Proposed" answers are d
 - **Q9.** Closed: accepted by the owner on 2026-12-26. A server without an Android key gives the app no map and no navigation, because the app ships with no key (P67). Is that acceptable? Proposed: yes. The guide makes the Android key a required setup step. The other way, an owner's map key in the build, brings his key back into the app (anti-goal 3).
 - **Q10.** New. Should the public Play release (S7) wait until Google marks Navigation SDK support for Android Auto as GA? Proposed: no. Release with the preview, keep G4 ready, and switch if Google objects (F3, R10).
 - **Q11.** Closed: accepted by the owner on 2026-12-26. During guidance, Google receives the phone's position through the Navigation SDK (anti-goal 5). Do you accept that as part of D9? Proposed: yes. The consent screen and the privacy policy say so, and yabrp itself still sends location only to the user's server.
+- **Q12.** New. Where does the shared data server run, and at which address? The code has a placeholder that never resolves. Proposed: a small server or cluster with a fixed address outside the home network, because every yabrp server in the world connects to it. It needs about 0.6 GB of memory and little traffic (6.8).
+- **Q13.** New. Should the project tell NOBIL that its key feeds a data server for other people's yabrp servers? Proposed: yes, before I31. The terms ask for exactly such a service in between (F36), but NOBIL has not confirmed this reading, and it can end the access at once.

@@ -1,0 +1,601 @@
+package yabrp.android
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Before
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import yabrp.android.drive.DemoKind
+import yabrp.android.drive.DriveState
+import yabrp.android.drive.atCharger
+import yabrp.android.drive.driving
+import yabrp.android.drive.roadPlan
+import yabrp.shared.api.PlanResponse
+import yabrp.shared.plan.BatteryPoint
+import yabrp.shared.plan.ChargeStops
+import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanAlternative
+import yabrp.shared.plan.PlanCharger
+import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.PlanTotals
+import yabrp.shared.plan.StopKind
+import yabrp.shared.plan.VehiclePlug
+import java.io.File
+import kotlin.math.sin
+
+private fun charger(name: String, network: String, kw: Double) = PlanCharger(name, name, network, VehiclePlug.CCS2, kw, "© OpenStreetMap contributors, ODbL 1.0")
+private val NORTH = listOf(
+    PlanStop(StopKind.ORIGIN, "Oslo", 59.91, 10.74, 0.0, 0.0, null, 90.0),
+    PlanStop(StopKind.CHARGER, "Stange", 60.63, 11.27, 105_000.0, 68.0, 35.0, 75.0, 21.0, charger = charger("Stange", "Mer", 150.0)),
+    PlanStop(StopKind.CHARGER, "Åkrestrømmen", 61.69, 11.21, 139_000.0, 109.0, 13.0, 75.0, 33.0, charger = charger("Åkrestrømmen", "Kople", 75.0)),
+    PlanStop(StopKind.CHARGER, "Kvikne", 62.57, 10.32, 123_000.0, 104.0, 15.0, 60.0, 24.0, charger = charger("Kvikne", "Recharge", 50.0)),
+    PlanStop(StopKind.DESTINATION, "Trondheim", 63.43, 10.39, 122_000.0, 101.0, 12.0, null),
+)
+
+/** A made-up winding road through the stops. */
+private fun road(stops: List<PlanStop>) = stops.zipWithNext().flatMap { (a, b) ->
+    (0..40).map { i -> val part = i / 40.0; (a.lat + (b.lat - a.lat) * part) to (a.lon + (b.lon - a.lon) * part + 0.12 * sin(part * Math.PI * 3) * sin(part * Math.PI)) }
+}
+
+fun encode(points: List<Pair<Double, Double>>) = buildString {
+    fun add(value: Int) {
+        var left = if (value < 0) (value shl 1).inv() else value shl 1
+        while (left >= 0x20) { append(((left and 0x1f or 0x20) + 63).toChar()); left = left shr 5 }
+        append((left + 63).toChar())
+    }
+    var lat = 0
+    var lon = 0
+    points.forEach { (y, x) ->
+        val a = Math.round(y * 1e5).toInt()
+        val b = Math.round(x * 1e5).toInt()
+        add(a - lat); add(b - lon)
+        lat = a; lon = b
+    }
+}
+
+private fun battery(stops: List<PlanStop>): List<BatteryPoint> {
+    var passed = 0.0
+    return stops.flatMap { stop -> passed += stop.distanceM; listOfNotNull(stop.arrivalPercent, stop.departurePercent).map { BatteryPoint(passed, it) } }
+}
+
+private val GOOD = Plan(
+    PlanStatus.OK, stops = NORTH, totals = PlanTotals(489_000.0, 382.0, 78.0, 475.0), polyline = encode(road(NORTH)), battery = battery(NORTH), weatherIncluded = true, sources = listOf("Made-up test data"),
+    alternatives = listOf(PlanAlternative(NORTH.filter { it.name != "Kvikne" }, PlanTotals(490_000.0, 390.0, 95.0, 495.0))),
+)
+private val BAD = GOOD.copy(status = PlanStatus.INVALID, reason = "No charger within range between km 244 and 489", alternatives = emptyList(),
+    stops = NORTH.take(3) + NORTH.last().copy(distanceM = 245_000.0, driveMinutes = 205.0, arrivalPercent = -20.0, validStep = false))
+
+/** A screen is ready when no call to the server is on its way. */
+object NoCalls : IdlingResource {
+    override val isIdleNow get() = Calls.none
+}
+
+/** Goes through the app like a user, against a small server on this machine. Every step leaves a picture in build/pictures. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], application = TestApp::class, qualifiers = "w390dp-h844dp-xhdpi")
+class ScreensTest {
+    /** The real map needs its native library, which is not on a build machine. So these tests use the sketch. */
+    @get:Rule(order = 0) val sketch = yabrp.android.SketchMap()
+    @get:Rule(order = 1) val app = createAndroidComposeRule<MainActivity>()
+    private var plan = GOOD
+    private var name = "390"
+    private var code = 200
+    private val server = TinyServer { asked ->
+        when {
+            code != 200 -> code to """{"code":"UNAUTHORIZED","message":"x"}"""
+            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000}"""
+            "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
+            "/search" in asked.line && "hamar" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
+            "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
+            "/search" in asked.line -> 200 to """[{"label":"Trondheim, Trøndelag, Norway","lat":63.43,"lon":10.4},{"label":"Trondheim S, Norway","lat":63.44,"lon":10.4}]"""
+            else -> 200 to Json.encodeToString(PlanResponse("p${plan.hashCode()}", plan))
+        }
+    }
+    private val model get() = app.activity.model
+
+    @Before fun answers() = app.registerIdlingResource(NoCalls)
+    @After fun stop() = server.close()
+
+    /** Goes on frame by frame, so a slow machine sees as many of them as a fast one. */
+    private fun comes(what: () -> Boolean): Boolean {
+        repeat(600) {
+            app.waitForIdle()
+            if (what()) return true
+            app.mainClock.advanceTimeByFrame()
+            yabrp.android.drive.wait(0.016)
+        }
+        return false
+    }
+
+    private fun picture(step: String) {
+        app.waitForIdle()
+        val view = app.activity.window.decorView
+        app.runOnUiThread {
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+            File("build/pictures").apply { mkdirs() }.resolve("$name-$step.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    private fun text(text: String): SemanticsNodeInteraction {
+        if (!comes { app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }) {
+            picture("99-stuck")
+            throw AssertionError("No \"$text\" on ${model.state.value.copy(plan = null)}")
+        }
+        return app.onAllNodesWithText(text)[0]
+    }
+    /** Scrolls there first where the page scrolls. With large text more of it is below the edge. */
+    private fun tap(text: String) = text(text).also { runCatching { it.performScrollTo() } }.performClick()
+    private fun button(label: String) = app.onNodeWithContentDescription(label)
+    private fun search(word: String, result: String) {
+        app.onNode(hasSetTextAction()).performTextInput(word)
+        app.onNode(hasSetTextAction()).performImeAction()
+        text(result)
+    }
+
+    private fun toPlan(look: Look) {
+        app.runOnUiThread { model.setLook(look) }
+        picture("01-setup")
+        app.onAllNodesWithText("Server address")[0].performTextInput(server.url)
+        text("Connect").performClick()
+        text("Volkswagen e-Golf 2019").assertIsDisplayed()
+        picture("02-car")
+        text("Volkswagen e-Golf 2019").performClick()
+        app.runOnUiThread { model.setBattery(90) }
+        text("Where to?").assertIsDisplayed()
+        picture("03-home")
+        text("Where to?").performClick()
+        picture("04-search")
+        search("trondheim", "Trondheim S")
+        picture("05-results")
+        text("Trondheim S").performClick()
+        text("Current position").performClick()
+        search("oslo", "Norway")
+        text("Oslo").performClick()
+        picture("06-trip")
+        text("Plan").assertIsEnabled().performClick()
+        text("Start drive")
+        picture("07-plan-low")
+    }
+
+    private fun walk(look: Look) {
+        toPlan(look)
+        text("Start drive").assertIsEnabled()
+        button("Height of the panel").performClick()
+        picture("08-plan-middle")
+        // With large text the low and the middle height are the same.
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        picture("09-plan-high")
+        button("Next plan").performClick()
+        text("~8 h 15 min").assertIsDisplayed()
+        picture("10-alternative")
+        assertTrue("Start drive would drive another plan", app.onAllNodesWithText("Start drive").fetchSemanticsNodes().isEmpty())
+        text("Check and use this plan").assertIsDisplayed()
+        button("Previous plan").performClick()
+        text("7 h 55 min").assertIsDisplayed()
+        tap("Alternatives")
+        text("~ is an estimate. yabrp checks the road when you use that plan.").performScrollTo()
+        picture("11b-alternatives")
+        button("Back to the plan").performClick()
+        text("150 kW").performScrollTo().assertIsDisplayed()
+        text("Made-up test data").performScrollTo()
+        picture("11-plan-end")
+        tap("Mer")
+        text("From the start").assertIsDisplayed()
+        picture("12-stop")
+        tap("Avoid")
+        text("Plan again").assertIsDisplayed()
+        picture("13-stop-changed")
+        assertEquals(setOf("Mer"), model.state.value.preferences.avoidedNetworks)
+        tap("Own target")
+        tap("Stay for")
+        text("Charging is in this time.").performScrollTo()
+        picture("13b-stop-wishes")
+        assertEquals(StopWish(chargeTo = 75, stay = 45), model.state.value.stops[1]!!.wish)
+        button("Close this stop").performClick()
+        button("Plan options").performClick()
+        tap("Fewer").assertIsSelected()
+        picture("14-options")
+        assertEquals(ChargeStops.FEWER, model.state.value.preferences.chargeStops)
+        tap("Power, limits and time per stop")
+        picture("15-charging")
+        button("Back").performClick()
+        tap("Charging networks")
+        text("Kople").assertIsDisplayed()
+        picture("16-networks")
+        button("Close").performClick()
+        button("Settings").performClick()
+        picture("17-settings")
+        tap("Vehicle")
+        picture("18-vehicle")
+        button("Back").performClick()
+        tap("Appearance")
+        picture("19-appearance")
+        button("Back").performClick()
+        tap("About and data")
+        picture("20-about")
+        button("Close").performClick()
+        plan = BAD
+        tap("Plan again")
+        text("This plan does not work").assertIsDisplayed()
+        picture("21-failed")
+        val asked = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body)
+        assertEquals(setOf("Mer"), asked.preferences.avoidedNetworks)
+        assertEquals(listOf(null, 75.0, null), asked.stops.map { it.chargeToPercent })
+        assertTrue(asked.stops[1].chargeHere)
+        button("Back to the trip").performClick()
+        tap("Add stop")
+        search("hamar", "Innlandet, Norway · 100 km")
+        tap("Hamar")
+        assertEquals(listOf("Oslo", "Stange", "Hamar", "Trondheim"), model.state.value.stops.map { it!!.label })
+        picture("22-extra-stop")
+        button("More for the start").performClick()
+        picture("23-start-menu")
+        button("Close").performClick()
+        server.close()
+        tap("Plan")
+        assertTrue(comes { model.state.value.error != null })
+        picture("24-server-down")
+    }
+
+    @Test fun `the whole way, dark`() { name = "390-dark"; walk(Look.DARK) }
+
+    @Test fun `the whole way, light`() { name = "390-light"; walk(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    fun `the whole way on a small phone, dark`() { name = "360-dark"; walk(Look.DARK) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 1.5f)
+    fun `the whole way on a small phone with large text, light`() { name = "360-large-light"; walk(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w844dp-h390dp-land-xhdpi")
+    fun `a wide screen has the panel at the left`() {
+        name = "wide-dark"
+        toPlan(Look.DARK)
+        text("150 kW").performScrollTo().assertIsDisplayed()
+        picture("08-plan-stops")
+    }
+
+    @Test
+    fun `a finger on the list opens the sheet first`() {
+        name = "swipe"
+        toPlan(Look.DARK)
+        text("7 h 55 min").performTouchInput { swipeUp(startY = centerY, endY = centerY - 900f) }
+        app.waitForIdle()
+        text("150 kW").assertIsDisplayed()
+    }
+
+    private fun ferry(look: Look) {
+        plan = FERRY
+        toPlan(look)
+        picture("26-ferry-map")
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        picture("27-ferry")
+        text("Moss–Horten").assertIsDisplayed()
+        text("stays the same on board").assertIsDisplayed()
+        button("Next plan").performClick()
+        text("Without ferry").assertIsDisplayed()
+        picture("28-without-ferry")
+        tap("Use this plan")
+        assertTrue(comes { server.asked.count { "/plans" in it.line } == 2 })
+        assertTrue(Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body).preferences.avoidFerries)
+        assertTrue(comes { model.state.value.busy == null })
+        button("Plan options").performClick()
+        tap("Avoid ferries")
+        assertTrue(model.state.value.preferences.avoidFerries)
+        picture("29-ferry-options")
+    }
+
+    @Test fun `a trip with a ferry, dark`() { name = "390-dark"; ferry(Look.DARK) }
+
+    @Test fun `a trip with a ferry, light`() { name = "390-light"; ferry(Look.LIGHT) }
+
+    private fun until(what: (DriveState) -> Boolean) {
+        val live = app.activity.driving.live.state
+        repeat(3_000) { if (!what(live.value)) yabrp.android.drive.wait(0.25) }
+        assertTrue("${live.value.copy(plan = null)}", what(live.value))
+    }
+
+    private fun drive(look: Look) {
+        plan = roadPlan(chargerKm = 150, endKm = 200, others = listOf(110)).plan.copy(totals = PlanTotals(200_000.0, 134.0, 30.0, 169.0))
+        toPlan(look)
+        val mine = model.state.value.plan!!
+        tap("Demo")
+        text("Start demo").assertIsDisplayed()
+        text("+25% use").performClick()
+        text("100x").performClick()
+        text("Start demo").performClick()
+        // What the server answers during the drive.
+        plan = roadPlan(chargerKm = 90, endKm = 140, start = 60.0).plan.copy(totals = PlanTotals(140_000.0, 93.0, 30.0, 128.0))
+        until { (it.status?.distanceM ?: 0.0) > 5_000 }
+        button("Keep north at the top").assertIsDisplayed()
+        picture("25-drive")
+        fun sketches(view: android.view.View): List<RouteSketch> = if (view is RouteSketch) listOf(view) else (view as? android.view.ViewGroup)?.let { group -> (0 until group.childCount).flatMap { sketches(group.getChildAt(it)) } }.orEmpty()
+        assertTrue("The map does not know where the car is", sketches(app.activity.window.decorView).single().car != null)
+        until { it.offer != null }
+        text("Accept").assertIsDisplayed()
+        picture("30-question")
+        text("Ignore").performClick()
+        picture("31-ignored")
+        app.onAllNodesWithText("Accept").fetchSemanticsNodes().let { assertTrue("$it", it.isEmpty()) }
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        picture("32-drive-high")
+        tap("Plan again from here")
+        until { it.plan?.plan?.stops?.get(1)?.distanceM == 90_000.0 }
+        text("OK").performClick()
+        until { it.atCharger }
+        // The demo is silent here, like a real car, so nobody knows whether it charges.
+        text("At the charger").assertIsDisplayed()
+        app.runOnUiThread { app.activity.driving.live.type(95) }
+        text("Charging").assertIsDisplayed()
+        picture("33-charging")
+        app.runOnUiThread { app.activity.driving.end() }
+        app.waitForIdle()
+        text("Start drive").assertIsDisplayed()
+        assertEquals("the plan of the user is back after a demo that made another one", mine, model.state.value.plan)
+    }
+
+    @Test fun `a drive, dark`() { name = "390-dark"; drive(Look.DARK) }
+
+    @Test fun `a drive, light`() { name = "390-light"; drive(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 1.5f)
+    fun `a drive on a small phone with large text`() { name = "360-large-light"; drive(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w400dp-h889dp-xhdpi")
+    fun `a new trip during a drive stays apart from it`() {
+        name = "tall-dark"
+        val live = app.activity.driving.live
+        org.robolectric.Shadows.shadowOf(app.activity.application).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS)
+        plan = roadPlan(chargerKm = 150, endKm = 200).plan
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 20) }
+        until { (it.status?.distanceM ?: 0.0) > 2_000 }
+        assertTrue("the drive itself needs no strip", app.onAllNodesWithText("Demo drive to End").fetchSemanticsNodes().isEmpty())
+        app.runOnUiThread { model.back() }
+        text("Demo drive to End").assertIsDisplayed()
+        text("Back to the drive").assertIsDisplayed()
+        picture("40-its-own-plan")
+        app.runOnUiThread { model.back() }
+        text("Demo drive to End").assertIsDisplayed()
+
+        plan = roadPlan(chargerKm = 120, endKm = 180).plan.run { copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0), stops = stops.dropLast(1) + stops.last().copy(name = "Trondheim")) }
+        text("Plan").performClick()
+        text("End the drive to End and start this one").assertIsDisplayed()
+        text("Demo").assertIsDisplayed()
+        assertTrue("the old drive is not a part of this plan", app.onAllNodesWithText("Back to the drive").fetchSemanticsNodes().isEmpty())
+        picture("41-another-trip")
+        val new = model.state.value.plan!!
+        button("Settings").performClick()
+        text("Demo drive to End").assertIsDisplayed()
+        picture("42-settings")
+        button("Close").performClick()
+
+        val old = live.state.value.plan!!
+        plan = roadPlan(chargerKm = 140, endKm = 190).plan
+        // The clock of the test runs faster than the answer comes.
+        app.runOnUiThread { app.activity.driving.paused.value = true; live.replan() }
+        until { it.plan != null && it.plan != old }
+        assertEquals("a replan of the drive leaves the new trip alone", new, model.state.value.plan)
+        text("End").performClick()
+        app.waitForIdle()
+        assertFalse(live.state.value.running)
+        assertEquals("the end of the drive does not bring the old trip back", new, model.state.value.plan)
+        text("Start drive").assertIsDisplayed()
+
+        app.runOnUiThread { app.activity.driving.demo(old, DemoKind.NORMAL, 20) }
+        app.waitForIdle()
+        app.runOnUiThread { model.back() }
+        text("End the drive to End and start this one").performClick()
+        until { it.running && !it.demo && it.plan == new }
+        assertEquals(Screen.NAVIGATION, model.state.value.screen)
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+
+    /** A real drive, not a demo: a car that moves at 80 km/h on the road of the plan. */
+    private fun moves(km: Double, kmh: Double = 80.0) = app.runOnUiThread {
+        val live = app.activity.driving.live
+        yabrp.android.drive.at(km).let { live.add(yabrp.shared.api.LiveSample(1_000.0 + km * 45, 88.0, speed = kmh, lat = it.lat, lon = it.lon)) }
+    }.also { app.waitForIdle() }
+
+    @Test
+    fun `while the car moves there is only the drive`() {
+        name = "390-dark"
+        org.robolectric.Shadows.shadowOf(app.activity.application).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS)
+        plan = roadPlan().plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0))
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.begin(model.state.value.plan!!, app.activity) }
+        for (i in 1..5) moves(i * 0.5)
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
+        app.waitForIdle()
+        assertEquals("Back leaves the drive while the car moves", Screen.NAVIGATION, model.state.value.screen)
+        text("While the car moves there is only the drive.").assertIsDisplayed()
+
+        // Another way to another screen, and a share from another app.
+        app.runOnUiThread { model.openForm() }
+        app.waitForIdle()
+        assertEquals(Screen.NAVIGATION, model.state.value.screen)
+        val share = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "Hamar")
+        app.runOnUiThread { org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(app.activity, "readShare", org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.content.Intent::class.java, share)) }
+        app.waitForIdle()
+        assertEquals(Screen.NAVIGATION, model.state.value.screen)
+        text("The shared place waits until the car stands. While the car moves there is only the drive.").performScrollTo().assertIsDisplayed()
+        picture("47-only-the-drive")
+        moves(3.0, kmh = 0.0)
+        assertEquals("it stands, so the share opens", Screen.SEARCH, model.state.value.screen)
+        assertEquals("Hamar", model.state.value.searchText)
+
+        app.runOnUiThread { model.openNavigation() }
+        for (i in 7..9) moves(i * 0.5)
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
+        text("I am not driving").performScrollTo().performClick()
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
+        app.waitForIdle()
+        assertEquals("the passenger may", Screen.PLAN, model.state.value.screen)
+
+        app.runOnUiThread { model.openNavigation(); app.activity.driving.chargeQuestion.value = yabrp.android.drive.ChargeQuestion("Charger A, Hamar", 21.4, 80.0) }
+        text("Did you charge? To how much?").performScrollTo().assertIsDisplayed()
+        button("Charged one percent less").performScrollTo().performClick()
+        picture("48-did-you-charge")
+        text("Yes, to 79%").performScrollTo().performClick()
+        app.waitForIdle()
+        assertEquals(79.0, app.activity.driving.live.state.value.status!!.batteryPercent, 0.6)
+        app.runOnUiThread { app.activity.driving.chargeQuestion.value = yabrp.android.drive.ChargeQuestion("Charger A, Hamar", 21.4, 80.0) }
+        text("I did not charge").performScrollTo().performClick()
+        app.waitForIdle()
+        assertEquals("nothing changes", 79.0, app.activity.driving.live.state.value.status!!.batteryPercent, 0.6)
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+
+    @Test
+    fun `another charger during the drive is one tap and a question`() {
+        name = "390-dark"
+        plan = roadPlan(chargerKm = 150, endKm = 200, others = listOf(110)).plan.run { copy(totals = PlanTotals(200_000.0, 134.0, 30.0, 169.0), alternatives = alternatives.map { it.copy(totals = PlanTotals(200_000.0, 134.0, 35.0, 174.0)) }) }
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 20) }
+        until { (it.status?.distanceM ?: 0.0) > 3_000 }
+        plan = roadPlan(chargerKm = 107, endKm = 197).plan.copy(totals = PlanTotals(197_000.0, 132.0, 35.0, 172.0))
+        app.runOnUiThread { app.activity.driving.paused.value = true }
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        text("Charge somewhere else").performScrollTo()
+        picture("43-other-way")
+        text("Net, Charger at 110").performClick()
+        until { it.offer != null }
+        val asked = Json.decodeFromString<yabrp.shared.api.ReplanRequest>(server.asked.last { "/replan" in it.line }.body)
+        assertEquals("Charger at 110", asked.via!!.label)
+        assertTrue(asked.via!!.chargeHere)
+        text("Accept").assertIsDisplayed()
+        picture("44-other-way-question")
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+
+    @Test
+    fun `slower and still faster is one tap, for this trip only`() {
+        name = "390-dark"
+        plan = GOOD.copy(slower = yabrp.shared.plan.SpeedTip(120, 11.0, 464.0, 8))
+        toPlan(Look.DARK)
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        text("At most 120 km/h is 11 min faster").assertIsDisplayed()
+        picture("49-speed-tip")
+        plan = GOOD
+        text("At most 120 km/h is 11 min faster").performClick()
+        text("This trip with at most 120 km/h").assertIsDisplayed()
+        fun asked() = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body).preferences.maxSpeedKmh
+        assertEquals(120.0, asked())
+        assertEquals("the setting stays", null, model.state.value.preferences.maxSpeedKmh)
+        assertEquals("another destination has no limit", null, model.state.value.copy(stops = listOf(HERE, Place("Bergen", 60.39, 5.32))).wishes.maxSpeedKmh)
+        text("This trip with at most 120 km/h").performClick()
+        app.waitForIdle()
+        assertTrue(comes { model.state.value.busy == null && model.state.value.tripKmh == null })
+        assertEquals(null, asked())
+    }
+
+    @Test
+    fun `one button for three views, a sign without internet, and wishes for the next stop`() {
+        name = "390-dark"
+        plan = roadPlan(chargerKm = 150, endKm = 200).plan.copy(totals = PlanTotals(200_000.0, 134.0, 30.0, 169.0))
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 20) }
+        until { (it.status?.distanceM ?: 0.0) > 3_000 }
+        app.runOnUiThread { app.activity.driving.paused.value = true; app.activity.driving.offline.value = true }
+        text("Offline").assertIsDisplayed()
+        button("Keep north at the top").performClick()
+        assertTrue(model.state.value.northUp)
+        picture("50-north-up-offline")
+        button("Show the way that is left").performClick()
+        button("Follow the car").performClick()
+        assertFalse(model.state.value.northUp)
+
+        app.runOnUiThread { model.openStop(1, app.activity.driving.live.state.value.plan) }
+        tap("Own target")
+        plan = roadPlan(chargerKm = 147, endKm = 197).plan.copy(totals = PlanTotals(197_000.0, 132.0, 35.0, 172.0))
+        text("Plan the rest with this").performScrollTo()
+        picture("51-wishes-in-the-drive")
+        text("Plan the rest with this").performClick()
+        until { it.offer != null }
+        val asked = Json.decodeFromString<yabrp.shared.api.ReplanRequest>(server.asked.last { "/replan" in it.line }.body).via!!
+        assertEquals("Charger A", asked.label)
+        assertEquals(80.0, asked.chargeToPercent)
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+
+    @Test
+    fun `a changed access code asks on the page where the user is`() {
+        name = "390-dark"
+        toPlan(Look.DARK)
+        code = 401
+        app.runOnUiThread { model.plan() }
+        text("Your server has a new access code").performScrollTo().assertIsDisplayed()
+        picture("52-new-code")
+        code = 200
+        app.onAllNodesWithText("Access code")[0].performTextInput("abcd-efgh-jkmn")
+        text("Use this code").performScrollTo().performClick()
+        assertTrue(comes { !model.state.value.codeRefused })
+        assertEquals("abcd-efgh-jkmn", model.code)
+    }
+
+    @Test
+    fun `the drives of this phone`() {
+        name = "390-dark"
+        toPlan(Look.DARK)
+        val points = (0..40).map { yabrp.android.drive.DrivePoint(1_798_000_000_000 + it * 180_000L, it * 4_000.0, if (it < 25) 90 - it * 3.0 else 80 - (it - 25) * 2.5, 85.0) }
+        val record = yabrp.android.drive.DriveRecord(
+            points.first().ms, points.last().ms, "Oslo, Norway", "Lillehammer, Norway", 160_000.0, 90.0, 42.0,
+            listOf(yabrp.android.drive.ChargeRecord("Mer Stange", 18.0, 80.0, points[24].ms, points[25].ms)), 32.0, true, points,
+        )
+        app.runOnUiThread { model.keepDrive(record); model.keepDrive(record.copy(startMs = record.startMs + 90_000_000, endMs = record.endMs + 90_000_000, from = "Lillehammer", to = "Oslo", charges = emptyList(), endPercent = 20.0, live = false)) }
+        button("Settings").performClick()
+        tap("Your drives")
+        text("320 km").assertIsDisplayed()
+        picture("45-drives")
+        text("Oslo to Lillehammer").performClick()
+        text("Mer Stange").performScrollTo()
+        picture("46-one-drive")
+        tap("Forget this drive")
+        text("160 km").assertIsDisplayed()
+        assertEquals(1, model.state.value.drives.size)
+    }
+
+    @Test
+    fun `on a ferry`() {
+        name = "390-dark"
+        plan = roadPlan(ferry = 40..60).plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0))
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 100) }
+        until { (it.status?.distanceM ?: 0.0) > 45_000 }
+        text("Ferry").assertIsDisplayed()
+        text("stays the same on board").assertIsDisplayed()
+        assertTrue(app.activity.driving.live.state.value.notice == null)
+        picture("34-on-board")
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+}

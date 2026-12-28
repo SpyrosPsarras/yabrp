@@ -1,0 +1,253 @@
+# Development
+
+## Who owns which package
+
+Each issue works in its own package, with tests in the same package under `src/test/kotlin` and test files in `src/test/resources/<area>/`.
+
+| Issue | Server package | API types | Migration |
+|---|---|---|---|
+| I3 planner core | `yabrp.server.planner` | `yabrp.shared.planner` | none |
+| I4 charger import | `yabrp.server.chargers` | `yabrp.shared.chargers` | `0003_chargers.sql` |
+| I5 Google and weather clients | `yabrp.server.google`, `yabrp.server.weather` | none | `0004_google_usage.sql` |
+| I6 server API and plans | `yabrp.server.api`, `yabrp.server.plans` | `yabrp.shared.api` | `0005_charger_import.sql` |
+| I16 live correction, I14 telemetry | `yabrp.server.plans` | `yabrp.shared.live`, `yabrp.shared.api` (`Live.kt`) | none |
+| I8 access code | `yabrp.server` (`AccessCode.kt`) | none | none, `0001_accounts.sql` stays empty |
+| I9 vehicles | `yabrp.server.vehicles` | `yabrp.shared.vehicles` | `0002_vehicles.sql` |
+| I30 shared data server | `yabrp.server.dataserver`, and the download in `yabrp.server.chargers` | none | none |
+
+Files that several issues touch:
+
+- `server/.../Application.kt`. Write `fun Route.<area>Routes(...)` in your package and call it under your comment.
+- `server/build.gradle.kts`. The Ktor client, Ktor auth and Bouncy Castle are already there.
+
+## Database
+
+`Database.transaction { connection -> ... }` in `yabrp.server.db` runs plain SQL. It commits when the block returns and rolls back when it throws. It blocks, so call it on `Dispatchers.IO` from a route. Tests use a `Database` on a file in a `@TempDir`, after `migrate()`.
+
+Migrations are SQL files in `server/src/main/resources/migrations`. `Migrations.kt` lists them in order, and the position is the version in `PRAGMA user_version`.
+
+1. Issues I3, I4, I5, I8 and I9 fill only their reserved file. They do not add files.
+2. Later issues take the next number and append the file to the list. If two branches do that, Git reports a conflict in the list. The second one to merge renumbers its file.
+3. Until the first release a reserved file may still change. The server does not run a file twice, so delete your local `yabrp.db` after such a change.
+4. After the first release, never edit a migration. Add a new one.
+
+A script can hold several statements. It runs inside a transaction, so do not write `BEGIN` or `COMMIT`.
+
+The Google cache (`google-cache.db`, design 9.1) does not use these migrations. I6 drops and recreates it.
+
+## Tests of the app
+
+GitHub's machines are slower than most, so no test of the app may wait for a time. `MainThread.kt` has what a test needs instead: `Calls` knows how many answers of a server are on their way, and `MainThread` is the one queue that the app has too. With Robolectric, `wait()` of `DrivingTest.kt` lets every answer arrive before it moves the clock of the test. Where the order matters, the small server of the test holds its answer until the test lets it go.
+
+## Run a server for tests
+
+```sh
+scripts/dev-server        # builds, imports the chargers of Norway once (a trip loads other countries), starts on http://127.0.0.1:8080
+scripts/dev-server stop
+```
+
+The database, the log and the answers of the test servers are in `~/.local/share/yabrp-dev`, or in `YABRP_DATA_DIR`. With `YABRP_SERVER_DIST` the script starts a server that is already built, for example one from another machine. The page at `/` plans a trip in the browser. Its files are in `server/src/main/resources/webpage`, and [ui.md](ui.md) says how it should look. Without `YABRP_SOURCES` the page asks for the access code.
+
+| Variable | Effect |
+|---|---|
+| `YABRP_SOURCES` | `dev` uses the free public servers, also with a Google key. `fake` is a made-up world without a network. Without `YABRP_TOKEN` both answer only this machine and need no code. Empty is the normal server of [self-hosting.md](self-hosting.md) |
+| `YABRP_TOKEN` | The access code, 12 characters or more. The server then listens on all addresses |
+| `YABRP_METRICS_PORT` | A second port, only for `/metrics`. The image has it on 8081. Never publish it |
+| `YABRP_PORT` | The port of the server, 8080 without it. A second server also needs its own `YABRP_DATA_DIR` |
+| `YABRP_GOOGLE_ANDROID_KEY` | `/api/v1/status` gives it to the app |
+
+The free servers have limits. The road server takes one request a second and 100 in 10 minutes. The weather counts 20 of 10,000 calls a day for each plan. Heights have no limit: they come from the Terrain Tiles on AWS Open Data, about 12 tiles and 1.5 MB for each 100 km of new road. The folder `terrain` keeps up to 500 MB of them, `dev-cache` keeps the roads. Delete a folder to ask again.
+
+`GET /api/v1/plans/{id}/trace` tells why a plan came out as it did. The last 200 plans and traces are in the table `plan`, but not when Google gives the roads. What happened on the road is in memory only.
+
+## The dongle
+
+`yabrp.android.obd` reads an e-Golf 2019 through a Vgate vLinker MC+. `DongleReader` holds the safety rules of design 11.7. Nothing else may send a request to the car.
+
+A debug build has the page Dongle test in the settings. It connects, sends one check or reads one round, and gives text to copy. That text is a recording. To make it a test:
+
+1. Save it as a file in `android/src/test/resources/obd/`. It has no position, address or vehicle number. The lines with `#` are notes, and one of them is the odometer. Remove it if the car should stay unknown.
+2. Play it with `ReplayDongle`, as in `RecordingTest`.
+
+The conversion to the battery % of the dashboard is two numbers in `EGolf.kt`, `DASHBOARD_FACTOR` and `DASHBOARD_OFFSET`.
+
+## Consumption and battery of the car
+
+A plan counts with the profile of the car, or with the user's own numbers in `PlanRequest.car`: the consumption at a steady 110 km/h and the usable battery. `CarSettings` in `yabrp.shared.car` holds them with what the drives taught. The app and the web page share them through `GET` and `PUT /api/v1/vehicles/{id}/settings`, and the newest wins.
+
+After a real drive the app compares the whole drive with its plan, at the real speed, with the hills and the heating.
+
+| Rule | Number |
+|---|---|
+| A drive counts | from 20 km and 10 battery points, with a real forecast and a checked road. Never a demo |
+| One drive | 8% doubt for wind nobody forecast, load and tyres, more with much heating or hills. It moves the number by its share of the doubt, at most 5% |
+| Limits | 0.7 to 1.5 times the profile for learning, 0.6 to 1.7 for a number of the user |
+| Never surer than | 4%, so that it follows winter tyres |
+| Battery size | only from drives with the power of the dongle and at least 20 points, at most 3% a drive. Without power a small battery looks like a thirsty car, and the consumption takes it all |
+| Manual | the number of the user stays. A trip still corrects itself |
+
+`POST /api/v1/vehicles/{id}/shown` works out the number from the average on the display. A slow average has stops and short cold trips in it, which the model does not know, so it is unsure. The answer suggests a change only when it is 1.5 doubts away, and then a number between the two. 155 Wh/km without a speed gives 203 with a doubt of 37, so the 190 stays.
+
+## Speed
+
+100% in the setting Speed is the speed limit, and the energy counts with it on every piece of road.
+
+- **OSRM.** The server drives at 80% of a limit, so yabrp divides by that and gets the limit of pieces of at least 150 m. Roads without a limit in OpenStreetMap have the server's own guess, for example 31 km/h on a street with houses. The delay of a turn costs time and no energy, because the server does not say how hard the car brakes.
+- **Arrival.** Nobody drives at the limit all the way. The time has its own allowance: 6% more than at the limit, plus the turns. That is the 94% that yabrp used for both before.
+- **Google.** Its times are those of the traffic, for whole steps. yabrp uses them for the time and the energy.
+- **Motorways without a limit** count as 130 km/h, the recommended speed in Germany. An own maximum in the settings replaces that.
+- **On the road** the tracker compares the real speed with the limit, not with the arrival time.
+
+### The tip for a lower top speed
+
+`Plan.slower` names a top speed of 120, 110, 100 or 90 km/h that makes the whole trip at least 5 minutes faster. Both must say so: the estimates, which see all speeds with the same chargers and roads, and a real plan at the best of these speeds. A replan has no tip.
+
+Do not compare two finished plans to find a tip. On a long trip they can differ by 30 minutes because the planner found other chargers, not because of the speed. Hamburg to Munich takes 778 minutes at 130 km/h and 753 at 120, but with the same chargers the lower speed saves only 3 to 11.
+
+## Live correction
+
+`TripTracker` in `yabrp.shared.live` follows a trip. It has no network and no Android in it. The phone and the server run the same code: make one from the plan, give it every sample with `add`, read `status`. When a live reply holds a `profile`, give it to `use`.
+
+`Plan.profile` splits the energy of each piece of road into air, rolling, hills and heating. The correction multiplies only air and rolling. A factor on the whole energy cannot work: over a pass, the climb and the descent almost cancel, and a ratio of two small numbers says nothing.
+
+| Rule | Number |
+|---|---|
+| Compares the car with the model | every 700 m, the first time after 2.1 km |
+| Trust | a Kalman filter: a battery value is right to 1.4 points, one comparison to 2, a car to 15% of the model. So early evidence moves the arrival little |
+| Forgets old road | the consumption may drift 3% per 20 km |
+| Limits of the driving factor | 0.7 to 1.6 |
+| Speed | the mean against the plan, 0.65 to 1.25, weighed by the planned air drag, so a street says less than a motorway. The planned speed counts like 20 km at 90 km/h and fades over 20 km. Below 65% of the planned speed is a jam and does not count |
+| Nothing learned | while charging, after 2 minutes within 100 m, off the route, in a gap over 5 minutes that is much longer than the drive |
+| Wrong battery value | 5 points or more from the estimate. Three in a row that agree count as true |
+| Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan, or below the minimum itself. The arrival must be lower than that by its own doubt, which shrinks as the trip goes on. Ends 2 points above the limit |
+| Low on the way | the same for the lowest place before the stop, and it comes first: a good arrival after a pass says nothing about its top. Leaving the route does not end a low warning |
+| Doubt | below the minimum it delays a warning by 0.05 points per km that is left, at least 0.5. That is a third of what slowing down from 110 to 80 km/h still saves |
+| Late battery | the value of the car counts as 20 seconds old, and is moved to now with the measured power, or with the model when there is none. 20 seconds are an assumption, nobody has measured the e-Golf |
+| Climbs ahead | 5% more until the car has shown how it climbs, 0.7 points for 900 m. A third of it is left after about 300 m of climbing |
+| Surplus | also needs its doubt on top. Starts 8 points above the plan at the next charge stop, ends below 5. Or when the trip works without that charger with 5 points to spare |
+| Off the route | two positions more than 1 km away. Ends within 500 m |
+| Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
+| A charge stop without a battery value | no charge, until the driver or the car says so. The car may have waited for a free charger. The warnings use the lower value |
+| Typed value | counts like the best value of the car and teaches at once, also at a stop. A drive with only typed values teaches the car too, from the first value on. A stop over 30 minutes or at a planned charger begins a new stretch. More than 10 points off, it only sets the battery |
+| Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
+
+The design warns below the minimum + 3 points. The planner uses the battery down to the minimum, so that rule alone would warn on most good plans from the first km.
+
+New weather comes with a `live` call when the last forecast is 30 minutes old, and with every replan. The tracker then checks the last 20 km against the new forecast. If the new forecast has the head wind that the car already felt, the factor goes down, or the wind would count twice.
+
+A replan uses the heights of the old road again. A car that is low on battery may go down to 3% to its first charger, if nothing else is in reach. The plan then has a `note`.
+
+When a source fails, the plan uses what is known, and its `note` says what is missing. A replan waits at most 10 seconds for each source.
+
+| Missing | Instead |
+|---|---|
+| Heights | those of the running plan, then 7 m of climb for each km without a height. For the e-Golf that is 34 Wh per km. On 9 trips from Norway, 95% of the stretches of 50 to 150 km need less for hills. A short road up a mountain can need more. Without a forecast too, it is 5 m, because careful weather and careful hills on the same day are less likely than one of them |
+| Roads, for a replan | the road of the running plan, and straight lines to the chargers, 1.4 times as long at 50 km/h. The plan is `estimated` |
+| Roads to the chargers, for a first plan | the same straight lines. Without any road there is no plan |
+| Weather, for a replan | the forecast of the running plan, then careful weather as for a first plan |
+
+`GET /api/v1/plans/{id}/trace` lists every correction, warning, forecast and replan under `live`. The log has the same without names of places.
+
+The simulator is in the tests, `yabrp.server.simulator`. It drives plans with its own physics and sensor faults and prints tables. With a copy of the dev data folder in `server/build/sim-data` it also drives from Oslo to Trondheim and Bergen.
+
+```sh
+mkdir -p server/build/sim-data
+cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db server/build/sim-data/
+python3 scripts/sim-tunnels.py
+./gradlew :server:test --tests '*SimulatedDrives*' -i
+```
+
+The simulated car has its own heights: the ground, with straight lines only through the real tunnels and bridges of OpenStreetMap. The planner has to guess them, because the public OSRM server sends no `classes`. `RoadHeights.kt` keeps every road that is less steep than 15% between two samples of 800 m, and smooths only from the first to the last cliff that is steeper. Climb in metres against the real tunnels, for eight positions of the samples:
+
+| Road | Real | Error | Lost at the top |
+|---|---|---|---|
+| Lysebotn | 1,473 | 0 to 3 | 23 |
+| Aurlandsfjellet | 1,424 | 0 to 7 | 5 |
+| Trollstigen | 808 | 0 | 0 |
+| Vikafjellet | 1,711 | -4 to 125 | 3 |
+| E16 Flåm to Lærdal, 24.5 km of tunnel | 56 | -7 to 91 | 8 |
+| E16 Voss to Bergen, 36 km of tunnel | 862 | 358 to 830 | |
+
+A tunnel under a gentle hill counts as a climb. That is too much energy and the careful side.
+
+### What a drive in the car must measure
+
+Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumptions, and the first real drives must replace them:
+
+| Assumption | Now | How to measure it |
+|---|---|---|
+| Age of the battery value, `LATE_S` | 20 seconds | with power in the samples: how long after the power rises at the foot of a climb the battery % falls faster |
+| Extra for a climb ahead, `CLIMB_CARE` | 5% | the battery used on a climb of at least 300 m against the plan, on a day without wind |
+
+## A replan while the car drives
+
+`LiveDrive` asks, and the old plan with its turns stays until a new one fits. The rules are in `MovingCar.kt`.
+
+| Rule | Number |
+|---|---|
+| Ahead | the car keeps its road for 1.5 times the last answer + 17 seconds, 20 to 120 s, at its speed now. The first answer counts as 8 s. A car that stands plans from where it is |
+| A question to the driver | 45 s more, to think. Each question that ran out doubles that, up to 6 minutes, so that an open warning does not cost a call to the server every minute |
+| The server | keeps that part of the old road with its turns and asks for a road from there, in the driving direction (`ReplanRequest.aheadM`, `RoadAhead.kt`). It never keeps road past 300 m before the next stop or ferry |
+| Fits | the car is still at least 12 s and 150 m before the point where the two roads part, and the battery is within 3 points of the new plan. Off the road: within 60 m of the new one |
+| Does not fit | it asks once more by itself, now with the real answer time. After that the old plan stays and the app says so |
+| Accept, too late | the plan is not taken. yabrp plans again |
+
+**When the driver does nothing** the warning stays. yabrp looks for chargers of 40 kW or more within 3 km of the road ahead and names the last one that the car reaches with 3%, also on the car screen. The question comes back, with the voice and a new notification, 15 km before it, 5 km before it, and when no charger is in reach any more. Without a signal it uses the chargers of the alternatives.
+
+**The demo** drives on during a warning and a replan, at most 5x then. Only Pause stops it.
+
+## The drive in the app
+
+`yabrp.android.drive` holds everything between Start drive and End.
+
+| File | Holds |
+|---|---|
+| `LiveDrive.kt` | The trip: `TripTracker`, warnings, replan. Plain Kotlin, one thread, no Android |
+| `DriveText.kt` | Every text about the drive, and the advice for a replan without a server |
+| `Outbox.kt` | Samples on their way to the server |
+| `Driving.kt` | Joins GPS, dongle, guidance, service and demo |
+| `LiveService.kt` | The foreground service and the notifications |
+| `DrivePanel.kt`, `DriveParts.kt` | The phone |
+| `CarDrive.kt` | The car |
+| `Permissions.kt` | Asks for the location and the notifications, each with its reason |
+| `DongleTest.kt` | The page Dongle test in the settings of test builds |
+
+Without a Google key the button says Start drive, and the trip runs without turns. With a key it says Navigate, and trip and guidance start and end together.
+
+**Demo drive.** Debug builds have it below Start drive on the plan. It drives the plan 20 or 100 times faster, as planned, with 25% more use, or with a dongle that goes silent. It blocks the dongle and sends the server no samples. A replan does ask the server. It drives on during a warning and a replan, at 5x at most, and only Pause stops it.
+
+**Pictures without a phone.** `PicturesTest` draws the app at each step of a demo drive into `android/build/pictures`.
+
+**Phone code against a real server.** `RealServerTest` runs only with an address, for example a server with `YABRP_SOURCES=fake` and imported chargers:
+
+```sh
+YABRP_TEST_SERVER=http://127.0.0.1:8099 ./gradlew :android:testDebugUnitTest --tests '*RealServerTest*' --rerun -i
+```
+
+yabrp does not ask a car that charges, so the dongle is silent at a charger. `TripTracker` then keeps the battery as it was. When the car has left the charger by 500 m and there is still no value, the app asks "Did you charge? To how much?" (`unseenCharge`), and takes off what the road since the charger needs. After charging, Continue asks the dongle again.
+
+## Maps and turns without a Google key (prototype)
+
+Settings, Appearance, Map chooses the map: the official one with a key, Google's public website, or OpenStreetMap. `KeylessMap` is what the phone and the car need from the last two.
+
+| File | Holds |
+|---|---|
+| `LibreMap.kt` | MapLibre with the free maps of OpenFreeMap. The Vulkan build, because the OpenGL one shows no labels on our emulator. While the map follows the car, the car is a view on top of it, because the map draws a moved marker some frames after a moved camera |
+| `assets/map-night.json` | Our night look for it |
+| `WebMap.kt`, `assets/webmap.js` | Google's website in a WebView. The script reads where the map pictures are and draws the route above them. The app moves the map only by touch, because each load brings back Google's "open the app?" page. The user answers Google's questions, never the app |
+| `OsrmTurns.kt` (server), `drive/Turns.kt` | The turns of the road server, in words, with lanes, and Android's voice. After leaving the road the drive asks for a new plan by itself |
+
+`yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
+
+## Where things are set
+
+| What | Where |
+|---|---|
+| Library and plugin versions | `gradle/libs.versions.toml` |
+| Gradle version and checksum | `gradle/wrapper/gradle-wrapper.properties` |
+| Temporary application ID | `android/build.gradle.kts` |
+| Temporary app name | `android/src/main/res/values/strings.xml` |
+
+The list of charger sources is `Sources.kt` in `yabrp.server.chargers`. [data-server.md](data-server.md) says how to add one and how to run the data server.
+
+Never add `play-services-maps`. The Navigation SDK contains the Maps SDK, and `android/build.gradle.kts` excludes the separate one.
