@@ -58,10 +58,11 @@ class NobilStream(
     private var connection = 0
 
     override fun snapshot(): Snapshot? {
-        if (stations.isEmpty()) return null
         val now = clock()
-        val times = stations.mapValues { (_, plugs) -> plugs.values.minOf { ended[it.connection] ?: now } }
-        return Snapshot(now, stations.mapValues { (_, plugs) -> plugs.values.mapNotNull { it.status } }.filterValues { it.isNotEmpty() }, byStation = true, stationTimes = times)
+        // One copy for both, because the stream goes on. A station can be empty for a moment.
+        val heard = stations.mapValues { (_, plugs) -> plugs.values.filter { it.status != null } }.filterValues { it.isNotEmpty() }
+        if (heard.isEmpty()) return null
+        return Snapshot(now, heard.mapValues { (_, plugs) -> plugs.map { it.status!! } }, byStation = true, stationTimes = heard.mapValues { (_, plugs) -> plugs.minOf { ended[it.connection] ?: now } })
     }
 
     /** Listens until it is cancelled. */
@@ -90,7 +91,7 @@ class NobilStream(
         }
     }
 
-    private fun hear(text: String) {
+    internal fun hear(text: String) {
         val message = try {
             fileJson.decodeFromString<Message>(text)
         } catch (_: SerializationException) {
