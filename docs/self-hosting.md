@@ -1,6 +1,6 @@
 # Run your own yabrp server
 
-yabrp needs a small server that is always on: an old laptop, a mini PC, a NAS or a Raspberry Pi 4 or 5 with a 64-bit system. It needs [Docker](https://docs.docker.com/engine/install/), 1 GB of free memory and 2 GB of free disk. One server is for one person.
+yabrp needs a small server that is always on: an old laptop, a mini PC, a NAS or a Raspberry Pi 4 or 5 with a 64-bit system. It needs [Docker](https://docs.docker.com/engine/install/), 1 GB of free memory and 2 GB of free disk. With the chargers of Norway and one long trip it used 340 MB of memory at most. One server is for one person.
 
 There are two ways, Docker Compose and one `docker run` command. Both give the same server.
 
@@ -72,7 +72,7 @@ docker compose exec yabrp yabrp backup
 docker compose cp yabrp:/data/backup.db .
 ```
 
-To put a copy back, also on a new machine:
+To put a copy back, also on a new machine after `docker compose up -d`:
 
 ```sh
 docker compose stop yabrp
@@ -80,7 +80,7 @@ docker compose run --rm -T --entrypoint sh yabrp -c "cat > /data/yabrp.db" < bac
 docker compose up -d
 ```
 
-With `docker run`, copy it out with `docker cp yabrp:/data/backup.db .`.
+The copy does not hold the access code, so a new machine has a new one. With `docker run`, copy it out with `docker cp yabrp:/data/backup.db .`.
 
 ## Use it away from home
 
