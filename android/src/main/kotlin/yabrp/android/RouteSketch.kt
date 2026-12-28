@@ -40,7 +40,7 @@ data class Crossing(val from: Pair<Double, Double>, val to: Pair<Double, Double>
 
 /** What a map shows, the Google map and the sketch alike. */
 data class Scene(
-    val pins: List<Pin> = emptyList(), val road: List<Pair<Double, Double>> = emptyList(), val failed: List<List<Pair<Double, Double>>> = emptyList(), val estimate: Boolean = false, val crossings: List<Crossing> = emptyList(),
+    val pins: List<Pin> = emptyList(), val road: List<Pair<Double, Double>> = emptyList(), val failed: List<List<Pair<Double, Double>>> = emptyList(), /** No road that anybody can drive: straight lines, or the road of another plan. Always dashed. */ val estimate: Boolean = false, val crossings: List<Crossing> = emptyList(),
     /** The part of the road that the battery does not reach yet, in grey. */
     val rest: List<Pair<Double, Double>> = emptyList(),
     /** The roads of other plans. */
@@ -71,7 +71,7 @@ fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numb
         }
     }
     val labels = if (!others) emptyList() else otherPlans(plan, other, pins)
-    return Scene(pins + labels.mapNotNull { it.first }, road, if (other != null) emptyList() else failedParts(road, stops), other != null && other.polyline == null, crossings, others = labels.mapNotNull { it.second })
+    return Scene(pins + labels.mapNotNull { it.first }, road, if (other != null || plan.estimated) emptyList() else failedParts(road, stops), if (other != null) other.polyline == null else plan.estimated, crossings, others = labels.mapNotNull { it.second })
 }
 
 /** The pale label of another road, "+12 min", at a place that only it has. */

@@ -99,14 +99,26 @@ interface RouteSource {
 
     /** The ferries that [route] leaves out by itself, best guess first. */
     suspend fun ferries(waypoints: List<LatLon>): List<FerryGuess> = emptyList()
+
+    /** For a car on board of a ferry: where it gets off. Null on land. Without [headingDeg] the ship goes to the port nearer to [next]. */
+    suspend fun landing(here: LatLon, headingDeg: Double?, next: LatLon): Landing? = null
 }
+
+/** The [port] that the ship gets to in so many [seconds]. */
+data class Landing(val ferry: String, val port: LatLon, val seconds: Double)
 
 interface ElevationSource {
     val credit: String? get() = null
 
     /** Metres above sea level, one value per point, in the same order. */
     suspend fun elevations(points: List<LatLon>): List<Double>
+
+    /** Where the road is not on the ground. [along] are the metres of each point. Null when nobody knows. */
+    suspend fun tunnels(line: List<LatLon>, along: List<Double>): Tunnels? = null
 }
+
+/** The tunnels and bridges of a road, in metres from its start. Not [complete] when it passes a country without data. */
+class Tunnels(val stretches: List<ClosedFloatingPointRange<Double>>, val complete: Boolean)
 
 interface WeatherSource {
     val credit: String? get() = null

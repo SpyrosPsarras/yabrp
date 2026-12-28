@@ -85,8 +85,9 @@ fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier) {
         if (turn == null) return@Column Row(Modifier.padding(16.dp, 14.dp).heightIn(56.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
             if (live.looksForRoad) CircularProgressIndicator(Modifier.size(32.dp), color)
             Column {
-                Text(if (live.foundNoRoad) NO_ROAD else if (live.looksForRoad) "Looking for a new road" else "Off the road of the plan", color = color, style = Type.title)
-                if (live.foundNoRoad) Text(ON_WATER, color = color, style = Type.text)
+                Text(if (live.toRoad) TO_ROAD else if (live.foundNoRoad) NO_ROAD else if (live.looksForRoad) "Looking for a new road" else "Off the road of the plan", color = color, style = Type.title)
+                if (live.toRoad) Text("It is ${spoken(next.metres)} from here, and the turns start there.", color = color, style = Type.text)
+                else if (live.foundNoRoad) Text(ON_WATER, color = color, style = Type.text)
             }
         }
         Row(Modifier.padding(16.dp, 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {

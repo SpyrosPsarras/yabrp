@@ -589,6 +589,20 @@ class ScreensTest {
     }
 
     @Test
+    fun `a guess says why there are no turns, and is no road on the map`() {
+        name = "390-dark"
+        plan = roadPlan(chargerKm = 150, endKm = 200).plan.copy(totals = PlanTotals(200_000.0, 134.0, 30.0, 169.0), estimated = true)
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 20) }
+        until { (it.status?.distanceM ?: 0.0) > 3_000 }
+        app.runOnUiThread { app.activity.driving.paused.value = true }
+        text("No turns yet").assertIsDisplayed()
+        text("The road service did not answer, so the road is a guess. yabrp asks again.").assertIsDisplayed()
+        picture("53-guess")
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+
+    @Test
     fun `on a ferry`() {
         name = "390-dark"
         plan = roadPlan(ferry = 40..60).plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0))

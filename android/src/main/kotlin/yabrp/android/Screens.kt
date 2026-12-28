@@ -125,7 +125,7 @@ fun YabrpApp(model: Model) {
         model.openNavigation()
         app.turnedAway.value = true
     }
-    val screenOn by app.driving.screenOn.collectAsState()
+    val screenOn by app.screenOn.collectAsState()
     // Android looks at it only while yabrp is in front.
     LaunchedEffect(screenOn) { if (screenOn) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     // A drive runs on when the user looks at something else, so every other page says so.

@@ -222,11 +222,10 @@ class LibreMap(private val context: Context, private val density: Float, private
         val style = map?.style?.takeIf { it.isFullyLoaded } ?: return
         source("others")?.setGeoJson(lines(scene.others))
         source("rest")?.setGeoJson(lines(listOf(scene.rest)))
-        source("road")?.setGeoJson(lines(listOf(scene.road)))
-        // An estimate has the road of another plan.
-        style.getLayer("road")?.setProperties(lineOpacity(if (scene.estimate) 0.45f else 1f))
+        // An estimate is no road, so it is dashed like a crossing.
+        source("road")?.setGeoJson(lines(listOf(scene.road.takeUnless { scene.estimate }.orEmpty())))
         source("failed")?.setGeoJson(lines(scene.failed))
-        source("sea")?.setGeoJson(lines(scene.crossings.map { it.line }))
+        source("sea")?.setGeoJson(lines(scene.crossings.map { it.line } + listOf(scene.road.takeIf { scene.estimate }.orEmpty())))
         val pins = scene.pins.mapIndexed { i, pin ->
             style.addImage("pin$i", pinBitmap(context, density, pin, colours(dark == true)).apply { density = (160 * this@LibreMap.density).toInt() })
             Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addStringProperty("image", "pin$i"); addNumberProperty("i", i) }

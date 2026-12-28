@@ -1188,7 +1188,7 @@ function drawMap() {
     const { stops } = result.plans[picked], own = picked && result.plans[picked].polyline, points = decode(own || result.plan.polyline)
     const line = (track, color, options) => L.polyline(track, { color, weight: 6, interactive: false, ...options }).addTo(layer)
     line(points, colour('--panel'), { weight: 10, opacity: .8 })
-    line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : {})
+    line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : result.plan.estimated && !picked ? { dashArray: '1 9' } : {})
     let passed = 0
     stops.forEach((stop, i) => {
       for (const { name, fromLat, fromLon, toLat, toLon } of stop.ferries) {

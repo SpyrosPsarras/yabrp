@@ -46,6 +46,8 @@ import yabrp.server.places.PLACE_FILES
 import yabrp.server.places.sharedPlaceKeeper
 import yabrp.server.structures.STRUCTURE_FILES
 import yabrp.server.structures.structureKeeper
+import yabrp.server.structures.KnownTunnels
+import yabrp.server.structures.RoadStructures
 import yabrp.shared.Health
 import java.nio.file.Path
 import java.time.Instant
@@ -106,8 +108,11 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     val files = FileStore(dataDir.resolve("files"), listOf(STRUCTURE_FILES, PLACE_FILES))
     background.launch { structureKeeper(env, client, files).keep { store.countries().keys } }
     sharedPlaceKeeper(env, client, files)?.let { places -> background.launch { places.keep { store.countries().keys } } }
+    // A road of Google is drawn a bit beside that of OpenStreetMap.
+    val withinM = if (env.setting("YABRP_SOURCES") == null && env.setting("YABRP_GOOGLE_SERVER_KEY") != null || env.setting("YABRP_SOURCES") == "google") 20.0 else 8.0
+    val sources = externalSources(database, env).run { ExternalSources(routes, KnownTunnels(elevation, RoadStructures(files), withinM), weather, places) }
     val port = listenPort(env)
-    val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, chargers = chargers, code = code, sending = AccessCode.toSend(dataDir)) }
+    val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, sources, chargers = chargers, code = code, sending = AccessCode.toSend(dataDir)) }
     server.monitor.subscribe(ServerReady) { println(welcome(port, code)) }
     server.start(wait = true)
 }

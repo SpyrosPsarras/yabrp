@@ -167,6 +167,7 @@ The simulator is in the tests, `yabrp.server.simulator`. It drives plans with it
 mkdir -p server/build/sim-data
 cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db server/build/sim-data/
 python3 scripts/sim-tunnels.py
+cp -r ~/.local/share/yabrp-dev/structures server/build/sim-data/
 ./gradlew :server:test --tests '*SimulatedDrives*' -i
 ```
 
@@ -203,6 +204,8 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 | The server | keeps that part of the old road with its turns and asks for a road from there, in the driving direction (`ReplanRequest.aheadM`, `RoadAhead.kt`). It never keeps road past 300 m before the next stop or ferry |
 | Fits | the car is still at least 12 s and 150 m before the point where the two roads part, and the battery is within 3 points of the new plan. Off the road: within 60 m of the new one |
 | Does not fit | it asks once more by itself, now with the real answer time. After that the old plan stays and the app says so |
+| Off the road, and no answer fits | asks again after 1, 2, 4, 8 and then every 15 minutes, until the car has driven 1 km on a road of the plan |
+| On board of a ferry | a place more than 400 m from any road and near the line of a ferry of `OsrmRoutes.kt` is on the water. The plan starts at the port ahead, when the ship gets there (`Plan.startsOnShip`). Until then the battery stays, and nothing warns or asks. The port is the one in the driving direction, or without one the port nearer to the next stop. Ferries that are not in the list, such as those over the fjords, are only known when the plan had them |
 | Accept, too late | the plan is not taken. yabrp plans again |
 
 **When the driver does nothing** the warning stays. yabrp looks for chargers of 40 kW or more within 3 km of the road ahead and names the last one that the car reaches with 3%, also on the car screen. The question comes back, with the voice and a new notification, 15 km before it, 5 km before it, and when no charger is in reach any more. Without a signal it uses the chargers of the alternatives.
@@ -274,7 +277,7 @@ A hidden start is a square of a fixed grid. Everything inside it is left out, an
 
 ## Tunnels and bridges
 
-`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner does not use it yet.
+`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner takes a height at both ends and draws a straight line between (`KnownTunnels`). The 15% rule of `RoadHeights.kt` is only for a road through a country without data yet.
 
 ```kotlin
 val found = structures.along(route.points, withinM = 8.0, along = metresOfEachPoint)
@@ -302,6 +305,14 @@ YABRP_SURVEY=$HOME/yabrp-survey ./gradlew :server:test --tests '*SurveyedRoads*'
 The surveyed heights are from Statens vegvesen, Nasjonal vegdatabank (NVDB), under the [Norwegian Licence for Open Government Data](https://www.nvdb.no/en/how-to-use-nvdb/terms-of-use-of-data-in-nvdb/). The repository has none of them.
 
 The real tunnels matter where many short ones follow each other, as between Voss and Bergen. There `roadHeights` alone is off by up to 68 m. On the other two roads it is as good. The climb that is left over is mostly noise of the terrain beside a road cut into a mountainside, and not tunnels.
+
+That noise belongs to the height every 200 m of this check. The planner takes one every 800 m, and there the tunnels are enough. A dead band alone is not, and on top of the tunnels it hides real climbs. Climb in metres, the mean of four positions of the samples. "Hidden" is the most energy that the plan misses between any two places, in battery points of the e-Golf, for the worst position:
+
+| Road | Surveyed | 15% rule: climb, hidden | 15% rule and ±5 m | Tunnels | Tunnels and ±5 m |
+|---|---|---|---|---|---|
+| Voss to Bergen | 761 | 1,335, 2.2 | 1,086, 2.4 | 741, 1.1 | 501, 1.8 |
+| E6 past Kvam | 298 | 303, 1.0 | 264, 1.1 | 271, 0.3 | 233, 0.5 |
+| Lysebotn to Sirdal | 1,222 | 1,097, 3.6 | 1,026, 3.6 | 1,111, 1.3 | 1,037, 1.6 |
 
 ## Where things are set
 

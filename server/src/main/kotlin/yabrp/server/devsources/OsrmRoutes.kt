@@ -11,6 +11,7 @@ import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.google.orFail
 import yabrp.server.planner.FerryGuess
 import yabrp.server.planner.LatLon
+import yabrp.server.planner.Landing
 import yabrp.server.planner.Pace
 import yabrp.server.planner.part
 import yabrp.server.planner.Route
@@ -19,8 +20,10 @@ import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteSource
 import yabrp.server.planner.RouteStep
 import yabrp.server.planner.SourceException
+import yabrp.server.planner.headingDeg
 import yabrp.shared.geo.decodePolyline
 import java.nio.file.Path
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -42,6 +45,13 @@ private const val TIME_FACTOR = 0.85
 /** The same 80%, so that this gives the limit itself. The energy counts with the limit, and only the arrival with [TIME_FACTOR]. */
 private const val LIMIT_FACTOR = 0.8
 private const val PIECE_M = 150.0
+
+/** No ship is closer to a road for long, and hardly any car on land is further away. */
+private const val ON_WATER_M = 400.0
+
+/** Ships sail around islands, so the way over a place beside the line may be this much longer. */
+private const val BESIDE_LINE = 1.1
+private const val BESIDE_LINE_M = 2_000.0
 
 /** A port of OSRM and one of this list are the same within this. */
 private const val SAME_PORT_M = 10_000
@@ -125,6 +135,20 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null, own: String? = null) : R
                 fun List<List<Double>>.with() = trip() + this[leg - 1][from] + this[to][leg] - this[leg - 1][leg]
                 FerryGuess(ferry.name, metres.with(), seconds.with() * TIME_FACTOR + ferry.seconds)
             }.sortedBy { it.seconds }
+        }
+    }
+
+    /** OSRM moves a place on the water to the nearest road, which can be on an island or behind the ship. */
+    override suspend fun landing(here: LatLon, headingDeg: Double?, next: LatLon): Landing? {
+        val ways = ferries.filter { distanceM(it.from, here) + distanceM(here, it.to) < BESIDE_LINE * distanceM(it.from, it.to) + BESIDE_LINE_M }.flatMap { listOf(it, it.back()) }
+        if (ways.isEmpty()) return null
+        val reply = server.get("$url/nearest/v1/driving/${here.lon},${here.lat}?number=1")
+        val toRoad = orFail(NAME) { metres(reply.getValue("waypoints").jsonArray.first().jsonObject) }
+        if (toRoad < ON_WATER_M) return null
+        fun off(ferry: Ferry) = if (headingDeg == null) distanceM(ferry.to, next) else abs((headingDeg(here, ferry.to) - headingDeg + 540).mod(360.0) - 180)
+        return ways.minBy(::off).let { ferry ->
+            val left = distanceM(here, ferry.to)
+            Landing(ferry.name, ferry.to, ferry.crossing * 60 * left / (left + distanceM(ferry.from, here)))
         }
     }
 

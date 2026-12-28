@@ -68,10 +68,11 @@ val DriveState.atCharger get() = ahead.firstOrNull()?.let { it.distanceM < AT_ST
 val DriveState.charging get() = atCharger && filling
 
 /** After two tries without a road the screen stays calm and says what is known, also while yabrp tries again. */
-val DriveState.looksForRoad get() = rerouting && noRoad < 2 && !guess
-val DriveState.foundNoRoad get() = noRoad >= 2
+val DriveState.looksForRoad get() = rerouting && noRoad < 2 && !guess && !toRoad
+val DriveState.foundNoRoad get() = noRoad >= 2 && !guess && !toRoad
 
 const val NO_ROAD = "No new road yet"
+const val TO_ROAD = "Drive to the road"
 const val NO_TURNS = "No turns yet"
 const val GUESSED = "The road service did not answer, so the road is a guess. yabrp asks again."
 const val ON_WATER = "On the water? yabrp goes on when you land."

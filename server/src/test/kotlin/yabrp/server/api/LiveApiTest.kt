@@ -19,6 +19,7 @@ import yabrp.server.google.externalSources
 import yabrp.server.module
 import yabrp.server.planner.Charger
 import yabrp.server.planner.Connector
+import yabrp.server.planner.Landing
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Plug
 import yabrp.server.planner.Route
@@ -208,6 +209,44 @@ class LiveApiTest {
         assertEquals(PlanStatus.OK, rest.plan.status, rest.plan.reason)
         assertTrue("Lunch" in rest.plan.stops.map { it.name })
         assertFalse(live(rest.id, sample(away, 87)).read<LiveReply>().status.offRoute)
+    }
+
+    @Test
+    fun `a new plan and a replan made on the water start at the port, and the car is not off the route`() {
+        val port = LatLon(60.1, 10.75)
+        val water = LatLon(60.1, 10.65)
+        val sea = object : RouteSource {
+            override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
+                val legs = waypoints.zipWithNext { a, b -> distanceM(a, b).let { RouteLeg(it, it / 25, it / 25, listOf(RouteStep(it, it / 25, listOf(a, b)))) } }
+                return Route(waypoints, legs)
+            }
+
+            override suspend fun landing(here: LatLon, headingDeg: Double?, next: LatLon) = if (distanceM(here, water) < 3_000) Landing("A - B", port, 900.0) else null
+        }
+        server(sea) {
+            fun body(stop: LatLon) = """{"stops":[{"lat":${stop.lat},"lon":${stop.lon}},{"lat":60.9,"lon":10.75}],"startBatteryPercent":80,"vehicleId":"vw-e-golf-2019"}"""
+            val made = post("/plans", body(water)).read<PlanResponse>()
+            val again = post("/plans/${made.id}/replan", """{"lat":${water.lat},"lon":${water.lon},"batteryPercent":80,"headingDeg":90}""").read<PlanResponse>()
+            for (plan in listOf(made, again)) {
+                assertEquals(PlanStatus.OK, plan.plan.status, plan.plan.reason)
+                assertTrue(plan.plan.startsOnShip)
+                assertEquals(port.lon, plan.plan.stops.first().lon, 1e-6)
+                assertEquals(80.0, plan.plan.stops.first().departurePercent)
+                assertTrue("A - B" in plan.plan.note!! && "15 minutes" in plan.plan.note!!, plan.plan.note)
+                val request = client.get("/api/v1/plans/${plan.id}/trace").read<PlanTrace>().request
+                assertEquals(now.epochSecond + 900.0, request.departure!!.epochSeconds.toDouble(), 5.0)
+            }
+            repeat(12) { i ->
+                now = now.plusSeconds(60)
+                val status = live(again.id, sample(water.copy(lon = water.lon + i * 0.008), 80)).read<LiveReply>().status
+                assertTrue(!status.offRoute && !status.replan && status.notices.isEmpty(), "minute $i $status")
+                assertEquals(80.0, status.batteryPercent)
+            }
+            // The car drives off the ship.
+            now = now.plusSeconds(120)
+            assertFalse(live(again.id, sample(LatLon(60.12, 10.75), 80)).read<LiveReply>().status.onFerry)
+            assertFalse(post("/plans", body(LatLon(60.1, 10.76))).read<PlanResponse>().plan.startsOnShip)
+        }
     }
 
     @Test

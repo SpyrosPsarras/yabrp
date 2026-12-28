@@ -236,6 +236,36 @@ class LiveDriveTest {
         assertNull(state.message)
     }
 
+    /** On board for this many minutes, at 25 km/h and 3 km beside the road of the plan. A fix every 5 seconds. */
+    private fun sail(minutes: Int, after: () -> Unit = {}) {
+        for (i in 0 until minutes * 12) {
+            drive.add(at(21.0 + i * 0.03, eastKm = 4.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon, speed = 25.0) })
+            // The answer comes before the next fix.
+            main.idle()
+            after()
+        }
+    }
+
+    @Test
+    fun `new roads that never fit are asked for less and less often`() {
+        // The road of each answer is far away, as on a ship.
+        drive.start(roadPlan())
+        sail(8)
+        val asked = server.asked.count { "/replan" in it.line }
+        assertTrue("$asked", asked in 3..6)
+        assertEquals("p1", state.plan!!.id)
+    }
+
+    @Test
+    fun `a plan that starts on the ship is taken at once, and then it is quiet`() {
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(startsOnShip = true) }) }
+        drive.start(roadPlan())
+        sail(8) { if (state.plan!!.id == "p2") assertTrue("${state.status}", state.status!!.run { onFerry && !offRoute } && !state.asks && state.atPort) }
+        assertEquals("p2", state.plan!!.id)
+        assertEquals(1, server.asked.count { "/replan" in it.line })
+        assertTrue(carText(state).title, carText(state).title.startsWith("On the ferry"))
+    }
+
     @Test
     fun `after two answers without a road the screen stays calm, until there is one`() {
         demo(roadPlan(), DemoKind.NORMAL, 20.0)
@@ -258,7 +288,7 @@ class LiveDriveTest {
         assertEquals("No new road yet", carText(state).title)
         assertTrue(carText(state).text, "On the water? yabrp goes on when you land." in carText(state).text)
         replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = encodePolyline(List(40) { km -> at(20.0 + km, eastKm = 3.0) })) }) }
-        sail(140)
+        sail(200)
         assertEquals("p2", state.plan!!.id)
         assertFalse(state.foundNoRoad)
     }
@@ -290,7 +320,7 @@ class LiveDriveTest {
         val asked = server.asked.count { "/replan" in it.line }
         // 10 km take 400 seconds.
         assertTrue("$asked", asked in 2..8)
-        replan = { 200 to json.encodeToString(newPlan(it)) }
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(totals = PlanTotals(120_000.0, 500.0, 0.0, 500.0)) }) }
         for (i in 0..40) {
             drive.add(at(10.1 + i * 0.125).let { LiveSample(state.status!!.utc + 5, lat = it.lat, lon = it.lon, speed = 90.0) })
             main.idle()
@@ -298,6 +328,31 @@ class LiveDriveTest {
         assertEquals("p2", state.plan!!.id)
         assertFalse(state.guess)
         assertFalse(state.asks)
+    }
+
+    @Test
+    fun `a real road takes the place of a guess, also when the car has to drive to it first`() {
+        val guess = roadPlan().run { copy(id = "guess", plan = plan.copy(estimated = true, turns = emptyList())) }
+        // The real road begins 300 m east of the car.
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = encodePolyline(List(80) { km -> at(kmOf(it.lat) + km, eastKm = 0.3) }), totals = PlanTotals(120_000.0, 500.0, 0.0, 500.0)) }) }
+        demo(guess, DemoKind.NORMAL, 3.0)
+        assertEquals("p2", state.plan!!.id)
+        assertTrue(state.toRoad)
+        assertTrue(carText(state).text, "Drive to the road" in carText(state).text)
+        assertFalse(state.looksForRoad || state.foundNoRoad)
+        val now = state.status!!.utc
+        drive.add(at(3.5, eastKm = 0.3).let { LiveSample(now + 20, lat = it.lat, lon = it.lon, speed = 50.0) })
+        assertFalse("it is there", state.toRoad)
+        assertFalse(carText(state).text, "Drive to the road" in carText(state).text)
+    }
+
+    @Test
+    fun `a guess is dashed on the map, and a real road is not`() {
+        val guess = roadPlan().run { copy(plan = plan.copy(estimated = true, turns = emptyList())) }
+        demo(roadPlan(), DemoKind.NORMAL, 3.0)
+        assertFalse(driveScene(state).estimate)
+        assertTrue(driveScene(state.copy(plan = guess)).estimate)
+        assertTrue(yabrp.android.scene(guess.plan).estimate)
     }
 
     @Test

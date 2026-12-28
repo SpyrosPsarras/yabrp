@@ -332,7 +332,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
             if (steady && !off && (if (sea != null) atSea(crossings.indexOf(sea), position) else plan.startsOnShip && !onRoad)) {
                 // Ships do not sail along the straight line of the plan. And a plan made on board starts at the other port.
                 if (sea != null) along = max(along, min(at, sea.endInclusive - ON_BOARD_M))
-                aboard = sea != null
+                aboard = true
                 relevel = true
                 return
             }

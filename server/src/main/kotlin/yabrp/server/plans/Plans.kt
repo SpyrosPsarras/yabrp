@@ -16,6 +16,7 @@ import yabrp.server.google.withoutMessage
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.Drive
 import yabrp.server.planner.ElevationSource
+import yabrp.server.planner.Landing
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Planned
 import yabrp.server.planner.Planner
@@ -48,6 +49,7 @@ import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlin.time.toJavaInstant
@@ -63,6 +65,7 @@ private const val MAX_STEPS = 5_000
 private val WEATHER_EVERY = Duration.ofMinutes(30)
 private val WEATHER_LIMIT = 10.seconds
 private const val AT_STOP_M = 200.0
+private val LATER = Duration.ofHours(1)
 
 /** Nobody has to ask more often than this whether a country is there. */
 private const val SOON_S = 10L
@@ -240,6 +243,27 @@ class Plans(
 
     @OptIn(ExperimentalUuidApi::class)
     suspend fun create(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, replanOf: String? = null): PlanResponse {
+        val landing = if (replan?.onShip == true) null else landing(request, replan?.headingDeg)
+        if (landing == null) return make(request, vehicle, replan, replanOf)
+        // The car can only go on from the port. The road of the plan before says nothing about it.
+        val port = Stop(landing.port.lat, landing.port.lon, "Ferry port")
+        val there = request.copy(stops = listOf(port) + request.stops.drop(1), departure = clock().plusSeconds(landing.seconds.toLong()).toKotlinInstant())
+        val note = "You are on the ferry ${landing.ferry}. The plan starts at the port, in about ${(landing.seconds / 60).roundToInt()} minutes"
+        return make(there, vehicle, Replan(replan?.correction ?: Correction.NONE, null, onShip = true), replanOf, note)
+    }
+
+    /** Where a car on board gets off. A trip for later does not start on a ship. */
+    private suspend fun landing(request: PlanRequest, headingDeg: Double?): Landing? {
+        if (request.departure?.let { it.toJavaInstant() > clock() + LATER } == true) return null
+        val (here, next) = request.stops.map { LatLon(it.lat, it.lon) }
+        return try {
+            sources.routes.landing(here, headingDeg, next)
+        } catch (_: SourceException) {
+            null
+        }
+    }
+
+    private suspend fun make(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, replanOf: String?, note: String? = null): PlanResponse {
         dropOldTrips()
         val id = Uuid.generateV7().toString()
         val created = clock()
@@ -256,7 +280,7 @@ class Plans(
             log.error("plan {} failed", id, e.withoutMessage())
             throw e
         }
-        val plan = planned.plan.copy(startsOnShip = replan?.onShip == true)
+        val plan = planned.plan.run { copy(startsOnShip = replan?.onShip == true, note = listOfNotNull(note, this.note).joinToString(". ").ifEmpty { null }) }
         val durationMs = calls.passedMs()
         val trace = PlanTrace(id, created.toString(), request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction)
         // The reason can name a place, so it is only in the trace.
