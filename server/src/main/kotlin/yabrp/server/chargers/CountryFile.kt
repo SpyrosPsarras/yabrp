@@ -36,7 +36,7 @@ data class CountryEntry(
     val licenceUrl: String,
     val credit: String,
     val changes: String,
-    /** When the source last answered, ISO 8601. Not in the file itself, so that an unchanged country is an unchanged file. */
+    /** How old the data is: when the source last answered, or the time of its map. ISO 8601. Not in the file itself, so that an unchanged country is an unchanged file. */
     val imported: String,
     val stations: Int,
     val size: Int,

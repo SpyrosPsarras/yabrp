@@ -38,9 +38,12 @@ class Published(val bytes: ByteArray) {
     val etag = "\"${sha256(bytes)}\""
 }
 
-/** The last good file of each country, on disk and in memory. The time of a file is the time of its last good import. */
+/**
+ * The last good file of each country, on disk and in memory. The time of a file is the time of its last good import. After a restart that
+ * is also the age that others see, until the next import.
+ */
 class CountryFiles(private val dir: Path, val countries: List<String>) {
-    private class Country(val entry: CountryEntry, val file: Published)
+    private class Country(val entry: CountryEntry, val file: Published, val checked: Instant)
     private class Served(val countries: Map<String, Country>) {
         val list = Published(Json.encodeToString(CountryList(FILE_FORMAT, countries.values.map { it.entry })).toByteArray())
     }
@@ -51,6 +54,8 @@ class CountryFiles(private val dir: Path, val countries: List<String>) {
 
     val entries get() = served.countries.values.map { it.entry }
     val list get() = served.list
+
+    fun checked(country: String): Instant? = served.countries["$country.json.gz"]?.checked
 
     fun file(name: String): Published? = served.countries[name]?.file
 
@@ -67,19 +72,19 @@ class CountryFiles(private val dir: Path, val countries: List<String>) {
     }
 
     /** Reads the file the way a yabrp server does, so nothing goes out that they would refuse. */
-    private fun country(country: String, bytes: ByteArray, imported: Instant): Country {
+    private fun country(country: String, bytes: ByteArray, checked: Instant, asOf: Instant = checked): Country {
         check(bytes.size <= MAX_FILE_BYTES) { "The file for $country is too large" }
         val file = readCountryFile(bytes, country)
         val entry = CountryEntry(
             country, file.source, file.licence, file.licenceUrl, file.credit, file.changes,
-            imported.toString(), file.chargers.size, bytes.size, sha256(bytes),
+            asOf.toString(), file.chargers.size, bytes.size, sha256(bytes),
         )
-        return Country(entry, Published(bytes))
+        return Country(entry, Published(bytes), checked)
     }
 
-    /** Replaces the file of [country], or throws and changes nothing. */
-    fun publish(country: String, source: Source, chargers: List<Charger>, now: Instant): CountryEntry {
-        val new = country(country, writeCountryFile(country, source, chargers), now)
+    /** Replaces the file of [country], or throws and changes nothing. [asOf] is how old the data is. */
+    fun publish(country: String, source: Source, chargers: List<Charger>, now: Instant, asOf: Instant = now): CountryEntry {
+        val new = country(country, writeCountryFile(country, source, chargers), now, asOf)
         val old = served.countries["$country.json.gz"]?.entry
         // A source that answers with a part of its stations looks fine otherwise. Delete the file to accept the change.
         check(old == null || old.source != source.name || new.entry.stations * 2 >= old.stations) {
@@ -104,10 +109,11 @@ class Imports(private val files: CountryFiles, private val env: Map<String, Stri
         for (country in files.countries) {
             val source = bestSource(country, env)
             val old = files.entries.find { it.country == country }
-            if (old != null && old.source == source.name && Instant.parse(old.imported) > now - importEvery) continue
+            if (old != null && old.source == source.name && files.checked(country)!! > now - importEvery) continue
             try {
-                val chargers = source.open(Access(client, env, dataDir, forSharing = true)).chargers(country)
-                val entry = files.publish(country, source, chargers, now)
+                val importer = source.open(Access(client, env, dataDir, forSharing = true))
+                val chargers = importer.chargers(country)
+                val entry = files.publish(country, source, chargers, now, importer.asOf ?: now)
                 log.info("$country: ${entry.stations} stations from ${source.name}, ${entry.size} bytes")
             } catch (e: CancellationException) {
                 throw e

@@ -198,6 +198,19 @@ class OsmImporterTest {
         assertFailsWith<IllegalStateException> { import() }
     }
 
+    @Test
+    fun `the age is that of the map, also when the reply comes from the disk`() = runBlocking {
+        val reply = """{"osm3s":{"timestamp_osm_base":"2026-12-26T21:21:21Z"},"elements":[{"type":"node","id":1,"lat":60.5,"lon":10.5,"tags":{"amenity":"charging_station"}}]}"""
+        val folder = java.nio.file.Files.createTempDirectory("osm")
+        repeat(2) { round ->
+            val client = HttpClient(MockEngine { if (round == 0) respond(reply) else error("not again") })
+            val importer = OsmImporter(client, "http://overpass", folder).also { it.chargers("NO") }
+            assertEquals(java.time.Instant.parse("2026-12-26T21:21:21Z"), importer.asOf)
+        }
+        folder.toFile().deleteRecursively()
+        Unit
+    }
+
     private fun import() = runBlocking { importer.chargers("NO") }
 
     private fun connectors(tags: String): List<Connector> {

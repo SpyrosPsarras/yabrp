@@ -8,6 +8,11 @@ const usual = {
 }
 const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
+// Google's places may stay 29 days (design 9.1).
+const KEEP_GOOGLE_MS = 29 * 86400000
+const mayStay = place => !place?.googleMs || Date.now() - place.googleMs < KEEP_GOOGLE_MS
+kept.trip = kept.trip.map(place => mayStay(place) ? place : null)
+kept.recent = kept.recent.filter(mayStay)
 kept.settings = { ...usual, ...kept.changed }
 /** Keeps only the settings that differ from the defaults, so that a new default reaches everybody who never chose one. */
 function keep() {
@@ -730,7 +735,7 @@ const views = {
   search: () => {
     const input = h('input', { value: '', maxlength: 200, placeholder: target === 0 ? 'Where do you start?' : 'Where to?', 'aria-label': target === 0 ? 'Search a start' : 'Search a place', enterkeyhint: 'search', autocomplete: 'off' })
     const list = h('div', {})
-    const pick = place => { kept.trip[target] = place; kept.recent = [place, ...kept.recent.filter(old => old.label !== place.label)].slice(0, 6); keep(); go('edit', 0, true) }
+    const pick = found => { const place = server?.sources === 'google' && !found.googleMs ? { ...found, googleMs: Date.now() } : found; kept.trip[target] = place; kept.recent = [place, ...kept.recent.filter(old => old.label !== place.label)].slice(0, 6); keep(); go('edit', 0, true) }
     const show = (places, name) => list.replaceChildren(h('div', { class: 'list' }, places.map(place => button('item', place.label, () => pick(place), icon(name),
       h('span', { class: 'grow' }, shortName(place.label), h('span', { class: 'muted small', style: 'display: block' }, place.label.split(', ').slice(1).join(', ')))))))
     const recent = () => kept.recent.length ? show(kept.recent, 'history') : list.replaceChildren(h('p', { class: 'note', style: 'text-align: center; padding: 16px' }, 'Your last places appear here.'))

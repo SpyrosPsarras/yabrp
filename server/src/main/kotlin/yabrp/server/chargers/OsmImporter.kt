@@ -40,6 +40,10 @@ private val publicAccess = setOf(null, "yes", "permissive", "public", "customers
 
 /** OpenStreetMap charging stations through an Overpass server. Needs no key. */
 class OsmImporter(private val client: HttpClient, private val url: String, private val cacheDir: Path) : ChargerImporter {
+    /** The server can be days behind OpenStreetMap, and says so. */
+    override var asOf: Instant? = null
+        private set
+
     override suspend fun chargers(country: String): List<Charger> {
         val file = cacheDir.resolve("osm-$country.json")
         cached(file)?.let { return parse(it) }
@@ -69,6 +73,7 @@ class OsmImporter(private val client: HttpClient, private val url: String, priva
         val root = Json.parseToJsonElement(reply).jsonObject
         // Overpass reports a timeout with status 200, a remark and only a part of the stations.
         root.text("remark")?.let { error("Overpass did not finish: $it") }
+        asOf = root.child("osm3s")?.text("timestamp_osm_base")?.let { runCatching { Instant.parse(it) }.getOrNull() }
         return root.getValue("elements").jsonArray.mapNotNull { charger(it.jsonObject) }
     }
 

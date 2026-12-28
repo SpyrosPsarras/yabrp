@@ -41,6 +41,7 @@ import yabrp.server.chargers.RoadChargers
 import yabrp.server.google.MAX_PLACES
 import yabrp.server.google.PlaceSearch
 import yabrp.server.google.SOURCE_UNAVAILABLE
+import yabrp.server.google.withoutMessage
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
@@ -119,7 +120,7 @@ fun Application.installErrorReplies() {
         // The page is gone, so there is nobody to answer.
         exception<CancellationException> { _, _ -> }
         exception<Throwable> { call, e ->
-            log.error("A request failed", e)
+            log.error("A request failed", e.withoutMessage())
             call.respond(HttpStatusCode.InternalServerError, ApiError("INTERNAL", "Something went wrong on the server. Its log says more"))
         }
         status(HttpStatusCode.NotFound) { call, status -> call.respond(status, ApiError("NOT_FOUND", "This address does not exist")) }

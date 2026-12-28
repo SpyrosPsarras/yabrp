@@ -502,7 +502,10 @@ class ApiTest {
         val google = mapOf("YABRP_GOOGLE_SERVER_KEY" to "made-up-server-key")
         val world = externalSources(database, fake)
         var id = ""
-        server(google, world) { id = post("/plans", trip()).read<PlanResponse>().id }
+        server(google, world) {
+            id = post("/plans", trip()).read<PlanResponse>().id
+            assertEquals(400, post("/plans/$id/links", "{}").status.value)
+        }
         server(google, world) { assertEquals(404, client.get("/api/v1/plans/$id").status.value) }
         assertEquals(0, database.read { db -> db.createStatement().use { it.executeQuery("SELECT count(*) FROM plan").use { row -> row.next(); row.getInt(1) } } })
     }
@@ -595,6 +598,38 @@ class ApiTest {
         assertNotEquals(0, lines.size, output.toString())
         assertTrue(lines.any { "ok" in it })
         for (place in listOf("59.9", "10.75", "61.1", "Oslo", "Lillehammer")) assertFalse(place in lines.joinToString().replace(id, ""), lines.toString())
+    }
+
+    @Test
+    fun `no call writes a place into the log, also when it fails`() {
+        val output = ByteArrayOutputStream()
+        val out = System.out
+        System.setOut(PrintStream(output, true))
+        val line = Json.encodeToString(yabrp.shared.geo.encodePolyline(listOf(LatLon(60.5123, 11.0712), LatLon(61.0, 11.0712))))
+        val world = externalSources(database, fake)
+        val places = object : PlaceSearch {
+            override suspend fun search(text: String) = if (text == "Hamar") listOf(Place("Hamar, Storgata 1", LatLon(60.7945, 11.0679), null)) else error("No place near 60.7945 for $text")
+            override suspend fun at(position: LatLon) = error("Nothing at $position")
+        }
+        try {
+            server(sources = ExternalSources(world.routes, world.elevation, world.weather, places)) {
+                val plan = post("/plans", trip()).read<PlanResponse>()
+                for ((path, body) in listOf(
+                    "/destinations/search" to """{"text":"Hamar"}""", "/destinations/search" to """{"text":"Storgata"}""", "/places/at" to """{"lat":60.7945,"lon":11.0679}""",
+                    "/road" to """{"places":[{"lat":60.5123,"lon":11.0712},{"lat":60.7945,"lon":11.0679}]}""", "/chargers" to """{"vehicleId":"vw-e-golf-2019","line":$line}""",
+                    "/telemetry" to """[{"lat":60.7945,"lon":11.0679,"soc":50,"what":1},{"lat":60.7945,"soc":500}]""", "/plans/${plan.id}/links" to "{}",
+                    "/plans/${plan.id}/replan" to """{"lat":60.5123,"lon":10.6,"batteryPercent":50}""", "/plans/${plan.id}/live" to """{"samples":[{"lat":60.5123,"lon":10.6,"soc":50}]}""",
+                    "/plans" to """{"stops":[{"lat":60.7945,"lon":11.0679}],"wrong":1}""",
+                )) post(path, body)
+                client.get("/abrp/1/tlm/send?token=any&tlm=%7B%22soc%22%3A50%2C%22lat%22%3A60.7945%7D")
+                client.get("/abrp/1/tlm/send?token=any&tlm=60.7945")
+            }
+        } finally {
+            System.setOut(out)
+        }
+        val log = output.toString().lines().joinToString("\n") { it.substringAfter(' ') } // without the time, which can look like a position
+        assertContains(log, "plan ")
+        for (place in listOf("59.9", "10.75", "61.1", "60.79", "11.06", "60.51", "11.07", "Oslo", "Lillehammer", "Hamar", "Storgata")) assertFalse(place in log, "$place in\n${log.lines().filter { place in it }.take(3)}")
     }
 
     private fun withRoutes(routes: RouteSource) =

@@ -12,6 +12,7 @@ import yabrp.server.Metrics
 import yabrp.server.chargers.RoadChargers
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.SOURCE_UNAVAILABLE
+import yabrp.server.google.withoutMessage
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.Drive
 import yabrp.server.planner.ElevationSource
@@ -252,7 +253,7 @@ class Plans(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            log.error("plan {} failed", id, e)
+            log.error("plan {} failed", id, e.withoutMessage())
             throw e
         }
         val plan = planned.plan

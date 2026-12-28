@@ -70,6 +70,21 @@ class DataServerTest {
     }
 
     @Test
+    fun `an old map says its own time, and is asked for only once a day`() = runBlocking {
+        var asked = 0
+        val osm = HttpClient(MockEngine {
+            asked++
+            respond("""{"osm3s":{"timestamp_osm_base":"${now.minus(Duration.ofDays(5))}"},"elements":[{"type":"node","id":1,"lat":49.6,"lon":6.1,"tags":{"amenity":"charging_station","socket:type2":"2","socket:type2:output":"22 kW"}}]}""")
+        })
+        val files = CountryFiles(dir.resolve("osm"), listOf("LU"))
+        val imports = Imports(files, emptyMap(), osm, dir)
+        repeat(2) { imports.importDue(now.plusSeconds(it * 3600L)) }
+
+        assertEquals(now.minus(Duration.ofDays(5)).toString(), files.entries.single().imported)
+        assertEquals(1, asked)
+    }
+
+    @Test
     fun `an unchanged file is not sent again`() = served {
         for (path in listOf("/v1/countries.json", "/v1/chargers/NO.json.gz")) {
             val etag = assertNotNull(client.get(path).headers["ETag"])
