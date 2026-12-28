@@ -293,7 +293,7 @@ class LiveApiTest {
 
     @Test
     fun `telemetry keeps the newest battery value`() = server {
-        assertEquals(404, client.get("/api/v1/telemetry/latest").status.value)
+        assertEquals(204, client.get("/api/v1/telemetry/latest").status.value)
         val t = now.epochSecond
         val reply = post("/telemetry", """[{"utc":$t,"soc":61.5,"lat":60.0,"lon":10.0,"note":"x"},{"utc":${t - 60},"soc":70},{"soc":130},{"utc":${t - 5},"power":3}]""").read<TelemetryReply>()
         assertEquals(TelemetryReply(accepted = 3, dropped = 1), reply)

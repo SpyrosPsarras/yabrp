@@ -270,7 +270,8 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             val body = json()
             call.respond(telemetry.add(decode<List<LiveSample>>(body), unknownFields(body)))
         }
-        get("/telemetry/latest") { call.respond(telemetry.latest() ?: throw notFound("A battery value")) }
+        // Nothing yet is no error. A browser shows each 404 as one.
+        get("/telemetry/latest") { telemetry.latest()?.let { call.respond(it) } ?: call.respond(HttpStatusCode.NoContent) }
     }
 }
 
