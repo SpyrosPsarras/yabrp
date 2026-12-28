@@ -88,7 +88,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** The answer of the driver. Null: the car did not charge, so the battery stays as it is. */
     fun charged(percent: Int?) {
         chargeQuestion.value = null
-        if (percent != null) live.type(percent)
+        if (percent != null) live.charged(percent)
     }
 
     /** Another navigation app took over: no turns, no voice and nothing for the car's own display. */
@@ -174,6 +174,14 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         scope.launch {
             live.state.map { it.news }.distinctUntilChanged { a, b -> a?.kind == b?.kind && a?.stopIndex == b?.stopIndex && a?.sinceUtc == b?.sinceUtc }.collect {
                 if (it != null && app.model.state.value.sound != Sound.OFF) voice.say(it.text.replace("%", " percent").removeSuffix(" Replan?"), warning = true)
+            }
+        }
+        scope.launch {
+            // A battery value or a new plan ends the question.
+            live.state.map { it.unseenCharge }.distinctUntilChanged().collect { index ->
+                val state = live.state.value
+                val stop = index?.let { state.plan?.plan?.stops?.getOrNull(it) }
+                chargeQuestion.value = stop?.let { ChargeQuestion(it.name, state.status?.batteryPercent ?: 0.0, it.departurePercent ?: 80.0) }
             }
         }
         scope.launch {

@@ -5,6 +5,7 @@ import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.nearest
+import yabrp.shared.live.LATE_S
 import yabrp.shared.plan.Plan
 import kotlin.math.max
 import kotlin.math.min
@@ -27,6 +28,9 @@ class DemoDrive(plan: Plan, private val kind: DemoKind, startUtc: Double, privat
     private var next = 1
     private var chargeUntil: Double? = null
     private var dongle = true
+
+    /** The battery values on their way to the dashboard, with their times. */
+    private val shown = ArrayDeque<Pair<Double, Double>>()
 
     private class Road(val plan: Plan) {
         val profile = plan.profile!!
@@ -104,6 +108,11 @@ class DemoDrive(plan: Plan, private val kind: DemoKind, startUtc: Double, privat
 
     private fun sample(speed: Double, battery: Boolean): LiveSample {
         val here = here()
-        return LiveSample(utc, if (battery && dongle) (percent * 10).roundToInt() / 10.0 else null, speed = speed, lat = here.lat, lon = here.lon, source = "demo")
+        // As late as the tracker expects it from a real car. A car that stops shows the right value before it goes silent.
+        val last = !battery && shown.isNotEmpty()
+        if (!battery) shown.clear() else shown += utc to percent
+        while (shown.size > 1 && shown[1].first <= utc - LATE_S) shown.removeFirst()
+        val percent = shown.firstOrNull()?.second ?: percent
+        return LiveSample(utc, if ((battery || last) && dongle) (percent * 10).roundToInt() / 10.0 else null, speed = speed, lat = here.lat, lon = here.lon, source = "demo")
     }
 }

@@ -209,23 +209,42 @@ class TripTrackerTest {
     }
 
     @Test
-    fun `a charge that the car says nothing about is taken from the plan`() {
+    fun `waiting at a charger without a battery value is no charge`() {
+        val car = car()
+        car.drive(99.9)
+        val before = car.status.batteryPercent
+        car.shows = { null }
+        // 20 minutes behind another car.
+        car.stand(minutes = 20.0, kw = 0.0)
+        assertTrue(car.status.batteryPercent <= before + 0.1, "$before -> ${car.status.batteryPercent}")
+        assertNull(car.tracker.unseenCharge, "it is still there")
+        car.drive(105.0)
+        assertEquals(1, car.tracker.unseenCharge)
+        // 43% are not enough for the next 75 km with the minimum of 15%.
+        assertTrue(car.status.stops.first().arrivalPercent < 15, "${car.status}")
+        assertEquals(NoticeKind.LOW_ARRIVAL, car.status.notices.single().kind)
+        // The driver answers 5 km later: it was a charge to 80%.
+        near(80 - 5 * 150 / 320.0, car.tracker.afterCharge(80.0), 0.3)
+        car.tracker.add(car.sample().copy(utc = car.utc + 1, soc = car.tracker.afterCharge(80.0), source = "manual"))
+        assertNull(car.tracker.unseenCharge)
+        near(80 - 5 * 150 / 320.0, car.status.batteryPercent, 0.3)
+        assertEquals(emptyList(), car.status.notices)
+    }
+
+    @Test
+    fun `after a charge that the car was silent about, its next value counts at once`() {
         val car = car()
         car.drive(100.0)
         car.shows = { null }
         car.stand(minutes = 30.0, kw = -30.0)
         assertFalse(car.status.batteryLive)
-        near(80.0, car.status.batteryPercent, 1.0)
         car.percent = 74.0
-        car.drive(110.0)
-        assertEquals(emptyList(), car.status.notices)
-        near(80 - 10 * 150 / 320.0, car.status.batteryPercent, 1.0)
-        // The car speaks again, and its value counts at once.
         val driving = car.driving
         car.shows = { it }
-        car.drive(110.1)
+        car.drive(101.0)
         near(car.percent, car.status.batteryPercent, 0.5)
         assertEquals(driving, car.driving)
+        assertNull(car.tracker.unseenCharge)
     }
 
     @Test

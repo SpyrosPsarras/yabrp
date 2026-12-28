@@ -29,6 +29,9 @@ data class ChargeRecord(val name: String, val fromPercent: Double, val toPercent
 @Serializable
 data class DrivePoint(val ms: Long, val metres: Double, val percent: Double, val kmh: Double? = null)
 
+/** So many points more, away from a charger, are the charge before. */
+private const val SILENT_CHARGE = 5.0
+
 /** Writes down a drive while it runs. A replan starts the metres of the plan again, but not those of the drive. */
 class DriveRecorder(private val now: () -> Long) {
     private var record: DriveRecord? = null
@@ -49,7 +52,10 @@ class DriveRecorder(private val now: () -> Long) {
         val metres = old.metres + max(0.0, status.distanceM - before)
         this.plan = plan.id
         planM = max(before, status.distanceM)
-        val charges = if (!state.atCharger) old.charges else {
+        val charges = if (!state.atCharger) {
+            // The car was silent at the charger, and only now it is known what it charged. Nothing else gives so much.
+            if (percent - old.endPercent < SILENT_CHARGE) old.charges else old.charges.dropLast(1) + listOfNotNull(old.charges.lastOrNull()?.run { copy(toPercent = max(toPercent, percent)) })
+        } else {
             val name = plan.plan.stops.getOrNull(state.ahead.first().index)?.name ?: "Charger"
             val last = old.charges.lastOrNull()?.takeIf { it.name == name }
             if (last != null) old.charges.dropLast(1) + last.copy(toPercent = max(last.toPercent, percent), endMs = now()) else old.charges + ChargeRecord(name, percent, percent, now(), now())

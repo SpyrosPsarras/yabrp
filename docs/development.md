@@ -122,6 +122,7 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Surplus | also needs its doubt on top. Starts 8 points above the plan at the next charge stop, ends below 5. Or when the trip works without that charger with 5 points to spare |
 | Off the route | two positions more than 1 km away. Ends within 500 m |
 | Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
+| A charge stop without a battery value | no charge, until the driver or the car says so. The car may have waited for a free charger. The warnings use the lower value |
 | Typed value | counts like the best value of the car and teaches at once, also at a stop. More than 10 points off, it only sets the battery |
 | Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
 
@@ -163,6 +164,15 @@ The simulated car has its own heights: the ground, with straight lines only thro
 | E16 Voss to Bergen, 36 km of tunnel | 862 | 358 to 830 | |
 
 A tunnel under a gentle hill counts as a climb. That is too much energy and the careful side.
+
+### What a drive in the car must measure
+
+Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumptions, and the first real drives must replace them:
+
+| Assumption | Now | How to measure it |
+|---|---|---|
+| Age of the battery value, `LATE_S` | 20 seconds | with power in the samples: how long after the power rises at the foot of a climb the battery % falls faster |
+| Extra for a climb ahead, `CLIMB_CARE` | 5% | the battery used on a climb of at least 300 m against the plan, on a day without wind |
 
 ## A replan while the car drives
 
@@ -209,7 +219,7 @@ Without a Google key the button says Start drive, and the trip runs without turn
 YABRP_TEST_SERVER=http://127.0.0.1:8099 ./gradlew :android:testDebugUnitTest --tests '*RealServerTest*' --rerun -i
 ```
 
-yabrp does not ask a car that charges, so the dongle is silent at a charger. `TripTracker` then counts the charge at the speed of the plan. After charging, Continue asks the dongle again.
+yabrp does not ask a car that charges, so the dongle is silent at a charger. `TripTracker` then keeps the battery as it was. When the car has left the charger by 500 m and there is still no value, the app asks "Did you charge? To how much?" (`unseenCharge`), and takes off what the road since the charger needs. After charging, Continue asks the dongle again.
 
 ## Maps and turns without a Google key (prototype)
 

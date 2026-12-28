@@ -42,24 +42,27 @@ private const val BATTERY_NOISE = 1.4
 /** The same error stays in the next values, so a bit more road is not a new look at the battery. Each comparison counts with this doubt. */
 private const val COMPARE_NOISE = 2.0
 
+// Two assumptions. The first real drives must replace them, see "What a drive in the car must measure" in docs/development.md.
+
 /**
- * How old the battery value of a car is, as long as nobody has measured it. On a steep climb 30 seconds hide more than a point, so the
- * value is moved to now before it is compared. An assumption: with it, simulated cars that are 30 seconds late still get each warning
- * before the top, and those that are 5 seconds late get few false ones. Replace it when a real car was measured.
+ * How old the battery value of a car is, in seconds. On a steep climb 30 seconds hide more than a point, so the value is moved to now
+ * before it is compared. With 20, simulated cars that are 30 seconds late still get each warning before the top, and those that are
+ * 5 seconds late get few false ones.
  */
-private const val LATE_S = 20.0
+const val LATE_S = 20.0
+
+/**
+ * A climb ahead counts for this much more in the warnings, until the car has shown how it climbs. Nothing on a flat road tells whether
+ * the motor or the battery is a bit worse than the profile, and at the top it is too late. For 900 m it is 0.7 battery points.
+ */
+private const val CLIMB_CARE = 0.05
+
+/** After this much, about 300 m of climbing, a third of [CLIMB_CARE] is left, and what the car really used is in the driving factor. */
+private const val CLIMB_SHOWN_WH = 1_500.0
 
 /** The power counts as the one of now within this. It is smoothed over [POWER_MEAN_S], because it jumps with each bump. */
 private const val POWER_FRESH_S = 15.0
 private const val POWER_MEAN_S = 30.0
-
-/**
- * A climb ahead counts for 5% more, until the car has shown how it climbs. Nothing on a flat road tells whether the motor or the
- * battery is a bit worse than the profile, and at the top it is too late. For 900 m that is 0.7 battery points. After
- * [CLIMB_SHOWN_WH], about 300 m of climbing, a third of it is left, and what the car really used is in the driving factor.
- */
-private const val CLIMB_CARE = 0.05
-private const val CLIMB_SHOWN_WH = 1_500.0
 
 /** Before the trip, two out of three cars are within this share of the model. */
 private const val DRIVING_SPREAD = 0.15
@@ -209,6 +212,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private var stillSince = 0.0
     private var standing = false
 
+    /** A car that has only just started cannot show an old value. */
+    private var drivingSince = 0.0
+
     private var soc: Double? = null
     private var socTime = 0.0
     private val odd = mutableListOf<Double>()
@@ -239,8 +245,14 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private var relevel = true
     private var levelShown = false
 
-    /** The battery at the start of a charge that the car says nothing about. */
-    private var chargeFrom: Double? = null
+    /** The charge stop where the car stood without a battery value. Nobody knows whether it charged, so the battery stays as it was. */
+    private var silentStop: Int? = null
+
+    /** The same after the car has left the stop. The driver has to say whether it charged. Null again with the next battery value. */
+    val unseenCharge get() = silentStop?.takeIf { along > stopM[it] + AT_STOP_M }
+
+    /** What is in the battery now, if the car left the stop of [unseenCharge] with [percent]. */
+    fun afterCharge(percent: Double) = unseenCharge?.let { percent(wh(percent) - road.between(stopM[it], along).wh(correction)) } ?: percent
 
     /** The battery is a guess after a time in which the car was silent, so the next value of the car counts as it is. */
     private var guessed = false
@@ -274,6 +286,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         if (time == 0.0) {
             markTime = utc
             stillSince = utc
+            // A new plan starts on the way.
+            drivingSince = if ((sample.speed ?: 0.0) > 30) utc - LATE_S else utc
         }
         time = utc
         book.power(sample, utc)
@@ -283,13 +297,14 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         }
         if (position != null) move(position)
         standing = utc - stillSince >= STILL_S || sample.isParked == 1 || sample.isCharging == 1
+        if (standing) drivingSince = utc
         val typed = battery != null && sample.source == "manual"
         val good = battery != null && !typed && believe(battery)
-        if (!standing) chargeFrom = null
+        if (battery != null && (typed || good)) silentStop = null
         when {
             typed -> typed(battery)
             (standing || off || aboard || relevel || guessed) && good -> level()
-            !off && utc - socTime > FRESH_S && (standing || aboard) -> if (!chargeUnseen()) pause()
+            !off && utc - socTime > FRESH_S && (standing || aboard) -> pause()
             !standing && !off && !aboard && !relevel && good && along - markM >= (if (levelShown) LEARN_FIRST_M else LEARN_EVERY_M) -> learn()
         }
         watch()
@@ -367,7 +382,6 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         correct(battery, TYPED_NOISE)
         relevel = false
         guessed = false
-        chargeFrom = null
         levelShown = false
         step(StepKind.CORRECTION, "typed ${text(value)}, estimate ${text(percent(before))}")
     }
@@ -410,13 +424,13 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         gapSinceMark = false
         relevel = false
         guessed = false
-        chargeFrom = null
         if (!levelShown) step(StepKind.LEVEL, if (off) "off the route" else if (aboard) "on the ferry" else if (standing) "standing or charging" else "start, gap or jump")
         levelShown = true
     }
 
     /** The car stands still or is on a ferry, and is silent: it is switched off, so it needs nothing until it drives again. */
     private fun pause() {
+        if (standing) stopM.indices.firstOrNull { plan.stops[it].chargeMinutes > 0 && abs(stopM[it] - along) <= AT_STOP_M }?.let { silentStop = it }
         book.close()
         advance()
         guessed = true
@@ -452,31 +466,14 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         batteryVar *= 1 - batteryShare
     }
 
-    /** The car stands at a charger and is silent: yabrp does not ask a car that charges. It charges as fast as the plan says. False away from a charger. */
-    private fun chargeUnseen(): Boolean {
-        val i = stopM.indices.firstOrNull { standing && plan.stops[it].chargeMinutes > 0 && abs(stopM[it] - along) <= AT_STOP_M } ?: return false
-        val stop = plan.stops[i]
-        book.close()
-        val from = chargeFrom ?: rolling().also { chargeFrom = it }
-        val full = max(from, wh(stop.departurePercent ?: 0.0))
-        val perSecond = max(0.0, wh((stop.departurePercent ?: 0.0) - (stop.arrivalPercent ?: 0.0))) / (stop.chargeMinutes * 60)
-        battery = min(full, from + perSecond * (time - stillSince))
-        batteryVar = wh(JUMP_POINTS).pow(2)
-        bothVar = 0.0
-        markM = along
-        markTime = time
-        relevel = false
-        guessed = true
-        return true
-    }
-
     /** What the car took from the battery while its value was on the way, so that the value counts for here and now. */
     private fun shownNow(): Double {
         val shown = wh(soc!!)
         if (standing || off || aboard) return shown
-        kw?.takeIf { time - kwTime <= POWER_FRESH_S }?.let { return shown - it / 3.6 * LATE_S }
+        val lateS = min(LATE_S, time - drivingSince)
+        kw?.takeIf { time - kwTime <= POWER_FRESH_S }?.let { return shown - it / 3.6 * lateS }
         val part = road.between(max(0.0, along - 500), along)
-        return if (part.seconds > 0) shown - part.wh(correction) / part.seconds * speed * LATE_S else shown
+        return if (part.seconds > 0) shown - part.wh(correction) / part.seconds * speed * lateS else shown
     }
 
     private fun learn() {
