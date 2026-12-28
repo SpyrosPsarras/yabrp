@@ -1,0 +1,136 @@
+package yabrp.server.places
+
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.get
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.contentLength
+import io.ktor.http.isSuccess
+import io.ktor.utils.io.jvm.javaio.toInputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import yabrp.server.chargers.importClient
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Locale
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.fileSize
+import kotlin.io.path.outputStream
+import kotlin.system.exitProcess
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.TimeSource
+
+/** Geofabrik's list of its files, https://download.geofabrik.de/technical.html. */
+private const val FILES = "https://download.geofabrik.de/index-v1-nogeom.json"
+
+private const val MB = 1_000_000
+
+/** So much stays free on the disk. */
+private const val SPARE = 1_000L * MB
+
+/** The program argument `import-places NO`. Ends the process with 1 when a country failed. */
+fun main(args: Array<String>) {
+    val countries = args.map { it.uppercase() }.distinct()
+    if (countries.isEmpty() || countries.any { it !in Locale.getISOCountries() }) {
+        System.err.println("Name the countries, for example: import-places NO SE")
+        exitProcess(2)
+    }
+    val dataDir = Path.of(System.getenv("YABRP_DATA_DIR") ?: "/data")
+    val store = PlaceStore(dataDir.resolve("places.db"))
+    val failed = importClient().use { client ->
+        countries.filter { country ->
+            runCatching { runBlocking { println(importPlaces(country, client, dataDir, store) { println("$country: $it") }) } }
+                .onFailure { System.err.println("$country: import failed, the old places stay. ${it.message ?: it.javaClass.simpleName}") }.isFailure
+        }
+    }
+    if (failed.isNotEmpty()) exitProcess(1)
+}
+
+/** Loads the map of a country, keeps the places that yabrp shows, and deletes the map. Returns a line for the user. */
+suspend fun importPlaces(country: String, client: HttpClient, dataDir: Path, store: PlaceStore, say: (String) -> Unit): String {
+    val url = checkNotNull(mapFile(client.get(FILES).run { check(status.isSuccess()) { "Geofabrik answered with HTTP status ${status.value}" }; bodyAsText() }, country)) { "Geofabrik has no map of $country" }
+    dataDir.createDirectories()
+    val map = dataDir.resolve("map-$country.osm.pbf")
+    try {
+        val start = TimeSource.Monotonic.markNow()
+        load(client, url, map, say)
+        val loaded = start.elapsedNow()
+        say("Reading it")
+        val places = withContext(Dispatchers.IO) { places(map) }
+        check(places.isNotEmpty()) { "The map has no places" }
+        val size = map.fileSize()
+        withContext(Dispatchers.IO) { store.replace(country, places) }
+        val counts = places.groupingBy { it.kind }.eachCount().toSortedMap().entries.joinToString { (kind, count) -> "$count ${kind.name.lowercase().replace('_', ' ')}" }
+        return "$country: $counts. Loaded ${size / MB} MB in ${loaded.inWholeSeconds} s, read in ${(start.elapsedNow() - loaded).inWholeSeconds} s. places.db has ${store.file.fileSize() / 1000} kB"
+    } finally {
+        map.deleteIfExists()
+    }
+}
+
+/** The smallest file that has the whole [country] in it. */
+internal fun mapFile(index: String, country: String): String? = Json.parseToJsonElement(index).jsonObject["features"]!!.jsonArray
+    .map { it.jsonObject["properties"]!!.jsonObject }
+    .mapNotNull { file ->
+        val countries = (file["iso3166-1:alpha2"] as? JsonArray)?.map { it.jsonPrimitive.content } ?: return@mapNotNull null
+        val url = (file["urls"]?.jsonObject?.get("pbf") as? JsonPrimitive)?.content
+        if (country in countries && url != null) countries.size to url else null
+    }.minByOrNull { it.first }?.second
+
+// shortcut: a broken download starts again from zero, ask for the rest with a Range header when somebody loads a very large country.
+private suspend fun load(client: HttpClient, url: String, to: Path, say: (String) -> Unit) = client.prepareGet(url) { timeout { requestTimeoutMillis = 6.hours.inWholeMilliseconds } }.execute { reply ->
+    check(reply.status.isSuccess()) { "Geofabrik answered with HTTP status ${reply.status.value}" }
+    val size = checkNotNull(reply.contentLength()) { "Geofabrik does not say how large the map is" }
+    val free = Files.getFileStore(to.parent).usableSpace
+    check(size + SPARE < free) { "The map needs ${size / MB} MB for a short time, and the disk has only ${free / MB} MB free" }
+    say("Loading ${size / MB} MB from $url. It is deleted after reading")
+    withContext(Dispatchers.IO) { to.outputStream().use { reply.bodyAsChannel().toInputStream().copyTo(it, 1 shl 16) } }
+    check(to.fileSize() == size) { "The download stopped halfway" }
+}
+
+/** The places in a map file. A building has only the numbers of its corners, so a second pass looks up the first one of each. */
+// shortcut: hotels that are a relation of several buildings are missing. They are few, so nobody reads relations yet.
+internal fun places(map: Path): List<OsmPlace> {
+    val found = mutableListOf<OsmPlace>()
+    val buildings = mutableListOf<Pair<Long, OsmPlace>>()
+    readOsm(map, tagged = { thing ->
+        for (kind in kinds(thing.tags)) {
+            val camera = kind == PlaceKind.SPEED_CAMERA
+            val place = OsmPlace("${if (thing.way) "way" else "node"}/${thing.id}", kind, thing.tags["name"], thing.lat, thing.lon, thing.tags["maxspeed"].takeIf { camera }, thing.tags["direction"].takeIf { camera })
+            if (thing.way) buildings += thing.firstNode to place else found += place
+        }
+    })
+    val corners = buildings.map { it.first }.toLongArray().apply { sort() }
+    val at = HashMap<Long, Pair<Double, Double>>()
+    readOsm(map, node = { id, lat, lon -> if (corners.binarySearch(id) >= 0) at[id] = lat to lon })
+    return found + buildings.mapNotNull { (corner, place) -> at[corner]?.let { (lat, lon) -> place.copy(lat = lat, lon = lon) } }
+}
+
+private val CLOSED = setOf("private", "no")
+
+/** A restaurant with toilets for everybody counts as both. */
+internal fun kinds(tags: Map<String, String>): List<PlaceKind> {
+    if (tags["access"] in CLOSED) return emptyList()
+    val kind = when (tags["amenity"]) {
+        "toilets" -> PlaceKind.TOILETS
+        "restaurant" -> PlaceKind.RESTAURANT
+        "cafe" -> PlaceKind.CAFE
+        "fast_food" -> PlaceKind.FAST_FOOD
+        else -> when {
+            tags["tourism"] == "hotel" || tags["tourism"] == "motel" -> PlaceKind.HOTEL
+            tags["highway"] == "speed_camera" -> PlaceKind.SPEED_CAMERA
+            else -> null
+        }
+    }
+    val toilets = PlaceKind.TOILETS.takeIf { kind != it && tags["toilets"] == "yes" && tags["toilets:access"] !in CLOSED + "customers" }
+    return listOfNotNull(kind, toilets)
+}

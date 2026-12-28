@@ -138,6 +138,16 @@ None of them promises to be there tomorrow. For a trip now and then they are eno
 
 Chargers will later come from a shared yabrp data server. It has no address yet. Until then your server gets them from the sources in the table, without any setting. That Overpass server has Europe only at the address that yabrp uses. For the rest of the world, get a free [Open Charge Map key](https://openchargemap.org/site/develop/api) and set `YABRP_OCM_KEY`. A [NOBIL key](https://info.nobil.no/api) gives better data for Norway and Sweden. [data-server.md](data-server.md) has all charger settings.
 
+## Toilets, food, hotels and speed cameras
+
+These come from OpenStreetMap, and only when you ask for them. No screen shows them yet.
+
+```sh
+docker compose exec yabrp yabrp import-places NO
+```
+
+It loads the whole map of the country from [Geofabrik](https://download.geofabrik.de/), keeps what yabrp needs in `places.db`, and deletes the map. Measured for Norway on 28 December 2026: a download of 1.4 GB in 13 minutes, 69 seconds to read it, and 2 MB that stay. The disk needs 1 GB more than the download for that time. Other countries on that day: Denmark 0.5 GB, Finland 0.8 GB, Sweden 1.1 GB, Germany 4.9 GB. A backup does not have these places. Run the command again when you want newer ones.
+
 ## Your own road server and place search
 
 Both are in the same `compose.yaml`, switched off. This in `.env` switches them on for Norway:

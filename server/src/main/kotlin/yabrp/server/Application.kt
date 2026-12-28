@@ -46,6 +46,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import yabrp.server.chargers.main as importChargers
 import yabrp.server.dataserver.main as dataServer
+import yabrp.server.places.main as importPlaces
 
 const val VERSION = "0.1"
 
@@ -54,6 +55,7 @@ private const val COMMANDS = """Without a command, yabrp starts the server. The 
   new-code                makes a new access code. The old one stops at once
   backup                  writes a copy of the database to backup.db in the data folder
   import-chargers NO SE   loads the chargers of these countries now
+  import-places NO        loads toilets, food, hotels and speed cameras of these countries from OpenStreetMap. Norway is a download of 1.4 GB
   data-server             starts the shared charger data server"""
 
 fun main(args: Array<String>) {
@@ -66,6 +68,7 @@ fun main(args: Array<String>) {
             "new-code" -> println(checkNotNull(AccessCode.of(env, dataDir)) { "This server has no code, because YABRP_SOURCES is set" }.replace())
             "backup" -> dataDir.resolve("backup.db").let { Database(dataDir.resolve("yabrp.db")).copyTo(it); println("The copy is in $it") }
             "import-chargers" -> importChargers(args.drop(1).toTypedArray())
+            "import-places" -> importPlaces(args.drop(1).toTypedArray())
             "data-server" -> dataServer()
             else -> {
                 System.err.println(COMMANDS)
