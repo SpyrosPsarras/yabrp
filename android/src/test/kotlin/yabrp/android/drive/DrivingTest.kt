@@ -294,6 +294,47 @@ class DrivingTest {
         assertTrue(LiveService.ongoing(app).extras.getCharSequence("android.title").toString().endsWith(" m: Turn right onto E 6"))
     }
 
+    @Test
+    fun `with a dongle in the car every charge stop and the end of a drive say to unplug it`() {
+        allow()
+        fun unplug() = notes.allNotifications.filter { it.extras.getCharSequence("android.text").toString() == "Unplug the dongle when you leave the car locked and charging." }.size
+        fun stand(km: Double) { driving.live.add(at(km).let { yabrp.shared.api.LiveSample(System.currentTimeMillis() / 1000.0, lat = it.lat, lon = it.lon, speed = 0.0) }); wait(1.0) }
+        demoUntil(DemoKind.NORMAL, roadPlan()) { it.atCharger }
+        driving.dongle.choose(yabrp.android.obd.PairedDongle("vLinker MC", "00:00:00:00:00:01"))
+        driving.end()
+        wait(1.0)
+        assertEquals("a demo moves no car", 0, unplug())
+
+        driving.begin(roadPlan(), activity = null)
+        goTo(98.0)
+        assertEquals("not on the road", 0, unplug())
+        stand(100.0)
+        assertTrue("$state", state.atCharger)
+        assertEquals(1, unplug())
+        goTo(101.0)
+        assertEquals("it drives on", 0, unplug())
+        driving.end()
+        wait(1.0)
+        assertEquals("the drive is over", 1, unplug())
+
+        driving.dongle.choose(null)
+        driving.begin(roadPlan(), activity = null)
+        goTo(1.0)
+        assertEquals(0, unplug())
+        driving.end()
+        wait(1.0)
+        assertEquals("no dongle, no word", 0, unplug())
+    }
+
+    @Test
+    fun `on a ferry the notification tells no turn of the road after it`() {
+        val plan = roadPlan(endKm = 240, ferry = 40..60).run { copy(plan = plan.copy(turns = listOf(Turn(70_000.0, "Turn right", "turn", "right")))) }
+        demoUntil(DemoKind.NORMAL, plan) { (it.status?.distanceM ?: 0.0) > 45_000 }
+        assertTrue(state.atPort)
+        val title = LiveService.ongoing(app).extras.getCharSequence("android.title").toString()
+        assertTrue(title, "Turn" !in title && "Battery" in title)
+    }
+
     // The car screen
 
     private fun car(): Pair<TestCarContext, DriveScreen> {

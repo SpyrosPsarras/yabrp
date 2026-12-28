@@ -150,6 +150,7 @@ private fun Trouble(live: DriveState) {
     live.message?.let { text -> Message(text) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
     UrgencyLine(live)
     if (live.demo) DemoPause()
+    if ((live.atCharger || live.arrived) && !live.demo && driving.dongle.chosen != null) Message(UNPLUG)
     if (live.noGps) Note("No GPS signal. The numbers wait for the next position.")
     // At a charger and on a ferry the car is off, so silence is normal. Without a chosen dongle there is nothing to retry.
     val quiet = live.demo || live.atCharger || live.atPort || driving.dongle.chosen == null

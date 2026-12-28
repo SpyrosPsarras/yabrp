@@ -133,7 +133,7 @@ fun ongoingText(state: DriveState, soc: Double?, turn: NextTurn? = null): Pair<S
     val demo = if (state.demo) "Demo. " else ""
     val battery = "Battery ${facts.battery}, ${facts.source}"
     val next = listOf(facts.next, facts.distance, facts.arrival).filter { it != "" }.joinToString(", ")
-    val way = turn?.turn?.let { "${far(turn.metres)}: ${it.text}" } ?: return "$demo$battery" to next
+    val way = turn?.turn?.takeUnless { state.atPort || state.atCharger || state.arrived }?.let { "${far(turn.metres)}: ${it.text}" } ?: return "$demo$battery" to next
     return "$demo$way" to "Battery ${facts.battery}. $next"
 }
 
@@ -198,6 +198,9 @@ class Notifier(private val context: Context) {
         }
     }
 
+    /** The car stands now, or the drive is over, and the dongle is still in the car. */
+    fun unplug(now: Boolean) = if (now) post(DONGLE_ID, NEWS, "Dongle in the car", UNPLUG) else NotificationManagerCompat.from(context).cancel(DONGLE_ID)
+
     private fun post(id: Int, channel: String, title: String, text: String) {
         channels(context)
         val urgent = channel == WARNINGS
@@ -216,5 +219,6 @@ class Notifier(private val context: Context) {
     private companion object {
         const val WARNING_ID = 2
         const val LOST_ID = 3
+        const val DONGLE_ID = 4
     }
 }

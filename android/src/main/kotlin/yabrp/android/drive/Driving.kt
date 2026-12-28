@@ -266,6 +266,14 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                 later?.also { later = null }?.invoke()
             }
         }
+        scope.launch {
+            // Null without a real drive. True when the car stands at a charger or at the destination.
+            var before: Boolean? = null
+            live.state.map { if (it.running && !it.demo) it.atCharger || it.arrived else null }.distinctUntilChanged().collect { stands ->
+                if (stands == true || stands == null && before != null) { if (dongle.chosen != null) notifier.unplug(true) } else if (stands == false) notifier.unplug(false)
+                before = stands
+            }
+        }
         val trip = live.state.map { it.running }.distinctUntilChanged()
         scope.launch {
             trip.collectLatest { running ->
