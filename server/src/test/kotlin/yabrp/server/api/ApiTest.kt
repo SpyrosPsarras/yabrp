@@ -178,11 +178,12 @@ class ApiTest {
     private fun newServer(patience: Duration, places: PlaceSearch? = null, test: suspend ApplicationTestBuilder.(arrive: () -> Unit, asked: List<String>) -> Unit) {
         val arrives = kotlinx.coroutines.CompletableDeferred<Unit>()
         val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val halfWay = runBlocking { FakeRoutes.route(listOf(LatLon(59.9111, 10.7528), LatLon(61.1151, 10.4663))) }.points.let { it[it.size / 2] }
         val store = ChargerStore(database)
         val chargers = yabrp.server.chargers.RoadChargers(store, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default), 10.milliseconds, patience) {
             asked += it
             arrives.await()
-            store.replace(it, listOf(Charger("test:1", "Half way", LatLon(60.527, 10.85), null, listOf(Connector(Plug.CCS2, 50.0, 2)), "test", "Test chargers", null)))
+            store.replace(it, listOf(Charger("test:1", "Half way", halfWay, null, listOf(Connector(Plug.CCS2, 50.0, 2)), "test", "Test chargers", null)))
         }
         val world = externalSources(database, fake)
         testApplication {
@@ -194,7 +195,7 @@ class ApiTest {
     @Test
     fun `the first plan in a country waits for its chargers and goes on by itself`() = newServer(patience = 20.seconds) { arrive, _ ->
         kotlinx.coroutines.coroutineScope {
-            val plan = async { post("/plans", trip(start = 40)).read<PlanResponse>() }
+            val plan = async { post("/plans", trip(start = 65)).read<PlanResponse>() }
             while (client.get("/api/v1/status").read<Status>().loading.isEmpty()) delay(20)
             assertEquals("Norway", client.get("/api/v1/status").read<Status>().loading.single().name)
             assertFalse(plan.isCompleted)
@@ -208,11 +209,14 @@ class ApiTest {
 
     @Test
     fun `a plan that waited long enough says when to ask again`() = newServer(patience = 50.milliseconds) { arrive, _ ->
-        val made = post("/plans", trip(start = 40)).read<PlanResponse>()
+        val made = post("/plans", trip(start = 65)).read<PlanResponse>()
         assertEquals(PlanStatus.INVALID, made.plan.status)
         assertContains(made.plan.reason!!, "Norway")
         assertTrue(made.retryAfterS!! in 10..150, "${made.retryAfterS}")
         arrive()
+        // The same plan again works then, as the page does it.
+        while (client.get("/api/v1/status").read<Status>().loading.isNotEmpty()) delay(10)
+        assertEquals(PlanStatus.OK, post("/plans", trip(start = 65)).read<PlanResponse>().plan.status)
     }
 
     @Test
@@ -448,23 +452,26 @@ class ApiTest {
     }
 
     @Test
-    fun `after ten wrong codes even the right one has to wait`() = server(fake + ("YABRP_TOKEN" to "made-up-token")) {
+    fun `after ten wrong codes the next wrong one is told so, and the right one still works`() = server(fake + ("YABRP_TOKEN" to "made-up-token")) {
         suspend fun status(code: String) = client.get("/api/v1/status") { header("Authorization", "Bearer $code") }
         // The page asks without a code first. That is no guess.
         repeat(20) { assertEquals(401, client.get("/api/v1/status").status.value) }
         repeat(10) { assertEquals(401, status("guess $it").status.value) }
-        val reply = status("made-up-token")
+        val reply = status("guess 11")
         assertEquals(429, reply.status.value)
         assertEquals("TOO_MANY_TRIES", reply.read<ApiError>().code)
-        assertEquals(200, client.get("/healthz").status.value)
+        assertEquals(200, status("made-up-token").status.value)
+        assertEquals(429, status("guess 12").status.value)
+        // The page needs this answer to ask for the code.
+        assertEquals(401, client.get("/api/v1/status").status.value)
     }
 
     @Test
     fun `behind a proxy each visitor has an own count`() = server(fake + mapOf("YABRP_TOKEN" to "made-up-token", "YABRP_BEHIND_PROXY" to "1")) {
         suspend fun status(code: String, from: String) = client.get("/api/v1/status") { header("Authorization", "Bearer $code"); header("X-Forwarded-For", from) }.status.value
         repeat(11) { status("guess $it", "1.2.3.4, 203.0.113.5") }
-        assertEquals(429, status("made-up-token", "203.0.113.5"))
-        assertEquals(200, status("made-up-token", "203.0.113.6"))
+        assertEquals(429, status("guess 12", "203.0.113.5"))
+        assertEquals(401, status("guess 12", "203.0.113.6"))
     }
 
     @Test

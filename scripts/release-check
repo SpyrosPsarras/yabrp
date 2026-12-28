@@ -1,0 +1,10 @@
+#!/bin/sh
+# Says whether a version may be published, and whether it becomes "latest". For .github/workflows/image.yml.
+# usage: scripts/release-check v1.2.3
+set -eu
+if ! git merge-base --is-ancestor "refs/tags/$1" refs/remotes/origin/main; then
+    echo "$1 is not on main" >&2
+    exit 1
+fi
+highest=$(git tag | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+if [ "$1" = "$highest" ]; then echo latest=true; else echo latest=false; fi

@@ -102,8 +102,10 @@ class ScreensTest {
     @get:Rule(order = 1) val app = createAndroidComposeRule<MainActivity>()
     private var plan = GOOD
     private var name = "390"
+    private var code = 200
     private val server = TinyServer { asked ->
         when {
+            code != 200 -> code to """{"code":"UNAUTHORIZED","message":"x"}"""
             "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000}"""
             "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
             "/search" in asked.line && "hamar" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
@@ -319,7 +321,7 @@ class ScreensTest {
         // What the server answers during the drive.
         plan = roadPlan(chargerKm = 90, endKm = 140, start = 60.0).plan.copy(totals = PlanTotals(140_000.0, 93.0, 30.0, 128.0))
         until { (it.status?.distanceM ?: 0.0) > 5_000 }
-        button("Show the way that is left").assertIsDisplayed()
+        button("Keep north at the top").assertIsDisplayed()
         picture("25-drive")
         fun sketches(view: android.view.View): List<RouteSketch> = if (view is RouteSketch) listOf(view) else (view as? android.view.ViewGroup)?.let { group -> (0 until group.childCount).flatMap { sketches(group.getChildAt(it)) } }.orEmpty()
         assertTrue("The map does not know where the car is", sketches(app.activity.window.decorView).single().car != null)
@@ -400,6 +402,61 @@ class ScreensTest {
         app.runOnUiThread { app.activity.driving.end() }
     }
 
+    /** A real drive, not a demo: a car that moves at 80 km/h on the road of the plan. */
+    private fun moves(km: Double, kmh: Double = 80.0) = app.runOnUiThread {
+        val live = app.activity.driving.live
+        yabrp.android.drive.at(km).let { live.add(yabrp.shared.api.LiveSample(1_000.0 + km * 45, 88.0, speed = kmh, lat = it.lat, lon = it.lon)) }
+    }.also { app.waitForIdle() }
+
+    @Test
+    fun `while the car moves there is only the drive`() {
+        name = "390-dark"
+        org.robolectric.Shadows.shadowOf(app.activity.application).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS)
+        plan = roadPlan().plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0))
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.begin(model.state.value.plan!!, app.activity) }
+        for (i in 1..5) moves(i * 0.5)
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
+        app.waitForIdle()
+        assertEquals("Back leaves the drive while the car moves", Screen.NAVIGATION, model.state.value.screen)
+        text("While the car moves there is only the drive.").assertIsDisplayed()
+
+        // Another way to another screen, and a share from another app.
+        app.runOnUiThread { model.openForm() }
+        app.waitForIdle()
+        assertEquals(Screen.NAVIGATION, model.state.value.screen)
+        val share = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "Hamar")
+        app.runOnUiThread { org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(app.activity, "readShare", org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.content.Intent::class.java, share)) }
+        app.waitForIdle()
+        assertEquals(Screen.NAVIGATION, model.state.value.screen)
+        text("The shared place waits until the car stands. While the car moves there is only the drive.").performScrollTo().assertIsDisplayed()
+        picture("47-only-the-drive")
+        moves(3.0, kmh = 0.0)
+        assertEquals("it stands, so the share opens", Screen.SEARCH, model.state.value.screen)
+        assertEquals("Hamar", model.state.value.searchText)
+
+        app.runOnUiThread { model.openNavigation() }
+        for (i in 7..9) moves(i * 0.5)
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
+        text("I am not driving").performScrollTo().performClick()
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
+        app.waitForIdle()
+        assertEquals("the passenger may", Screen.PLAN, model.state.value.screen)
+
+        app.runOnUiThread { model.openNavigation(); app.activity.driving.chargeQuestion.value = yabrp.android.drive.ChargeQuestion("Charger A, Hamar", 21.4, 80.0) }
+        text("Did you charge? To how much?").performScrollTo().assertIsDisplayed()
+        button("Charged one percent less").performScrollTo().performClick()
+        picture("48-did-you-charge")
+        text("Yes, to 79%").performScrollTo().performClick()
+        app.waitForIdle()
+        assertEquals(79.0, app.activity.driving.live.state.value.status!!.batteryPercent, 0.6)
+        app.runOnUiThread { app.activity.driving.chargeQuestion.value = yabrp.android.drive.ChargeQuestion("Charger A, Hamar", 21.4, 80.0) }
+        text("I did not charge").performScrollTo().performClick()
+        app.waitForIdle()
+        assertEquals("nothing changes", 79.0, app.activity.driving.live.state.value.status!!.batteryPercent, 0.6)
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+
     @Test
     fun `another charger during the drive is one tap and a question`() {
         name = "390-dark"
@@ -420,6 +477,71 @@ class ScreensTest {
         text("Accept").assertIsDisplayed()
         picture("44-other-way-question")
         app.runOnUiThread { app.activity.driving.end() }
+    }
+
+    @Test
+    fun `slower and still faster is one tap, for this trip only`() {
+        name = "390-dark"
+        plan = GOOD.copy(slower = yabrp.shared.plan.SpeedTip(120, 11.0, 464.0, 8))
+        toPlan(Look.DARK)
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        text("At most 120 km/h is 11 min faster").assertIsDisplayed()
+        picture("49-speed-tip")
+        plan = GOOD
+        text("At most 120 km/h is 11 min faster").performClick()
+        text("This trip with at most 120 km/h").assertIsDisplayed()
+        fun asked() = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body).preferences.maxSpeedKmh
+        assertEquals(120.0, asked())
+        assertEquals("the setting stays", null, model.state.value.preferences.maxSpeedKmh)
+        assertEquals("another destination has no limit", null, model.state.value.copy(stops = listOf(HERE, Place("Bergen", 60.39, 5.32))).wishes.maxSpeedKmh)
+        text("This trip with at most 120 km/h").performClick()
+        app.waitForIdle()
+        app.waitUntil(10_000) { model.state.value.busy == null && model.state.value.tripKmh == null }
+        assertEquals(null, asked())
+    }
+
+    @Test
+    fun `one button for three views, a sign without internet, and wishes for the next stop`() {
+        name = "390-dark"
+        plan = roadPlan(chargerKm = 150, endKm = 200).plan.copy(totals = PlanTotals(200_000.0, 134.0, 30.0, 169.0))
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 20) }
+        until { (it.status?.distanceM ?: 0.0) > 3_000 }
+        app.runOnUiThread { app.activity.driving.paused.value = true; app.activity.driving.offline.value = true }
+        text("Offline").assertIsDisplayed()
+        button("Keep north at the top").performClick()
+        assertTrue(model.state.value.northUp)
+        picture("50-north-up-offline")
+        button("Show the way that is left").performClick()
+        button("Follow the car").performClick()
+        assertFalse(model.state.value.northUp)
+
+        app.runOnUiThread { model.openStop(1, app.activity.driving.live.state.value.plan) }
+        tap("Own target")
+        plan = roadPlan(chargerKm = 147, endKm = 197).plan.copy(totals = PlanTotals(197_000.0, 132.0, 35.0, 172.0))
+        text("Plan the rest with this").performScrollTo()
+        picture("51-wishes-in-the-drive")
+        text("Plan the rest with this").performClick()
+        until { it.offer != null }
+        val asked = Json.decodeFromString<yabrp.shared.api.ReplanRequest>(server.asked.last { "/replan" in it.line }.body).via!!
+        assertEquals("Charger A", asked.label)
+        assertEquals(80.0, asked.chargeToPercent)
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+
+    @Test
+    fun `a changed access code asks on the page where the user is`() {
+        name = "390-dark"
+        toPlan(Look.DARK)
+        code = 401
+        app.runOnUiThread { model.plan() }
+        text("Your server has a new access code").performScrollTo().assertIsDisplayed()
+        picture("52-new-code")
+        code = 200
+        app.onAllNodesWithText("Access code")[0].performTextInput("abcd-efgh-jkmn")
+        text("Use this code").performScrollTo().performClick()
+        app.waitUntil(10_000) { !model.state.value.codeRefused }
+        assertEquals("abcd-efgh-jkmn", model.code)
     }
 
     @Test

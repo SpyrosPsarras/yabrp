@@ -5,6 +5,7 @@ import yabrp.shared.api.NoticeKind
 import yabrp.shared.plan.Correction
 import yabrp.shared.plan.Plan
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -208,23 +209,42 @@ class TripTrackerTest {
     }
 
     @Test
-    fun `a charge that the car says nothing about is taken from the plan`() {
+    fun `waiting at a charger without a battery value is no charge`() {
+        val car = car()
+        car.drive(99.9)
+        val before = car.status.batteryPercent
+        car.shows = { null }
+        // 20 minutes behind another car.
+        car.stand(minutes = 20.0, kw = 0.0)
+        assertTrue(car.status.batteryPercent <= before + 0.1, "$before -> ${car.status.batteryPercent}")
+        assertNull(car.tracker.unseenCharge, "it is still there")
+        car.drive(105.0)
+        assertEquals(1, car.tracker.unseenCharge)
+        // 43% are not enough for the next 75 km with the minimum of 15%.
+        assertTrue(car.status.stops.first().arrivalPercent < 15, "${car.status}")
+        assertEquals(NoticeKind.LOW_ARRIVAL, car.status.notices.single().kind)
+        // The driver answers 5 km later: it was a charge to 80%.
+        near(80 - 5 * 150 / 320.0, car.tracker.afterCharge(80.0), 0.3)
+        car.tracker.add(car.sample().copy(utc = car.utc + 1, soc = car.tracker.afterCharge(80.0), source = "manual"))
+        assertNull(car.tracker.unseenCharge)
+        near(80 - 5 * 150 / 320.0, car.status.batteryPercent, 0.3)
+        assertEquals(emptyList(), car.status.notices)
+    }
+
+    @Test
+    fun `after a charge that the car was silent about, its next value counts at once`() {
         val car = car()
         car.drive(100.0)
         car.shows = { null }
         car.stand(minutes = 30.0, kw = -30.0)
         assertFalse(car.status.batteryLive)
-        near(80.0, car.status.batteryPercent, 1.0)
         car.percent = 74.0
-        car.drive(110.0)
-        assertEquals(emptyList(), car.status.notices)
-        near(80 - 10 * 150 / 320.0, car.status.batteryPercent, 1.0)
-        // The car speaks again, and its value counts at once.
         val driving = car.driving
         car.shows = { it }
-        car.drive(110.1)
+        car.drive(101.0)
         near(car.percent, car.status.batteryPercent, 0.5)
         assertEquals(driving, car.driving)
+        assertNull(car.tracker.unseenCharge)
     }
 
     @Test
@@ -488,6 +508,74 @@ class TripTrackerTest {
         val notice = assertNotNull(car.status.notices.find { it.kind == NoticeKind.LOW_ON_THE_WAY }, "${car.status}")
         assertTrue(car.next.lowestPercent < 10 && car.next.arrivalPercent > 10, "${car.next}")
         assertEquals(10.0, notice.minimumPercent)
+    }
+
+    @Test
+    fun `it warns in time when the top of a climb is only a point below the minimum`() {
+        val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else (70 - km).coerceIn(0.0, 10.0) * 120 }
+        // The first plan has 20% on the top and the car uses 45% more. The second one has 11% there, and 10% more is too much.
+        for ((start, driving) in listOf(66.7 to 1.45, 57.7 to 1.1)) {
+            val car = car(plan(chargerKm = 70, start = start, heightM = top))
+            car.drive(50.0, driving = driving)
+            assertNotNull(car.status.notices.find { it.kind == NoticeKind.LOW_ON_THE_WAY }, "$start% at the start: ${car.status}")
+            car.drive(60.0, driving = driving)
+            assertTrue(car.percent in 8.0..9.5, "${car.percent}")
+        }
+    }
+
+    @Test
+    fun `what a full battery cannot take is gone`() {
+        // 1,500 m down in 10 km give 3 kWh more than the road needs, and then 64 km take 9.6 kWh.
+        val down: (Double) -> Double = { km -> (10 - km).coerceAtLeast(0.0) * 150 }
+        val car = car(plan(chargerKm = 80, start = 98.0, heightM = down))
+        near(70.0, car.tracker.percentAt(74_000.0), 0.5, "ahead")
+        car.shows = { null }
+        car.drive(74.0)
+        near(70.0, car.status.batteryPercent, 0.5, "without a value on the way")
+    }
+
+    @Test
+    fun `a smaller notice never hides a more serious one`() {
+        val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else (70 - km).coerceIn(0.0, 10.0) * 120 }
+        // At every place where the way goes below the minimum, the notice is about the way, however the arrival looks.
+        for (driving in listOf(1.45, 1.5, 1.6, 1.8)) {
+            val car = car(plan(chargerKm = 70, start = 66.7, heightM = top))
+            var seen = 0
+            car.drive(59.0, driving = driving) {
+                val low = car.status.notices.filter { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }
+                if (low.isNotEmpty() && car.next.lowestPercent < 9.5) {
+                    seen++
+                    assertEquals(NoticeKind.LOW_ON_THE_WAY, low.single().kind, "$driving at ${car.km} km: ${car.status}")
+                }
+            }
+            assertTrue(seen > 0, "$driving")
+        }
+        // Good news about a charger does not replace a low battery, and leaving the road does not end one.
+        val car = car(plan(start = 70.0))
+        car.drive(60.0, driving = 1.5)
+        assertEquals(NoticeKind.LOW_ARRIVAL, car.status.notices.first().kind)
+        repeat(5) { car.tracker.add(car.sample(eastKm = 5.0).copy(utc = car.utc + it)) }
+        assertTrue(car.status.offRoute)
+        assertEquals(setOf(NoticeKind.LOW_ARRIVAL, NoticeKind.OFF_ROUTE), car.status.notices.map { it.kind }.toSet())
+    }
+
+    @Test
+    fun `a battery that shows late on a climb does not look like a thrifty car`() {
+        val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else 1200.0 }
+        for (power in listOf(false, true)) {
+            val car = car(plan(chargerKm = 70, start = 80.0, heightM = top))
+            val seen = ArrayDeque<Double>()
+            var before = car.percent
+            // 15 seconds late, in steps of 0.1.
+            car.drive(58.0, silent = true) {
+                seen += car.percent
+                val kw = (before - car.percent) / 100 * BATTERY_WH / 1000 / 5 * 3600
+                before = car.percent
+                val late = if (seen.size > 3) seen.removeFirst() else seen.first()
+                car.tracker.add(car.sample().copy(soc = (late * 10).roundToInt() / 10.0, power = kw.takeIf { power }))
+            }
+            near(1.0, car.driving, 0.02, "power $power")
+        }
     }
 
     @Test

@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.maps.CameraUpdateFactory
@@ -69,6 +70,7 @@ import kotlinx.coroutines.launch
 import yabrp.android.drive.DriveScreen
 import yabrp.android.drive.DriveState
 import yabrp.android.drive.atCharger
+import yabrp.android.drive.driveGoal
 import yabrp.android.drive.driveScene
 import yabrp.android.drive.driving
 import yabrp.android.drive.lanesBitmap
@@ -96,6 +98,9 @@ class CarSession : Session(), DefaultLifecycleObserver {
 
     /** The host knows that yabrp navigates. */
     private var told = false
+
+    /** What yabrp was opened for. The first screen has to be there before it can be answered. */
+    private var asked: GeoAsk? = null
 
     init {
         lifecycle.addObserver(this)
@@ -127,7 +132,7 @@ class CarSession : Session(), DefaultLifecycleObserver {
         lifecycleScope.launch { if (carContext.model.state.value.plan == null) map.around(carContext.model.here()) }
         val home = HomeScreen(carContext, map)
         val ask = geoAsk(intent.action, intent.dataString)
-        if (ask != null) lifecycleScope.launch { answer(ask) }
+        asked = ask
         val state = carContext.model.state.value
         // The trip of today is what the driver came for. Back goes to the other places.
         if (ask == null && state.plan != null && !state.changed && System.currentTimeMillis() - state.planStart < TODAY_MS) {
@@ -168,7 +173,10 @@ class CarSession : Session(), DefaultLifecycleObserver {
     override fun onCarConfigurationChanged(newConfiguration: Configuration) = map.draw()
 
     /** The first screen is there only now. A drive that began before the car screen opened would not show without this. */
-    override fun onStart(owner: LifecycleOwner) = sync()
+    override fun onStart(owner: LifecycleOwner) {
+        sync()
+        asked?.let { asked = null; answer(it) }
+    }
 
     override fun onDestroy(owner: LifecycleOwner) {
         driving.autoDrive = false
@@ -250,15 +258,27 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
                     start = false
                     if (problem(state.plan.plan) == null) return@collect navigate(state.plan)
                 }
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) map.only(scene())
                 invalidate()
             }
         }
         lifecycleScope.launch { Guidance.state.map { it.message }.distinctUntilChanged().drop(1).collect { invalidate() } }
         lifecycleScope.launch { driving.live.state.map { it.message }.distinctUntilChanged().drop(1).collect { invalidate() } }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) = map.follow(false)
+            override fun onStart(owner: LifecycleOwner) {
+                map.only(scene())
+                map.follow(false)
+            }
+
+            override fun onStop(owner: LifecycleOwner) = map.only(null)
         })
     }
+
+    /** Also when a drive to somewhere else runs under this screen. */
+    private fun scene() = model.state.value.plan?.let { scene(it.plan, numbers = true) }
+
+    /** The running drive, when it is not the one of this plan. */
+    private fun other() = driving.live.state.value.takeIf { it.running && it.plan?.id != model.state.value.plan?.id }
 
     private fun header(title: String) = Header.Builder().setTitle(title).setStartHeaderAction(Action.BACK).build()
 
@@ -273,8 +293,9 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         val error = state.error
         // An old plan must not stand here as if it were the answer.
         if (error != null && (response == null || state.changed)) {
-            if (HERE in state.stops && !(carContext.applicationContext as App).mayLocate) return LocationScreen(carContext) { model.plan() }.onGetTemplate()
-            return MessageTemplate.Builder(error).setHeader(header("No plan to $goal")).addAction(button("Try again") { model.plan() }).addAction(button("Back") { finish() }).build()
+            if (HERE in state.stops && !(carContext.applicationContext as App).mayLocate) return askLocation { model.plan() }
+            val text = if (state.codeRefused) "Your server has a new access code. Type it in yabrp on your phone. $LOOK_LATER" else error
+            return MessageTemplate.Builder(text).setHeader(header("No plan to $goal")).addAction(button("Try again") { model.plan() }).addAction(button("Back") { finish() }).build()
         }
         if (response == null || response.plan.stops.isEmpty()) {
             return MessageTemplate.Builder(response?.let { problem(it.plan)?.second } ?: "There is no plan. Go back and choose where to go.").setHeader(header("No plan"))
@@ -282,7 +303,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         }
         val list = ListTemplate.Builder().setSingleList(rows(response)).setHeader(header(title(response.plan) ?: "yabrp"))
         // The phone or the battery changed the trip, so this plan is not the one to drive.
-        val main = if (state.changed && state.canPlan) button("Plan again") { model.plan() } else button(if (state.mapKey == MapKey.READY) "Navigate" else "Start drive") { navigate(response) }
+        val main = if (state.changed && state.canPlan) button("Plan again") { model.plan() } else button(if (other() != null) "Start this one" else if (googleGuides(state.mapKey)) "Navigate" else "Start drive") { navigate(response) }
         return carContext.withMap(list, map, ActionStrip.Builder().addAction(main).build())
     }
 
@@ -297,7 +318,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
             val battery = plan.stops.first().departurePercent?.let { "Start with ${percent(it)}" } ?: "Your trip"
             rows += if (trouble != null) row("Cannot drive this plan", trouble).build()
                 else if (state.changed) row("The trip changed", "Battery ${state.battery}% now. Plan it again").build()
-                else row(battery, "Tap to change the battery", totals?.let { "${kilometres(it.distanceM)}, ${duration(it.totalMinutes)}" }).setOnClickListener { screenManager.push(BatteryScreen(carContext)) }.build()
+                else row(battery, other()?.let { "Starting ends the drive to ${driveGoal(it)}" } ?: "Tap to change the battery", totals?.let { "${kilometres(it.distanceM)}, ${duration(it.totalMinutes)}" }).setOnClickListener { screenManager.push(BatteryScreen(carContext)) }.build()
         }
         val limit = carContext.rowLimit()
         val room = limit - rows.size
@@ -308,8 +329,9 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
             rows += row("${line.marker}  ${line.name}", *carLines(stop).toTypedArray()).setImage(carIcon(carContext, stopIcon(plan.stops, first + i), color), Row.IMAGE_TYPE_ICON).build()
         }
         if (shown.size < left.size) {
-            rows += Row.Builder().setTitle("${left.size - shown.size} more stops").setBrowsable(true)
-                .setOnClickListener { screenManager.push(PlanScreen(carContext, map, first + shown.size)) }.build()
+            val more = "${left.size - shown.size} more stops"
+            rows += if (!mayGoDeeper) row(more, "They come up during the drive").build()
+                else Row.Builder().setTitle(more).setBrowsable(true).setOnClickListener { screenManager.push(PlanScreen(carContext, map, first + shown.size)) }.build()
         }
         return ItemList.Builder().apply { rows.forEach(::addItem) }.build()
     }
@@ -360,13 +382,43 @@ fun carStep(info: StepInfo): Step {
     return step.build()
 }
 
+/** The display behind the wheel draws its own arrows, and one of them crashed on a shape that it did not know. */
+fun carLane(direction: String): Int = when (direction) {
+    "slight left" -> LaneDirection.SHAPE_SLIGHT_LEFT; "left" -> LaneDirection.SHAPE_NORMAL_LEFT; "sharp left" -> LaneDirection.SHAPE_SHARP_LEFT
+    "slight right" -> LaneDirection.SHAPE_SLIGHT_RIGHT; "right" -> LaneDirection.SHAPE_NORMAL_RIGHT; "sharp right" -> LaneDirection.SHAPE_SHARP_RIGHT
+    "uturn" -> LaneDirection.SHAPE_U_TURN_LEFT
+    else -> LaneDirection.SHAPE_STRAIGHT
+}
+
+/** shortcut: a roundabout goes round as in countries that drive on the right. Tell the side from the country when somebody drives in Great Britain or Ireland. */
+fun carManeuver(turn: Turn): Int {
+    val left = turn.modifier?.endsWith("left") == true
+    val right = turn.modifier?.endsWith("right") == true
+    return when (turn.type) {
+        "depart" -> Maneuver.TYPE_DEPART
+        "arrive" -> Maneuver.TYPE_DESTINATION
+        "roundabout", "rotary" -> if ((turn.exit ?: 0) > 0) Maneuver.TYPE_ROUNDABOUT_ENTER_AND_EXIT_CCW else Maneuver.TYPE_ROUNDABOUT_ENTER_CCW
+        "merge" -> if (left) Maneuver.TYPE_MERGE_LEFT else if (right) Maneuver.TYPE_MERGE_RIGHT else Maneuver.TYPE_MERGE_SIDE_UNSPECIFIED
+        "fork" -> if (left) Maneuver.TYPE_FORK_LEFT else if (right) Maneuver.TYPE_FORK_RIGHT else Maneuver.TYPE_STRAIGHT
+        "on ramp" -> if (left) Maneuver.TYPE_ON_RAMP_SLIGHT_LEFT else if (right) Maneuver.TYPE_ON_RAMP_SLIGHT_RIGHT else Maneuver.TYPE_STRAIGHT
+        "off ramp" -> if (left) Maneuver.TYPE_OFF_RAMP_SLIGHT_LEFT else if (right) Maneuver.TYPE_OFF_RAMP_SLIGHT_RIGHT else Maneuver.TYPE_STRAIGHT
+        else -> when (turn.modifier) {
+            "slight left" -> Maneuver.TYPE_TURN_SLIGHT_LEFT; "left" -> Maneuver.TYPE_TURN_NORMAL_LEFT; "sharp left" -> Maneuver.TYPE_TURN_SHARP_LEFT
+            "slight right" -> Maneuver.TYPE_TURN_SLIGHT_RIGHT; "right" -> Maneuver.TYPE_TURN_NORMAL_RIGHT; "sharp right" -> Maneuver.TYPE_TURN_SHARP_RIGHT
+            "uturn" -> Maneuver.TYPE_U_TURN_LEFT
+            else -> Maneuver.TYPE_STRAIGHT
+        }
+    }
+}
+
 /** PROTOTYPE. A turn of the road server, for the car. */
 fun carStep(turn: Turn): Step {
     fun icon(picture: android.graphics.Bitmap) = CarIcon.Builder(IconCompat.createWithBitmap(picture)).build()
-    val step = Step.Builder(turn.text).setManeuver(Maneuver.Builder(Maneuver.TYPE_UNKNOWN).setIcon(icon(turnBitmap(turn, 128, android.graphics.Color.WHITE))).build())
+    val type = carManeuver(turn)
+    val step = Step.Builder(turn.text).setManeuver(Maneuver.Builder(type).apply { if (type == Maneuver.TYPE_ROUNDABOUT_ENTER_AND_EXIT_CCW) setRoundaboutExitNumber(turn.exit!!) }.setIcon(icon(turnBitmap(turn, 128, android.graphics.Color.WHITE))).build())
     if (turn.lanes.size > 1) {
         turn.lanes.forEach { lane ->
-            step.addLane(Lane.Builder().apply { lane.directions.ifEmpty { listOf("straight") }.forEach { addDirection(LaneDirection.create(LaneDirection.SHAPE_UNKNOWN, lane.good)) } }.build())
+            step.addLane(Lane.Builder().apply { lane.directions.ifEmpty { listOf("straight") }.forEach { addDirection(LaneDirection.create(carLane(it), lane.good)) } }.build())
         }
         step.setLanesImage(icon(lanesBitmap(turn.lanes, 74, android.graphics.Color.WHITE)))
     }
@@ -414,7 +466,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     /** The plan or the key changed. */
     fun refresh() {
         val state = model.state.value
-        if (kind == state.map && (kind != MapKind.GOOGLE || (state.mapKey == MapKey.READY) == (google != null))) draw() else build()
+        if (kind == driveMap(state, live != null) && (kind != MapKind.GOOGLE || (state.mapKey == MapKey.READY) == (google != null))) draw() else build()
     }
 
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
@@ -432,9 +484,9 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         display = screen
         val shown = Presentation(carContext, screen.display)
         window = shown
-        kind = model.state.value.map
+        kind = driveMap(model.state.value, live != null)
         if (kind != MapKind.GOOGLE) {
-            val view = keylessMap(kind, shown.context, target.dpi / 160f)!!
+            val view = keylessMap(kind, shown.context, target.dpi / 160f, info = false)!!
             keyless = view
             view.onNote = { Log.i(TAG, "Car map: $it") }
             shown.setContentView(view.view)
@@ -503,7 +555,10 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         draw()
     }
 
-    private fun shown() = live?.let { driveScene(it, numbers = true) } ?: only ?: model.state.value.plan?.let { scene(it.plan, numbers = true) } ?: around ?: Scene()
+    private fun shown() = only ?: live?.let { driveScene(it, numbers = true) } ?: model.state.value.plan?.let { scene(it.plan, numbers = true) } ?: around ?: Scene()
+
+    /** With nothing to show, Europe and not the whole world. */
+    private fun places() = shown().points.ifEmpty { listOf(36.0 to -8.0, 70.0 to 28.0) }
 
     private var asks = true
 
@@ -515,7 +570,9 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     /** A question and the charging show the rest of the trip, and everything else follows the car. */
     fun drive(state: DriveState?) {
+        val other = driveMap(model.state.value, live != null) != driveMap(model.state.value, state != null)
         live = state
+        if (other) build()
         if (state != null) following = !(state.asks && asks) && !state.atCharger
         draw()
     }
@@ -534,7 +591,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     @SuppressLint("MissingPermission") // Guidance runs only with the permission.
     fun camera() {
-        keyless?.let { if (following && car != null) it.car(car, true) else { it.car(car, false); it.fit(shown().points) } }
+        keyless?.let { if (following && car != null) it.car(car, true) else { it.car(car, false); it.fit(places()) } }
         val ready = map ?: return
         val size = container ?: return
         if (following) ready.followMyLocation(GoogleMap.CameraPerspective.TILTED)

@@ -45,6 +45,7 @@ import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteSource
 import yabrp.server.planner.SourceException
 import yabrp.server.planner.along
+import yabrp.server.planner.otherRoad
 import yabrp.server.planner.shown
 import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.NoLiveTrip
@@ -130,15 +131,17 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             val guesses = Guesses()
             install(createRouteScopedPlugin("Code") {
                 onCall { call ->
-                    val visitor = call.visitor(behindProxy)
-                    if (guesses.tooMany(visitor)) {
-                        throw RequestException(HttpStatusCode.TooManyRequests, ApiError("TOO_MANY_TRIES", "Too many wrong access codes. Try again in 10 minutes"))
-                    }
                     val given = call.request.headers["Authorization"].orEmpty()
+                    // The right code always works. Others can share the address of the owner, and must not lock him out.
                     if (!given.startsWith("Bearer ") || !code.matches(given.removePrefix("Bearer "))) {
+                        // The page asks once without a code. That is no guess.
                         if (given.isNotEmpty()) {
-                            guesses.wrong(visitor, given)
+                            val visitor = call.visitor(behindProxy)
                             metrics.add("yabrp_wrong_codes_total")
+                            if (guesses.tooMany(visitor)) {
+                                throw RequestException(HttpStatusCode.TooManyRequests, ApiError("TOO_MANY_TRIES", "Too many wrong access codes came from here. The right one still works"))
+                            }
+                            guesses.wrong(visitor, given)
                         }
                         throw RequestException(HttpStatusCode.Unauthorized, ApiError("UNAUTHORIZED", "The server needs its access code"))
                     }
@@ -196,7 +199,13 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             val route = roads.route(ask.places.map { LatLon(it.lat, it.lon) }, RouteOptions(avoidTolls = ask.avoidTolls, avoidHighways = ask.avoidHighways, avoidFerries = ask.avoidFerries))
             // The plan comes next, and it needs them.
             (near as? RoadChargers)?.prepare(route.points)
-            call.respond(RoadReply(encodePolyline(route.points), route.legs.sumOf { it.distanceM }, route.legs.sumOf { it.durationS } / 60))
+            // Without them the first road is still good.
+            val others = if (!ask.others || ask.places.size != 2) emptyList() else try {
+                roads.others(LatLon(ask.places[0].lat, ask.places[0].lon), LatLon(ask.places[1].lat, ask.places[1].lon)).mapNotNull { otherRoad(route, it) }
+            } catch (_: SourceException) {
+                emptyList()
+            }
+            call.respond(RoadReply(encodePolyline(route.points), route.legs.sumOf { it.distanceM }, route.legs.sumOf { it.durationS } / 60, others))
         }
         post("/chargers") {
             val search = read<ChargerSearch>()

@@ -305,6 +305,36 @@ class DrivingTest {
         controller.moveToState(Lifecycle.State.DESTROYED)
     }
 
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `with a Google key yabrp still gives its own turns`() {
+        allow()
+        val state = app.model.javaClass.getDeclaredField("mutable").apply { isAccessible = true }.get(app.model) as kotlinx.coroutines.flow.MutableStateFlow<yabrp.android.AppState>
+        val before = state.value
+        state.value = before.copy(mapKey = yabrp.android.MapKey.READY)
+        driving.begin(turning(), activity = null)
+        goTo(0.0)
+        goTo(1.0)
+        assertTrue(driving.guiding.value)
+        assertEquals("Turn right onto E 6", driving.turn.value!!.turn!!.text)
+        assertFalse(yabrp.android.Guidance.state.value.running)
+        driving.end()
+        state.value = before
+    }
+
+    @Test
+    fun `a request to navigate opens yabrp in the car, also when it was closed`() {
+        for ((link, screen) in listOf("geo:61.1,10.4?q=Lillehammer" to yabrp.android.PlanScreen::class, "geo:0,0?q=Lillehammer" to yabrp.android.SearchScreen::class, "geo:0,0" to yabrp.android.HomeScreen::class)) {
+            val car = TestCarContext.createCarContext(app)
+            car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+            val ask = Intent(yabrp.android.CAR_NAVIGATE, android.net.Uri.parse(link))
+            val controller = SessionController(CarSession(), car, ask).moveToState(Lifecycle.State.RESUMED)
+            wait(1.0)
+            assertEquals(link, screen, car.getCarService(ScreenManager::class.java).top::class)
+            controller.moveToState(Lifecycle.State.DESTROYED)
+        }
+    }
+
     @Test
     fun `a test drive of the car needs no permission and no debug build`() {
         val car = TestCarContext.createCarContext(app)
@@ -317,6 +347,77 @@ class DrivingTest {
         driving.end()
         controller.moveToState(Lifecycle.State.DESTROYED)
         assertFalse(driving.autoDrive)
+    }
+
+    @Test
+    fun `a charger without a battery value is a question and not a charge`() {
+        demoUntil(DemoKind.LOST_DONGLE, roadPlan(chargerKm = 60, endKm = 160)) { driving.chargeQuestion.value != null }
+        driving.paused.value = true
+        val question = driving.chargeQuestion.value!!
+        val low = state.status!!.batteryPercent
+        assertTrue("$low, planned ${question.plannedPercent}", low < question.plannedPercent - 5 && question.batteryPercent <= state.plan!!.plan.stops[1].arrivalPercent!! + 1)
+        driving.charged(question.suggestion)
+        assertNull(driving.chargeQuestion.value)
+        // The road since the charger is taken off.
+        assertTrue("${state.status!!.batteryPercent}", state.status!!.batteryPercent in question.plannedPercent - 5..question.plannedPercent)
+        assertNull(state.unseenCharge)
+    }
+
+    @Test
+    fun `the car asks whether it charged, with one tap for the plan and a page for another number`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        driving.paused.value = true
+        val question = ChargeQuestion("Charger A, Hamar", 21.4, 80.0)
+        assertTrue(state.status!!.batteryPercent > 21.4)
+        val (car, screen) = car()
+        val alert = chargeAlert(3, question, driving) { }
+        assertEquals("Did you charge to 80%?", alert.title.toString())
+        assertEquals("Until you answer, yabrp counts with 21%", alert.subtitle.toString())
+        assertEquals(listOf("Yes", "Other"), alert.actions.map { it.title.toString() })
+        driving.chargeQuestion.value = question
+        assertTrue("the question stays when the alert is gone", "Charged?" in (screen.onGetTemplate() as NavigationTemplate).actionStrip!!.actions.map { it.title.toString() })
+        fun rows(page: ChargeScreen) = (page.onGetTemplate() as androidx.car.app.model.ListTemplate).singleList!!.items.map { it as androidx.car.app.model.Row }
+        fun tap(row: androidx.car.app.model.Row) = row.onClickDelegate!!.sendClick(object : androidx.car.app.OnDoneCallback {})
+        val page = ChargeScreen(car, question)
+        assertEquals(listOf("Yes, I charged", "I did not charge"), rows(page).take(2).map { it.title.toString() })
+        tap(rows(page)[3])
+        assertEquals("To 75%", rows(page)[0].texts[0].toString())
+        tap(rows(page)[0])
+        assertNull(driving.chargeQuestion.value)
+        assertEquals(75.0, state.status!!.batteryPercent, 0.6)
+    }
+
+    @Test
+    fun `a late answer about the charge counts from the charger, and not from here`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        driving.paused.value = true
+        val now = state.status!!.batteryPercent
+        // At the charger yabrp counted with 10 points more than now, so the car used 10 since then.
+        driving.chargeQuestion.value = ChargeQuestion("Charger A", now + 10, 80.0)
+        driving.charged(80)
+        assertEquals(70.0, state.status!!.batteryPercent, 0.6)
+        driving.charged(50)
+        assertEquals("no question, so no answer", 70.0, state.status!!.batteryPercent, 0.6)
+    }
+
+    @Test
+    fun `the answer about the charge also counts at the destination`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { it.arrived }
+        wait(2.0)
+        val now = state.status!!.batteryPercent
+        driving.chargeQuestion.value = ChargeQuestion("Charger A", now, 80.0)
+        driving.charged(80)
+        assertEquals(80.0, state.status!!.batteryPercent, 0.6)
+    }
+
+    @Test
+    fun `at the charger the charging comes first, and an open question under it`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { it.atCharger }
+        assertTrue(carText(state).title, carText(state).title.startsWith("Charging, "))
+        val offer = Offer(roadPlan(chargerKm = 60, endKm = 120).copy(id = "p2"), emptyList(), emptyList(), -12.0, untilM = 1e9, fromM = 0.0, sinceUtc = 0.0, null)
+        val asked = carText(state.copy(offer = offer))
+        assertTrue(asked.title, asked.title.startsWith("Charging, "))
+        assertEquals("12 min longer. Charge longer at the same chargers", asked.text)
     }
 
     @Test

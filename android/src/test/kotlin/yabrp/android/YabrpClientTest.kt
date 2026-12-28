@@ -12,11 +12,11 @@ import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.Stop
 
 class YabrpClientTest {
-    private fun failure(server: String, token: String = ""): ServerException =
-        assertThrows(ServerException::class.java) { runBlocking { YabrpClient(server, token).status() } }
+    private fun failure(server: String, code: String = ""): ServerException =
+        assertThrows(ServerException::class.java) { runBlocking { YabrpClient(server, code).status() } }
 
     @Test
-    fun `sends the token and reads the status, also with fields of a newer server`() {
+    fun `sends the code and reads the status, also with fields of a newer server`() {
         TinyServer { 200 to """{"version":"0.1","sources":"dev","chargers":12,"new":true}""" }.use { server ->
             assertEquals(12, runBlocking { YabrpClient(server.url, "abc").status() }.chargers)
             assertEquals("GET /api/v1/status HTTP/1.1", server.asked.single().line)
@@ -25,7 +25,7 @@ class YabrpClientTest {
     }
 
     @Test
-    fun `sends no login header without a token`() {
+    fun `sends no login header without a code`() {
         TinyServer { 200 to "[]" }.use { server ->
             runBlocking { YabrpClient(server.url, "").vehicles() }
             assertFalse("authorization" in server.asked.single().headers)
@@ -51,11 +51,17 @@ class YabrpClientTest {
     }
 
     @Test
-    fun `says that the token is wrong`() {
+    fun `says that the code is wrong, or missing, or that everybody has to wait`() {
         TinyServer { 401 to """{"code":"UNAUTHORIZED","message":"no"}""" }.use { server ->
             val e = failure(server.url, "wrong")
             assertEquals("UNAUTHORIZED", e.code)
-            assertTrue(e.message!!, "token" in e.message!!)
+            assertTrue(e.message!!, "not the access code" in e.message!! && "yabrp code" in e.message!!)
+            assertTrue("needs its access code" in failure(server.url).message!!)
+        }
+        TinyServer { 429 to """{"code":"TOO_MANY_TRIES","message":"no"}""" }.use { server ->
+            val e = failure(server.url, "wrong")
+            assertEquals("TOO_MANY_TRIES", e.code)
+            assertTrue(e.message!!, "right one works at once" in e.message!! && "yabrp code" in e.message!!)
         }
     }
 
@@ -82,7 +88,7 @@ class YabrpClientTest {
     }
 
     @Test
-    fun `never follows a redirect, so the token stays with this server`() {
+    fun `never follows a redirect, so the code stays with this server`() {
         TinyServer { 200 to "{}" }.use { other ->
             TinyServer { 302 to other.url }.use { assertEquals("NOT_YABRP", failure(it.url, "abc").code) }
             assertTrue(other.asked.isEmpty())

@@ -33,6 +33,7 @@ import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.atan2
 
 private const val NO_GPS_S = 60
@@ -107,6 +108,8 @@ data class DriveState(
     val arrived: Boolean = false,
     /** The last battery value came from the driver, not from the car. */
     val typed: Boolean = false,
+    /** The charge stop that the car has left without a battery value since. Only the driver knows whether it charged. */
+    val unseenCharge: Int? = null,
     /** Only with a low battery. */
     val urgency: Urgency? = null,
 ) {
@@ -251,6 +254,7 @@ class LiveDrive(
                 // The dongle is silent at a charger, because yabrp does not ask a car that charges, and on a ferry the car is off.
                 liveLost = (status.batteryAgeS ?: 0) > LIVE_LOST_S && it.copy(status = status).run { !atCharger && !atPort && !typed },
                 arrived = arrivedAt != null,
+                unseenCharge = tracker?.unseenCharge,
             )
         }
         leave(status)
@@ -399,6 +403,9 @@ class LiveDrive(
         add(LiveSample(if (state.demo) time else now(), percent.toDouble(), lat = state.position?.lat, lon = state.position?.lon, source = "manual"))
     }
 
+    /** The car left the stop of [DriveState.unseenCharge] with this much, and has driven on since. */
+    fun charged(percent: Int) = type((tracker?.afterCharge(percent.toDouble()) ?: percent.toDouble()).roundToInt())
+
     fun clearMessage() = mutable.update { it.copy(message = null) }
 
     /** Call it every few seconds with the time now. */
@@ -520,14 +527,24 @@ class LiveDrive(
         }
     }
 
-    private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, wish: (ReplanRequest) -> ReplanRequest = { it }): PlanResponse = try {
-        client().replan(old.id, wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM)))
-    } catch (e: ServerException) {
-        // The server keeps plans in memory, so it forgets them when it restarts.
-        val vehicle = vehicleId()
-        if (e.code !in FORGOTTEN || vehicle == null) throw e
-        val rest = old.plan.stops.withIndex().filter { (i, stop) -> stop.charger == null && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
-        client().plan(PlanRequest(listOf(Stop(here.lat, here.lon, "Your position")) + rest.map { (_, stop) -> Stop(stop.lat, stop.lon, stop.name) }, status.batteryPercent, vehicle, preferences = wishes().first, car = wishes().second))
+    private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, wish: (ReplanRequest) -> ReplanRequest = { it }): PlanResponse {
+        val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
+        try {
+            return client().replan(old.id, asked)
+        } catch (e: ServerException) {
+            // The server keeps plans in memory, so it forgets them when it restarts.
+            val vehicle = vehicleId()
+            if (e.code !in FORGOTTEN || vehicle == null) throw e
+            val rest = old.plan.stops.withIndex().filter { (i, stop) -> stop.charger == null && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
+            val (preferences, car) = wishes()
+            // What the driver just chose is in the new plan too: the place to go to first, and the chargers to leave out.
+            return client().plan(
+                PlanRequest(
+                    listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(asked.via) + rest.map { (_, stop) -> Stop(stop.lat, stop.lon, stop.name) }, status.batteryPercent, vehicle,
+                    preferences = preferences.copy(excludedChargers = preferences.excludedChargers + asked.without), car = car,
+                ),
+            )
+        }
     }
 
     /** Sends what waits. Call it every 30 seconds, and when a trip ends. */

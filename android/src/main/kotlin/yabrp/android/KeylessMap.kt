@@ -24,6 +24,9 @@ interface KeylessMap {
     /** The user pulled the road from the first place to the second. Null when the road stays as it is. */
     var onDrag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)?
 
+    /** While it follows the car: north at the top, flat, with the car in the middle. Otherwise the map turns with the car. */
+    var northUp: Boolean
+
     /** The user moved the map. */
     var onMove: () -> Unit
 
@@ -43,9 +46,9 @@ interface KeylessMap {
     fun close()
 }
 
-/** [density] is that of the screen, which in a car is not the one of the phone. */
-fun keylessMap(kind: MapKind, context: Context, density: Float): KeylessMap? = when (kind) {
+/** [info] is the (i) for the credits, which nobody can tap in a car. [density] is that of the screen, which in a car is not the one of the phone. */
+fun keylessMap(kind: MapKind, context: Context, density: Float, info: Boolean = true): KeylessMap? = when (kind) {
     MapKind.GOOGLE -> null
     MapKind.WEB -> WebMap(context, density)
-    MapKind.OSM -> LibreMap(context, density)
+    MapKind.OSM -> LibreMap(context, density, info)
 }

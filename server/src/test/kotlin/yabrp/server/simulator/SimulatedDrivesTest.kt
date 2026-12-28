@@ -11,11 +11,14 @@ import yabrp.server.planner.FakeRoutes
 import yabrp.server.planner.Weather
 import yabrp.server.planner.charger
 import yabrp.server.planner.stop
+import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.Stop
 import java.nio.file.Path
 import java.util.Locale
 import kotlin.io.path.exists
+import kotlin.io.path.readLines
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -23,6 +26,9 @@ import kotlin.test.assertTrue
 
 private const val SEEDS = 4
 private const val MINIMUM = 30.0
+
+/** The real tunnels and bridges on the roads of the simulated drives. Without the file the car would drive over the mountains. */
+internal fun tunnels(data: Path) = data.resolve("tunnels.txt").readLines().map { line -> line.split(" ").let { LatLon(it[0].toDouble(), it[1].toDouble()) } }
 
 /** Before this much road the correction is careful on purpose. */
 private const val LEARNED_KM = 45.0
@@ -74,12 +80,11 @@ class SimulatedDrivesTest {
         fun worst(share: Double, guess: (Guess) -> Double) = runs.maxOf { it.error(share, guess) }
 
         /** A warning is wrong when the car arrives above the minimum after all. */
-        val wrong get() = runs.filter { it.real >= MINIMUM }.sumOf { it.warnings.size }
-        val missed get() = runs.count { it.real < MINIMUM && it.warnings.isEmpty() }
+        val wrong get() = runs.filter { it.lowest >= MINIMUM }.sumOf { it.warnings.size }
 
         fun warnings(): String {
-            val first = runs.filter { it.real < MINIMUM }.map { run -> run.warnings.firstOrNull()?.let { "%.0f".format(it.kmBefore) } ?: "missed at %.1f".format(run.real) }
-            return "| $name | " + "%.1f to %.1f | ".format(runs.minOf { it.real }, runs.maxOf { it.real }) + first.joinToString().ifEmpty { "no danger" } + " | $wrong |"
+            val first = runs.filter { it.lowest < MINIMUM }.map { run -> run.warnings.firstOrNull()?.let { "%.0f".format(it.kmBefore - run.lowestKm) } ?: (if (run.lowest < MINIMUM - 1) "MISSED at %.1f" else "none, only %.1f").format(run.lowest) }
+            return "| $name | " + "%.1f to %.1f | ".format(runs.minOf { it.lowest }, runs.maxOf { it.lowest }) + first.joinToString().ifEmpty { "no danger" } + " | $wrong |"
         }
 
         override fun toString() = "| $name | " + listOf(0.25, 0.5, 0.75, 0.95).joinToString(" | ") { share ->
@@ -96,7 +101,7 @@ class SimulatedDrivesTest {
         println("| Drive | 25% | 50% | 75% | 95% | worst corrected |\n|---|---|---|---|---|---|")
         all.forEach { println(it) }
         println("\nWarnings over $SEEDS drives. The minimum is 30%")
-        println("| Drive | real | first warning, km before the stop | wrong warnings |\n|---|---|---|---|")
+        println("| Drive | real lowest | first warning, km before the lowest place. A miss of up to 1 point below the minimum is accepted | wrong warnings |\n|---|---|---|---|")
         all.forEach { println(it.warnings()) }
         all.associateBy { it.name }
     }
@@ -119,8 +124,7 @@ class SimulatedDrivesTest {
                 for (share in listOf(0.5, 0.75).filter { it * errors.runs.first().legKm >= LEARNED_KM }) {
                     assertTrue(errors.mean(share) { it.corrected } <= max(2.0, errors.mean(share) { it.plain } * 0.6), "$name helps too little: $errors")
                 }
-                // The margin of the warnings (design 11.4).
-                assertTrue(errors.mean(0.75) { it.corrected } <= 3.0, "$name: $errors")
+                assertTrue(errors.mean(0.75) { it.corrected } <= 2.5, "$name: $errors")
             }
         }
     }
@@ -140,8 +144,8 @@ class SimulatedDrivesTest {
 
     /** Design 11.4 warns from 3 points above the minimum. A point below it is within the error of the battery %. */
     private fun assertWarnings(errors: Errors) = errors.runs.forEach { run ->
-        if (run.real >= MINIMUM + 3) assertTrue(run.warnings.isEmpty(), "warns without a reason: ${errors.warnings()}")
-        if (run.real < MINIMUM - 1.5) assertTrue(run.warnings.any { it.kmBefore >= 10 }, "warns too late: ${errors.warnings()}")
+        if (run.lowest >= MINIMUM + 3) assertTrue(run.warnings.isEmpty(), "warns without a reason: ${errors.warnings()}")
+        if (run.lowest < MINIMUM - 1) assertTrue(run.warnings.any { it.kmBefore - run.lowestKm >= 10 }, "warns too late: ${errors.warnings()}")
     }
 
     @Test
@@ -162,9 +166,46 @@ class SimulatedDrivesTest {
         }
     }
 
+    /** The plan arrives at its minimum here, so every point counts, and a calm drive must still be quiet. */
+    @Test
+    fun `long climbs with nothing to spare`() {
+        fun climb(from: Double, to: Double): (Double) -> Double = { km -> (km - from).coerceIn(0.0, to - from) * 45 }
+        val roads = listOf(
+            "Climb of 900 m at the start" to climb(0.0, 20.0),
+            "Climb of 900 m in the middle" to climb(20.0, 40.0),
+            "Climb of 900 m just before the stop" to climb(40.0, 60.0),
+            "Pass of 900 m, 10 km before the stop" to { km: Double -> climb(30.0, 50.0)(km) - (km - 50).coerceIn(0.0, 10.0) * 90 },
+        )
+        val little = listOf(1.03, 1.06, 1.09, 1.12, 1.16).map { Drive("${((it - 1) * 100).roundToInt()}% more", Habits(thirst = it)) }
+        val all = (drives + little).filter { it.leg == 1 && it.leaveAt == null && !it.forecastLearns }
+        val results = roads.flatMap { (title, height) ->
+            // The lowest start that needs no charger, and some points more.
+            fun simulator(start: Double) = Simulator(world(height), Trip(stop(0.0, "Start"), stop(60.0, "End"), start))
+            val least = (50..95).first { start -> runBlocking { runCatching { simulator(start.toDouble()).stops() == 2 }.getOrDefault(false) } }.toDouble()
+            listOf(0.0, 2.0, 4.0).filter { least + it <= 97 }.flatMap { more ->
+                listOf(5, 15, 30).flatMap { late ->
+                    val name = "$title, ${(least + more).toInt()}% at the start, battery $late s late"
+                    run(name, simulator(least + more), all.map { it.copy(lateS = late) }).values.map { name to it }
+                }
+            }
+        }
+        val faults = results.flatMap { (road, errors) ->
+            errors.runs.mapNotNull { run ->
+                val low = run.lowest < MINIMUM - 1 && run.warnings.none { it.kmBefore - run.lowestKm >= 5 }
+                // A plan that arrives 0.3 points above the minimum, with a battery that is only 5 seconds late, can get a warning too
+                // many. The other choice was a missing one for a battery that is 30 seconds late.
+                val atTheEdge = run.lowest < MINIMUM + 0.5 && "battery 5 s late" in road
+                val calm = errors.name in calmNames && run.lowest >= MINIMUM && !atTheEdge && run.warnings.isNotEmpty() || run.lowest >= MINIMUM + 3 && run.warnings.isNotEmpty()
+                if (low) "MISSED $road" else if (calm) "FALSE $road" else null
+            }.distinct().map { "$it ${errors.warnings()}" }
+        }
+        faults.forEach { println("FAULT $it") }
+        assertTrue(faults.isEmpty(), "${faults.size} faults, first: ${faults.firstOrNull()}")
+    }
+
     /**
      * Real roads and hills. Needs a copy of the data folder of scripts/dev-server in server/build/sim-data. What is not in its
-     * cache comes from the free servers, once.
+     * cache comes from the free servers, once. scripts/sim-tunnels.py loads the real tunnels.
      */
     @Test
     fun `Oslo to Trondheim and Oslo to Bergen`() {
@@ -172,7 +213,7 @@ class SimulatedDrivesTest {
         assumeTrue(data.resolve("yabrp.db").exists(), "No data folder in $data")
         val database = Database(data.resolve("yabrp.db"))
         val sources = externalSources(database, mapOf("YABRP_SOURCES" to "dev", "YABRP_DATA_DIR" to data.toString()))
-        val world = World(sources.routes, sources.elevation, ChargerStore(database))
+        val world = World(sources.routes, sources.elevation, ChargerStore(database), tunnels(data))
         val oslo = Stop(59.9133, 10.739, "Oslo")
         // The wind blows against the direction of the trip.
         fun against(from: Double) = drives.map { if (it.real === headWind) it.copy(real = headWind.copy(windFromDeg = from)) else it }

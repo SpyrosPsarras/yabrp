@@ -37,9 +37,10 @@ class ModelTest {
     private var clock = 1_000L
     private var links = { url: String -> listOf(url) }
 
+    private var good = "good"
     private val server = TinyServer { asked ->
         when {
-            asked.headers["authorization"] != "Bearer good" -> 401 to """{"code":"UNAUTHORIZED","message":"x"}"""
+            asked.headers["authorization"] != "Bearer $good" -> 401 to """{"code":"UNAUTHORIZED","message":"x"}"""
             "/status" in asked.line -> 200 to status
             "/vehicles" in asked.line -> 200 to """[{"id":"e-golf","name":"e-Golf"}]"""
             "/search" in asked.line -> 200 to found
@@ -107,14 +108,38 @@ class ModelTest {
     }
 
     @Test
-    fun `a wrong token or address keeps the setup open and saves nothing`() {
+    fun `a wrong code or address keeps the setup open and saves nothing`() {
         val model = model()
         model.connect(server.url, "bad")
-        assertTrue("token" in model.waitFor().error!!)
+        assertTrue("access code" in model.waitFor().error!!)
         model.connect("http://example.com", "good")
         assertTrue("https" in model.waitFor().error!!)
         assertEquals(Screen.SETUP, model.state.value.screen)
         assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun `a new code on the server asks for it once, and everything else stays`() {
+        val model = ready()
+        model.plan()
+        model.waitFor { it.plan != null && it.busy == null }
+        val before = model.state.value
+        assertEquals("nobody types it twice", "good", model.code)
+        good = "new"
+        model.plan()
+        assertTrue(model.waitFor { it.busy == null && it.error != null }.codeRefused)
+        assertEquals(before.plan, model.state.value.plan)
+        assertEquals(before.stops, model.state.value.stops)
+        model.newCode("wrong")
+        assertTrue("not the access code" in model.waitFor { it.busy == null && it.error != null }.error!!)
+        assertTrue(model.state.value.codeRefused)
+        assertEquals("good", model.code)
+        model.newCode(" new ")
+        val after = model.waitFor { !it.codeRefused && it.busy == null }
+        assertNull(after.error)
+        assertEquals("new", model.code)
+        assertEquals(before.plan, after.plan)
+        assertEquals("the server is only away, so the code is not in doubt", false, model.apply { server.close(); plan() }.waitFor { it.busy == null && it.error != null }.codeRefused)
     }
 
     @Test
@@ -268,7 +293,7 @@ class ModelTest {
         val model = connected()
         links = { listOf(it, "https://www.google.com/maps/place/Nidaros+Cathedral/data=!3d63.4269!4d10.3969") }
         model.share("Nidaros Cathedral\nhttps://maps.app.goo.gl/x")
-        assertEquals(listOf(HERE, Place("Nidaros Cathedral", 63.4269, 10.3969)), model.waitFor().stops)
+        assertEquals(listOf(HERE, Place("Nidaros Cathedral", 63.4269, 10.3969, googleMs = clock, link = "https://maps.app.goo.gl/x")), model.waitFor().stops)
         assertNull(model.state.value.error)
     }
 
@@ -299,6 +324,42 @@ class ModelTest {
         assertTrue(model.state.value.notice!!.isNotBlank())
         model.share("https://www.google.com/maps/placelists/list/abc")
         assertTrue("list" in model.waitFor().error!!)
+    }
+
+    @Test
+    fun `a position from Google goes after 29 days, and the saved place stays with a new one of our own`() {
+        val model = connected()
+        links = { listOf(it, "https://www.google.com/maps/place/Nidaros+Cathedral/data=!3d63.4269!4d10.3969") }
+        model.share("Nidaros Cathedral\nhttps://maps.app.goo.gl/x")
+        val place = model.waitFor().stops[1]!!
+        model.savePlace("Church", place)
+        model.saveTrip()
+        val stored = { listOf("places", "trips").joinToString { saved[it].orEmpty() } }
+        assertTrue("63.4269" in stored())
+        clock += 30 * 86_400_000L
+        links = { throw java.io.IOException("no network") }
+        val later = model()
+        assertFalse("Google's position is still on the phone: ${stored()}", "63.4269" in stored())
+        val church = later.state.value.places["Church"]!!
+        assertTrue(church.lost)
+        assertEquals("the name stays", "Nidaros Cathedral", church.label)
+        assertFalse("no trip to the position of the phone instead", later.apply { planTo(church) }.state.value.canPlan)
+        assertTrue("Nidaros Cathedral" in later.state.value.error!!)
+
+        // The server answers, but does not find it: the place stays, and the user hears of it.
+        found = "[]"
+        later.refresh()
+        assertTrue(later.waitFor { it.notice != null }.notice!!.let { "Church" in it && "did not find" in it })
+        assertTrue(later.state.value.places["Church"]!!.lost)
+        // Then our own search finds it, and that position may stay.
+        found = """[{"label":"Nidaros Cathedral, Trondheim","lat":63.427,"lon":10.397}]"""
+        later.refresh()
+        val again = later.waitFor { it.places["Church"]?.lost == false }.places["Church"]!!
+        assertEquals(63.427, again.lat!!, 0.0)
+        assertNull(again.googleMs)
+        assertTrue("Check it on the map" in later.state.value.notice!!)
+        clock += 400 * 86_400_000L
+        assertEquals(63.427, model().state.value.places["Church"]!!.lat!!, 0.0)
     }
 
     @Test
@@ -454,6 +515,17 @@ class ModelTest {
         val now = state.copy(plan = state.plan!!.copy(plan = state.plan!!.plan.copy(stops = stops)), shown = 0, stops = listOf(free.first(), new, Place("Mine", 61.0, 10.0), free.last()))
         assertEquals("Mine", now.stops[now.placeOf(1)!!]!!.label)
         assertEquals("after my stop", 3, now.slot(2))
+    }
+
+    @Test
+    fun `the list of chargers has filters for network and plugs`() {
+        fun one(id: String, network: String?, plugs: Int?) = yabrp.shared.api.FoundCharger(yabrp.shared.plan.PlanCharger(id, id, network, yabrp.shared.plan.VehiclePlug.CCS2, 150.0, "", plugs), 60.0, 10.0, 0.0, 0.0)
+        val all = Finder("x", emptyList(), 1.0, found = listOf(one("a", "Mer", 4), one("b", "Kople", 2), one("c", "Mer", null), one("d", null, 8)))
+        assertEquals(listOf("Mer", "Kople"), all.choices)
+        assertEquals(4, all.shown!!.size)
+        assertEquals(listOf("a", "c"), all.copy(networks = setOf("Mer")).shown!!.map { it.charger.id })
+        assertEquals(listOf("a"), all.copy(networks = setOf("Mer"), minPlugs = 2).shown!!.map { it.charger.id })
+        assertEquals("the server is still looking", null, all.copy(found = null, minPlugs = 2).shown)
     }
 
     @Test

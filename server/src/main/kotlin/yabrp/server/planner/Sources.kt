@@ -85,6 +85,9 @@ interface RouteSource {
     /** The waypoints are origin, stops in order, destination. Returns one leg per pair. */
     suspend fun route(waypoints: List<LatLon>, options: RouteOptions = RouteOptions()): Route
 
+    /** Other good roads than the one of [route], when the source knows any. */
+    suspend fun others(from: LatLon, to: LatLon): List<Route> = emptyList()
+
     /** The ferries that [route] leaves out by itself, best guess first. */
     suspend fun ferries(waypoints: List<LatLon>): List<FerryGuess> = emptyList()
 }

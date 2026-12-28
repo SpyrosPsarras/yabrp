@@ -56,8 +56,8 @@ import kotlin.uuid.Uuid
 internal const val KEPT_PLANS = 200
 private val KEPT_TRIPS = Duration.ofHours(24)
 
-/** A trip of 1,000 km has 500 corrections. */
-private const val MAX_STEPS = 2_000
+/** A trip of 1,000 km has 1,400 corrections. */
+private const val MAX_STEPS = 5_000
 private val WEATHER_EVERY = Duration.ofMinutes(30)
 private val WEATHER_LIMIT = 10.seconds
 private const val AT_STOP_M = 200.0

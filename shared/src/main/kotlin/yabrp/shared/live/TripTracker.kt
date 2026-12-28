@@ -28,16 +28,41 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** The battery % and the model are compared once in this much road. */
-private const val LEARN_EVERY_M = 2_000.0
+private const val LEARN_EVERY_M = 700.0
+
+/** The first comparison after a start needs more road, because the rounding of the battery is most of what it sees. */
+private const val LEARN_FIRST_M = 3 * LEARN_EVERY_M
 
 /**
  * The battery % of the car is right to about this many points. Rounding is 0.3 of it. The rest is delay: 30 seconds late on a
  * climb is almost a point, and it stays for many km.
  */
-private const val BATTERY_NOISE = 1.0
+private const val BATTERY_NOISE = 1.4
 
-/** The same error stays in the next values, so 2 km more are not a new look at the battery. Each comparison counts with this doubt. */
-private const val COMPARE_NOISE = 1.5
+/** The same error stays in the next values, so a bit more road is not a new look at the battery. Each comparison counts with this doubt. */
+private const val COMPARE_NOISE = 2.0
+
+// Two assumptions. The first real drives must replace them, see "What a drive in the car must measure" in docs/development.md.
+
+/**
+ * How old the battery value of a car is, in seconds. On a steep climb 30 seconds hide more than a point, so the value is moved to now
+ * before it is compared. With 20, simulated cars that are 30 seconds late still get each warning before the top, and those that are
+ * 5 seconds late get few false ones.
+ */
+const val LATE_S = 20.0
+
+/**
+ * A climb ahead counts for this much more in the warnings, until the car has shown how it climbs. Nothing on a flat road tells whether
+ * the motor or the battery is a bit worse than the profile, and at the top it is too late. For 900 m it is 0.7 battery points.
+ */
+private const val CLIMB_CARE = 0.05
+
+/** After this much, about 300 m of climbing, a third of [CLIMB_CARE] is left, and what the car really used is in the driving factor. */
+private const val CLIMB_SHOWN_WH = 1_500.0
+
+/** The power counts as the one of now within this. It is smoothed over [POWER_MEAN_S], because it jumps with each bump. */
+private const val POWER_FRESH_S = 15.0
+private const val POWER_MEAN_S = 30.0
 
 /** Before the trip, two out of three cars are within this share of the model. */
 private const val DRIVING_SPREAD = 0.15
@@ -49,11 +74,13 @@ private const val DRIFT_PER_20_KM = 0.03
 private const val HILL_NOISE = 0.1
 internal const val MIN_DRIVING = 0.7
 internal const val MAX_DRIVING = 1.6
-private const val MIN_SPEED = 0.8
+
+/** Many drive 80 where 110 is allowed. */
+private const val MIN_SPEED = 0.65
 private const val MAX_SPEED = 1.25
 
 /** Slower than this share of the plan is a traffic jam, not the driver. */
-private const val JAM_SPEED = 0.5
+private const val JAM_SPEED = 0.65
 private const val SMOOTH_M = 20_000.0
 
 /** The speed of the plan counts as much as this much air drag: 20 km at 90 km/h. A slow road through a town has little of it. */
@@ -77,6 +104,9 @@ private const val SURE = 3
 /** The driver reads the dashboard right. A typed value this far from the estimate means that the estimate was wrong, not the car. */
 private const val TYPED_POINTS = 10.0
 
+/** Typed values are far apart, so each one is a new look at the battery. */
+private const val TYPED_NOISE = 1.0
+
 private const val OFF_ROUTE_M = 1_000.0
 private const val BACK_ON_ROUTE_M = 500.0
 private const val AT_STOP_M = 500.0
@@ -93,6 +123,15 @@ private const val LOW_MARGIN = 3.0
 /** The planner uses the battery down to the minimum, so a low arrival is news only when the plan did not say it. */
 private const val LOW_BELOW_PLAN = 3.0
 private const val LOW_END = 2.0
+
+/**
+ * A battery that will be below the minimum may wait for a surer estimate only while the driver can still make up for the wait.
+ * 80 instead of 110 km/h saves about 0.15 points per km, and this is a third of it.
+ */
+private const val WAIT_POINTS_PER_KM = 0.05
+
+/** The battery % of the car is not better than this. */
+private const val WAIT_LEAST = 0.5
 private val SLOWER_KMH = listOf(110, 100, 90, 80, 70, 60, 50)
 
 /** Nobody should plan to arrive with less. */
@@ -132,7 +171,7 @@ data class LiveStep(
 /**
  * Follows a trip and corrects the rest of it. Design 11.4. It knows nothing about a network, so the phone runs the same code.
  *
- * It keeps two numbers and how sure it is of each: the battery, and a factor on the energy for driving. After each 2 km it moves
+ * It keeps two numbers and how sure it is of each: the battery, and a factor on the energy for driving. After each 700 m it moves
  * the battery by what the model gives exactly that road, at the real speed and with the hills, and compares the result with the car.
  * The difference moves both numbers, each by its share of the doubt (a Kalman filter). Early in a trip a difference is most
  * likely rounding of the battery %, later it is the consumption.
@@ -173,6 +212,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private var stillSince = 0.0
     private var standing = false
 
+    /** A car that has only just started cannot show an old value. */
+    private var drivingSince = 0.0
+
     private var soc: Double? = null
     private var socTime = 0.0
     private val odd = mutableListOf<Double>()
@@ -194,12 +236,23 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private var markTime = 0.0
     private var gapSinceMark = false
 
+    /** The measured power, when the car tells it, and how much the climbs so far have taken. */
+    private var kw: Double? = null
+    private var kwTime = 0.0
+    private var climbedWh = 0.0
+
     /** The next good battery value counts as it is. */
     private var relevel = true
     private var levelShown = false
 
-    /** The battery at the start of a charge that the car says nothing about. */
-    private var chargeFrom: Double? = null
+    /** The charge stop where the car stood without a battery value. Nobody knows whether it charged, so the battery stays as it was. */
+    private var silentStop: Int? = null
+
+    /** The same after the car has left the stop. The driver has to say whether it charged. Null again with the next battery value. */
+    val unseenCharge get() = silentStop?.takeIf { along > stopM[it] + AT_STOP_M }
+
+    /** What is in the battery now, if the car left the stop of [unseenCharge] with [percent]. */
+    fun afterCharge(percent: Double) = unseenCharge?.let { percent(after(wh(percent), stopM[it], along)) } ?: percent
 
     /** The battery is a guess after a time in which the car was silent, so the next value of the car counts as it is. */
     private var guessed = false
@@ -233,19 +286,26 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         if (time == 0.0) {
             markTime = utc
             stillSince = utc
+            // A new plan starts on the way.
+            drivingSince = if ((sample.speed ?: 0.0) > 30) utc - LATE_S else utc
         }
         time = utc
         book.power(sample, utc)
+        sample.power?.let { now ->
+            kw = kw?.takeIf { utc - kwTime <= POWER_FRESH_S }?.let { it + (now - it) * (utc - kwTime) / POWER_MEAN_S } ?: now
+            kwTime = utc
+        }
         if (position != null) move(position)
         standing = utc - stillSince >= STILL_S || sample.isParked == 1 || sample.isCharging == 1
+        if (standing) drivingSince = utc
         val typed = battery != null && sample.source == "manual"
         val good = battery != null && !typed && believe(battery)
-        if (!standing) chargeFrom = null
+        if (battery != null && (typed || good)) silentStop = null
         when {
             typed -> typed(battery)
             (standing || off || aboard || relevel || guessed) && good -> level()
-            !off && utc - socTime > FRESH_S && (standing || aboard) -> if (!chargeUnseen()) pause()
-            !standing && !off && !aboard && !relevel && good && along - markM >= LEARN_EVERY_M -> learn()
+            !off && utc - socTime > FRESH_S && (standing || aboard) -> pause()
+            !standing && !off && !aboard && !relevel && good && along - markM >= (if (levelShown) LEARN_FIRST_M else LEARN_EVERY_M) -> learn()
         }
         watch()
         return true
@@ -319,10 +379,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         book.add(value, along - markM, part.drivingWh(speed), part.hillWh, part.heatWh / speed, time)
         advance()
         val before = battery
-        correct(battery)
+        correct(battery, TYPED_NOISE)
         relevel = false
         guessed = false
-        chargeFrom = null
         levelShown = false
         step(StepKind.CORRECTION, "typed ${text(value)}, estimate ${text(percent(before))}")
     }
@@ -357,7 +416,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     /** Takes the battery % of the car as it is. */
     private fun level() {
         book.begin(soc!!, time)
-        battery = wh(soc!!)
+        battery = shownNow()
         batteryVar = wh(BATTERY_NOISE).pow(2)
         bothVar = 0.0
         markM = along
@@ -365,13 +424,13 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         gapSinceMark = false
         relevel = false
         guessed = false
-        chargeFrom = null
         if (!levelShown) step(StepKind.LEVEL, if (off) "off the route" else if (aboard) "on the ferry" else if (standing) "standing or charging" else "start, gap or jump")
         levelShown = true
     }
 
     /** The car stands still or is on a ferry, and is silent: it is switched off, so it needs nothing until it drives again. */
     private fun pause() {
+        if (standing) stopM.indices.firstOrNull { plan.stops[it].chargeMinutes > 0 && abs(stopM[it] - along) <= AT_STOP_M }?.let { silentStop = it }
         book.close()
         advance()
         guessed = true
@@ -395,9 +454,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     }
 
     /** The difference between the car and the [expected] energy moves the battery and the factor, each by its share of the doubt. */
-    private fun correct(expected: Double) {
-        val doubt = batteryVar + wh(COMPARE_NOISE).pow(2)
-        val difference = wh(soc!!) - expected
+    private fun correct(expected: Double, noise: Double = COMPARE_NOISE, shown: Double = wh(soc!!)) {
+        val doubt = batteryVar + wh(noise).pow(2)
+        val difference = shown - expected
         val batteryShare = batteryVar / doubt
         val drivingShare = bothVar / doubt
         battery = min(fullWh, expected + batteryShare * difference)
@@ -407,22 +466,14 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         batteryVar *= 1 - batteryShare
     }
 
-    /** The car stands at a charger and is silent: yabrp does not ask a car that charges. It charges as fast as the plan says. False away from a charger. */
-    private fun chargeUnseen(): Boolean {
-        val i = stopM.indices.firstOrNull { standing && plan.stops[it].chargeMinutes > 0 && abs(stopM[it] - along) <= AT_STOP_M } ?: return false
-        val stop = plan.stops[i]
-        book.close()
-        val from = chargeFrom ?: rolling().also { chargeFrom = it }
-        val full = max(from, wh(stop.departurePercent ?: 0.0))
-        val perSecond = max(0.0, wh((stop.departurePercent ?: 0.0) - (stop.arrivalPercent ?: 0.0))) / (stop.chargeMinutes * 60)
-        battery = min(full, from + perSecond * (time - stillSince))
-        batteryVar = wh(JUMP_POINTS).pow(2)
-        bothVar = 0.0
-        markM = along
-        markTime = time
-        relevel = false
-        guessed = true
-        return true
+    /** What the car took from the battery while its value was on the way, so that the value counts for here and now. */
+    private fun shownNow(): Double {
+        val shown = wh(soc!!)
+        if (standing || off || aboard) return shown
+        val lateS = min(LATE_S, time - drivingSince)
+        kw?.takeIf { time - kwTime <= POWER_FRESH_S }?.let { return shown - it / 3.6 * lateS }
+        val part = road.between(max(0.0, along - 500), along)
+        return if (part.seconds > 0) shown - part.wh(correction) / part.seconds * speed * lateS else shown
     }
 
     private fun learn() {
@@ -434,12 +485,14 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         val heating = part.heatWh * seconds / max(part.seconds, 1.0)
         val expected = battery - driving * driven - part.hillWh - heating
         // On a ferry nothing moves the car, and in a full battery regeneration is lost.
-        if (driven <= 0 || expected > fullWh) return level()
+        val kept = after(battery, markM, along) { driving * it.drivingWh(realSpeed) + it.hillWh + it.heatWh * seconds / max(part.seconds, 1.0) }
+        if (driven <= 0 || kept < expected - 1) return level()
 
         val before = battery
         book.add(soc!!, metres, driven, part.hillWh, heating, time)
         predict(driven, part.hillWh, metres)
-        correct(expected)
+        correct(expected, shown = shownNow())
+        climbedWh += max(0.0, part.hillWh)
 
         if (!gapSinceMark && realSpeed > JAM_SPEED) {
             val keep = exp(-metres / SMOOTH_M)
@@ -480,11 +533,12 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         val part = road.between(markM, along)
         // Much longer than the drive takes means that the car stood somewhere, switched off.
         val running = min(time - markTime, part.seconds * 1.5 + GAP_S)
-        val heating = if (part.seconds > 0) part.heatWh * running / part.seconds else 0.0
-        return min(fullWh, battery - driving * part.drivingWh(speed) - part.hillWh - heating)
+        val heating = if (part.seconds > 0) running / part.seconds else 0.0
+        return after(battery, markM, along) { driving * it.drivingWh(speed) + it.hillWh + it.heatWh * heating }
     }
 
-    private class Arrival(val index: Int, val percent: Double, val lowest: Double)
+    /** The battery is at its [lowest] at the place [lowestM]. The careful values count [CLIMB_CARE] too. They decide about warnings, and the driver sees the others. */
+    private class Arrival(val index: Int, val percent: Double, val lowest: Double, val lowestM: Double, val careful: Double, val carefulLowest: Double)
 
     /** How far the arrival at the next stop may be off, in points: two out of three times it is less. */
     private fun doubt(arrival: Arrival): Double {
@@ -499,19 +553,34 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private fun arrivals(road: EnergyRoad, startWh: Double, correction: Correction, without: Int = -1): List<Arrival> {
         var at = along
         var left = startWh
+        var care = 0.0
         return (nextStop()..plan.stops.lastIndex).map { i ->
             var lowest = left
+            var carefulLowest = left - care
+            var lowestM = at
+            var here = at
             road.walk(at, stopM[i]) {
                 left = min(fullWh, left - it.wh(correction))
-                lowest = min(lowest, left)
+                care += climbCare(it)
+                here += it.metres
+                carefulLowest = min(carefulLowest, left - care)
+                if (left < lowest) {
+                    lowest = left
+                    lowestM = here
+                }
             }
-            val arrival = Arrival(i, left / fullWh * 100, lowest / fullWh * 100)
+            val arrival = Arrival(i, left / fullWh * 100, lowest / fullWh * 100, lowestM, (left - care) / fullWh * 100, carefulLowest / fullWh * 100)
             val stop = plan.stops[i]
-            if (stop.chargeMinutes > 0 && i != without) left = max(left, wh(stop.departurePercent ?: 0.0))
+            if (stop.chargeMinutes > 0 && i != without) {
+                left = max(left, wh(stop.departurePercent ?: 0.0))
+                care = 0.0
+            }
             at = max(at, stopM[i])
             arrival
         }
     }
+
+    private fun climbCare(part: Part) = if (part.hillWh <= 0) 0.0 else part.hillWh * CLIMB_CARE * exp(-climbedWh / CLIMB_SHOWN_WH)
 
     /** How far the car gets before the battery is at the lowest the driver allows, without charging, and the battery at the destination. */
     private fun reach(startWh: Double): Pair<Double, Double> {
@@ -520,7 +589,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         var reach: Double? = null
         val floor = wh(profile.floorPercent)
         road.walk(along, stopM.last()) {
-            val used = it.wh(correction)
+            val used = it.wh(correction) + climbCare(it)
             if (reach == null && left - used < floor) reach = at + it.metres * ((left - floor) / used).coerceIn(0.0, 1.0)
             left = min(fullWh, left - used)
             at += it.metres
@@ -532,7 +601,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private fun slower(arrival: Arrival, startWh: Double): SlowerAdvice? {
         fun at(kmh: Int): Double {
             var left = startWh
-            road.walk(along, stopM[arrival.index]) { left = min(fullWh, left - it.wh(correction, kmh / 3.6)) }
+            road.walk(along, stopM[arrival.index]) { left = min(fullWh, left - it.wh(correction, kmh / 3.6) - climbCare(it)) }
             return left / fullWh * 100
         }
         val tried = SLOWER_KMH.map { SlowerAdvice(it, at(it)) }.filter { it.arrivalPercent > arrival.percent + 0.5 }
@@ -540,10 +609,19 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     }
 
     /** A low arrival is news from here on. */
-    private fun limit(stop: PlanStop) = minimum(stop).let { max(it, min(it + LOW_MARGIN, (stop.arrivalPercent ?: 0.0) - LOW_BELOW_PLAN)) }
+    private fun limit(stop: PlanStop) = limit(minimum(stop), stop.arrivalPercent ?: 0.0)
+
+    private fun limit(minimum: Double, planned: Double) = max(minimum, min(minimum + LOW_MARGIN, planned - LOW_BELOW_PLAN))
 
     /** The battery % at a place ahead without charging. Below zero it is what is missing. */
-    fun percentAt(distanceM: Double) = (estimateWh() - road.between(along, max(along, distanceM)).wh(correction)) / fullWh * 100
+    fun percentAt(distanceM: Double) = after(estimateWh(), along, max(along, distanceM)) / fullWh * 100
+
+    /** What is left of [startWh] after a part of the road. A full battery takes nothing on a descent, so it counts piece by piece. */
+    private fun after(startWh: Double, fromM: Double, toM: Double, use: (Part) -> Double = { it.wh(correction) }): Double {
+        var left = startWh
+        road.walk(fromM, toM) { left = min(fullWh, left - use(it)) }
+        return left
+    }
 
     /** A stop counts as next until the car is well past it, because it charges there. */
     private fun nextStop() = (1..plan.stops.lastIndex).firstOrNull { stopM[it] > along - AT_STOP_M } ?: plan.stops.lastIndex
@@ -607,7 +685,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     /** Starts and ends the warnings. Each one needs more to end than to start, so it does not flap. */
     private fun watch() {
         if (aboard) return
-        if (off) return set(listOf(Notice(NoticeKind.OFF_ROUTE, time, text = "You left the planned road. Replan?")))
+        // Another road charges nothing, so a low battery stays news.
+        if (off) return set(active.filter { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY } + Notice(NoticeKind.OFF_ROUTE, time, text = "You left the planned road. Replan?"))
         val arrivals = arrivals(road, estimateWh(), correction)
         // At a stop the battery is what it is. The question is the next one.
         val ahead = arrivals.filter { stopM[it.index] > along + AT_STOP_M }
@@ -623,19 +702,26 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         fun notice(kind: NoticeKind, percent: Double, plannedPercent: Double, minimum: Double, text: String) =
             Notice(kind, time, arrival.index, max(0.0, percent), plannedPercent, minimum, text = text)
 
-        val limit = limit(stop)
+        val on = isOn(NoticeKind.LOW_ARRIVAL, arrival.index) || isOn(NoticeKind.LOW_ON_THE_WAY, arrival.index)
         val doubt = doubt(arrival)
-        if (arrival.percent < limit + if (isOn(NoticeKind.LOW_ARRIVAL, arrival.index)) LOW_END else -doubt) {
-            val than = if (arrival.percent < minimum) "below" else "close to"
-            return notice(NoticeKind.LOW_ARRIVAL, arrival.percent, plannedPercent, minimum, "Arrive ${stop.name} at ${text(max(0.0, arrival.percent))}, $than your ${text(minimum)}. Replan?")
-        }
+        /** Close to the minimum it waits for a sure estimate. Below the minimum it waits less and less, the nearer the place is. */
+        fun isLow(percent: Double, limit: Double, minimum: Double, atM: Double) =
+            if (on) percent < limit + LOW_END else percent < limit - doubt || percent < minimum - min(doubt, max(WAIT_LEAST, (atM - along) / 1000 * WAIT_POINTS_PER_KM))
+
         val plannedLowest = plan.battery.filter { it.distanceM > along && it.distanceM <= stopM[arrival.index] }.minOfOrNull { it.percent } ?: plannedPercent
-        val floor = min(profile.floorPercent, plannedLowest - LOW_BELOW_PLAN)
-        if (arrival.lowest < floor + if (isOn(NoticeKind.LOW_ON_THE_WAY, arrival.index)) LOW_END else -doubt) {
+        // A replan in need goes below the minimum on purpose.
+        val floor = if (plannedLowest >= profile.floorPercent) profile.floorPercent else min(profile.floorPercent, max(LAST_RESERVE, plannedLowest - LOW_BELOW_PLAN))
+        // The way comes first, because a good arrival after a pass says nothing about its top.
+        val worseBefore = arrival.lowest < arrival.percent - if (arrival.percent < minimum) 1.0 else 0.1
+        if (worseBefore && isLow(arrival.carefulLowest, limit(floor, plannedLowest), floor, arrival.lowestM)) {
             return notice(
                 NoticeKind.LOW_ON_THE_WAY, arrival.lowest, plannedLowest, profile.floorPercent,
-                "Down to ${text(max(0.0, arrival.lowest))} on the way to ${stop.name}, below your ${text(profile.floorPercent)}. Replan?",
+                "Down to ${text(max(0.0, arrival.lowest))} on the way to ${stop.name}, ${if (arrival.lowest < profile.floorPercent) "below" else "close to"} your ${text(profile.floorPercent)}. Replan?",
             )
+        }
+        if (isLow(arrival.careful, limit(stop), minimum, stopM[arrival.index])) {
+            val than = if (arrival.percent < minimum) "below" else "close to"
+            return notice(NoticeKind.LOW_ARRIVAL, arrival.percent, plannedPercent, minimum, "Arrive ${stop.name} at ${text(max(0.0, arrival.percent))}, $than your ${text(minimum)}. Replan?")
         }
         return null
     }
@@ -655,7 +741,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     private fun canSkip(index: Int, margin: Double): Boolean {
         val after = arrivals(road, estimateWh(), correction, without = index).filter { it.index > index }
         val until = after.indexOfFirst { plan.stops[it.index].chargeMinutes > 0 }.let { if (it == -1) after.lastIndex else it }
-        return after.take(until + 1).all { it.percent >= minimum(plan.stops[it.index]) + margin && it.lowest >= profile.floorPercent + margin }
+        return after.take(until + 1).all { it.careful >= minimum(plan.stops[it.index]) + margin && it.carefulLowest >= profile.floorPercent + margin }
     }
 
     private fun set(notices: List<Notice>) {

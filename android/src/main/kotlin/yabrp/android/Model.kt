@@ -13,6 +13,7 @@ import yabrp.android.drive.DriveRecord
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.Network
+import yabrp.shared.api.OtherRoad
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.Position
 import yabrp.shared.api.RoadRequest
@@ -61,7 +62,14 @@ data class Place(
     /** The car charges here. */
     val charger: PlanCharger? = null,
     val wish: StopWish = StopWish(),
-)
+    /** When Google gave the position. It may stay on the phone for 29 days (design 9.1, P65). Null for one of our own or of the user. */
+    val googleMs: Long? = null,
+    /** The link that it came from, to look it up again. */
+    val link: String? = null,
+) {
+    /** The position had to go, and there is no new one yet. This is not the position of the phone. */
+    val lost get() = lat == null && googleMs != null
+}
 
 /** What the user wants at a stop. Null leaves it to the planner. */
 @Serializable
@@ -81,7 +89,7 @@ data class StopWish(
 }
 
 /** The plain road between the places of the trip, before there is a plan. */
-data class Road(val asked: RoadRequest, val line: List<Pair<Double, Double>>, val metres: Double, val minutes: Double)
+data class Road(val asked: RoadRequest, val line: List<Pair<Double, Double>>, val metres: Double, val minutes: Double, val others: List<OtherRoad> = emptyList())
 
 /** A list of chargers: along the road of the plan, or near a place. */
 data class Finder(
@@ -93,7 +101,16 @@ data class Finder(
     /** Null while the server looks. */
     val found: List<FoundCharger>? = null,
     val minKw: Int = 50,
-)
+    /** Empty means every network. */
+    val networks: Set<String> = emptySet(),
+    val minPlugs: Int = 1,
+) {
+    /** The chargers that pass the filters. One with an unknown number of plugs counts as 1. */
+    val shown get() = found?.filter { (networks.isEmpty() || it.charger.network in networks) && (it.charger.plugs ?: 1) >= minPlugs }
+
+    /** The networks to choose from, those with the most chargers here first. */
+    val choices get() = found.orEmpty().mapNotNull { it.charger.network }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+}
 
 @Serializable
 data class SavedTrip(val name: String, val stops: List<Place?>)
@@ -108,6 +125,9 @@ data class Load(val name: String, val extraPercent: Int, val maxKmh: Int? = null
 
 /** The first numbers are guesses for the user to change. 80 km/h is the limit with a trailer in Norway. */
 val LOADS = listOf(Load("Roof box", 15), Load("Trailer", 50, 80))
+
+/** A maximum speed for the way to [goal] only. With another destination it does not count any more. */
+data class TripSpeed(val goal: Place?, val kmh: Int)
 
 /** What a plan was made from. */
 data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?, val car: CarValues = CarValues())
@@ -166,12 +186,16 @@ data class AppState(
     val spotFrom: Screen = Screen.HOME,
     val searchFrom: Screen = Screen.FORM,
     val sound: Sound = Sound.ON,
+    val northUp: Boolean = false,
+    /** The server does not take the access code any more. */
+    val codeRefused: Boolean = false,
     /** Home, Work and bookmarks by their names. */
     val places: Map<String, Place> = emptyMap(),
     val trips: List<SavedTrip> = emptyList(),
     /** The names of the excluded chargers by their IDs. */
     val excluded: Map<String, String> = emptyMap(),
     val road: Road? = null,
+    val tripSpeed: TripSpeed? = null,
     val loads: List<Load> = LOADS,
     /** The name of the load that is on now. */
     val loaded: String? = null,
@@ -180,7 +204,7 @@ data class AppState(
     /** The networks of the server, those with the most stations first. */
     val known: List<Network> = emptyList(),
 ) {
-    val canPlan get() = vehicle != null && null !in stops
+    val canPlan get() = vehicle != null && stops.none { it == null || it.lost }
     val trip get() = Trip(stops, battery, vehicle, wishes, leaveAt, carValues)
     val load get() = loads.find { it.name == loaded }
 
@@ -195,8 +219,11 @@ data class AppState(
     /** How many times the consumption of the bare car. */
     val loadFactor get() = vehicle?.facts?.let { carValues.referenceWhPerKm?.div(car.values().referenceWhPerKm ?: it.referenceWhPerKm) } ?: 1.0
 
-    /** The settings, and no faster than the load allows. */
-    val wishes get() = load?.maxKmh?.let { most -> preferences.copy(maxSpeedKmh = minOf(preferences.maxSpeedKmh ?: most.toDouble(), most.toDouble())) } ?: preferences
+    /** The maximum speed that the user took for this trip, and nothing for another one. */
+    val tripKmh get() = tripSpeed?.takeIf { it.goal == stops.lastOrNull() }?.kmh
+
+    /** The settings, and no faster than the load and this trip allow. */
+    val wishes get() = listOfNotNull(load?.maxKmh, tripKmh).minOrNull()?.toDouble()?.let { most -> preferences.copy(maxSpeedKmh = minOf(preferences.maxSpeedKmh ?: most, most)) } ?: preferences
 
     /** The trip or a setting is not the one of the plan any more. */
     val changed: Boolean get() {
@@ -223,7 +250,7 @@ data class AppState(
     val roadWish: RoadRequest? get() {
         if (status == null || status.sources == "google") return null
         val places = stops.map { Position(it?.lat ?: return null, it.lon ?: return null) }
-        return RoadRequest(places, preferences.avoidTolls, preferences.avoidHighways, preferences.avoidFerries)
+        return RoadRequest(places, preferences.avoidTolls, preferences.avoidHighways, preferences.avoidFerries, others = places.size == 2)
     }
 
     /** Where in the trip the stop [index] would be: after the last one before it. */
@@ -268,7 +295,70 @@ class Model(
     private var job: Job? = null
     private var waitingShare: String? = null
 
-    fun client() = YabrpClient(store["server"].orEmpty(), store["token"].orEmpty())
+    init {
+        forgetOld()
+    }
+
+    /** Google's positions go after 29 days, also when nobody opens the place. Its name and link stay. */
+    private fun forgetOld() {
+        fun Place.kept() = if (lat != null && googleMs != null && now() - googleMs > KEEP_MS) copy(lat = null, lon = null, placeId = null) else this
+        val old = state.value
+        val places = old.places.mapValues { it.value.kept() }
+        val trips = old.trips.map { trip -> trip.copy(stops = trip.stops.map { it?.kept() }) }
+        if (places == old.places && trips == old.trips) return
+        set { copy(places = places, trips = trips) }
+        write("places", places)
+        write("trips", trips)
+    }
+
+    /** Looks up the lost places again, by their link or with the search of our server, and says so. A place that is not found stays, and asks the user. */
+    private suspend fun findLost() {
+        forgetOld()
+        val old = state.value
+        val found = mutableMapOf<Place, Place>()
+        for (place in (old.places.values + old.trips.flatMap { it.stops.filterNotNull() }).filter { it.lost }.distinct()) renew(place)?.let { found[place] = it }
+        val lost = old.places.filterValues { it.lost && it !in found }.keys + old.trips.filter { trip -> trip.stops.any { it != null && it.lost && it !in found } }.map { it.name }
+        if (found.isEmpty() && lost.isEmpty()) return
+        set {
+            copy(
+                places = places.mapValues { found[it.value] ?: it.value }, trips = trips.map { trip -> trip.copy(stops = trip.stops.map { found[it] ?: it }) },
+                notice = listOfNotNull(
+                    found.values.map { it.label }.takeIf { it.isNotEmpty() }?.let { "yabrp looked up ${it.joinToString()} again, because a position from Google may stay for 29 days only. Check it on the map." },
+                    lost.takeIf { it.isNotEmpty() }?.let { "The position of ${it.joinToString()} was from Google and too old, and yabrp did not find it again. Open it to search for it." },
+                ).joinToString("\n"),
+            )
+        }
+        write("places", state.value.places)
+        write("trips", state.value.trips)
+    }
+
+    private suspend fun renew(place: Place): Place? {
+        place.link?.let { link ->
+            val at = runCatching { withContext(Dispatchers.IO) { expand(link) }.reversed().map(ShareParser::parse).firstOrNull { it.kind == ShareKind.PLACE } }.getOrNull()?.places?.singleOrNull()
+            if (at?.lat != null && at.lon != null) return place.copy(lat = at.lat, lon = at.lon, googleMs = now())
+        }
+        val hit = runCatching { client().search(place.label).firstOrNull() }.getOrNull() ?: return null
+        return place.copy(lat = hit.lat, lon = hit.lon, placeId = hit.placeId, googleMs = searched())
+    }
+
+    /** Our server searches with Google only when it has a key for it. */
+    private fun searched() = now().takeIf { state.value.status?.sources == "google" }
+
+    fun client() = store["token"].orEmpty().let { code ->
+        // An answer to an old code says nothing about the new one.
+        YabrpClient(store["server"].orEmpty(), code) { refused -> if (code == store["token"].orEmpty()) set { if (codeRefused == refused) this else copy(codeRefused = refused) } }
+    }
+
+    /** What the user typed once is there again. */
+    val code get() = store["token"].orEmpty()
+
+    /** The code of the server changed. Everything else stays as it is. */
+    fun newCode(code: String) = work("Asking your server") {
+        YabrpClient(store["server"].orEmpty(), code.trim()).status()
+        store["token"] = code.trim()
+        set { copy(codeRefused = false, notice = null) }
+        refresh()
+    }
     private fun set(change: AppState.() -> AppState) = mutable.update { it.change() }
     private inline fun <reified T> write(name: String, value: T) { store[name] = json.encodeToString(value) }
     private inline fun <reified T> read(name: String): T? = store[name]?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
@@ -284,7 +374,7 @@ class Model(
             screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle),
             preferences = read<Preferences>("preferences") ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
             places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
-            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], excluded = read<Map<String, String>>("excluded").orEmpty(),
+            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
         return if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }
     }
@@ -364,33 +454,34 @@ class Model(
                 store["key"] = status.androidKey
                 set { copy(status = status, mapKey = useKey(status.androidKey), error = null) }
                 syncCar()
+                findLost()
             } catch (e: ServerException) {
                 set { copy(error = e.message) }
             }
         }
     }
 
-    fun connect(address: String, token: String) = work("Connecting") {
+    fun connect(address: String, code: String) = work("Connecting") {
         val urls = serverUrls(address)
         val (url, status) = try {
-            urls.first().let { it to YabrpClient(it, token.trim()).status() }
+            urls.first().let { it to YabrpClient(it, code.trim()).status() }
         } catch (e: ServerException) {
-            // A refused token means that the server is there.
+            // A refused code means that the server is there.
             if (urls.size == 1 || e.code != "UNREACHABLE" && e.code != "NOT_YABRP") throw e
             try {
-                urls.last().let { it to YabrpClient(it, token.trim()).status() }
+                urls.last().let { it to YabrpClient(it, code.trim()).status() }
             } catch (_: ServerException) {
                 throw e
             }
         }
-        val client = YabrpClient(url, token.trim())
+        val client = YabrpClient(url, code.trim())
         val vehicles = client.vehicles()
         val vehicle = read<VehicleSummary>("vehicle")?.let { old -> vehicles.find { it.id == old.id } }
         store["server"] = url
-        store["token"] = token.trim()
+        store["token"] = code.trim()
         store["key"] = status.androidKey
         if (vehicle == null) store["vehicle"] = null
-        set { copy(screen = Screen.CAR, server = url, connected = true, status = status, mapKey = useKey(status.androidKey), vehicles = vehicles, vehicle = vehicle) }
+        set { copy(screen = Screen.CAR, server = url, connected = true, codeRefused = false, status = status, mapKey = useKey(status.androidKey), vehicles = vehicles, vehicle = vehicle) }
     }
 
     fun setLook(look: Look) {
@@ -441,7 +532,7 @@ class Model(
 
     /** The address text of Google's search may not appear next to a map, so the stop keeps the typed text (design F11). */
     fun pick(result: SearchResult) {
-        val place = Place(state.value.searchText.replaceFirstChar { it.uppercase() }, result.lat, result.lon, result.placeId)
+        val place = Place(state.value.searchText.replaceFirstChar { it.uppercase() }, result.lat, result.lon, result.placeId, googleMs = searched())
         // Positions come from Google, and may stay for 30 days (design P58).
         val recent = (listOf(SavedPlace(now(), place)) + recent().filter { it.place.label != place.label }).take(6)
         write("recent", recent)
@@ -449,7 +540,8 @@ class Model(
         put(place)
     }
 
-    fun pick(place: Place) = put(place)
+    /** A lost position is searched by its name, and the user chooses. */
+    fun pick(place: Place) = if (place.lost) search(place.label) else put(place)
 
     private fun put(place: Place) {
         job?.cancel()
@@ -518,6 +610,9 @@ class Model(
     fun planTo(place: Place) = planTrip(listOf(HERE, place))
 
     fun planTrip(stops: List<Place?>) {
+        stops.firstOrNull { it?.lost == true }?.let { lost ->
+            return set { copy(stops = stops, screen = Screen.FORM, error = "The position of ${lost.label} was from Google and too old. Search for it again.") }
+        }
         set { copy(stops = stops, leaveAt = null, shown = 0, screen = Screen.FORM) }
         plan()
     }
@@ -695,13 +790,21 @@ class Model(
     suspend fun loadRoad(wish: RoadRequest) {
         if (state.value.road?.asked == wish) return
         val reply = try { client().road(wish) } catch (_: ServerException) { return }
-        set { if (roadWish == wish) copy(road = Road(wish, decodePolyline(reply.polyline), reply.distanceM, reply.minutes)) else this }
+        set { if (roadWish == wish) copy(road = Road(wish, decodePolyline(reply.polyline), reply.distanceM, reply.minutes, reply.others)) else this }
     }
 
     /** The user pulled the road of [line] from one place to another, so the trip gets a stop there, between the right two others. */
     fun dragRoad(line: List<Pair<Double, Double>>, from: Pair<Double, Double>, to: Pair<Double, Double>) {
+        val at = gap(line, state.value.stops, from)
+        over(to) { place -> add(at, place) }
+    }
+
+    /** Another good road: the trip gets a stop on it. */
+    fun takeRoad(other: OtherRoad) = over(other.via.lat to other.via.lon) { place -> add(1, place) }
+
+    private fun over(to: Pair<Double, Double>, put: MutableList<Place?>.(Place) -> Unit) {
         val place = Place("Via %.3f %.3f".format(java.util.Locale.ROOT, to.first, to.second), to.first, to.second)
-        set { copy(screen = Screen.FORM, error = null, notice = null, stops = stops.toMutableList().apply { add(gap(line, stops, from), place) }) }
+        set { copy(screen = Screen.FORM, error = null, notice = null, stops = stops.toMutableList().apply { put(place) }) }
         scope.launch {
             val name = runCatching { client().at(Position(to.first, to.second)) }.getOrNull()?.label ?: return@launch
             set { copy(stops = stops.map { if (it == place) place.copy(label = "Via $name") else it }) }
@@ -762,6 +865,12 @@ class Model(
         write("trips", state.value.trips)
     }
 
+    /** Plans this trip again with a maximum speed, or without one. The settings stay. */
+    fun tripSpeed(kmh: Int?) {
+        set { copy(tripSpeed = kmh?.let { TripSpeed(stops.lastOrNull(), it) }) }
+        plan()
+    }
+
     /** Null is the bare car. */
     fun load(name: String?) {
         set { copy(loaded = name) }
@@ -793,11 +902,19 @@ class Model(
         write("trips", state.value.trips)
     }
 
+    /** Lost positions are looked up when the server answers. Until then the trip has a gap, and Plan asks for the place. */
     fun openTrip(trip: SavedTrip) = set { copy(screen = Screen.FORM, stops = trip.stops, error = null, notice = null) }
 
     fun loadNetworks() {
         if (state.value.known.isEmpty()) scope.launch { runCatching { client().networks() }.onSuccess { set { copy(known = it) } } }
     }
+
+    fun setNorthUp(on: Boolean) {
+        store["north up"] = "yes".takeIf { on }
+        set { copy(northUp = on) }
+    }
+
+    fun filter(change: Finder.() -> Finder) = set { copy(finder = finder?.change()) }
 
     fun setSound(sound: Sound) {
         store["sound"] = sound.name
@@ -860,23 +977,23 @@ class Model(
         work("Reading the shared link") {
             val link = withContext(Dispatchers.IO) { expand(url) }.reversed().map(ShareParser::parse).firstOrNull { it.kind != ShareKind.UNKNOWN }
             when (link?.kind) {
-                ShareKind.PLACE, ShareKind.DIRECTIONS -> fill(link, words)
+                ShareKind.PLACE, ShareKind.DIRECTIONS -> fill(link, words, url)
                 ShareKind.LIST -> set { copy(error = "This link is a list of places. Share one place or directions instead.") }
                 else -> if (words.isEmpty()) set { copy(error = "yabrp cannot read this link. Share a place or directions from Google Maps.") }
-                    else fill(Shared(ShareKind.PLACE, listOf(SharedPlace(words, null, null))), words)
+                    else fill(Shared(ShareKind.PLACE, listOf(SharedPlace(words, null, null))), words, url)
             }
         }
     }
 
-    private suspend fun fill(link: Shared, words: String) {
+    private suspend fun fill(link: Shared, words: String, url: String) {
         val searched = mutableListOf<String>()
         val missing = mutableListOf<String>()
         val places = link.places.mapNotNull { place ->
             val name = place.name?.ifBlank { null } ?: words.substringBefore(", ").takeIf { it.isNotEmpty() && link.places.size == 1 }
-            if (place.lat != null && place.lon != null) return@mapNotNull Place(name ?: "Pin on the map", place.lat, place.lon)
+            if (place.lat != null && place.lon != null) return@mapNotNull Place(name ?: "Pin on the map", place.lat, place.lon, googleMs = now(), link = url.takeIf { _ -> link.kind == ShareKind.PLACE })
             val found = name?.let { client().search(it).firstOrNull() }
             if (found == null) null.also { missing += name ?: "a place without a name" }
-            else Place(name, found.lat, found.lon, found.placeId).also { searched += name }
+            else Place(name, found.lat, found.lon, found.placeId, googleMs = searched()).also { searched += name }
         }
         val whole = link.kind == ShareKind.DIRECTIONS && !link.fromHere && places.size > 1
         val from = if (link.kind == ShareKind.PLACE) state.value.stops.first() else HERE

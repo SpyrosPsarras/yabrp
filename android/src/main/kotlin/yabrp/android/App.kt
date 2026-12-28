@@ -102,7 +102,7 @@ open class App : Application() {
 const val TAG = "yabrp"
 val Context.model get() = (applicationContext as App).model
 
-/** Private app storage, encrypted with a key that Android Keystore does not give out. It holds the token, the Google key and the plan. */
+/** Private app storage, encrypted with a key that Android Keystore does not give out. It holds the access code, the Google key and the plan. */
 private class EncryptedStore(context: Context) : Store {
     private val prefs = context.getSharedPreferences("yabrp", Context.MODE_PRIVATE)
     private val key: SecretKey by lazy {

@@ -34,7 +34,11 @@ val json = Json { ignoreUnknownKeys = true }
 /** [message] is for the user. [code] is UNREACHABLE, NOT_YABRP or a code of the server. */
 class ServerException(val code: String, message: String) : Exception(message)
 
-class YabrpClient(private val server: String, private val token: String) {
+/** Where the user finds the code. The app and the page say the same. */
+const val FIND_CODE = "Your server shows it with the command \"yabrp code\", and in its log at the first start: \"docker compose logs yabrp\"."
+
+/** [refused] hears of each answer: true when the server did not take the code. */
+class YabrpClient(private val server: String, private val code: String, private val refused: (Boolean) -> Unit = {}) {
     suspend fun status(): Status = call("status")
     suspend fun vehicles(): List<VehicleSummary> = call("vehicles/catalogue")
     suspend fun search(text: String): List<SearchResult> = call("destinations/search", json.encodeToString(SearchRequest(text)))
@@ -46,9 +50,9 @@ class YabrpClient(private val server: String, private val token: String) {
     /** What is at this position. */
     suspend fun at(position: Position): SearchResult = call("places/at", json.encodeToString(position))
 
-    /** The first search in a country can wait until the server has loaded its chargers. */
     suspend fun road(ask: RoadRequest): RoadReply = call("road", json.encodeToString(ask), timeoutMs = 60_000)
 
+    /** The first search in a country can wait until the server has loaded its chargers. */
     suspend fun chargers(search: ChargerSearch): List<FoundCharger> = call("chargers", json.encodeToString(search), timeoutMs = 60_000)
     suspend fun networks(): List<Network> = call("networks")
 
@@ -63,7 +67,9 @@ class YabrpClient(private val server: String, private val token: String) {
 
     private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000, method: String = "POST"): T {
         val (status, text) = withContext(Dispatchers.IO) { send(path, body, timeoutMs, method) }
-        if (status == 401) throw ServerException("UNAUTHORIZED", "The server refused the token. It must be the same as YABRP_TOKEN on your server.")
+        refused(status == 401)
+        if (status == 401) throw ServerException("UNAUTHORIZED", if (code.isEmpty()) "This server needs its access code. $FIND_CODE" else "This is not the access code of your server. Compare it letter by letter. Capitals and lines do not matter. $FIND_CODE")
+        if (status == 429 && "TOO_MANY_TRIES" in text) throw ServerException("TOO_MANY_TRIES", "This is not the access code of your server, and too many wrong ones came from this network. The right one works at once. $FIND_CODE")
         val answer = runCatching { json.decodeFromString<T>(text) }
         if (status == 200 && answer.isSuccess) return answer.getOrThrow()
         val error = runCatching { json.decodeFromString<ApiError>(text) }.getOrNull()
@@ -76,12 +82,12 @@ class YabrpClient(private val server: String, private val token: String) {
     private fun send(path: String, body: String?, timeoutMs: Int, method: String): Pair<Int, String> = try {
         val connection = URL("$server/api/v1/$path").openConnection() as HttpURLConnection
         try {
-            // A redirect could carry the token to another server.
+            // A redirect could carry the code to another server.
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 10_000
             connection.readTimeout = timeoutMs
             connection.setRequestProperty("Accept", "application/json")
-            if (token.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer $token")
+            if (code.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer $code")
             if (body != null) {
                 connection.requestMethod = method
                 connection.doOutput = true

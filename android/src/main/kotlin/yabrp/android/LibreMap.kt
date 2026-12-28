@@ -67,9 +67,15 @@ import kotlin.math.ln
 import kotlin.math.min
 
 /** PROTOTYPE. Vector maps from OpenStreetMap, drawn by MapLibre. OpenFreeMap serves them without a key, and anybody can host them. */
-class LibreMap(private val context: Context, private val density: Float) : KeylessMap {
+class LibreMap(private val context: Context, private val density: Float, private val info: Boolean = true) : KeylessMap {
     override var onNote: (String?) -> Unit = {}
     override var onMove: () -> Unit = {}
+    override var northUp = false
+        set(value) {
+            if (field == value) return
+            field = value
+            drawCar()
+        }
     override var onDrag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null
 
     /** The place on the road that the finger holds. */
@@ -105,7 +111,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
     init {
         MapLibre.getInstance(context)
         // Without a texture the map lies in a window of its own, which a car surface does not have.
-        shown = MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true).logoEnabled(false).pixelRatio(density))
+        shown = MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true).foregroundLoadColor(0xFF101114.toInt()).logoEnabled(false).pixelRatio(density))
         // Android would lay a pale film over the whole map when it has the focus of a keyboard.
         if (Build.VERSION.SDK_INT >= 26) shown.defaultFocusHighlightEnabled = false
         shown.onCreate(null)
@@ -120,6 +126,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
             map = ready
             // It would lie on the clock of the phone, and the arrow of the car says the same.
             ready.uiSettings.isCompassEnabled = false
+            ready.uiSettings.isAttributionEnabled = info
             ready.uiSettings.setAttributionTintColor(android.graphics.Color.GRAY)
             ready.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) moved() }
             ready.addOnMapClickListener { place ->
@@ -219,7 +226,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
         // An estimate has the road of another plan.
         style.getLayer("road")?.setProperties(lineOpacity(if (scene.estimate) 0.45f else 1f))
         source("failed")?.setGeoJson(lines(scene.failed))
-        source("sea")?.setGeoJson(lines(scene.crossings.map { listOf(it.from, it.to) }))
+        source("sea")?.setGeoJson(lines(scene.crossings.map { it.line }))
         val pins = scene.pins.mapIndexed { i, pin ->
             style.addImage("pin$i", pinBitmap(context, density, pin, colours(dark == true)).apply { density = (160 * this@LibreMap.density).toInt() })
             Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addStringProperty("image", "pin$i"); addNumberProperty("i", i) }
@@ -329,11 +336,13 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
         // The driver moved the map. It stays there for a while.
         if (!following || shown.height == 0 || userAt > 0 && SystemClock.uptimeMillis() - userAt < 8_000) return false
         mark.translationX = (sides.left + shown.width - sides.right - mark.width) / 2f
-        mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) * CAR_AT.toFloat() - mark.height / 2f
-        val top = sides.top + (shown.height - sides.top - sides.bottom) * (2 * CAR_AT - 1)
+        mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) * (if (northUp) 0.5f else CAR_AT.toFloat()) - mark.height / 2f
+        // The arrow points up when the map turns with the car.
+        mark.rotation = if (northUp) drawnHeading.toFloat() else 0f
+        val top = sides.top + if (northUp) 0.0 else (shown.height - sides.top - sides.bottom) * (2 * CAR_AT - 1)
         map.moveCamera(
             CameraUpdateFactory.newCameraPosition(
-                CameraPosition.Builder().target(LatLng(lat, lon)).zoom(FOLLOW_ZOOM).tilt(50.0).bearing(drawnHeading).padding(sides.left.toDouble(), top, sides.right.toDouble(), sides.bottom.toDouble()).build(),
+                CameraPosition.Builder().target(LatLng(lat, lon)).zoom(FOLLOW_ZOOM).tilt(if (northUp) 0.0 else 50.0).bearing(if (northUp) 0.0 else drawnHeading).padding(sides.left.toDouble(), top, sides.right.toDouble(), sides.bottom.toDouble()).build(),
             ),
         )
         return true

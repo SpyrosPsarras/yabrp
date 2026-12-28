@@ -179,10 +179,15 @@ fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): S
         summary = {
             state.error?.let { Message(it, bad = true) }
             Segments("Charger power", listOf(0 to "Any", 50 to "50 kW", 150 to "150 kW", 250 to "250 kW"), finder.minKw, model::findAtLeast)
-            val found = finder.found
+            if (finder.choices.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                Chip("2 plugs or more", finder.minPlugs == 2) { model.filter { copy(minPlugs = if (minPlugs == 2) 1 else 2) } }
+                Chip("6 or more", finder.minPlugs == 6) { model.filter { copy(minPlugs = if (minPlugs == 6) 1 else 6) } }
+                finder.choices.take(12).forEach { network -> Chip(network, network in finder.networks) { model.filter { copy(networks = if (network in networks) networks - network else networks + network) } } }
+            }
+            val found = finder.shown
             when {
                 found == null -> if (state.error == null) Note("Looking for chargers")
-                found.isEmpty() -> Note("No charger like this within ${kilometres(finder.withinM)}.")
+                found.isEmpty() -> Note(if (finder.found.isNullOrEmpty()) "No charger like this within ${kilometres(finder.withinM)}." else "None of the ${finder.found.size} chargers passes your filters.")
                 else -> found.take(MOST_ROWS).forEach { ChargerCard(it, finder.line.size == 1, if (finder.replaces != null) "Use ${it.charger.name} instead" else "Add ${it.charger.name}") { take(it) } }
             }
             if ((found?.size ?: 0) > MOST_ROWS) Note("The first $MOST_ROWS of ${found?.size}. Choose more power to see fewer.")

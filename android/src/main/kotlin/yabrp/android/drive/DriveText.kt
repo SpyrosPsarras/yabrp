@@ -48,7 +48,7 @@ data class Facts(
 private fun DriveState.chargesAt(stop: StopForecast) = (plan?.plan?.stops?.getOrNull(stop.index)?.chargeMinutes ?: 0.0) > 0
 
 /** The ferries before the next stop that are not behind the car, with the metres to the port. */
-private val DriveState.ferries: List<Pair<PlanFerry, Double>> get() {
+val DriveState.ferries: List<Pair<PlanFerry, Double>> get() {
     val next = ahead.firstOrNull() ?: return emptyList()
     val stop = plan?.plan?.stops?.getOrNull(next.index) ?: return emptyList()
     val driven = stop.distanceM - next.distanceM
