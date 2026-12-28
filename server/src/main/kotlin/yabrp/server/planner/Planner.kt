@@ -93,6 +93,7 @@ class Replan(
     val aheadM: Double = 0.0,
     /** For a car beside [road]. */
     val headingDeg: Double? = null,
+    val onShip: Boolean = false,
 )
 
 /** [drive] is null when the plan has no checked road. */

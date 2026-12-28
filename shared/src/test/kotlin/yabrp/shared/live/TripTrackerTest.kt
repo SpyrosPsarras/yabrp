@@ -414,14 +414,25 @@ class TripTrackerTest {
 
     @Test
     fun `a plan that starts at the arrival port waits for the car on board`() {
-        val car = car(plan())
-        val tracker = TripTracker(plan(), onStep = steps::add)
+        val plan = plan().copy(startsOnShip = true)
+        val car = car(plan)
+        val tracker = TripTracker(plan, onStep = steps::add)
         for (i in 0..100) tracker.add(car.sample(eastKm = 30.0 - i * 0.3).copy(utc = car.utc + i * 60))
         assertFalse(tracker.status().offRoute)
         assertTrue(steps.none { it.kind == StepKind.WARNING }, "$steps")
-        val lost = TripTracker(plan())
+        val lost = TripTracker(plan)
         for (i in 0..100) lost.add(car.sample(eastKm = 30.0 + i).copy(utc = car.utc + i * 60, soc = 90.0 - i / 5))
         assertTrue(lost.status().offRoute)
+    }
+
+    @Test
+    fun `a start beside the road is off the route, also when the battery stays the same`() {
+        for (typed in listOf(false, true)) {
+            val car = car()
+            val tracker = TripTracker(plan())
+            for (i in 0..20) tracker.add(car.sample(eastKm = 2.0).copy(utc = car.utc + i * 30, soc = 90.0.takeIf { !typed || i == 0 }, source = "manual".takeIf { typed }))
+            assertTrue(tracker.status().offRoute, "typed $typed")
+        }
     }
 
     @Test

@@ -388,23 +388,26 @@ class ApiTest {
     }
 
     @Test
-    fun `after ten wrong codes even the right one has to wait`() = server(fake + ("YABRP_TOKEN" to "made-up-token")) {
+    fun `after ten wrong codes the next wrong one is told so, and the right one still works`() = server(fake + ("YABRP_TOKEN" to "made-up-token")) {
         suspend fun status(code: String) = client.get("/api/v1/status") { header("Authorization", "Bearer $code") }
         // The page asks without a code first. That is no guess.
         repeat(20) { assertEquals(401, client.get("/api/v1/status").status.value) }
         repeat(10) { assertEquals(401, status("guess $it").status.value) }
-        val reply = status("made-up-token")
+        val reply = status("guess 11")
         assertEquals(429, reply.status.value)
         assertEquals("TOO_MANY_TRIES", reply.read<ApiError>().code)
-        assertEquals(200, client.get("/healthz").status.value)
+        assertEquals(200, status("made-up-token").status.value)
+        assertEquals(429, status("guess 12").status.value)
+        // The page needs this answer to ask for the code.
+        assertEquals(401, client.get("/api/v1/status").status.value)
     }
 
     @Test
     fun `behind a proxy each visitor has an own count`() = server(fake + mapOf("YABRP_TOKEN" to "made-up-token", "YABRP_BEHIND_PROXY" to "1")) {
         suspend fun status(code: String, from: String) = client.get("/api/v1/status") { header("Authorization", "Bearer $code"); header("X-Forwarded-For", from) }.status.value
         repeat(11) { status("guess $it", "1.2.3.4, 203.0.113.5") }
-        assertEquals(429, status("made-up-token", "203.0.113.5"))
-        assertEquals(200, status("made-up-token", "203.0.113.6"))
+        assertEquals(429, status("guess 12", "203.0.113.5"))
+        assertEquals(401, status("guess 12", "203.0.113.6"))
     }
 
     @Test

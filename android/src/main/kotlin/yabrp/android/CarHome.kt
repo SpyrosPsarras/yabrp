@@ -157,7 +157,7 @@ class SearchScreen(carContext: CarContext, private val map: CarMap, private var 
         problem = null
         lifecycleScope.launch {
             val all = try {
-                carContext.model.client().search(asked).map { Place(it.label, it.lat, it.lon, it.placeId) }
+                carContext.model.client().search(asked).map(carContext.model::found)
             } catch (e: ServerException) {
                 problem = e.message
                 null

@@ -1,5 +1,6 @@
 package yabrp.shared.car
 
+import yabrp.shared.api.LiveSample
 import yabrp.shared.live.TestCar
 import yabrp.shared.live.TripTracker
 import yabrp.shared.live.near
@@ -93,6 +94,50 @@ class LearningTest {
         val seen = List(12) { lesson(95.0, size = 0.88, power = true) }.toTypedArray().let { CarSettings().after(*it) }
         near(32 * 0.88, seen.values().usableKwh!!, 0.7)
         near(190.0, seen.values().referenceWhPerKm!!, 5.0)
+    }
+
+    /** A drive without a dongle. The driver types what the dashboard shows. */
+    private class Typed {
+        private val plan = plan()
+        val tracker = TripTracker(plan)
+        val car = TestCar(tracker, plan.profile!!).apply { shows = { null } }
+
+        init {
+            tracker.add(car.sample())
+            type()
+        }
+
+        fun type() = tracker.add(LiveSample(car.utc, Math.round(car.percent).toDouble(), source = "manual"))
+    }
+
+    @Test
+    fun `a drive with only typed values teaches the car, also when the driver stops to type`() {
+        for (stops in listOf(false, true)) {
+            val drive = Typed()
+            for (km in listOf(30.0, 60.0, 95.0)) {
+                drive.car.drive(km, driving = 1.2)
+                if (stops) drive.car.stand(5.0, 0.0)
+                drive.type()
+            }
+            val lesson = drive.tracker.lesson()
+            near(95_000.0, lesson.metres, 1_000.0, "stops $stops")
+            near(1.2, lesson.factor, 0.04, "stops $stops")
+            val after = CarSettings().after(lesson)
+            assertEquals(1, after.learned!!.drives)
+            assertTrue(after.values().referenceWhPerKm!! in 195.0..199.6, "${after.values()}")
+        }
+    }
+
+    @Test
+    fun `a typed value after a charge or after a long stop teaches nothing`() {
+        // 30 minutes at the charger of the plan, or 2 hours somewhere before it.
+        for ((km, minutes) in listOf(100.0 to 30.0, 50.0 to 120.0)) {
+            val drive = Typed()
+            drive.car.drive(km)
+            drive.car.stand(minutes, if (km == 100.0) -4.0 else 1.0)
+            drive.type()
+            assertEquals(0.0, drive.tracker.lesson().metres, "$km km")
+        }
     }
 
     @Test

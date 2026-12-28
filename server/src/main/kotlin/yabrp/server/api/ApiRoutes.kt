@@ -130,15 +130,17 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             val guesses = Guesses()
             install(createRouteScopedPlugin("Code") {
                 onCall { call ->
-                    val visitor = call.visitor(behindProxy)
-                    if (guesses.tooMany(visitor)) {
-                        throw RequestException(HttpStatusCode.TooManyRequests, ApiError("TOO_MANY_TRIES", "Too many wrong access codes. Try again in 10 minutes"))
-                    }
                     val given = call.request.headers["Authorization"].orEmpty()
+                    // The right code always works. Others can share the address of the owner, and must not lock him out.
                     if (!given.startsWith("Bearer ") || !code.matches(given.removePrefix("Bearer "))) {
+                        // The page asks once without a code. That is no guess.
                         if (given.isNotEmpty()) {
-                            guesses.wrong(visitor, given)
+                            val visitor = call.visitor(behindProxy)
                             metrics.add("yabrp_wrong_codes_total")
+                            if (guesses.tooMany(visitor)) {
+                                throw RequestException(HttpStatusCode.TooManyRequests, ApiError("TOO_MANY_TRIES", "Too many wrong access codes came from here. The right one still works"))
+                            }
+                            guesses.wrong(visitor, given)
                         }
                         throw RequestException(HttpStatusCode.Unauthorized, ApiError("UNAUTHORIZED", "The server needs its access code"))
                     }
