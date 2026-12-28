@@ -63,6 +63,8 @@ private const val CHANGES = "yabrp kept only fast plugs, and whether they are fr
 private class PlugFile(
     val format: Int, val country: String, val source: String, val licence: String, val licenceUrl: String, val credit: String, val changes: String,
     val at: String, val byStation: Boolean, val free: List<String>, val busy: List<String>, val broken: List<String>,
+    /** The stations whose news are older than [at], in seconds since 1970. */
+    val older: Map<String, Long> = emptyMap(),
 )
 
 /** Keeps only the plugs that the charger file [has]. */
@@ -72,6 +74,7 @@ fun writePlugs(country: String, source: String, snapshot: Snapshot, has: Set<Str
     val file = PlugFile(
         FORMAT, country, source, about.licence, about.licenceUrl, about.credit, CHANGES, snapshot.at.toString(), snapshot.byStation,
         texts(PlugState.FREE), texts(PlugState.BUSY), texts(PlugState.BROKEN),
+        snapshot.stationTimes.filter { (id, time) -> id in has && id in snapshot.plugs && time < snapshot.at }.mapValues { it.value.epochSecond }.toSortedMap(),
     )
     return ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(fileJson.encodeToString(file).toByteArray()) } }.toByteArray()
 }
@@ -98,7 +101,7 @@ fun readPlugs(gzip: ByteArray, country: String): Snapshot {
         text.substringBefore(' ') to PlugStatus(state, Instant.ofEpochSecond(minutes * 60))
     }
     val all = plugs(file.free, PlugState.FREE) + plugs(file.busy, PlugState.BUSY) + plugs(file.broken, PlugState.BROKEN)
-    return Snapshot(Instant.parse(file.at), all.groupBy({ it.first }, { it.second }), file.byStation)
+    return Snapshot(Instant.parse(file.at), all.groupBy({ it.first }, { it.second }), file.byStation, file.older.mapValues { Instant.ofEpochSecond(it.value) })
 }
 
 /** Which plugs are free, as a kind of country file. It is old after minutes, so it never goes to the disk. */
