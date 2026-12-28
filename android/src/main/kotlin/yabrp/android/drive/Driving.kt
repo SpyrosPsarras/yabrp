@@ -45,6 +45,9 @@ import kotlin.math.roundToInt
 
 val Context.driving get() = (applicationContext as App).driving
 
+/** Samples go to the server this often. Each call wakes the radio of the phone (docs/measuring.md). */
+internal const val FLUSH_MS = 30_000L
+
 /** So long the screen stays on when the car stands. */
 private const val SCREEN_MS = 10 * 60_000L
 
@@ -57,11 +60,11 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     val dongle = Dongle.of(app)
     val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { wishes to carValues } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) }, { app.model.state.value.autoReplan })
     private val gps = Gps(app) { sample, accuracyM ->
+        // A battery test plays its own positions and keeps GPS on only for what it costs.
+        if (replaying) return@Gps
         add(sample)
         if (oneMoreTry.now(dongle.state.value, sample, accuracyM)) dongle.retry()
     }
-        // A battery test plays its own positions and keeps GPS on only for what it costs.
-        if (replaying) return@Gps
     private val notifier = Notifier(app)
 
     /** PROTOTYPE. Turns without Google. Null when Google guides, or the plan has no turns. */
@@ -262,9 +265,6 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** A demo drive exists only in builds for tests. */
     val canDemo = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
-    init {
-        watchNetwork()
-        dongle.movement = { gps.moving }
     /** A yabrp screen shows on the phone or in the car. */
     val shows get() = visible > 0
 
@@ -294,6 +294,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         }
     }
 
+    init {
+        watchNetwork()
+        dongle.movement = { gps.moving }
         scope.launch {
             // Null without a drive.
             combine(live.state, paused) { state, paused -> if (state.running) !paused && (state.speedKmh ?: 0.0) >= STANDS_KMH else null }.distinctUntilChanged().collectLatest { moves ->
@@ -369,7 +372,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             busy.collectLatest { (running, reads) ->
                 keepAlive(running, reads)
                 while (running || reads) {
-                    delay(30_000)
+                    delay(FLUSH_MS)
                     live.flush()
                 }
                 live.flush()
