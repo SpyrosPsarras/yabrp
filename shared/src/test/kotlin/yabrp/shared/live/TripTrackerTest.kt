@@ -524,6 +524,17 @@ class TripTrackerTest {
     }
 
     @Test
+    fun `what a full battery cannot take is gone`() {
+        // 1,500 m down in 10 km give 3 kWh more than the road needs, and then 64 km take 9.6 kWh.
+        val down: (Double) -> Double = { km -> (10 - km).coerceAtLeast(0.0) * 150 }
+        val car = car(plan(chargerKm = 80, start = 98.0, heightM = down))
+        near(70.0, car.tracker.percentAt(74_000.0), 0.5, "ahead")
+        car.shows = { null }
+        car.drive(74.0)
+        near(70.0, car.status.batteryPercent, 0.5, "without a value on the way")
+    }
+
+    @Test
     fun `a smaller notice never hides a more serious one`() {
         val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else (70 - km).coerceIn(0.0, 10.0) * 120 }
         // At every place where the way goes below the minimum, the notice is about the way, however the arrival looks.
