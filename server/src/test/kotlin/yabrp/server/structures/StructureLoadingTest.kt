@@ -33,12 +33,14 @@ class StructureLoadingTest {
 
     private val boxes = mutableListOf<List<Double>>()
     private var fail: (List<Double>) -> Boolean = { false }
+    private var busy = 0
 
     /** A map with one tunnel of 1.1 km in the west of Luxembourg, and the same one in Belgium. */
     private val overpass = HttpClient(MockEngine { request ->
         val query = request.body.toByteArray().decodeToString().decodeURLQueryComponent(plusIsSpace = true)
         val box = Regex("""bbox:([\d.,-]+)""").find(query)!!.groupValues[1].split(",").map { it.toDouble() }
         boxes += box
+        if (busy-- > 0) return@MockEngine respondError(HttpStatusCode.GatewayTimeout)
         if (fail(box)) return@MockEngine respond("""{"elements":[],"remark":"runtime error: Query timed out"}""")
         val ways = listOf(6.05, 5.0).filter { it in box[1]..box[3] && 49.6 in box[0]..box[2] }.map {
             """{"type":"way","id":1,"geometry":[{"lat":49.6,"lon":$it},{"lat":49.61,"lon":$it}],"tags":{"highway":"trunk","tunnel":"yes","layer":"-1"}}"""
@@ -60,6 +62,22 @@ class StructureLoadingTest {
         fail = { (south, _, north) -> north - south > 1.5 }
         assertEquals(1, OverpassStructures(overpass, "http://overpass", pause = {}).structures("LU").size)
         assertTrue(boxes.any { it[2] - it[0] == 1.0 })
+    }
+
+    @Test
+    fun `a server that is busy is asked again later for the same box`() {
+        val pauses = mutableListOf<Long>()
+        val source = OverpassStructures(overpass, "http://overpass", pause = { pauses += it.inWholeSeconds })
+        busy = 2
+        assertEquals(1, runBlocking { source.structures("LU") }.size)
+        assertEquals(1, boxes.take(3).distinct().size)
+        assertTrue(boxes.all { it[2] - it[0] == 2.0 }, "$boxes")
+        assertEquals(listOf(60L, 120L), pauses)
+
+        busy = 100
+        boxes.clear()
+        assertFailsWith<IllegalStateException> { runBlocking { source.structures("LU") } }
+        assertEquals(4, boxes.size)
     }
 
     @Test
