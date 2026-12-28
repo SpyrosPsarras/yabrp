@@ -9,6 +9,7 @@ import org.junit.Test
 import yabrp.android.cuts
 import yabrp.android.frame
 import yabrp.android.scene
+import yabrp.android.splitAt
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.decodePolyline
@@ -69,6 +70,16 @@ class InAndOutTest {
         assertEquals("once", 1, said.count { "Charging stop" in it.second })
         assertTrue("$said", said.any { "Turn left toward the charger Net" == it.second })
         assertTrue("$said", said.any { it.second.startsWith("Turn left. The charger Net is ") && it.second.endsWith(" metres after it") })
+    }
+
+    @Test
+    fun `the card has only what stands on a sign`() {
+        val near = drive(cut - 1_500, cut).mapNotNull { it.second.turn }.distinctBy { it.lineM }
+        assertTrue("$near", near.none { sign(it).orEmpty().contains("Net") || sign(it).orEmpty().contains("charger") })
+        assertEquals("an old server only has the sentence", "Hamlet", sign(Turn(0.0, "Take the exit on the right toward Hamlet", "off ramp")))
+        assertEquals("E 6", sign(Turn(0.0, "Turn right onto E 6", "turn")))
+        assertEquals("the number is on the shield already", null, sign(Turn(0.0, "Turn right onto E 6", "turn", road = "E 6")))
+        assertEquals("Storgata", sign(Turn(0.0, "x", "turn", street = "Storgata")))
     }
 
     @Test
@@ -133,6 +144,16 @@ class InAndOutTest {
     }
 
     private fun assertEquals(a: Pair<Double, Double>, b: Pair<Double, Double>, off: Double) { assertEquals(a.first, b.first, off); assertEquals(a.second, b.second, off) }
+
+    @Test
+    fun `the road ahead is split for the map, also when there is none`() {
+        assertEquals(emptyList<Any>() to emptyList<Any>(), emptyList<Pair<Double, Double>>().splitAt(3_000.0))
+        val road = List(10) { at(it.toDouble()).let { place -> place.lat to place.lon } }
+        assertEquals(listOf(road[0]) to emptyList<Any>(), road.take(1).splitAt(3_000.0))
+        assertEquals("a short road is near as a whole", road.take(3) to emptyList<Any>(), road.take(3).splitAt(3_000.0))
+        val (first, rest) = road.splitAt(3_500.0)
+        assertEquals(road.take(5) to road.drop(4), first to rest)
+    }
 
     @Test
     fun `the name of a charger is there once, and the longer one`() {

@@ -193,6 +193,16 @@ class LiveApiTest {
     }
 
     @Test
+    fun `back to a stop of the trip is that stop, and not one more`() = server {
+        val made = plan()
+        val here = decodePolyline(made.plan.polyline).let { it[it.size / 5] }
+        val lunch = made.plan.stops.single { it.name == "Lunch" }
+        val back = post("/plans/${made.id}/replan", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":80,"via":{"lat":${lunch.lat},"lon":${lunch.lon},"label":"Lunch"}}""").read<PlanResponse>()
+        assertEquals(PlanStatus.OK, back.plan.status, back.plan.reason)
+        assertEquals(1, back.plan.stops.count { it.name == "Lunch" }, "${back.plan.stops.map { it.name }}")
+    }
+
+    @Test
     fun `leaving the route asks for a replan, and the new plan starts from there`() = server {
         val made = plan()
         val line = decodePolyline(made.plan.polyline)

@@ -63,8 +63,8 @@ class TurnGuide(private val plan: Plan) {
         val end = ends.firstOrNull { it.lineM > turn.lineM + 15 }?.takeIf { it.lineM - turn.lineM < STOP_AHEAD_M } ?: return turn
         val last = plan.turns.none { it.lineM > turn.lineM && it.lineM < end.lineM - 15 && it.type != "arrive" }
         return when {
-            last -> turn.copy(toward = turn.toward ?: end.name, text = "${turn.text}. The charger ${end.name} is ${spoken(end.lineM - turn.lineM)} after it")
-            " onto " !in turn.text && " toward " !in turn.text -> turn.copy(toward = end.name, text = "${turn.text} toward the charger ${end.name}")
+            last -> turn.copy(text = "${turn.text}. The charger ${end.name} is ${spoken(end.lineM - turn.lineM)} after it")
+            " onto " !in turn.text && " toward " !in turn.text -> turn.copy(text = "${turn.text} toward the charger ${end.name}")
             else -> turn
         }
     }

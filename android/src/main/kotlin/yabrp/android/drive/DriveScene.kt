@@ -24,7 +24,7 @@ import yabrp.shared.plan.Stop
 /** What the map shows during a drive. A question shows its change, and a charging car shows how far the battery reaches. */
 fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhead> = emptyList(), next: NextTurn? = null): Scene = plainScene(state, numbers, roads).run {
     val turn = next?.turn?.takeIf { next.metres < TURN_SHOWN_M && it.type != "arrive" && it.type != "depart" }
-    if (road.isEmpty()) this else copy(driving = true, turn = turn?.let { decodePolyline(state.plan!!.plan.polyline).part(it.lineM - 45, it.lineM + 55) }.orEmpty())
+    if (road.isEmpty()) this else copy(driving = true, turn = turn?.let { decodePolyline(state.plan!!.plan.polyline).part(it.lineM - if (goal == null) 45 else 18, it.lineM + if (goal == null) 55 else 26) }.orEmpty())
 }
 
 private const val TURN_SHOWN_M = 1_500.0
@@ -70,7 +70,8 @@ private fun plainScene(state: DriveState, numbers: Boolean, roads: List<RoadAhea
     val choices = roads.withIndex().filter { (_, road) -> !numbers && state.low == null && room.take(road.other.via.lat to road.other.via.lon) }
     val forks = choices.map { (i, road) -> roadPin(road.other, road.minutes, OTHER_ROADS + i) }
     val goal = state.goal()
-    val near = if (goal == null) ahead else ahead.mapIndexed { i, pin -> if (i == 0) pin.copy(text = "Charge here", big = true) else pin }
+    // Nothing else may cover the charger to stop at now.
+    val near = if (goal == null) ahead else ahead.filterIndexed { i, pin -> i == 0 || distanceM(yabrp.shared.geo.LatLon(pin.lat, pin.lon), yabrp.shared.geo.LatLon(goal.stop.lat, goal.stop.lon)) > 250 }.mapIndexed { i, pin -> if (i == 0) pin.copy(text = "Charge here", big = true) else pin }
     return whole.copy(pins = near + others + forks, parts = emptyList(), later = road.after(next), goal = goal?.stop?.let { it.lat to it.lon }, others = choices.map { decodePolyline(it.value.other.polyline) }, road = road.to(status.distanceM, next), failed = if (low == null || state.guess) emptyList() else listOf(road.to(status.distanceM, next)))
 }
 

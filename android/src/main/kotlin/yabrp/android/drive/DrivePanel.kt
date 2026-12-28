@@ -129,7 +129,7 @@ fun Shield(number: String, high: Int = 30) = Text(
 fun glance(metres: Double) = if (metres >= 9_950) "${(metres / 1000).roundToInt()} km" else if (metres >= 950) "%.1f km".format(java.util.Locale.ROOT, metres / 1000) else "${(metres / 10).toInt() * 10} m"
 
 /** What stands on the sign: the place, or the name of a road without a number. */
-fun sign(turn: Turn): String? = turn.toward ?: turn.street ?: if (turn.road != null) null else turn.text.substringAfter(" toward ", "").ifEmpty { turn.text.substringAfter(" onto ", "") }.substringBefore(". ").ifEmpty { null }
+fun sign(turn: Turn): String? = turn.toward ?: turn.street ?: if (turn.road != null) null else turn.text.substringBefore(" toward the charger ").substringAfter(" toward ", "").ifEmpty { turn.text.substringBefore(" toward the charger ").substringAfter(" onto ", "") }.substringBefore(". ").ifEmpty { null }
 
 /** The next turn, at the top of the map. For a glance: an arrow, how far, and the sign. The whole sentence is for the voice. */
 @Composable
@@ -167,7 +167,7 @@ fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier) = CardText {
         if (!next.far && turn.lanes.size > 1 && next.metres < (if ((live.speedKmh ?: 0.0) > 75) 2_000 else 600)) {
             Image(remember(turn, ink) { lanesBitmap(turn.lanes, 160, ink).asImageBitmap() }, "Lanes", Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp).height(48.dp), alignment = Alignment.CenterStart)
         }
-        val then = next.then?.takeUnless { next.far }
+        val then = next.then?.takeUnless { next.far || it.type == "arrive" }
         val charger = live.status?.chargeStop?.let { live.plan!!.plan.stops[it] }?.takeIf { it.charger != null && (next.toStopM ?: Double.MAX_VALUE) < 2_500 }
         // One small row below: the turn that follows at once, and the charger that all this leads to.
         if (then != null || charger != null) Row(Modifier.fillMaxWidth().background(if (live.missed) c.bad else c.control).padding(16.dp, 6.dp).heightIn(40.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

@@ -248,7 +248,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         source("others")?.setGeoJson(lines(scene.others))
         source("rest")?.setGeoJson(lines(listOf(scene.rest)))
         // An estimate is no road, so it is dashed like a crossing.
-        split()
+        scene.road.splitAt(NEAR_ROAD_M).let { (first, rest) -> near = first; far = rest }
         val parts = scene.parts.ifEmpty { listOf((if (scene.driving) far else scene.road).takeUnless { scene.estimate }.orEmpty()) }
         source("near")?.setGeoJson(lines(listOf(near.takeIf { scene.driving && !scene.estimate }.orEmpty())))
         nearDrawnAt = 0
@@ -422,14 +422,6 @@ class LibreMap(private val context: Context, private val density: Float, private
     private var near = emptyList<Pair<Double, Double>>()
     private var nearDrawnAt = 0L
 
-    private fun split() {
-        var passed = 0.0
-        val road = scene.road
-        val end = (1 until road.size).firstOrNull { i -> passed += distanceM(LatLon(road[i - 1].first, road[i - 1].second), LatLon(road[i].first, road[i].second)); passed > NEAR_ROAD_M } ?: road.lastIndex
-        near = road.take(end + 1)
-        far = road.drop(end)
-    }
-
     private var far = emptyList<Pair<Double, Double>>()
 
     /** The line starts at the car and never behind it. */
@@ -512,6 +504,13 @@ internal fun frame(car: LatLon, places: List<LatLon>, bearing: Double, wide: Dou
         LatLon(car.lat + north / metresPerLat, car.lon + east / (metresPerLat * cos(Math.toRadians(car.lat)))),
         ln(cos(Math.toRadians(car.lat)) * GROUND_M / (512 * metresPerDp)) / ln(2.0), -x / metresPerDp, y / metresPerDp,
     )
+}
+
+/** The first [metres] of a road and the rest. Both have the point between them. */
+internal fun List<Pair<Double, Double>>.splitAt(metres: Double): Pair<List<Pair<Double, Double>>, List<Pair<Double, Double>>> {
+    var passed = 0.0
+    val end = (1 until size).firstOrNull { i -> passed += distanceM(LatLon(this[i - 1].first, this[i - 1].second), LatLon(this[i].first, this[i].second)); passed > metres } ?: return this to emptyList()
+    return take(end + 1) to drop(end)
 }
 
 /** So much of the road ahead is drawn again with every step of the car. */

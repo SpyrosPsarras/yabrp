@@ -31,6 +31,7 @@ import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.ReplanRequest
+import yabrp.shared.geo.distanceM
 import yabrp.shared.live.LiveStep
 import yabrp.shared.live.StepKind
 import yabrp.shared.live.TripTracker
@@ -66,6 +67,9 @@ private const val MAX_STEPS = 5_000
 private val WEATHER_EVERY = Duration.ofMinutes(30)
 private val WEATHER_LIMIT = 10.seconds
 private const val AT_STOP_M = 200.0
+
+/** Back to a stop of the trip is that stop, and not one more. */
+private const val SAME_PLACE_M = 30.0
 private val LATER = Duration.ofHours(1)
 
 /** Nobody has to ask more often than this whether a country is there. */
@@ -200,7 +204,7 @@ class Plans(
             val landing = trip.drive?.landing(driven)
             val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
             val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
-            Triple(listOf(here) + listOfNotNull(request.via) + stopsAhead(old, driven, request) + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
+            Triple(listOf(here) + listOfNotNull(request.via) + stopsAhead(old, driven, request).filterNot { stop -> request.via?.let { distanceM(LatLon(it.lat, it.lon), LatLon(stop.lat, stop.lon)) < SAME_PLACE_M } == true } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
         }
         val wishes = old.trace.request.preferences
         val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + request.without))
