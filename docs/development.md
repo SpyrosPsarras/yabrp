@@ -145,8 +145,22 @@ The simulator is in the tests, `yabrp.server.simulator`. It drives plans with it
 ```sh
 mkdir -p server/build/sim-data
 cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db server/build/sim-data/
+python3 scripts/sim-tunnels.py
 ./gradlew :server:test --tests '*SimulatedDrives*' -i
 ```
+
+The simulated car has its own heights: the ground, with straight lines only through the real tunnels and bridges of OpenStreetMap. The planner has to guess them, because the public OSRM server sends no `classes`. `RoadHeights.kt` keeps every road that is less steep than 15% between two samples of 800 m, and smooths only from the first to the last cliff that is steeper. Climb in metres against the real tunnels, for eight positions of the samples:
+
+| Road | Real | Error | Lost at the top |
+|---|---|---|---|
+| Lysebotn | 1,473 | 0 to 3 | 23 |
+| Aurlandsfjellet | 1,424 | 0 to 7 | 5 |
+| Trollstigen | 808 | 0 | 0 |
+| Vikafjellet | 1,711 | -4 to 125 | 3 |
+| E16 Flåm to Lærdal, 24.5 km of tunnel | 56 | -7 to 91 | 8 |
+| E16 Voss to Bergen, 36 km of tunnel | 862 | 358 to 830 | |
+
+A tunnel under a gentle hill counts as a climb. That is too much energy and the careful side.
 
 ## A replan while the car drives
 

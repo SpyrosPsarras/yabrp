@@ -44,7 +44,7 @@ class SpeedComparisonTest {
                 val wind = if (drive.real === headWind) drive.copy(real = headWind.copy(windFromDeg = from)) else drive
                 for ((speeds, routes) in listOf("old" to average, "new" to sources.routes)) {
                     // One run tells how long the leg is, and then the marks are the same km.
-                    val world = World(routes, sources.elevation, FakeChargers())
+                    val world = World(routes, sources.elevation, FakeChargers(), tunnels(data))
                     val trip = Trip(oslo, end, 100.0, minimum = 5.0)
                     val km = Simulator(world, trip).run(wind, 1).legKm
                     val shares = marks.map { it / km }.filter { it < 0.97 }

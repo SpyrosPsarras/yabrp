@@ -38,6 +38,23 @@ class RoadHeightsTest {
     }
 
     @Test
+    fun `a steep pass keeps its top`() {
+        // 4 km up at 10% and down again, with flat road around it.
+        val pass = List(40) { 80.0 * (5 - abs(it - 20)).coerceAtLeast(0) }
+        assertEquals(pass, fixed(*pass.toDoubleArray()))
+        // Lysebotn has a tunnel in the middle of its climb.
+        val tunnel = listOf(0.0, 0.0, 80.0, 160.0, 520.0, 320.0, 400.0, 480.0, 560.0, 560.0, 560.0, 560.0, 560.0, 560.0, 560.0, 560.0, 560.0)
+        assertEquals(tunnel.map { if (it == 520.0) 240.0 else it }, fixed(*tunnel.toDoubleArray()))
+    }
+
+    @Test
+    fun `a long tunnel under a plateau does not climb to it`() {
+        // Under 24 km of mountain, as at Lærdal. Two roads of 15% could reach the plateau.
+        val terrain = List(6) { 60.0 } + listOf(400.0, 800.0, 1200.0) + List(24) { 1300.0 } + listOf(1100.0, 700.0, 300.0) + List(6) { 60.0 }
+        assertEquals(0.0, climb(fixed(*terrain.toDoubleArray())), 1e-9)
+    }
+
+    @Test
     fun `a short trip up a steep hill climbs all of it`() {
         assertEquals(listOf(0.0, 80.0, 160.0, 240.0), fixed(0.0, 80.0, 160.0, 240.0))
         assertEquals(listOf(500.0), roadHeights(listOf(0.0), listOf(500.0)))
