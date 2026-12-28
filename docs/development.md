@@ -150,6 +150,7 @@ The simulator is in the tests, `yabrp.server.simulator`. It drives plans with it
 mkdir -p server/build/sim-data
 cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db server/build/sim-data/
 python3 scripts/sim-tunnels.py
+cp -r ~/.local/share/yabrp-dev/structures server/build/sim-data/
 ./gradlew :server:test --tests '*SimulatedDrives*' -i
 ```
 
@@ -237,7 +238,7 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 
 ## Tunnels and bridges
 
-`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner does not use it yet.
+`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner takes a height at both ends and draws a straight line between (`KnownTunnels`). The 15% rule of `RoadHeights.kt` is only for a road through a country without data yet.
 
 ```kotlin
 val found = structures.along(route.points, withinM = 8.0, along = metresOfEachPoint)
@@ -257,6 +258,14 @@ Checked on 28 December 2026 against the surveyed road heights of the Norwegian r
 | Lysebotn to Sirdal, 35 km | 1,222 | 1,546 | 1,183 | 1,305 | 1,150 |
 
 So real tunnels fix the wrong heights: the worst 5% are off by 25 m or more between Voss and Bergen, and by 68 m with `roadHeights`. On the Lysebotn road `roadHeights` is off by 133 m there and the real tunnel by 17 m. The climb that is left over is noise of the terrain on a road cut into a mountainside, and not tunnels.
+
+That noise belongs to the height every 200 m of this check. The planner takes one every 800 m, and there the tunnels are enough. A dead band would hide real climbs. Mean of four positions of the samples. "Hidden" is the most energy that the plan misses between any two places, in battery points of the e-Golf:
+
+| Road | Surveyed | 15% rule: climb, hidden | Tunnels: climb, hidden | Tunnels and ±5 m: climb, hidden |
+|---|---|---|---|---|
+| Voss to Bergen | 761 | 902, 2.1 | 741, 1.1 | 501, 1.8 |
+| E6 past Kvam | 298 | 271, 0.4 | 271, 0.3 | 233, 0.5 |
+| Lysebotn to Sirdal | 1,222 | 1,032, 2.6 | 1,111, 1.3 | 1,037, 1.6 |
 
 ## Where things are set
 

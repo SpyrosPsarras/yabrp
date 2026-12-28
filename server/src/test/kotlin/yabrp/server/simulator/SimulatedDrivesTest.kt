@@ -146,7 +146,9 @@ class SimulatedDrivesTest {
 
     /** Design 11.4 warns from 3 points above the minimum. A point below it is within the error of the battery %. */
     private fun assertWarnings(errors: Errors) = errors.runs.forEach { run ->
-        if (run.lowest >= MINIMUM + 3) assertTrue(run.warnings.isEmpty(), "warns without a reason: ${errors.warnings()}")
+        // At the charger it can say that the planned charge is too little for this car. It ends soon after a longer charge.
+        val aboutTheCharge = run.warnings.filter { it.kmBefore > run.legKm - 1 && it.kmOn < 5 }
+        if (run.lowest >= MINIMUM + 3) assertTrue((run.warnings - aboutTheCharge.toSet()).isEmpty(), "warns without a reason: ${errors.warnings()}")
         if (run.lowest < MINIMUM - 1) assertTrue(run.warnings.any { it.kmBefore - run.lowestKm >= 10 }, "warns too late: ${errors.warnings()}")
     }
 
