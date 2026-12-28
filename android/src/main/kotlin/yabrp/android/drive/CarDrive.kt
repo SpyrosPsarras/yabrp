@@ -199,8 +199,8 @@ fun carText(state: DriveState): CarText {
     if (state.status.offRoute && !state.asks) return CarText("Off the road of the plan", if (state.rerouting) "Looking for a new road" else "Drive back to it, or tap Replan. $battery", facts.next)
     if (state.noGps && !state.asks) return CarText("No GPS signal", "The numbers wait for the next position. $battery", facts.next)
     if (state.atPort && !state.asks) {
-        val name = listOf(state.ferries.first().first, state.aboard).firstNotNullOfOrNull { it?.name }.orEmpty()
-        return if (state.aboard != null) CarText("On the ferry $name".trim(), "The battery stays at ${facts.battery}. ${facts.then.orEmpty()}", facts.next)
+        val name = listOf(state.ferries.firstOrNull()?.first, state.aboard).firstNotNullOfOrNull { it?.name }.orEmpty()
+        return if (state.status.onFerry) CarText("On the ferry $name".trim(), "The battery stays at ${facts.battery}. ${facts.then.orEmpty()}", facts.next)
         else CarText("Wait for the ferry $name".trim(), "Check when it leaves. The battery stays at ${facts.battery} on board", facts.next)
     }
     // Nobody may read that the car charges as long as only the plan says so.

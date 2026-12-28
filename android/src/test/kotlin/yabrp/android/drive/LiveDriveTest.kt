@@ -234,6 +234,36 @@ class LiveDriveTest {
         assertNull(state.message)
     }
 
+    /** On board for this many minutes, at 25 km/h and 3 km beside the road of the plan. A fix every 5 seconds. */
+    private fun sail(minutes: Int, after: () -> Unit = {}) {
+        for (i in 0 until minutes * 12) {
+            runBlocking(one) { drive.add(at(21.0 + i * 0.03, eastKm = 4.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon, speed = 25.0) }) }
+            // The answer comes before the next fix.
+            waitFor { !it.rerouting }
+            after()
+        }
+    }
+
+    @Test
+    fun `new roads that never fit are asked for less and less often`() {
+        // The road of each answer is far away, as on a ship.
+        drive.start(roadPlan())
+        sail(8)
+        val asked = server.asked.count { "/replan" in it.line }
+        assertTrue("$asked", asked in 3..6)
+        assertEquals("p1", state.plan!!.id)
+    }
+
+    @Test
+    fun `a plan that starts on the ship is taken at once, and then it is quiet`() {
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(startsOnShip = true) }) }
+        drive.start(roadPlan())
+        sail(8) { if (state.plan!!.id == "p2") assertTrue("${state.status}", state.status!!.run { onFerry && !offRoute } && !state.asks && state.atPort) }
+        assertEquals("p2", state.plan!!.id)
+        assertEquals(1, server.asked.count { "/replan" in it.line })
+        assertTrue(carText(state).title, carText(state).title.startsWith("On the ferry"))
+    }
+
     @Test
     fun `another charger is one tap, and then a question`() {
         demo(roadPlan(), DemoKind.NORMAL, 20.0)
