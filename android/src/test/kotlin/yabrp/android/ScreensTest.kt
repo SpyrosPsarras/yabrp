@@ -233,10 +233,11 @@ class ScreensTest {
         text("Made-up test data").performScrollTo()
         picture("11-plan-end")
         tap("Mer")
-        text("From the start").assertIsDisplayed()
+        // Late in the evening the times have a weekday, and with large text that moves the rest down.
+        text("From the start").performScrollTo().assertIsDisplayed()
         // Icons with metres, each one whole on one line also with large text on a narrow phone. A screen reader hears the kind too.
         for ((kind, metres) in listOf("Food" to "40 m", "Toilets" to "120 m", "Shop" to "260 m", "Playground" to "380 m")) {
-            button(kind).assertIsDisplayed()
+            button(kind).performScrollTo().assertIsDisplayed()
             val shown = app.onAllNodesWithText(metres, useUnmergedTree = true)[0].fetchSemanticsNode()
             val layout = ArrayList<androidx.compose.ui.text.TextLayoutResult>().apply { shown.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!(this) }
             assertEquals("$metres on one line", 1, layout.single().lineCount)
