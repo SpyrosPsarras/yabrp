@@ -18,6 +18,7 @@ import yabrp.server.planner.Drive
 import yabrp.server.planner.ElevationSource
 import yabrp.server.planner.Landing
 import yabrp.server.planner.LatLon
+import yabrp.server.planner.Passing
 import yabrp.server.planner.Planned
 import yabrp.server.planner.Planner
 import yabrp.server.planner.Replan
@@ -333,6 +334,8 @@ class Plans(
                 call("routes", { sources.routes.route(waypoints, options) }) { route ->
                     "${route.legs.size} legs, ${route.legs.sumOf { it.steps.size }} steps, ${route.legs.sumOf { it.distanceM }.toInt() / 1000} km"
                 }
+
+            override suspend fun detours(places: List<Passing>) = call("detours", { sources.routes.detours(places) }) { "${it.size} detours" }
         }
 
         inner class Elevation : ElevationSource by sources.elevation {

@@ -16,11 +16,13 @@ import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.PlanTotals
+import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.SpeedTip
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehicleProfile
 import java.time.Duration
 import java.time.Instant
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -59,6 +61,16 @@ private const val WITHOUT_FERRY = "Without ferry"
 /** An alternative this much longer than the guess for the other way helps nobody. */
 private const val WITHOUT_FERRY_AT_MOST = 1.6
 private const val WITH_FERRY_AT_MOST = 1.15
+
+/** So many chargers in one request for detours, with a place before and after each. */
+private const val DETOURS_PER_CALL = 30
+
+/** The best plan has only known detours after 2 to 4 requests. The checks teach a bit more, and a free server allows only some. */
+private const val DETOUR_REQUESTS = 6
+
+/** Far enough for the exit after the charger, and near enough for the same road. */
+private const val PASSING_M = 10_000.0
+
 /** A lower top speed is worth a line when it saves this much. */
 private const val TIP_MINUTES = 5.0
 private val TIP_KMH = listOf(120, 110, 100, 90)
@@ -262,15 +274,24 @@ class Planner(
         private val surprises = mutableMapOf<Node, Detour>()
         private var usual: Detour? = null
 
+        /** The real way to chargers, by the charger and the part of the trip. */
+        private val detours: MutableMap<Pair<String, Int>, Detour> = like?.detours?.toMutableMap() ?: mutableMapOf()
+        /** A driver on the road waits for the answer. */
+        private var detourRequests = if (!routes.knowsDetours) 0 else if (replan == null) DETOUR_REQUESTS else 1
+
+        /** The time at each point of [base] as the route source gives it, without the speed that the user wants. */
+        private lateinit var sourceSeconds: DoubleArray
+
         /** What a valid plan came to. */
         private inner class Checked(val choice: Choice, val visits: List<Visit>, val route: Route, val drive: Drive) {
             val cost = cost(visits)
         }
 
-        private fun cost(visits: List<Visit>) = visits.sumOf { it.driveSeconds + it.waitSeconds + search.stopCost(it.node, it.chargeSeconds) }
+        private fun cost(visits: List<Visit>) = visits.sumOf { it.driveSeconds + it.waitSeconds + search.stopCost(it.node, it.chargeSeconds, it.arrival) }
 
         suspend fun plan(baseRoute: Route, onValid: (Planned) -> Boolean): Planned {
             val track = cut(baseRoute, preferences)
+            sourceSeconds = cut(baseRoute, Preferences(maxSpeedKmh = 300.0)).seconds
             loadWeather(track)
             baseDrive = Drive(track, heights(track, replan?.road), vehicle, preferences).also { if (weatherIncluded) it.forecast = forecast }
             base = track.road(consumption, baseDrive.heights, correction, ::weatherAt)
@@ -283,7 +304,7 @@ class Planner(
                 ?.let { (node, _) -> return notFound("No charger your car can use at the stop ${node.name}") }
             search = search()
 
-            var found = best()
+            var found = sharp { best() }
             found.gap?.let { (from, to) ->
                 val reason = chargers.missing(base.points.subList(from.index, to.index + 1))
                     ?: (noCharger(base.along[from.index], base.along[to.index]) + advice(baseRoute, near))
@@ -312,9 +333,11 @@ class Planner(
                 }
                 if (attempt < retries && (!valid || dropped) && (goOn || bestSoFar == null)) {
                     // First the same chargers with another charge, only then other ones.
-                    val next = search.best(attempt + 1) { it.charger.id in choice.chargerIds }.takeIf { it.gap == null }
-                        ?: (attempt + 1 downTo 0).firstNotNullOfOrNull { careful -> best(careful).takeIf { it.gap == null } }
-                        ?: best()
+                    val next = sharp {
+                        search.best(attempt + 1) { it.charger.id in choice.chargerIds }.takeIf { it.gap == null }
+                            ?: (attempt + 1 downTo 0).firstNotNullOfOrNull { careful -> best(careful).takeIf { it.gap == null } }
+                            ?: best()
+                    }
                     if (next.gap == null) {
                         found = next
                         continue
@@ -322,7 +345,7 @@ class Planner(
                 }
                 if (attempt < retries && valid && goOn) {
                     // With what the check taught, another plan can look faster now. Then it has to prove it.
-                    val next = best()
+                    val next = sharp { best() }
                     val visits = drive(next.choice)
                     if (next.gap == null && visits.drop(1).any { !it.leg!!.measured } && cost(visits) < bestSoFar!!.cost - CLEARLY_FASTER_S) {
                         found = next
@@ -352,6 +375,47 @@ class Planner(
                 val from = real.take(failing).sumOf { it.distanceM }
                 return result(PlanStatus.INVALID, tooFar(from, from + real[failing].distanceM), real, route, estimated = false, others)
             }
+        }
+
+        /**
+         * Searches again until the choice has no guessed detour in it. The search picks what looks best, so it picks the chargers whose
+         * guess is too kind: those on the other side of the motorway. A road check tells about the 5 to 8 chargers of one plan, and one
+         * request for detours about [DETOURS_PER_CALL].
+         */
+        private suspend fun sharp(find: suspend () -> Found): Found {
+            var found = find()
+            while (found.gap == null && askDetours(found.choice)) found = find()
+            return found
+        }
+
+        /** Asks for the detours of the chosen chargers and of those near them. False when there is nothing left to ask. */
+        private suspend fun askDetours(choice: Choice): Boolean {
+            fun Node.key() = plugged!!.charger.id to section
+            fun Node.isGuess() = kind == StopKind.CHARGER && key() !in detours
+            val chosen = choice.nodes.filter { it.isGuess() }
+            if (detourRequests == 0 || chosen.isEmpty()) return false
+            detourRequests--
+            val at = choice.nodes.filter { it.kind == StopKind.CHARGER }.map(nodes::indexOf)
+            val others = nodes.withIndex().filter { (_, node) -> node.isGuess() && node !in chosen }
+                .sortedBy { (i, node) -> at.minOf { abs(it - i) } + node.detour.distanceM / 250 }.map { it.value }
+            val asked = (chosen + others).take(DETOURS_PER_CALL).sortedBy { it.index }
+            val answer = ask { routes.detours(asked.map(::passing)) }
+            if (answer == null) detourRequests = 0
+            answer?.zip(asked)?.forEach { (real, node) ->
+                node.detour = Detour(real.distanceM / 2, real.seconds / 2, if (real.distanceM < 1) 0.0 else wh(node.position, real.distanceM / 2, real.seconds / 2))
+                detours[node.key()] = node.detour
+            }
+            return answer != null
+        }
+
+        /** Two places on the road before and after a charger, but not past a stop of the user or a ferry. */
+        private fun passing(node: Node): Passing {
+            val here = base.along[node.index]
+            val first = (listOf(node.section) + base.ferries.map { it.to }.filter { it <= node.index }).max()
+            val last = (base.legEnds.filter { it >= node.index } + base.ferries.map { it.from }.filter { it >= node.index }).min()
+            val before = (node.index downTo first).firstOrNull { here - base.along[it] >= PASSING_M } ?: first
+            val after = (node.index..last).firstOrNull { base.along[it] - here >= PASSING_M } ?: last
+            return Passing(base.points[before], node.position, base.points[after], base.along[after] - base.along[before], sourceSeconds[after] - sourceSeconds[before])
         }
 
         /** A car that can charge fast uses a slow AC socket only when it cannot get there without. */
@@ -574,14 +638,15 @@ class Planner(
             if (spot.distanceM > CORRIDOR_M) return null
             val distance = spot.distanceM * DETOUR_FACTOR
             val seconds = distance / DETOUR_MS
-            // Nobody knows the direction yet, so no wind.
-            val wh = consumption.segmentWh(distance, seconds, 0.0, 0.0, weatherAt(charger.position).copy(windMs = 0.0))
             val index = if (spot.part >= 0.5) spot.index + 1 else spot.index
             val now = System.currentTimeMillis()
             // Without the charging before it, so a charger further on counts as busy for a bit longer.
             val there = (start.toEpochMilli() - now) / 1000.0 + base.seconds[index]
-            return Node(StopKind.CHARGER, charger.name, charger.position, index, plugged, Detour(distance, seconds, wh), busySeconds = plugged.now?.wait(there, now) ?: 0.0)
+            return Node(StopKind.CHARGER, charger.name, charger.position, index, plugged, detours[charger.id to from] ?: Detour(distance, seconds, wh(charger.position, distance, seconds)), busySeconds = plugged.now?.wait(there, now) ?: 0.0, section = from)
         }
+
+        /** Nobody knows the direction yet, so no wind. */
+        private fun wh(place: LatLon, distance: Double, seconds: Double) = consumption.segmentWh(distance, seconds, 0.0, 0.0, weatherAt(place).copy(windMs = 0.0))
 
         private fun leg(from: Node, to: Node) = verified[from to to]
             ?: Leg(base, from.index, to.index, vehicle.batteryWh, from.detour, listOfNotNull(to.detour, usual, surprises[from], surprises[to]).sum())

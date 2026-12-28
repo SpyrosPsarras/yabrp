@@ -7,6 +7,7 @@ import yabrp.shared.plan.PlugsNow
 import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehiclePlug
+import kotlin.math.pow
 import kotlin.time.TimeMark
 
 /** Battery % closer than this are the same. */
@@ -25,6 +26,21 @@ private const val FAVORITE_NETWORK = 0.6
 /** A favourite is also worth a detour of this many seconds. */
 private const val FAVORITE_BONUS_S = 300.0
 private const val AVOIDED_NETWORK = 2.0
+
+/** An assumption, not a measurement: so often a plug is taken or broken. Replace it when drives tell how often that happens. */
+private const val PLUG_TROUBLE = 0.1
+
+/** What it costs then to find another charger and to get there. */
+private const val TROUBLE_SECONDS = 1_800.0
+
+/** Below this arrival another charger is hard to reach: at 10% the trouble counts twice. */
+private const val FEW_PERCENT = 20.0
+
+/** What the trouble with the plugs costs on average. A charger without a number of plugs counts as one with two. */
+internal fun plugRisk(plugs: Int?) = PLUG_TROUBLE.pow((plugs ?: 2).coerceAtLeast(1)) * TROUBLE_SECONDS
+
+/** With a single plug it counts more the emptier the car arrives. Two are hardly ever in trouble together. */
+internal fun lowArrival(plugs: Int?, arrivalPercent: Double) = if (plugs == 1 && arrivalPercent < FEW_PERCENT) 1 + (FEW_PERCENT - arrivalPercent) / 10 else 1.0
 
 /** How the car charges at a charger. */
 internal class Plugged(val charger: Charger, val plug: VehiclePlug, val powerKw: Double, val charging: Charging) {
@@ -65,7 +81,8 @@ internal class Node(
     val position: LatLon,
     val index: Int,
     val plugged: Plugged? = null,
-    val detour: Detour = Detour.NONE,
+    /** A guess, until the route source has told the real one. */
+    var detour: Detour = Detour.NONE,
     /** What the user wants at this stop. Seconds count from the start of the trip. */
     val minArrival: Double? = null,
     val chargeTo: Double? = null,
@@ -73,6 +90,8 @@ internal class Node(
     val leaveSeconds: Double = 0.0,
     /** For a charger without a free plug, see [wait]. */
     val busySeconds: Double = 0.0,
+    /** Where the part of the trip between two stops of the user begins, because a road can pass a charger there and back. */
+    val section: Int = 0,
 ) {
     /** When the car leaves, if it arrives at [arrival] and could go on at [ready]. */
     fun leave(arrival: Double, ready: Double) = maxOf(ready, arrival + staySeconds, leaveSeconds)
@@ -139,10 +158,13 @@ internal class Search(
     }
 
     /** What a stop costs in the search, in seconds: the charging with the network preferences and the overhead. */
-    fun stopCost(node: Node, chargeSeconds: Double) =
-        if (node.plugged == null) 0.0 else nodes.indexOf(node).let { stopCost(it) + chargeSeconds * networkFactor[it] }
+    fun stopCost(node: Node, chargeSeconds: Double, arrivalPercent: Double) =
+        if (node.plugged == null) 0.0 else nodes.indexOf(node).let { stopCost(it, arrivalPercent) + chargeSeconds * networkFactor[it] }
 
-    private fun stopCost(node: Int) = nodes[node].busySeconds + if (favorite[node]) maxOf(0.0, stopCost - FAVORITE_BONUS_S) else stopCost
+    /** Where the user wants to charge there is no other choice. */
+    private val risk = DoubleArray(nodes.size) { i -> nodes[i].run { if (kind == StopKind.CHARGER) plugRisk(plugged!!.plugs) else 0.0 } }
+
+    private fun stopCost(node: Int, arrivalPercent: Double) = nodes[node].busySeconds + risk[node] * lowArrival(nodes[node].plugged?.plugs, arrivalPercent) + if (favorite[node]) maxOf(0.0, stopCost - FAVORITE_BONUS_S) else stopCost
 
     /**
      * With [careful] above 0, after that many plans that failed on the real road, it keeps more in the battery on legs that are only
@@ -202,7 +224,7 @@ internal class Search(
             val charging = plugged.charging.seconds(state.battery, level)
             val ready = state.time + overhead + charging
             val left = node.leave(state.time, ready)
-            return Departure(state, maxOf(level, state.battery), state.cost + stopCost(from) + charging * networkFactor[from] + left - ready, left, level)
+            return Departure(state, maxOf(level, state.battery), state.cost + stopCost(from, state.battery) + charging * networkFactor[from] + left - ready, left, level)
         }
         val charged = (node.chargeTo?.let(::listOf) ?: chargeLevels).mapNotNull { level ->
             arrivals.filter { it.battery < level - EPSILON }.map { departure(it, level) }.minByOrNull { it.cost }
