@@ -60,14 +60,16 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.distanceM
+import yabrp.shared.geo.nearest
 import yabrp.shared.geo.eastM
 import yabrp.shared.geo.northM
-import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 
 /** PROTOTYPE. Vector maps from OpenStreetMap, drawn by MapLibre. OpenFreeMap serves them without a key, and anybody can host them. */
@@ -201,7 +203,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             val arrow = arrow(c)
             style.addImage("arrow", arrow)
             mark.setImageBitmap(arrow)
-            for (name in listOf("others", "later", "rest", "road", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name))
+            for (name in listOf("others", "later", "rest", "road", "near", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name))
             // Below the first label, so that the line never cuts a road sign.
             val labels = style.layers.firstOrNull { it is SymbolLayer }?.id
             fun add(layer: Layer) = if (labels != null) style.addLayerBelow(layer, labels) else style.addLayer(layer)
@@ -214,9 +216,11 @@ class LibreMap(private val context: Context, private val density: Float, private
             add(line("rest-edge", "rest", c.routeEdge.toArgb(), 1f, 4f))
             add(line("rest", "rest", c.muted.toArgb(), 1f))
             add(line("road-edge", "road", c.routeEdge.toArgb(), 1f, 4f))
+            add(line("near-edge", "near", c.routeEdge.toArgb(), 1f, 4f))
             add(line("next-edge", "next", c.routeEdge.toArgb(), 1f, 4f))
             add(line("next", "next", c.routeNext.toArgb(), 1f))
             add(line("road", "road", c.route.toArgb(), 1f))
+            add(line("near", "near", c.route.toArgb(), 1f))
             add(line("failed", "failed", c.bad.toArgb(), 1f))
             add(line("sea-edge", "sea", c.routeEdge.toArgb(), 0.6f, 4f))
             add(line("sea", "sea", c.route.toArgb(), 0.5f).apply { setProperties(lineDasharray(arrayOf(0.1f, 2.5f))) })
@@ -236,14 +240,18 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     private fun source(name: String) = map?.style?.takeIf { it.isFullyLoaded }?.getSourceAs<GeoJsonSource>(name)
 
+    private fun point(place: Pair<Double, Double>) = Point.fromLngLat(place.second, place.first)
+    private fun lines(lines: List<List<Pair<Double, Double>>>) = FeatureCollection.fromFeatures(lines.filter { it.size > 1 }.map { Feature.fromGeometry(LineString.fromLngLats(it.map(::point))) })
+
     private fun fill() {
-        fun point(place: Pair<Double, Double>) = Point.fromLngLat(place.second, place.first)
-        fun lines(lines: List<List<Pair<Double, Double>>>) = FeatureCollection.fromFeatures(lines.filter { it.size > 1 }.map { Feature.fromGeometry(LineString.fromLngLats(it.map(::point))) })
         val style = map?.style?.takeIf { it.isFullyLoaded } ?: return
         source("others")?.setGeoJson(lines(scene.others))
         source("rest")?.setGeoJson(lines(listOf(scene.rest)))
         // An estimate is no road, so it is dashed like a crossing.
-        val parts = scene.parts.ifEmpty { listOf(scene.road.takeUnless { scene.estimate }.orEmpty()) }
+        split()
+        val parts = scene.parts.ifEmpty { listOf((if (scene.driving) far else scene.road).takeUnless { scene.estimate }.orEmpty()) }
+        source("near")?.setGeoJson(lines(listOf(near.takeIf { scene.driving && !scene.estimate }.orEmpty())))
+        nearDrawnAt = 0
         source("road")?.setGeoJson(lines(parts.filterIndexed { i, _ -> i % 2 == 0 }))
         source("next")?.setGeoJson(lines(parts.filterIndexed { i, _ -> i % 2 == 1 }))
         // Where two parts lie on each other, the thinner one leaves the edges of the other to see.
@@ -267,6 +275,7 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     /** With the camera behind the car, or as a part of the map. */
     private fun drawCar() {
+        drawNear()
         val leads = look()
         mark.visibility = if (leads) View.VISIBLE else View.GONE
         source("car")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(drawn?.takeUnless { leads }?.let { (lat, lon) -> Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addNumberProperty("heading", drawnHeading) } })))
@@ -386,25 +395,56 @@ class LibreMap(private val context: Context, private val density: Float, private
         // The driver moved the map. It stays there for a while.
         if (!following || shown.height == 0 || userAt > 0 && SystemClock.uptimeMillis() - userAt < 8_000) return false
         mark.translationX = (sides.left + shown.width - sides.right - mark.width) / 2f
-        val goal = scene.goal
-        // With the charger near, the car stands in the middle, because the charger can be on any side of it.
-        val middle = northUp || goal != null
-        mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) * (if (middle) 0.5f else CAR_AT.toFloat()) - mark.height / 2f
+        val bearing = if (northUp) 0.0 else drawnHeading
         // The arrow points up when the map turns with the car.
         mark.rotation = if (northUp) drawnHeading.toFloat() else 0f
-        val top = sides.top + if (middle) 0.0 else (shown.height - sides.top - sides.bottom) * (2 * CAR_AT - 1)
-        map.moveCamera(
-            CameraUpdateFactory.newCameraPosition(
-                CameraPosition.Builder().target(LatLng(lat, lon)).zoom(if (goal == null) glide(followZoom(pace)) else zoomFor(lat to lon, goal, if (northUp) 0.0 else drawnHeading)).tilt(if (middle) 0.0 else 50.0).bearing(if (northUp) 0.0 else drawnHeading).padding(sides.left.toDouble(), top, sides.right.toDouble(), sides.bottom.toDouble()).build(),
-            ),
-        )
+        val goal = scene.goal
+        if (goal != null) {
+            // The charger can be on any side, so the car moves over the map, and the map shows both with the road between them.
+            val frame = frame(LatLon(lat, lon), (near + goal).map { LatLon(it.first, it.second) }, bearing, (shown.width - sides.left - sides.right) / density.toDouble(), (shown.height - sides.top - sides.bottom) / density.toDouble())
+            mark.translationX += (frame.rightDp * density).toFloat()
+            mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) / 2f + (frame.downDp * density).toFloat() - mark.height / 2f
+            closeness = frame.zoom
+            camera(map, frame.middle.lat, frame.middle.lon, frame.zoom, 0.0, bearing, sides.top.toDouble())
+            return true
+        }
+        mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) * (if (northUp) 0.5f else CAR_AT.toFloat()) - mark.height / 2f
+        val top = sides.top + if (northUp) 0.0 else (shown.height - sides.top - sides.bottom) * (2 * CAR_AT - 1)
+        camera(map, lat, lon, glide(followZoom(pace)), if (northUp) 0.0 else 50.0, bearing, top)
         return true
     }
 
-    /** As close as both fit, with room for the label of the charger. */
-    private fun zoomFor(car: Pair<Double, Double>, goal: Pair<Double, Double>, bearing: Double) = zoomFor(
-        LatLon(car.first, car.second), LatLon(goal.first, goal.second), bearing, (shown.width - sides.left - sides.right) / density.toDouble(), (shown.height - sides.top - sides.bottom) / density.toDouble(),
+    private fun camera(map: MapLibreMap, lat: Double, lon: Double, zoom: Double, tilt: Double, bearing: Double, top: Double) = map.moveCamera(
+        CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).tilt(tilt).bearing(bearing).padding(sides.left.toDouble(), top, sides.right.toDouble(), sides.bottom.toDouble()).build()),
     )
+
+    /** The first part of the road, which gets shorter with every step of the car. The rest is drawn once. */
+    private var near = emptyList<Pair<Double, Double>>()
+    private var nearDrawnAt = 0L
+
+    private fun split() {
+        var passed = 0.0
+        val road = scene.road
+        val end = (1 until road.size).firstOrNull { i -> passed += distanceM(LatLon(road[i - 1].first, road[i - 1].second), LatLon(road[i].first, road[i].second)); passed > NEAR_ROAD_M } ?: road.lastIndex
+        near = road.take(end + 1)
+        far = road.drop(end)
+    }
+
+    private var far = emptyList<Pair<Double, Double>>()
+
+    /** The line starts at the car and never behind it. */
+    private fun drawNear() {
+        val now = SystemClock.uptimeMillis()
+        val car = drawn?.let { LatLon(it.first, it.second) } ?: return
+        if (!scene.driving || near.size < 2 || now - nearDrawnAt < 80) return
+        nearDrawnAt = now
+        val line = near.map { LatLon(it.first, it.second) }
+        val spot = line.nearest(car)
+        if (spot.distanceM > 80) return
+        val (a, b) = line[spot.index] to line[minOf(spot.index + 1, line.lastIndex)]
+        near = listOf(a.lat + (b.lat - a.lat) * spot.part to a.lon + (b.lon - a.lon) * spot.part) + near.drop(spot.index + 1)
+        source("near")?.setGeoJson(lines(listOf(if (scene.estimate) emptyList() else near)))
+    }
 
     private fun glide(to: Double): Double {
         closeness += (to - closeness) * 0.04
@@ -451,16 +491,31 @@ class LibreMap(private val context: Context, private val density: Float, private
 
 private const val GROUND_M = 40_075_017.0
 
-/** The zoom of a flat map with the [car] in the middle and [bearing] at the top, on a free part of [wide] times [high] dp, so that the [goal] is on it too. */
-internal fun zoomFor(car: LatLon, goal: LatLon, bearing: Double, wide: Double, high: Double): Double {
+/** What a flat map shows: its [middle], and where the car is on it, in dp from there. */
+internal class Frame(val middle: LatLon, val zoom: Double, val rightDp: Double, val downDp: Double)
+
+/** The closest look with the [car] and all of [places] on a free part of [wide] times [high] dp, with [bearing] at the top. */
+internal fun frame(car: LatLon, places: List<LatLon>, bearing: Double, wide: Double, high: Double): Frame {
     val turn = Math.toRadians(bearing)
-    val (east, north) = eastM(car, goal) to northM(car, goal)
-    val up = abs(north * cos(turn) + east * sin(turn))
-    val side = abs(east * cos(turn) - north * sin(turn))
-    // The large label stands above its place, and the card and the buttons cover some of the edge.
-    val metresPerDp = maxOf(side / (wide / 2 - 70).coerceAtLeast(40.0), up / (high / 2 - 90).coerceAtLeast(40.0), 0.01)
-    return (ln(cos(Math.toRadians(car.lat)) * GROUND_M / (512 * metresPerDp)) / ln(2.0)).coerceIn(12.0, 17.5)
+    val spots = places.map { place -> (eastM(car, place) to northM(car, place)).let { (east, north) -> east * cos(turn) - north * sin(turn) to north * cos(turn) + east * sin(turn) } } + (0.0 to 0.0)
+    val (left, right) = spots.minOf { it.first } to spots.maxOf { it.first }
+    val (low, up) = spots.minOf { it.second } to spots.maxOf { it.second }
+    // The large label of the charger stands above its place.
+    val (side, above, below) = Triple(75.0, 90.0, 45.0)
+    val metresPerDp = maxOf((right - left) / (wide - 2 * side).coerceAtLeast(60.0), (up - low) / (high - above - below).coerceAtLeast(60.0), cos(Math.toRadians(car.lat)) * GROUND_M / (512 * 2.0.pow(17.3)))
+    val x = (left + right) / 2
+    val y = (low + up) / 2 + (above - below) / 2 * metresPerDp
+    val north = y * cos(turn) - x * sin(turn)
+    val east = y * sin(turn) + x * cos(turn)
+    val metresPerLat = GROUND_M / 360
+    return Frame(
+        LatLon(car.lat + north / metresPerLat, car.lon + east / (metresPerLat * cos(Math.toRadians(car.lat)))),
+        ln(cos(Math.toRadians(car.lat)) * GROUND_M / (512 * metresPerDp)) / ln(2.0), -x / metresPerDp, y / metresPerDp,
+    )
 }
+
+/** So much of the road ahead is drawn again with every step of the car. */
+private const val NEAR_ROAD_M = 3_000.0
 
 private val NIGHT_ROADS = listOf(Triple("motorway", 0xFFC3C7CF, 0xFF6B717D), Triple("trunk", 0xFFA5AAB4, 0xFF646A75), Triple("primary", 0xFF868B95, 0xFF5B606A), Triple("secondary", 0xFF666B75, 0xFF50555E), Triple("ramp", 0xFF7B7F88, 0xFF575C66))
 

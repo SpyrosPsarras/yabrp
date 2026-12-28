@@ -440,10 +440,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         }
     }
 
-    /** The driver has charged, or goes on without it. A tap, so the dongle may ask the car again. */
-    fun goOn() {
+    /** The driver has charged at stop number [index], or goes on without it. A tap, so the dongle may ask the car again. */
+    fun goOn(index: Int?) {
         dongle.retry()
-        live.goOn()
+        index?.let(live::goOn)
         if (Guidance.state.value.running) Guidance.next()
     }
 

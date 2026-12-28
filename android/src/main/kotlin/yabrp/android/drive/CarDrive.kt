@@ -125,11 +125,12 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val goal = state.goal()?.takeIf { state.running && !state.asks }
         val actions = ActionStrip.Builder()
         if (arrived) Unit
-        else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn() })
+        else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn(state.ahead.firstOrNull()?.index) })
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
         else if (state.status?.passedChargeStop != null && !state.asks) actions.addAction(button("Way back") { driving.live.backToCharger() })
-        else if (goal != null) actions.addAction(button("Not here") { driving.notHere(goal.stop); screenManager.push(ElsewhereScreen(carContext)) })
+        else if (goal != null) actions.addAction(button("Others") { driving.notHere(goal.stop); screenManager.push(ElsewhereScreen(carContext)) })
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
+        if (goal != null && !atStop) actions.addAction(button("Skip") { driving.goOn(goal.index) })
         if (state.asks) actions.addAction(button("Ignore") { driving.live.ignore() })
         // The alert goes away after a while, and the question stays.
         val charge = driving.chargeQuestion.value
@@ -141,7 +142,8 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val facts = MessageInfo.Builder(car.title).apply { if (car.text.isNotEmpty()) setText(car.text) }.build()
         template.setNavigationInfo(
             when {
-                goal != null -> MessageInfo.Builder(if (state.missed) "You passed the charger, turn back" else "Charge here, ${goal.where()}").setText(listOfNotNull("${goal.stop.name.substringBefore(',')}, ${chargerFacts(goal.stop)}".trimEnd(',', ' '), own?.takeIf { it.turn!!.type != "arrive" }?.let { "${rounded(it.metres)} m: ${it.turn!!.text}" }).joinToString(". ")).build()
+                goal != null && (own == null || own.turn!!.type == "arrive") ->
+                    MessageInfo.Builder(if (state.missed) "Turn back, ${goal.where()}" else goal.where()).setText("${chargerName(goal.stop)}, ${plugsAndPower(goal.stop.charger!!)}").build()
                 own != null -> RoutingInfo.Builder().setCurrentStep(carStep(carTurn(own)), distance(rounded(own.metres))).apply { own.then?.let { setNextStep(carStep(it)) } }.build()
                 yielded && !state.asks -> MessageInfo.Builder("Another app gives the turns").setText(car.title).build()
                 atStop || !turns.running && state.running -> facts

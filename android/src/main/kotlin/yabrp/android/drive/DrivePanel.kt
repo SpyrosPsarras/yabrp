@@ -42,6 +42,8 @@ import yabrp.android.LocalColours
 import yabrp.android.R
 import yabrp.android.Sign
 import yabrp.android.Type
+import yabrp.shared.plan.PlanCharger
+import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Turn
 import kotlin.math.roundToInt
 
@@ -79,33 +81,28 @@ fun DriveFacts(state: DriveState) = CardBox {
     facts.then?.let { Text(it, Modifier.padding(top = 6.dp), c.muted, style = Type.text) }
 }
 
-/** Near the charger there is nothing else to look for: where it is, what it is, and the last turns to it. */
+/** The name once, the longer one: "Recharge McDonald's" of Recharge is "McDonald's". */
+fun chargerName(stop: PlanStop) = stop.name.substringBefore(',').trim().let { name -> stop.charger?.network?.let { name.removePrefix(it).trim(' ', '-', ':').ifEmpty { it } } ?: name }
+
+/** "6 × 300 kW". */
+fun plugsAndPower(charger: PlanCharger) = listOfNotNull(charger.plugs?.let { "$it ×" }, "${charger.powerKw.roundToInt()} kW").joinToString(" ")
+
+/** No turn is left: this way to the charger. After driving past it the arrow turns back. */
 @Composable
-fun GoalCard(goal: Goal, next: NextTurn?, missed: Boolean) = CardText {
+fun GoalCard(goal: Goal, missed: Boolean) = CardText {
     val c = LocalColours.current
-    Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(c.accent)) {
-        if (missed) Text("You passed the charger, turn back", Modifier.fillMaxWidth().background(c.bad).padding(16.dp, 8.dp), if (c.dark) c.panel else Color.White, style = Type.title)
+    Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(if (missed) c.bad else c.accent).semantics(mergeDescendants = true) { contentDescription = (if (missed) "You passed the charger, turn back. " else "Charge here. ") + "${goal.stop.name}, ${goal.where()}" }) {
+        val ink = if (missed) c.badInk else c.onAccent
         Row(Modifier.padding(12.dp, 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Box(contentAlignment = Alignment.Center) {
-                if (goal.turnDeg == null) Icon(painterResource(R.drawable.ic_zap), null, Modifier.size(80.dp), c.onAccent)
-                else Icon(painterResource(R.drawable.ic_arrow_up), goal.where(), Modifier.size(92.dp).rotate(goal.turnDeg.toFloat()), c.onAccent)
-            }
+            val arrow = if (missed) Turn(0.0, "", "turn", "uturn") else Turn(0.0, "", "straight")
+            Image(remember(missed, ink) { turnBitmap(arrow, 280, ink.toArgb()).asImageBitmap() }, null, Modifier.size(96.dp).rotate(if (missed) 0f else goal.turnDeg?.toFloat() ?: 0f))
             Column(Modifier.weight(1f)) {
-                Text(glance(goal.metres), color = c.onAccent, style = Type.title.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+                Text(glance(goal.metres), color = ink, style = Type.title.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.Bold), maxLines = 1)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Sign(R.drawable.ic_zap, c.onAccent, 26.dp, "Charge here")
-                    Text(goal.stop.charger?.network ?: goal.stop.name.substringBefore(','), color = c.onAccent, style = SIGN, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Sign(R.drawable.ic_zap, ink, 26.dp)
+                    Text(chargerName(goal.stop), color = ink, style = SIGN, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text(listOfNotNull(yabrp.android.plugs(goal.stop.charger?.plugs), goal.stop.charger?.powerKw?.let { "${it.roundToInt()} kW" }).joinToString(", "), color = c.onAccent, style = Type.large)
-                goal.stop.name.substringBefore(',').takeIf { it != goal.stop.charger?.network }?.let { Text(it, color = c.onAccent, style = Type.text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
-        }
-        val turn = next?.turn?.takeIf { it.type != "arrive" } ?: return@Column
-        Row(Modifier.fillMaxWidth().background(c.control).padding(16.dp, 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Image(remember(turn, c) { turnBitmap(turn, 200, c.text.toArgb()).asImageBitmap() }, turn.text, Modifier.size(56.dp))
-            Text(glance(next.metres), color = c.text, style = Type.title.copy(fontSize = 30.sp, lineHeight = 36.sp))
-            turn.road?.let { Shield(it, 26) }
-            (turn.toward?.takeIf { it != goal.stop.charger?.network } ?: turn.street)?.let { Text(it, color = c.text, style = Type.large, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
     }
 }
@@ -170,18 +167,23 @@ fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier) = CardText {
         if (!next.far && turn.lanes.size > 1 && next.metres < (if ((live.speedKmh ?: 0.0) > 75) 2_000 else 600)) {
             Image(remember(turn, ink) { lanesBitmap(turn.lanes, 160, ink).asImageBitmap() }, "Lanes", Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp).height(48.dp), alignment = Alignment.CenterStart)
         }
-        val charger = live.status?.chargeStop?.let { live.plan!!.plan.stops[it].charger }
-        if (charger != null && next.then == null && (next.toStopM ?: Double.MAX_VALUE) < 2_500) Row(Modifier.fillMaxWidth().background(c.control).padding(16.dp, 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Sign(R.drawable.ic_zap, c.charge, 28.dp, "Charging stop")
-            Text(charger.network ?: charger.name, Modifier.weight(1f), c.text, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(glance(next.toStopM!!), color = c.text, style = Type.title)
-        }
-        next.then?.takeUnless { next.far }?.let { then ->
-            Row(Modifier.fillMaxWidth().background(c.control).padding(16.dp, 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Text("then", color = c.text, style = Type.large)
-                Image(remember(then) { turnBitmap(then, 140, c.text.toArgb()).asImageBitmap() }, null, Modifier.size(40.dp))
-                then.road?.let { Shield(it, 24) }
-                sign(then)?.let { Text(it, color = c.text, style = Type.large, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        val then = next.then?.takeUnless { next.far }
+        val charger = live.status?.chargeStop?.let { live.plan!!.plan.stops[it] }?.takeIf { it.charger != null && (next.toStopM ?: Double.MAX_VALUE) < 2_500 }
+        // One small row below: the turn that follows at once, and the charger that all this leads to.
+        if (then != null || charger != null) Row(Modifier.fillMaxWidth().background(if (live.missed) c.bad else c.control).padding(16.dp, 6.dp).heightIn(40.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            val color = if (live.missed) c.badInk else c.text
+            if (then != null) {
+                Text("then", color = color, style = Type.large)
+                Image(remember(then, color) { turnBitmap(then, 140, color.toArgb()).asImageBitmap() }, null, Modifier.size(40.dp))
+                if (charger == null) {
+                    then.road?.let { Shield(it, 24) }
+                    sign(then)?.let { Text(it, color = color, style = Type.large, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+            }
+            if (charger != null) {
+                Sign(R.drawable.ic_zap, if (live.missed) color else c.charge, 26.dp, if (live.missed) "You passed the charger" else "Charging stop")
+                Text(chargerName(charger), Modifier.weight(1f), color, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(glance(next.toStopM!!), color = color, style = Type.title)
             }
         }
     }

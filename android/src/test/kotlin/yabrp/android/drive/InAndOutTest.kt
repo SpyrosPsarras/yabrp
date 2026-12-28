@@ -7,8 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import yabrp.android.cuts
+import yabrp.android.frame
 import yabrp.android.scene
-import yabrp.android.zoomFor
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.decodePolyline
@@ -96,7 +96,10 @@ class InAndOutTest {
         assertEquals("Charge here", scene.pins.first().text)
         assertNotNull(scene.goal)
         // "Go on": the next part begins.
-        drive.goOn()
+        drive.goOn(2)
+        assertNotNull("only the stop that is on the screen", drive.state.value.goal())
+        drive.goOn(1)
+        assertNull(drive.state.value.status!!.chargeStop)
         val next = driveScene(drive.state.value)
         assertNull(drive.state.value.goal())
         assertTrue(next.later.isEmpty())
@@ -112,14 +115,30 @@ class InAndOutTest {
     }
 
     @Test
-    fun `the map shows the car and the charger, wherever it is`() {
+    fun `the map shows the car, the road to the charger and the charger, wherever it is`() {
         val car = at(39.0)
-        for ((goal, bearing) in listOf(at(39.9) to 0.0, at(39.9) to 180.0, at(39.0, 0.5) to 0.0, at(39.4, -0.3) to 45.0)) {
-            val zoom = zoomFor(car, goal, bearing, 390.0, 500.0)
-            val metresPerDp = Math.cos(Math.toRadians(car.lat)) * 40_075_017 / (512 * 2.0.pow(zoom))
-            assertTrue("$goal", distanceM(car, goal) / metresPerDp < 290)
+        for (bearing in listOf(0.0, 45.0, 180.0, 270.0)) for (places in listOf(listOf(at(39.9)), listOf(at(38.2)), listOf(at(39.0, 0.5), at(39.4, 0.9), at(39.4, 0.1)), listOf(at(39.05)))) {
+            val frame = frame(car, places, bearing, 390.0, 420.0)
+            val metresPerDp = Math.cos(Math.toRadians(car.lat)) * 40_075_017 / (512 * 2.0.pow(frame.zoom))
+            for (place in places + car) {
+                val (east, north) = yabrp.shared.geo.eastM(frame.middle, place) to yabrp.shared.geo.northM(frame.middle, place)
+                val turn = Math.toRadians(bearing)
+                val right = (east * Math.cos(turn) - north * Math.sin(turn)) / metresPerDp
+                val up = (north * Math.cos(turn) + east * Math.sin(turn)) / metresPerDp
+                assertTrue("$bearing $places: $right $up", right in -125.0..125.0 && up in -170.0..125.0)
+                if (place == car) assertEquals(right to -up, frame.rightDp to frame.downDp, 1.0)
+            }
         }
-        assertTrue("closer when it is near", zoomFor(car, at(39.1), 0.0, 390.0, 500.0) > zoomFor(car, at(39.9), 0.0, 390.0, 500.0) + 1)
+        assertTrue("closer when it is near", frame(car, listOf(at(39.1)), 0.0, 390.0, 500.0).zoom > frame(car, listOf(at(39.9)), 0.0, 390.0, 500.0).zoom + 1)
+    }
+
+    private fun assertEquals(a: Pair<Double, Double>, b: Pair<Double, Double>, off: Double) { assertEquals(a.first, b.first, off); assertEquals(a.second, b.second, off) }
+
+    @Test
+    fun `the name of a charger is there once, and the longer one`() {
+        fun name(name: String, network: String?) = chargerName(plan.stops[1].copy(name = name, charger = plan.stops[1].charger!!.copy(network = network)))
+        assertEquals(listOf("McDonald's Eidsvoll", "Recharge", "Kiwi Brumunddal", "Circle K E6"), listOf(name("Recharge McDonald's Eidsvoll, Norway", "Recharge"), name("Recharge", "Recharge"), name("Kiwi Brumunddal", "Mer"), name("Circle K E6", null)))
+        assertEquals("6 × 300 kW", plugsAndPower(plan.stops[1].charger!!.copy(plugs = 6, powerKw = 300.0)))
     }
 
     @Test

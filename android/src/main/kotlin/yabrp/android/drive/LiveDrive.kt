@@ -417,7 +417,7 @@ class LiveDrive(
         scope.launch {
             val response = try {
                 // The first time it asks once more, because the car has gone on. After that the server has said all it knows.
-                planAhead(plan, tries = if (refused == 0) 2 else 1) { request -> nearCharger(plan, old.status)?.let { request.copy(via = it) } ?: request }?.response?.takeIf { problem(it.plan) == null && !it.plan.estimated }
+                planAhead(plan, tries = if (refused == 0) 2 else 1, fromHere = nearCharger(plan, old.status) != null) { request -> nearCharger(plan, old.status)?.let { request.copy(via = it) } ?: request }?.response?.takeIf { problem(it.plan) == null && !it.plan.estimated }
             } catch (_: ServerException) {
                 null
             }
@@ -436,11 +436,11 @@ class LiveDrive(
 
     private fun charger(plan: PlanResponse, index: Int) = plan.plan.stops[index].run { Stop(lat, lon, name, chargeHere = true) }
 
-    /** The driver does not want the charge stop ahead. */
-    fun goOn() {
-        tracker?.goOn()
-        // The page goes on too, also at the charger itself.
-        mutable.update { state -> state.ahead.firstOrNull()?.takeIf { (state.plan!!.plan.stops[it.index].chargeMinutes) > 0 }?.let { state.copy(passed = it.index) } ?: state }
+    /** The driver leaves stop number [index] without a charge, or has charged there. Only that one: another plan can have come meanwhile. */
+    fun goOn(index: Int) {
+        if (state.value.ahead.firstOrNull()?.index != index) return
+        if (state.value.status?.chargeStop == index) tracker?.goOn()
+        mutable.update { it.copy(passed = index) }
         refresh()
     }
 

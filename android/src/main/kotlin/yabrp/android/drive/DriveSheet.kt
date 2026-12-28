@@ -91,7 +91,7 @@ fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): Sheet
         head = { OnTheWay(live) },
         summary = {
             Trouble(live)
-            live.goal()?.let { NotHere(it.stop) }
+            live.goal()?.let { NotHere(it.stop, live) }
         },
         body = { Rest(live, sound, model) },
     )
@@ -110,12 +110,13 @@ private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
     val minutes = live.minutesToNext()
     val now = System.currentTimeMillis()
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        for (value in listOf(clock(now + (minutes * 60_000).toLong(), now), duration(minutes.coerceAtLeast(1.0)), kilometres(facts.roadM))) Text(value, color = c.text, style = ROW, maxLines = 1)
+        for (value in listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM))) Text(value, color = c.text, style = ROW, maxLines = 1)
         if (live.demo) Badge("Demo")
     }
     Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
-        Text(stop.charger?.network ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = HEAD, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // The card has the name when the charger is near. Then its plugs are here.
+        Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = HEAD, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
         Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW)
     }
@@ -352,7 +353,7 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             CardBox {
                 Text(fullName(stop), color = c.text, style = Type.strong)
                 Text(listOfNotNull("${stop.charger?.powerKw?.roundToInt()} kW", yabrp.android.plugs(stop.charger?.plugs)).joinToString(", "), Modifier.padding(top = 4.dp, bottom = 10.dp), c.muted, style = Type.small)
-                NotHere(stop)
+                NotHere(stop, live)
                 WideButton(if (live.seeking) "Looking for a charger" else "Plan without this charger", icon = R.drawable.ic_replace, enabled = !live.seeking) { stop.charger?.let { driving.live.without(it.id) } }
             }
             Rest(live, sound, model)
@@ -362,19 +363,22 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
 
 /** The way out when a charger is not where the map says, or does not work: the ones around it, with one tap, also while the car moves. */
 @Composable
-private fun NotHere(stop: PlanStop) {
+private fun NotHere(stop: PlanStop, live: DriveState) {
     val driving = LocalContext.current.driving
     val elsewhere by driving.elsewhere.collectAsState()
     val other = elsewhere?.takeIf { it.missing.charger?.id == stop.charger?.id }
-    if (other == null) return Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
-        WideButton("Charger not here", Modifier.weight(1f)) { driving.notHere(stop) }
-        WideButton("Go on", Modifier.weight(1f)) { driving.goOn() }
+    // Nobody looks for a small button when the car stands, and nobody needs a large one while it moves.
+    val stands = (live.speedKmh ?: 0.0) < STANDS_KMH
+    if (other == null) return Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
+        val high = Modifier.weight(1f).heightIn(if (stands) 64.dp else 48.dp)
+        WideButton("Others", high.semantics { contentDescription = "The charger is not here, show others near it" }, icon = R.drawable.ic_replace) { driving.notHere(stop) }
+        WideButton("Skip", high.semantics { contentDescription = "Skip this stop and leave without a charge" }, icon = R.drawable.ic_ban) { driving.goOn(live.ahead.firstOrNull()?.index) }
     }
     Heading("Other chargers near")
     if (other.found == null) Note("Looking for chargers")
     other.problem?.let { Message(it) }
     if (!other.found.isNullOrEmpty()) ListBox(other.found.map { one ->
-        { Item(R.drawable.ic_zap, one.charger.name.substringBefore(','), value = if (one.besideM < 950) "${(one.besideM / 10).roundToInt() * 10} m" else kilometres(one.besideM), second = listOfNotNull(one.charger.network?.takeIf { it !in one.charger.name }, yabrp.android.plugs(one.charger.plugs), "${one.charger.powerKw.roundToInt()} kW").joinToString(", ")) { driving.goTo(one) } }
+        { Item(R.drawable.ic_zap, one.charger.name.substringBefore(','), value = glance(one.besideM), second = plugsAndPower(one.charger)) { driving.goTo(one) } }
     })
 }
 

@@ -160,6 +160,7 @@ private fun degrees(direction: String?) = when (direction) {
 }
 
 private fun arrow(canvas: Canvas, paint: Paint, x: Float, size: Float, direction: String?) {
+    if (direction == "uturn") return back(canvas, paint, x, size)
     val angle = Math.toRadians(degrees(direction) - 90)
     val (cx, cy) = x + size / 2 to size * 0.52f
     val (tx, ty) = cx + (cos(angle) * size * 0.34).toFloat() to cy + (sin(angle) * size * 0.34).toFloat()
@@ -170,6 +171,21 @@ private fun arrow(canvas: Canvas, paint: Paint, x: Float, size: Float, direction
     canvas.drawPath(Path().apply {
         moveTo(cx, size * 0.92f); lineTo(cx, cy); lineTo(tx, ty)
         for (side in listOf(-0.75, 0.75)) { moveTo(tx, ty); lineTo(tx - (cos(angle + side) * size * 0.2).toFloat(), ty - (sin(angle + side) * size * 0.2).toFloat()) }
+    }, paint)
+}
+
+/** Up, around to the left, and down. */
+private fun back(canvas: Canvas, paint: Paint, x: Float, size: Float) {
+    paint.style = Paint.Style.STROKE
+    paint.strokeWidth = size * 0.14f
+    paint.strokeCap = Paint.Cap.ROUND
+    paint.strokeJoin = Paint.Join.ROUND
+    val (right, left, down) = Triple(x + size * 0.72f, x + size * 0.3f, size * 0.78f)
+    canvas.drawPath(Path().apply {
+        moveTo(right, size * 0.92f); lineTo(right, size * 0.36f)
+        arcTo(left, size * 0.15f, right, size * 0.57f, 0f, -180f, false)
+        lineTo(left, down)
+        moveTo(left - size * 0.17f, down - size * 0.18f); lineTo(left, down); lineTo(left + size * 0.17f, down - size * 0.18f)
     }, paint)
 }
 

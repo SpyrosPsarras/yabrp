@@ -238,8 +238,9 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
         Modifier.padding(start = side(covered.left) + 8.dp, top = side(covered.top) + 8.dp, end = side(covered.right) + 8.dp).width(minOf(wide - 16.dp, 480.dp)).onSizeChanged { high(it.height) },
         Arrangement.spacedBy(8.dp),
     ) {
-        val goal = live.goal().takeUnless { google || live.asks }
-        if (goal != null) GoalCard(goal, turn, live.missed)
+        // The turns lead to the charger. The arrow to the charger itself comes when none is left, or when the car has passed it.
+        val goal = live.goal().takeUnless { google || live.asks }?.takeIf { turn?.turn == null || turn.turn.type == "arrive" }
+        if (goal != null) GoalCard(goal, live.missed)
         else if (turn != null) TurnCard(turn, live, Modifier) else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
         // Google draws its own card at the top.
         if (!google) Between { BatteryPill(live); SpeedPill(live) }

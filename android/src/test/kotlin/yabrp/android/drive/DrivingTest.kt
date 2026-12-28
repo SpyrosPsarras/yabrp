@@ -336,6 +336,22 @@ class DrivingTest {
         assertTrue(title, "Turn" !in title && "Battery" in title)
     }
 
+    @Test
+    fun `Skip on the car screen leaves the charge stop out, and nothing leads back to it`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        along((0..12).map { at(99.0 + it * 0.08) })
+        val screen = car().second
+        fun tap(title: String) = (screen.onGetTemplate() as NavigationTemplate).actionStrip!!.actions.first { it.title.toString() == title }.onClickDelegate!!.sendClick(object : androidx.car.app.OnDoneCallback {})
+        assertEquals(1, state.status!!.chargeStop)
+        tap("Skip")
+        assertNull("the tracker knows it", state.status!!.chargeStop)
+        assertEquals("End", state.ahead.first().name)
+        along((1..15).map { at(100.0 + it * 0.1) })
+        assertFalse(state.missed)
+        assertNull(state.status!!.passedChargeStop)
+    }
+
     /** A fix every second on this line of the plan. */
     private fun along(points: List<yabrp.shared.geo.LatLon>, kmh: Double = 50.0) = points.forEach {
         org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(driving, "add", org.robolectric.util.ReflectionHelpers.ClassParameter.from(yabrp.shared.api.LiveSample::class.java, yabrp.shared.api.LiveSample(++fixes, 40.0, speed = kmh, lat = it.lat, lon = it.lon)))

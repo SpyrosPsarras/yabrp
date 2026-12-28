@@ -388,7 +388,7 @@ class LiveDriveTest {
     fun `the driver can go on without the charger, or go back to it`() {
         drive.start(roadPlan(chargerKm = 60, endKm = 120))
         for (i in 0..30) fix(59.0 + i * 0.03, i * 5)
-        drive.goOn()
+        drive.goOn(1)
         assertNull(state.status!!.chargeStop)
         assertEquals(2, state.status!!.stops.first().index)
         for (i in 0..60) fix(60.0 + i * 0.05, 200 + i * 5).also { main.idle() }
