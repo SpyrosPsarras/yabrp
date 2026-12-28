@@ -369,6 +369,32 @@ class LiveDriveTest {
         assertTrue("${state.status}", state.status!!.onFerry && !state.asks && !state.toRoad && state.noRoad == 0)
     }
 
+    private fun fix(km: Double, seconds: Int, speed: Double = 50.0) = drive.add(at(km).let { LiveSample(9_000.0 + seconds, 62.0, lat = it.lat, lon = it.lon, speed = speed) })
+
+    @Test
+    fun `past the charger the new road leads back to it, and no plan goes on without a charge`() {
+        drive.start(roadPlan(chargerKm = 60, endKm = 120))
+        for (i in 0..30) fix(59.0 + i * 0.03, i * 5)
+        assertEquals(1, state.status!!.chargeStop)
+        // It drives on for 600 m and turns round.
+        for (i in 0..20) fix(60.0 + i * 0.03, 200 + i * 5).also { main.idle() }
+        val asked = server.asked.filter { "/replan" in it.line }.map { json.decodeFromString<ReplanRequest>(it.body) }.filter { kmOf(it.lat) > 60.05 }
+        assertTrue("$asked", asked.isNotEmpty() && asked.all { it.via?.label == "Charger A" && it.via!!.chargeHere && it.aheadM == 0.0 })
+        assertNull(state.offer)
+        assertFalse(state.asks)
+    }
+
+    @Test
+    fun `the driver can go on without the charger, or go back to it`() {
+        drive.start(roadPlan(chargerKm = 60, endKm = 120))
+        for (i in 0..30) fix(59.0 + i * 0.03, i * 5)
+        drive.goOn()
+        assertNull(state.status!!.chargeStop)
+        assertEquals(2, state.status!!.stops.first().index)
+        for (i in 0..60) fix(60.0 + i * 0.05, 200 + i * 5).also { main.idle() }
+        assertTrue(server.asked.filter { "/replan" in it.line }.none { json.decodeFromString<ReplanRequest>(it.body).via != null })
+    }
+
     @Test
     fun `another charger is one tap, and then a question`() {
         demo(roadPlan(), DemoKind.NORMAL, 20.0)

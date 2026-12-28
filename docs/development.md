@@ -141,6 +141,8 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Off the route | two positions more than 1 km away. Ends within 500 m |
 | Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
 | A charge stop without a battery value | no charge, until the driver or the car says so. The car may have waited for a free charger. The warnings use the lower value |
+| The next charge stop | the way into a charger is often the way out too, so until the car has been there it can only be on the road before it. It has been there after standing within 200 m of it, after a charge or 5 minutes of standing within 1 km (`instead`: perhaps another charger), or when the driver goes on without it (`goOn`) |
+| Past the charger | near it (`pastChargeStop`) the car looks for it: nothing warns, and a new road leads back to it. More than 2 km away on the road of the plan, it is `passedChargeStop`, and its charge is not expected |
 | Typed value | counts like the best value of the car and teaches at once, also at a stop. A drive with only typed values teaches the car too, from the first value on. A stop over 30 minutes or at a planned charger begins a new stretch. More than 10 points off, it only sets the battery |
 | Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
 
@@ -167,7 +169,7 @@ The simulator is in the tests, `yabrp.server.simulator`. It drives plans with it
 mkdir -p server/build/sim-data
 cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db server/build/sim-data/
 python3 scripts/sim-tunnels.py
-cp -r ~/.local/share/yabrp-dev/structures server/build/sim-data/
+cp -r ~/.local/share/yabrp-dev/files server/build/sim-data/
 ./gradlew :server:test --tests '*SimulatedDrives*' -i
 ```
 
