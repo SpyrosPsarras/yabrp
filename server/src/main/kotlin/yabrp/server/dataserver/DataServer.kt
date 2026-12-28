@@ -29,9 +29,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import yabrp.server.chargers.countries
 import yabrp.server.chargers.importClient
 import yabrp.server.chargers.setting
+import yabrp.server.structures.RoadStructures
+import yabrp.server.structures.StructureList
+import yabrp.server.structures.overpassStructures
 import yabrp.server.visitor
 import java.nio.file.Path
 import java.time.Duration
@@ -59,7 +63,10 @@ fun main() {
     }
     val dataDir = Path.of(env.setting("YABRP_DATA_DIR") ?: "/data")
     val files = CountryFiles(dataDir.resolve("shared"), countries)
-    val imports = Imports(files, env, importClient(), dataDir)
+    val client = importClient()
+    val imports = Imports(files, env, client, dataDir)
+    val structures = RoadStructures(dataDir.resolve("structures"), overpassStructures(env, client))
+    CoroutineScope(Dispatchers.IO).launch { structures.keepFresh { countries.toSet() } }
     CoroutineScope(Dispatchers.IO).launch {
         while (true) {
             imports.importDue()
@@ -82,7 +89,7 @@ fun main() {
             responseWriteTimeoutSeconds = 60
         },
     ) {
-        dataServer(files, env.setting("YABRP_DATA_BEHIND_PROXY") == "1", Metrics(imports.failures))
+        dataServer(files, env.setting("YABRP_DATA_BEHIND_PROXY") == "1", Metrics(imports.failures), structures = structures)
     }.start(wait = true)
 }
 
@@ -92,7 +99,15 @@ fun Application.dataServer(
     behindProxy: Boolean = false,
     metrics: Metrics = Metrics(),
     kilobytesPerMinute: Int = 100_000,
+    structures: RoadStructures? = null,
 ) {
+    fun kilobytes(call: ApplicationCall): Int {
+        val path = call.request.path()
+        val name = path.substringAfterLast('/')
+        val bytes = if ("/structures/" in path) structures?.bytes(name.removeSuffix(".json.gz")) else files.file(name)?.bytes
+        return (bytes?.size ?: 0) / 1_000
+    }
+
     // Both limits count kilobytes. A yabrp server asks once a day for the list and for the countries that changed.
     // The addresses are in memory only, for some minutes.
     install(RateLimit) {
@@ -100,12 +115,12 @@ fun Application.dataServer(
             // 60 small requests, or 15 files of 2 MB.
             rateLimiter(limit = 30_000, refillPeriod = 10.minutes)
             requestKey { it.visitor(behindProxy) }
-            requestWeight { call, _ -> maxOf(500, files.kilobytes(call)) }
+            requestWeight { call, _ -> maxOf(500, kilobytes(call)) }
         }
         register(inTotal) {
             // 100 MB a minute is 13 Mbit/s.
             rateLimiter(limit = kilobytesPerMinute, refillPeriod = 1.minutes)
-            requestWeight { call, _ -> maxOf(10, files.kilobytes(call)) }
+            requestWeight { call, _ -> maxOf(10, kilobytes(call)) }
         }
     }
     install(metrics.plugin)
@@ -119,13 +134,16 @@ fun Application.dataServer(
                     val file = files.file(call.parameters["file"].orEmpty())
                     if (file == null) call.respond(HttpStatusCode.NotFound) else call.send(file, ContentType.Application.GZip)
                 }
+                get("/v1/structures.json") { call.send(Published(Json.encodeToString(structures?.list ?: StructureList(emptyList())).toByteArray()), ContentType.Application.Json) }
+                get("/v1/structures/{file}") {
+                    val bytes = structures?.bytes(call.parameters["file"].orEmpty().removeSuffix(".json.gz"))
+                    if (bytes == null) call.respond(HttpStatusCode.NotFound) else call.send(Published(bytes), ContentType.Application.GZip)
+                }
             }
         }
         localPort(METRICS_PORT) { get("/metrics") { call.respondText(metrics.text(files)) } }
     }
 }
-
-private fun CountryFiles.kilobytes(call: ApplicationCall) = (file(call.request.path().substringAfterLast('/'))?.bytes?.size ?: 0) / 1_000
 
 private suspend fun ApplicationCall.send(file: Published, type: ContentType) {
     response.header(HttpHeaders.ETag, file.etag)

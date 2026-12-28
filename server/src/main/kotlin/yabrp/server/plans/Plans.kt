@@ -9,6 +9,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
 import yabrp.server.Metrics
+import yabrp.server.chargers.RoadChargers
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.planner.ChargerSource
@@ -60,6 +61,9 @@ private const val MAX_STEPS = 5_000
 private val WEATHER_EVERY = Duration.ofMinutes(30)
 private val WEATHER_LIMIT = 10.seconds
 private const val AT_STOP_M = 200.0
+
+/** Nobody has to ask more often than this whether a country is there. */
+private const val SOON_S = 10L
 
 internal fun Instant.seconds() = toEpochMilli() / 1000.0
 
@@ -234,7 +238,7 @@ class Plans(
         dropOldTrips()
         val id = Uuid.generateV7().toString()
         val created = clock()
-        val calls = Calls(id)
+        val calls = Calls(id, patient = replan == null)
         val planner = Planner(calls.Routes(), calls.Elevation(), calls.Weather(), calls.Chargers())
         val bestSoFar = AtomicReference<Planned>()
         val planned = try {
@@ -256,7 +260,7 @@ class Plans(
         metrics.add("yabrp_plans_total", "status", plan.status.name.lowercase())
         metrics.add("yabrp_plan_seconds_sum", amount = durationMs / 1000.0)
         metrics.add("yabrp_plan_seconds_count")
-        val response = PlanResponse(id, plan)
+        val response = PlanResponse(id, plan, calls.retryAfterS)
         saved[id] = Saved(response, trace, vehicle, created, trip)
         try {
             store?.let { withContext(Dispatchers.IO) { it.save(StoredPlan(response, trace, vehicle, created.toEpochMilli(), trip != null)) } }
@@ -267,9 +271,13 @@ class Plans(
     }
 
     /** Passes everything on to the sources and writes down how each call went, without places. */
-    private inner class Calls(private val id: String) {
+    private inner class Calls(private val id: String, private val patient: Boolean) {
         private val start = TimeSource.Monotonic.markNow()
         val done = CopyOnWriteArrayList<TracedCall>()
+
+        /** Set when the plan has to do without a country that is still loading. */
+        @Volatile
+        var retryAfterS: Int? = null
 
         fun passedMs() = start.elapsedNow().inWholeMilliseconds
 
@@ -309,8 +317,16 @@ class Plans(
         }
 
         inner class Chargers : ChargerSource by chargers {
-            override suspend fun near(line: List<LatLon>, distanceM: Double) =
-                call("chargers", { chargers.near(line, distanceM) }) { "${it.size} stations" }
+            override suspend fun near(line: List<LatLon>, distanceM: Double) = call("chargers", {
+                // A driver on the road does not wait for a new country.
+                if (patient && chargers is RoadChargers) chargers.wait(line, chargers.planPatience)
+                chargers.near(line, distanceM)
+            }) { "${it.size} stations" }
+
+            override suspend fun missing(line: List<LatLon>) = chargers.missing(line)?.also {
+                val loading = (chargers as? RoadChargers)?.loading().orEmpty()
+                retryAfterS = loading.maxOfOrNull { (it.aboutS - it.sinceS).coerceAtLeast(SOON_S).toInt() }
+            }
         }
     }
 }

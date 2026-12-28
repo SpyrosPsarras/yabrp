@@ -17,6 +17,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 class RoadChargersTest {
     @TempDir
@@ -66,6 +67,29 @@ class RoadChargersTest {
         }
         val patient = RoadChargers(store, scope, patience = 1.minutes) { load(it) }
         assertEquals(1, runBlocking { patient.near(listOf(hamburg), 1_000.0) }.size)
+    }
+
+    @Test
+    fun `it says what is loading, for how long, and how long that takes`() = runBlocking {
+        val arrives = CompletableDeferred<Unit>()
+        val chargers = RoadChargers(store, CoroutineScope(Dispatchers.Default), patience = 10.milliseconds) { arrives.await(); load(it) }
+        assertEquals(emptyList(), chargers.loading())
+
+        chargers.prepare(listOf(hamburg))
+
+        val now = chargers.loading().single()
+        assertEquals(listOf("Germany", 0L), listOf(now.name, now.sinceS))
+        assertEquals(150, now.aboutS)
+        arrives.complete(Unit)
+        chargers.wait(listOf(hamburg), 5.seconds)
+        assertEquals(emptyList(), chargers.loading())
+        // The next country takes about as long as the last one.
+        val slow = CompletableDeferred<Unit>()
+        val next = RoadChargers(store, CoroutineScope(Dispatchers.Default)) { if (it == "DK") slow.await() else load(it) }
+        next.wait(listOf(gothenburg), 5.seconds)
+        next.prepare(listOf(copenhagen))
+        assertEquals(5, next.loading().single().aboutS)
+        slow.complete(Unit)
     }
 
     @Test

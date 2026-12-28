@@ -40,7 +40,7 @@ The server cannot see its own address from inside Docker. On Linux `hostname -I`
 
 Type both in the app, under Server address and Access code. The phone must be on the same network. Or open the address in a browser and plan a trip there. Capitals and the lines in the code do not matter.
 
-The first trip in a country needs its chargers, and yabrp loads them then. That took two to three minutes for Norway when we measured it. Until they are there, the plan says so. Plan again after some minutes.
+The chargers of a country come with your first search or trip there. For Norway that took two to three minutes when we measured it. The first plan waits for them. The page says how long it still takes and goes on by itself. In the app, tap Plan again if it says that the chargers are still loading.
 
 ## The access code
 
@@ -132,7 +132,7 @@ Without a key, yabrp uses services that others run for free. It names itself to 
 | Heights | [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) | Open data, with credit | Keeps up to 500 MB |
 | Map in the browser | [OpenStreetMap](https://operations.osmfoundation.org/policies/tiles/) | Normal viewing, with credit | Your browser loads it, not the server |
 | Map in the app | [OpenFreeMap](https://openfreemap.org/) | No limit | The phone loads it, not the server |
-| Chargers | Official registers of Germany, the Netherlands and France. [Overpass of Christian Dresel](https://ovp.dresel.systems/) for the rest of Europe | "Fair" use | Each country once a day |
+| Chargers, tunnels and bridges | Official registers of Germany, the Netherlands and France. [Overpass of Christian Dresel](https://ovp.dresel.systems/) for the rest of Europe | "Fair" use | The chargers of each country once a day, its tunnels and bridges once a month |
 
 None of them promises to be there tomorrow. For a trip now and then they are enough. **If you plan every day, run your own road server and place search**: the limit of the road server counts everybody who uses yabrp, and FOSSGIS may block yabrp when we are too many. The others can stay.
 
