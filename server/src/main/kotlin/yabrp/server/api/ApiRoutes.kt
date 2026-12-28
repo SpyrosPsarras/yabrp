@@ -248,7 +248,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
                 val chargers = near.near(line, search.withinM)
                 withContext(Dispatchers.Default) {
                     // In parts, so that it can stop between them.
-                    chargers.chunked(200).flatMap { ensureActive(); vehicle.along(line, it, search.minKw, MAX_CHARGERS) }
+                    chargers.chunked(200).flatMap { ensureActive(); vehicle.along(line, it, search.minKw, MAX_CHARGERS, search.unknownPower) }
                 }
             } ?: throw SourceException(SOURCE_UNAVAILABLE, "The search took too long. Search along a shorter road")
             call.respond(found.sortedBy { it.besideM }.take(MAX_CHARGERS).sortedWith(compareBy({ it.alongM }, { it.besideM })))

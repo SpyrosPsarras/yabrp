@@ -63,6 +63,8 @@ data class ChargerSearch(
     val line: String,
     val withinM: Double = 2_000.0,
     val minKw: Double = 0.0,
+    /** Also those whose power nobody knows. Ask for them only when you show [PlanCharger.powerKnown]. */
+    val unknownPower: Boolean = false,
 ) {
     init {
         require(withinM in 0.0..50_000.0) { "Search within 50 km at most" }

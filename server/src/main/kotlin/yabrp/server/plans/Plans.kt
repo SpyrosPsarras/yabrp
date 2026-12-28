@@ -248,7 +248,7 @@ class Plans(
         // The car can only go on from the port. The road of the plan before says nothing about it.
         val port = Stop(landing.port.lat, landing.port.lon, "Ferry port")
         val there = request.copy(stops = listOf(port) + request.stops.drop(1), departure = clock().plusSeconds(landing.seconds.toLong()).toKotlinInstant())
-        val note = "You are on the ferry ${landing.ferry}. The plan starts at the port, in about ${(landing.seconds / 60).roundToInt()} minutes"
+        val note = "You are on ${if (landing.ferry.isBlank()) "a ferry" else "the ferry ${landing.ferry}"}. The plan starts at the port, in about ${(landing.seconds / 60).roundToInt()} minutes"
         return make(there, vehicle, Replan(replan?.correction ?: Correction.NONE, null, onShip = true), replanOf, note)
     }
 
