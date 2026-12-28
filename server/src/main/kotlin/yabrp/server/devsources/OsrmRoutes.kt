@@ -100,7 +100,7 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null, own: String? = null) : R
     }
 
     override suspend fun others(from: LatLon, to: LatLon): List<Route> {
-        val reply = server.get("https://routing.openstreetmap.de/routed-car/route/v1/driving/${from.lon},${from.lat};${to.lon},${to.lat}?overview=false&steps=true&geometries=polyline&alternatives=2")
+        val reply = server.get("$url/route/v1/driving/${from.lon},${from.lat};${to.lon},${to.lat}?overview=false&steps=true&geometries=polyline&alternatives=2")
         return orFail(NAME) { read(reply).drop(1) }
     }
 
