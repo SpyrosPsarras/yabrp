@@ -9,6 +9,7 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import yabrp.server.chargers.FinlandImporter
 import yabrp.server.chargers.LithuaniaImporter
@@ -23,6 +24,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 
 /** All plugs are made up, in the formats of 28 December 2026. */
@@ -168,5 +170,25 @@ class PlugFeedsTest {
         assertEquals(setOf("A1"), readPlugs(writePlugs("NL", "ndw", snapshot, setOf("A1")), "NL").plugs.keys)
         assertFailsWith<IllegalStateException> { readPlugs(bytes, "FR") }
         assertFailsWith<IllegalStateException> { readPlugs(bytes.copyOf(30), "NL") }
+    }
+
+    @Test
+    fun `a station keeps its own time through the file and through a yabrp server`() = runBlocking {
+        val broke = now.minusSeconds(3 * 3600)
+        val free = listOf(PlugStatus(PlugState.FREE, now.minusSeconds(4 * 3600)))
+        val snapshot = Snapshot(now, mapOf("NOR_1" to free, "NOR_2" to free, "SWE_3" to free), byStation = true, stationTimes = mapOf("NOR_1" to broke, "NOR_2" to now, "SWE_3" to broke))
+        val bytes = writePlugs("NO", "nobil", snapshot, setOf("NOR_1", "NOR_2"))
+        assertEquals(listOf(broke, now), readPlugs(bytes, "NO").run { listOf(stationAt("NOR_1"), stationAt("NOR_2")) })
+        assertTrue("SWE_3" !in java.util.zip.GZIPInputStream(bytes.inputStream()).readBytes().decodeToString())
+
+        val list = yabrp.server.files.FileEntry("plugs", "NO", "nobil", "a", "a", "a", "a", now.toString(), 2, bytes.size, yabrp.server.files.sha256(bytes))
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath.endsWith("files.json")) respond(kotlinx.serialization.json.Json.encodeToString(yabrp.server.files.FileList(1, listOf(list)))) else respond(bytes)
+        })
+        val shared = SharedPlugs(yabrp.server.files.SharedFiles(http, "http://data"), setOf("NO"))
+        val job = launch { shared.run { setOf("NO") } }
+        while (shared.snapshot() == null) kotlinx.coroutines.delay(5)
+        job.cancel()
+        assertEquals(listOf(broke, now), shared.snapshot()!!.run { listOf(stationAt("NOR_1"), stationAt("NOR_2")) })
     }
 }
