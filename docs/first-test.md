@@ -31,7 +31,7 @@ Another device can hold the dongle at home. If yabrp says that it cannot connect
 3. In yabrp open Settings, Vehicle. Under "Dongle in the car" allow Bluetooth and choose the dongle.
 4. Go back to Settings and open Dongle test. Tap step 1, 2 and 3, one after the other. After each step tap "Copy the text" and send it to me.
 5. Write down the battery % on the dashboard at the same moment.
-6. Switch the car off, wait two minutes, and tap step 2 again. It must say "Car off or charging" and "Requests to the car: 0".
+6. Switch the car off, wait two minutes, and tap step 2 again. It must say "The car is off" and "Requests to the car: 0".
 7. Unplug the dongle before you leave the car locked and charging.
 
 Stop at once if the dashboard shows a warning or the alarm sounds, and tell me.
