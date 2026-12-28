@@ -34,6 +34,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import yabrp.android.App
 import yabrp.android.Calls
+import yabrp.android.MainOnly
 import yabrp.android.CarMap
 import yabrp.android.CarSession
 import yabrp.android.Store
@@ -54,7 +55,7 @@ class DriveApp : App() {
     )
 
     override fun newStore() = object : Store {
-        override fun get(name: String) = saved[name]
+        override fun get(name: String) = saved[name].also { MainOnly.look() }
         override fun set(name: String, value: String?) { saved[name] = value }
     }
 }
@@ -66,6 +67,7 @@ fun settle() {
         main.idle()
         Calls.await()
     } while (!main.isIdle)
+    assertEquals("another thread went on with an answer", emptyList<String>(), MainOnly.others())
 }
 
 /** Moves the clock of the test in small steps. An answer takes none of its time, however slow the machine is. */

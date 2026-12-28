@@ -1,8 +1,10 @@
 package yabrp.android
 
+import android.os.Looper
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.CoroutineContext
@@ -40,6 +42,21 @@ object Calls : CoroutineDispatcher() {
             lock.wait(left)
         }
     }
+}
+
+/**
+ * Android ends the app when another thread than the main one touches a screen. [Model.client] reads the store after each answer, on the
+ * thread that goes on with it, so the stores of the tests look there.
+ */
+object MainOnly {
+    private val wrong = CopyOnWriteArrayList<String>()
+
+    fun look() {
+        if (!Looper.getMainLooper().isCurrentThread) wrong += Thread.currentThread().name
+    }
+
+    /** The other threads that went on with an answer since the last time. */
+    fun others(): List<String> = wrong.toList().also { wrong.clear() }
 }
 
 /** The thread of the test is the main thread, as in the app. Answers of the server wait for it and never run beside the test. */
