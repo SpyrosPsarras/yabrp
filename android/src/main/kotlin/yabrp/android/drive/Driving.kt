@@ -179,7 +179,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     private fun add(sample: LiveSample) {
         live.add(sample)
         val (lat, lon) = (sample.lat ?: return) to (sample.lon ?: return)
-        val (next, words) = guide?.at(LatLon(lat, lon), sample.utc ?: utc()) ?: return
+        val (next, words) = guide?.at(LatLon(lat, lon), sample.utc ?: utc(), live.lineEndM ?: Double.MAX_VALUE) ?: return
         turn.value = next.takeUnless { yielded.value }
         if (words != null && !yielded.value && app.model.state.value.sound == Sound.ON) voice.say(words)
         // A few fixes in a row, because one can be wrong. At a charger or a ferry port no road of the plan is close.

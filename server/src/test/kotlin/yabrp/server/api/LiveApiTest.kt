@@ -221,7 +221,7 @@ class LiveApiTest {
                 return Route(waypoints, legs)
             }
 
-            override suspend fun landing(here: LatLon, headingDeg: Double?, next: LatLon) = if (distanceM(here, water) < 3_000) Landing("A - B", port, 900.0) else null
+            override suspend fun landing(here: LatLon, headingDeg: Double?, next: LatLon) = if (distanceM(here, water) < 3_000) Landing(if (headingDeg == null) "A - B" else "", port, 900.0) else null
         }
         server(sea) {
             fun body(stop: LatLon) = """{"stops":[{"lat":${stop.lat},"lon":${stop.lon}},{"lat":60.9,"lon":10.75}],"startBatteryPercent":80,"vehicleId":"vw-e-golf-2019"}"""
@@ -232,7 +232,8 @@ class LiveApiTest {
                 assertTrue(plan.plan.startsOnShip)
                 assertEquals(port.lon, plan.plan.stops.first().lon, 1e-6)
                 assertEquals(80.0, plan.plan.stops.first().departurePercent)
-                assertTrue("A - B" in plan.plan.note!! && "15 minutes" in plan.plan.note!!, plan.plan.note)
+                // Many ferries on the map have no name.
+                assertTrue((if (plan === made) "the ferry A - B. " else "on a ferry. ") in plan.plan.note!! && "15 minutes" in plan.plan.note!!, plan.plan.note)
                 val request = client.get("/api/v1/plans/${plan.id}/trace").read<PlanTrace>().request
                 assertEquals(now.epochSecond + 900.0, request.departure!!.epochSeconds.toDouble(), 5.0)
             }
