@@ -522,19 +522,28 @@ function encode(points) {
 }
 /** A list of chargers near [line]. [take] gets the chosen one. */
 function openChargers(title, line, withinM, take, minKw = 50, not = null) {
-  let found = null, failed = null, asking = 0
+  let all = null, found = null, failed = null, asking = 0, minPlugs = 1
+  const networks = new Set()
+  const filter = () => { found = all && all.filter(one => (!networks.size || networks.has(one.charger.network)) && (one.charger.plugs ?? 1) >= minPlugs) }
   const near = decode(line).length === 1
   const look = async () => {
     const mine = ++asking
-    found = failed = null
+    all = found = failed = null
     drawDialog()
-    try { const all = await api('/chargers', { vehicleId: kept.car, line, withinM, minKw }); if (mine !== asking) return; found = all.filter(one => one.charger.id !== not) } catch (error) { if (mine !== asking) return; failed = error.message }
+    try { const got = await api('/chargers', { vehicleId: kept.car, line, withinM, minKw }); if (mine !== asking) return; all = got.filter(one => one.charger.id !== not); filter() } catch (error) { if (mine !== asking) return; failed = error.message }
     if (pages.at(-1) === page) drawDialog()
+  }
+  const choices = () => {
+    const names = {}
+    for (const { charger } of all ?? []) if (charger.network) names[charger.network] = (names[charger.network] ?? 0) + 1
+    const chip = (text, on, change) => { const one = button('chip', `filter ${text}`, () => { change(); filter(); drawDialog() }, text); one.setAttribute('aria-pressed', on); return one }
+    return Object.keys(names).length > 1 && h('div', { class: 'chips', style: 'margin-top: 12px' }, [2, 6].map(n => chip(`${n} plugs or more`, minPlugs === n, () => { minPlugs = minPlugs === n ? 1 : n })),
+      Object.entries(names).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([name]) => chip(name, networks.has(name), () => networks.has(name) ? networks.delete(name) : networks.add(name))))
   }
   const page = () => ({
     title, side: true, content: [
-      segments('Charger power', [[0, 'Any'], [50, '50 kW'], [150, '150 kW'], [250, '250 kW']], minKw, kw => { minKw = kw; look() }), h('p', { style: 'height: 12px' }),
-      failed ? message({ title: 'The list failed', text: failed, again: look }) : !found ? h('p', { class: 'note' }, 'Looking for chargers') : !found.length ? h('p', { class: 'note' }, `No charger like this within ${km(withinM)}.`)
+      segments('Charger power', [[0, 'Any'], [50, '50 kW'], [150, '150 kW'], [250, '250 kW']], minKw, kw => { minKw = kw; look() }), choices(), h('p', { style: 'height: 12px' }),
+      failed ? message({ title: 'The list failed', text: failed, again: look }) : !found ? h('p', { class: 'note' }, 'Looking for chargers') : !found.length ? h('p', { class: 'note' }, all.length ? `None of the ${all.length} chargers passes your filters.` : `No charger like this within ${km(withinM)}.`)
         : found.slice(0, 80).map(one => card(h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, one.charger.network ?? one.charger.name),
           one.charger.network && one.charger.network !== one.charger.name && h('div', { class: 'muted small' }, one.charger.name),
           h('div', { class: 'small' }, h('span', { class: 'power' }, `${Math.round(one.charger.powerKw)} kW`), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`))),

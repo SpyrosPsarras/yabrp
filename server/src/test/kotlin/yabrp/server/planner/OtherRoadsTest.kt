@@ -22,6 +22,13 @@ class OtherRoadsTest {
     }
 
     @Test
+    fun `two ways out of a city that meet again are not the fork`() {
+        val main = road(0.0, 70.0)
+        val other = road(15.0, 82.0).run { copy(points = points.mapIndexed { i, p -> if (i in 2..6) LatLon(p.lat, 10.01) else p }) }
+        assertEquals(20_000.0, otherRoad(main, other)!!.forkM, 1_000.0)
+    }
+
+    @Test
     fun `nearly the same road is no choice`() {
         assertNull(otherRoad(road(0.0, 70.0), road(0.0, 70.0)))
         assertNull(otherRoad(road(0.0, 70.0), road(0.8, 71.0)))

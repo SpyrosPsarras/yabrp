@@ -276,7 +276,8 @@ private fun OptionsButton(pages: PageStack) = RoundButton(R.drawable.ic_sliders_
 @Composable
 private fun Messages(state: AppState, model: Model) {
     NewCode(state, model)
-    state.error?.let { Message(it, bad = true) }
+    // The card above says it already.
+    state.error?.takeUnless { state.codeRefused }?.let { Message(it, bad = true) }
     state.notice?.let { Message(it) }
 }
 

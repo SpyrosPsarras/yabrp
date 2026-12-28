@@ -401,12 +401,14 @@ fun NewCode(state: AppState, model: Model) {
     if (!state.codeRefused) return
     var code by rememberSaveable { mutableStateOf("") }
     val focus = LocalFocusManager.current
-    val send = { focus.clearFocus(); model.newCode(code) }
+    var tried by rememberSaveable { mutableStateOf(false) }
+    val send = { focus.clearFocus(); tried = true; model.newCode(code) }
     CardBox {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Your server has a new access code", color = LocalColours.current.text, style = Type.strong)
             Note("It does not take the old one any more. Type the new one, and everything goes on.")
             CodeField(code, { code = it }, send)
+            if (tried) state.error?.let { Message(it, bad = true) }
             WideButton(if (state.busy != null) "${state.busy}" else "Use this code", main = true, enabled = code.isNotBlank() && state.busy == null, tap = send)
         }
     }
