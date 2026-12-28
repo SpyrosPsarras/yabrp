@@ -13,7 +13,8 @@ Each issue works in its own package, with tests in the same package under `src/t
 | I16 live correction, I14 telemetry | `yabrp.server.plans` | `yabrp.shared.live`, `yabrp.shared.api` (`Live.kt`) | none |
 | I8 access code | `yabrp.server` (`AccessCode.kt`) | none | none, `0001_accounts.sql` stays empty |
 | I9 vehicles | `yabrp.server.vehicles` | `yabrp.shared.vehicles` | `0002_vehicles.sql` |
-| I30 shared data server | `yabrp.server.dataserver`, and the download in `yabrp.server.chargers` and `yabrp.server.structures` | none | none |
+| I30 shared data server | `yabrp.server.dataserver` and `yabrp.server.files`, and the download in `yabrp.server.chargers` and `yabrp.server.structures` | none | none |
+| I21 free plugs | `yabrp.server.plugs` | `yabrp.shared.plan` (`PlugsNow`) | `0010_plug_ids.sql` |
 
 Files that several issues touch:
 
@@ -246,6 +247,18 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 | `OsrmTurns.kt` (server), `drive/Turns.kt` | The turns of the road server, in words, with lanes, and Android's voice. After leaving the road the drive asks for a new plan by itself |
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
+
+## Free plugs
+
+`yabrp.server.plugs`. A charger of a plan has `now`: how many of its plugs are free, broken and known, and when the source said so (`PlugsNow`). `GET /api/v1/plans/{id}/plugs` gives the newest for all chargers of a plan, by their ID. [data-server.md](data-server.md#free-plugs) has the sources.
+
+| Rule | Number |
+|---|---|
+| Changes a plan | only news of the last 15 minutes. Up to 30 minutes it is shown |
+| All plugs in use | counts as 15 minutes of waiting for a car that is there now, and nothing for one that comes in an hour |
+| All plugs broken | counts as 30 minutes for a car that is there within 6 hours |
+
+The numbers are estimates. They decide only between chargers that are almost as good, and the times of the plan do not have them. `wait` in `Search.kt` holds them.
 
 ## Links and live data for others
 

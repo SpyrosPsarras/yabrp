@@ -2,8 +2,11 @@ package yabrp.server.chargers
 
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.jvm.javaio.toInputStream
 import kotlinx.coroutines.Dispatchers
@@ -286,10 +289,18 @@ private class Stations(private val source: String, private val credit: String) {
     }.distinctBy { it.id }
 }
 
-private suspend fun <T> HttpClient.download(url: String, source: String, read: (InputStream) -> T): T = withContext(Dispatchers.IO) {
-    prepareGet(url).execute { reply ->
+/** Loads an open file, zipped where the server can. Fintraffic zips always and asks for the name of the program. */
+internal suspend fun <T> HttpClient.download(url: String, source: String, read: (InputStream) -> T): T = download(url, source) { _, stream -> read(stream) }
+
+internal suspend fun <T> HttpClient.download(url: String, source: String, read: (HttpResponse, InputStream) -> T): T = withContext(Dispatchers.IO) {
+    val request = prepareGet(url) {
+        header(HttpHeaders.AcceptEncoding, "gzip")
+        if ("digitraffic.fi" in url) header("Digitraffic-User", "yabrp")
+    }
+    request.execute { reply ->
         check(reply.status.isSuccess()) { "$source answered with HTTP status ${reply.status.value}" }
-        reply.bodyAsChannel().toInputStream().use(read)
+        val stream = reply.bodyAsChannel().toInputStream()
+        (if (reply.headers[HttpHeaders.ContentEncoding] == "gzip") GZIPInputStream(stream) else stream).use { read(reply, it) }
     }
 }
 

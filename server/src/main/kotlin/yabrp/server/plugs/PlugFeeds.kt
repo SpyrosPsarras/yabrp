@@ -1,17 +1,12 @@
 package yabrp.server.plugs
 
 import io.ktor.client.HttpClient
-import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsChannel
-import io.ktor.http.isSuccess
-import io.ktor.utils.io.jvm.javaio.toInputStream
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.decodeFromStream
 import yabrp.server.chargers.csv
+import yabrp.server.chargers.download
 import yabrp.server.chargers.fileJson
 import yabrp.server.chargers.isFast
 import yabrp.server.chargers.LITHUANIA_URL
@@ -45,12 +40,7 @@ private class Polled(source: String, country: String, override val every: Durati
     override val sources = setOf(source)
     override val countries = setOf(country)
 
-    override suspend fun read(client: HttpClient, now: Instant): Snapshot = withContext(Dispatchers.IO) {
-        client.prepareGet(url).execute { reply ->
-            check(reply.status.isSuccess()) { "${sources.single()} answered with HTTP status ${reply.status.value}" }
-            reply.bodyAsChannel().toInputStream().use { take(reply, it, now) }
-        }
-    }
+    override suspend fun read(client: HttpClient, now: Instant): Snapshot = client.download(url, sources.single()) { reply, stream -> take(reply, stream, now) }
 }
 
 private fun time(text: String?): Instant? = text?.let { runCatching { OffsetDateTime.parse(it).toInstant() }.getOrNull() }

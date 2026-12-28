@@ -131,6 +131,7 @@ You need none. Settings go into the file `.env` next to `compose.yaml`, one on e
 | `YABRP_PORT` | Another port than 8080 on your computer. Only with Compose. The log still says 8080. With `docker run`, change the first number of `-p 8080:8080` |
 | `YABRP_TOKEN` | Your own access code, 12 characters or more. yabrp then makes none |
 | `YABRP_NOBIL_KEY`, `YABRP_OCM_KEY` | Better charger data, see below |
+| `YABRP_FREE_PLUGS=off` | Asks nobody which plugs are free. Without it, yabrp asks the open national feeds of the Netherlands, France, Finland and Lithuania, for the whole country and only when a plan goes there |
 | `YABRP_CHARGER_COUNTRIES` | Countries to load at the start and not with the first trip, for example `NO,SE` |
 | `YABRP_OSRM_URL`, `YABRP_PHOTON_URL` | Your own road server and place search, see below |
 | `YABRP_GOOGLE_SERVER_KEY` | Roads with traffic, heights and place search from Google, instead of the free services. Google wants a billing account. Then plans do not survive a restart, because Google does not allow storing its data |
@@ -149,7 +150,7 @@ Without a key, yabrp uses services that others run for free. It names itself to 
 | Heights | [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) | Open data, with credit | Keeps up to 500 MB |
 | Map in the browser | [OpenStreetMap](https://operations.osmfoundation.org/policies/tiles/) | Normal viewing, with credit | Your browser loads it, not the server |
 | Map in the app | [OpenFreeMap](https://openfreemap.org/) | No limit | The phone loads it, not the server |
-| Chargers, tunnels and bridges | Official registers of Germany, the Netherlands and France. [Overpass of Christian Dresel](https://ovp.dresel.systems/) for the rest of Europe | "Fair" use | The chargers of each country once a day, its tunnels and bridges once a month |
+| Chargers, tunnels and bridges | Official registers of Germany, the Netherlands, France, Finland and Lithuania. [Overpass of Christian Dresel](https://ovp.dresel.systems/) for the rest of Europe | "Fair" use | The chargers of each country once a day, its tunnels and bridges once a month |
 
 None of them promises to be there tomorrow. For a trip now and then they are enough. **If you plan every day, run your own road server and place search**: the limit of the road server counts everybody who uses yabrp, and FOSSGIS may block yabrp when we are too many. The others can stay.
 

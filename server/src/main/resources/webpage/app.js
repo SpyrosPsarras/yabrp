@@ -1290,6 +1290,8 @@ async function plan() {
       keep()
       picked = 0
       go('plan')
+      // The first plan in a country can be faster than its news about free plugs.
+      setTimeout(askPlugs, 10000)
       say(plan.status === 'ok' ? `Plan ready. ${minutes(plan.totals.totalMinutes)}, ${count(plan.stops.filter(stop => stop.charger).length, 'charge stop')}.` : `This trip does not work. ${plan.reason}`)
       return
     }

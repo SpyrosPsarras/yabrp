@@ -15,7 +15,7 @@ The shared data server has no address yet. Until then a yabrp server without `YA
 | `YABRP_OCM_KEY` | Every country without a NOBIL key comes straight from Open Charge Map |
 | `YABRP_CHARGER_SOURCE=own` | Only your own keys. The shared data server is never asked |
 | `YABRP_CHARGER_SOURCE=shared` | Only the data server, also when a key is set |
-| `YABRP_CHARGER_SOURCE=open` | The best source without the shared data server: your keys first, then the official registers of Germany, the Netherlands and France, then OpenStreetMap |
+| `YABRP_CHARGER_SOURCE=open` | The best source without the shared data server: your keys first, then the official registers of Germany, the Netherlands, France, Finland and Lithuania, then OpenStreetMap |
 | `YABRP_CHARGER_SOURCE=osm` | OpenStreetMap through an Overpass server, no key |
 | `YABRP_DATA_URL` | The address of another data server, for example your own |
 | `YABRP_CHARGER_COUNTRIES` | Not needed. Countries to load before the first trip, for example `NO,SE` |
@@ -29,7 +29,8 @@ If a download fails or looks wrong, the old chargers stay and the log says why.
 | Setting | Meaning |
 |---|---|
 | `YABRP_DATA_COUNTRIES` | Required. The countries to serve, for example `NO,SE,DK` |
-| `YABRP_NOBIL_KEY`, `YABRP_OCM_KEY` | Optional keys. Without a key, Germany, the Netherlands and France come from their official registers, and the others from OpenStreetMap |
+| `YABRP_NOBIL_LIVE_KEY` | Optional key for NOBIL's stream of free plugs. It is another one than `YABRP_NOBIL_KEY` |
+| `YABRP_NOBIL_KEY`, `YABRP_OCM_KEY` | Optional keys. Without a key, Germany, the Netherlands, France, Finland and Lithuania come from their official registers, and the others from OpenStreetMap |
 | `YABRP_DATA_DIR` | The data folder, `/data` by default |
 | `YABRP_DATA_BEHIND_PROXY=1` | Set it behind a reverse proxy, and only there. The rate limit then counts the last address in `X-Forwarded-For`. Without it, all visitors share the limit of the proxy's address |
 | `YABRP_DATA_HOST` | The address to listen on, all by default |
@@ -63,9 +64,9 @@ volumes:
 
 Turn off the access log of the reverse proxy for this address, or keep it for a few days at most. The data server itself logs no requests.
 
-Watch two metrics. `yabrp_data_age_seconds` above 3 days means that a source no longer answers. `yabrp_data_requests_total{status="429"}` shows visitors that hit a limit.
+Watch two metrics. `yabrp_data_check_age_seconds{kind="chargers"}` above 3 days means that a source no longer answers. `yabrp_data_age_seconds` is how old the data itself is. `yabrp_data_requests_total{status="429"}` shows visitors that hit a limit.
 
-If a source suddenly has less than half of its stations, the data server keeps the old file and logs it. If the change is real, delete `/data/shared/<country>.json.gz` and restart.
+If a source suddenly has less than half of its stations, the data server keeps the old file and logs it. If the change is real, delete `/data/shared/chargers/<country>.json.gz` and restart.
 
 If you run a data server for others, you publish the data. Read the licences in section 9.2 of the design.
 
@@ -73,19 +74,52 @@ If you run a data server for others, you publish the data. Read the licences in 
 
 | Address | Answer |
 |---|---|
-| `/v1/countries.json` | The list of countries, each with source, licence, credit, time of the last good import, stations, size and SHA-256 |
-| `/v1/chargers/NO.json.gz` | All chargers of one country, with the licence and the credit |
-| `/v1/structures.json` | The countries that have their tunnels and bridges, each with time, number, size and SHA-256, and once for all the licence and credit |
-| `/v1/structures/NO.json.gz` | The tunnels and long bridges of the main roads of one country |
+| `/v1/files.json` | The list of all files, each with its kind, country, source, licence, credit, age (`asOf`), number of entries, size and SHA-256 |
+| `/v1/<kind>/NO.json.gz` | One kind of data for one country, with the licence and the credit inside |
 | `/healthz` | The program runs |
 
-Both files have an `ETag`. A request with `If-None-Match` gets HTTP 304 when nothing changed. A yabrp server does not need it: it compares the SHA-256 in the list with its last file and asks for nothing more when they match.
+The kinds are `chargers`, `structures` (tunnels and bridges) and `plugs` (which plugs are free). All have an `ETag`. A request with `If-None-Match` gets HTTP 304 when nothing changed. A yabrp server does not need it: it compares the SHA-256 in the list with its last file and asks for nothing more when they match.
 
 One address can take 30 MB in 10 minutes, and each request counts as at least 0.5 MB, so 60 requests. All visitors together can take 100 MB a minute. Above that the answer is HTTP 429.
 
+## Add a kind of data
+
+One way serves all kinds (`yabrp.server.files`). A new one needs:
+
+1. A `FileKind` with its name, a size limit, and a function that reads a file, throws when anything in it cannot be right, and says its source, licence and number of entries. Both sides use it, so the data server never hands out what a yabrp server would refuse.
+2. A `FileKeeper` that makes the file of a country, with how often. Add the kind and the keeper to `main` in `DataServer.kt`.
+3. On the yabrp server, a `FileKeeper` that takes the file with `SharedFiles.file(kind, country)`, or makes it itself when there is no data server.
+
+`FileStore` then keeps the last good file, on disk or only in memory, refuses one with less than half of the entries, and lists it. `StructureFile.kt` and `StructureSources.kt` are the example to copy.
+
+## Free plugs
+
+Which plugs are free, for a whole country in one file, made new every five minutes. It has only fast plugs (CCS and CHAdeMO), because nobody plans a trip by a slow one. For each it says since when, and `at` is when the source reported. A plug that charges for more than a day or is free for more than 30 days counts as unknown.
+
+| Country | Source | Licence | Plugs known | File |
+|---|---|---|---|---|
+| Netherlands | [NDW](https://opendata.ndw.nu/) | CC0 1.0 | 5,952 | 32 kB |
+| France | [transport.data.gouv.fr](https://transport.data.gouv.fr/datasets/beta-bases-nationales-des-points-de-recharge-pour-vehicules-electriques-en-france-irve) | Licence Ouverte 2.0 | 25,448 | 145 kB |
+| Finland | [Fintraffic](https://www.digitraffic.fi/en/road-traffic/afir/) | CC BY 4.0 | 6,136 | 30 kB |
+| Lithuania | [Via Lietuva](https://ev.vialietuva.lt/en/data-provision) | CC BY 4.0 | 2,319 | 12 kB |
+| Norway, Sweden | [NOBIL's stream](https://info.nobil.no/images/API_NOBIL_Documentation_v3_20260816.pdf), needs `YABRP_NOBIL_LIVE_KEY` from data.enova.no | not checked, there is no key yet | | |
+
+Measured on 28 December 2026. Not used, after a look at each source that day:
+
+| Country | Why not |
+|---|---|
+| Germany | [MobiData BW](https://api.mobidata-bw.de/ocpdb/documentation/public.html) has it openly, but gives 1,000 of 149,000 plugs for each request and refused more after ten |
+| Portugal, Greece | Open to read, but we found no licence |
+| Switzerland | Free to use, but commercial use needs a permission, so a data server cannot pass it on |
+| Ireland | CC BY 4.0 since December 2026. Not looked at yet |
+
+A yabrp server asks these feeds itself, only when a plan needs the country, and for the whole country. So no source learns a trip. NOBIL is different, because its key is needed: with the own `YABRP_NOBIL_LIVE_KEY` a yabrp server listens itself, and with `YABRP_FREE_PLUGS=shared` it takes NOBIL's plugs from the data server every ten minutes, also when nobody drives, so that the data server does not learn when somebody plans. `YABRP_FREE_PLUGS=off` asks nobody.
+
+NOBIL's stream names the station and a number of the plug, but its charger export does not have that number. So for NOBIL the count is for all plugs of a station together. The stream sends only changes, so after a start the stations fill up slowly.
+
 ## Tunnels and bridges
 
-The heights that yabrp uses are those of the terrain, which has a mountain above a tunnel and a valley below a bridge. So the data server also has the tunnels and bridges of 100 m or more on motorway to tertiary roads, from OpenStreetMap (ODbL 1.0). Each has its line, exact to 2 m, and its layer. It asks the Overpass server box by box, one request at a time, once a month for each country of `YABRP_DATA_COUNTRIES`. The files are in `structures` in the data folder. If a country suddenly has less than half of its structures, the old file stays. Delete it to accept the change.
+The heights that yabrp uses are those of the terrain, which has a mountain above a tunnel and a valley below a bridge. So the data server also has the tunnels and bridges of 100 m or more on motorway to tertiary roads, from OpenStreetMap (ODbL 1.0). Each has its line, exact to 2 m, and its layer. It asks the Overpass server box by box, one request at a time, once a month for each country of `YABRP_DATA_COUNTRIES`. The files are in `shared/structures` in the data folder. If a country suddenly has less than half of its structures, the old file stays. Delete it to accept the change.
 
 A yabrp server takes these files for each country that it has chargers for. Without a data server it asks Overpass itself, after the chargers.
 

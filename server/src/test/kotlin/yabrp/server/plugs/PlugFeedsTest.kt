@@ -72,7 +72,12 @@ class PlugFeedsTest {
     @Test
     fun `Finland, chargers and their plugs`() = runBlocking {
         val statuses = """{"modifiedAt":"2026-12-28T09:59:00.5Z","statuses":[{"evseId":"FI*TST*E1","lastUpdatedAt":"2026-12-28T09:00:00.000Z","status":"AVAILABLE"},{"evseId":"FI*TST*E2","lastUpdatedAt":"2026-12-28T09:00:00.000Z","status":"BLOCKED"}]}"""
-        val snapshot = finland.read(client(statuses), now)
+        // It always answers zipped, and wants to know which program asks.
+        val zipped = HttpClient(MockEngine {
+            assertEquals(listOf("yabrp", "gzip"), listOf(it.headers["Digitraffic-User"], it.headers["Accept-Encoding"]))
+            respond(gzip(statuses), headers = headersOf("Content-Encoding", "gzip"))
+        })
+        val snapshot = finland.read(zipped, now)
         assertEquals(mapOf("FITSTE1" to listOf(PlugState.FREE), "FITSTE2" to listOf(PlugState.BUSY)), states(snapshot))
         assertEquals(Instant.parse("2026-12-28T09:59:00.5Z"), snapshot.at)
 
