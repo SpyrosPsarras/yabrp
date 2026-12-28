@@ -180,10 +180,12 @@ Without a data server your server loads the whole map of the country from Geofab
 
 | Country | Download | Read | File that stays | Most memory while reading |
 |---|---|---|---|---|
-| Norway | 1.4 GB in 5 to 13 minutes | 69 to 95 s | 345 kB | 33 MB |
-| Sweden | 1.1 GB in 5 to 12 minutes | 57 to 78 s | 639 kB | 49 MB |
+| Norway | 1.4 GB in 2 to 13 minutes | 69 to 95 s | 345 kB | 33 MB |
+| Sweden | 1.1 GB in 2 to 12 minutes | 55 to 78 s | 639 kB | 49 MB |
 
-The memory is the most heap that was in use after a collection, in a reader with `-Xmx128m`. Both countries in the server take 12 MB more: 3 MB for the files and 9 MB to find places fast. So they fit in the 512 MB of the image. The disk needs 1 GB more than the download, for a short time.
+The memory is the most heap that was in use after a collection, in a reader with `-Xmx128m`. Both countries in the server take 12 MB more: 3 MB for the files and 9 MB to find places fast. So they fit in the 512 MB of the image.
+
+The whole server was measured once too, with `-Xmx512m`, the chargers of Norway and Sweden from OpenStreetMap, both maps read one after the other, and a plan from Trondheim to Malmö: 1,047 km, 10 charge stops, 19 seconds. The heap after a collection was at most 115 MB, and 48 MB at the end. The whole process used at most 787 MB of memory, within the 1 GB at the top of this page. The disk needs 1 GB more than the download, for a short time.
 
 You can also load them by hand, without the setting:
 

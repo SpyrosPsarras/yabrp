@@ -38,6 +38,7 @@ import yabrp.shared.live.LiveStep
 import yabrp.shared.live.StepKind
 import yabrp.shared.live.TripTracker
 import yabrp.shared.live.after
+import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.Correction
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanRequest
@@ -242,7 +243,7 @@ class Plans(
         return response
     }
 
-    /** The user's stops between here and the destination. */
+    /** The user's stops between here and the destination. A charger near a stop that the plan chose stays, so the stop does not jump. */
     private fun stopsAhead(old: Saved, drivenM: Double, request: ReplanRequest): List<Stop> {
         val stops = old.trace.request.stops
         val along = old.response.plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
@@ -250,10 +251,14 @@ class Plans(
         return stops.subList(1, stops.lastIndex).zip(planned).filter { (stop, there) ->
             val (visit, at) = there
             // At a charger it may still have to charge.
-            val charges = stop.chargeHere && request.batteryPercent < (visit.departurePercent ?: 0.0) - 5
-            if (visit.charger?.id in request.without) return@filter false
+            val charges = visit.charger != null && request.batteryPercent < (visit.departurePercent ?: 0.0) - 5
+            // Without the charger near a place, the place stays.
+            if (visit.charger?.id in request.without && visit.walkM == null) return@filter false
             at > drivenM + if (charges) -AT_STOP_M else AT_STOP_M
-        }.map { it.first }
+        }.map { (stop, there) ->
+            val charger = there.first.charger?.takeIf { there.first.walkM != null && it.id !in request.without }
+            if (charger == null) stop else stop.copy(chargeNear = ChargeNear(charger.id, charger.plug))
+        }
     }
 
     private fun trip(plan: Saved): Trip {

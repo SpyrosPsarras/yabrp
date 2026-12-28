@@ -362,7 +362,8 @@ class Planner(
                     }
                 }
                 val chosen = bestSoFar?.choice ?: choice
-                val slow = chosen.nodes.any { it.plugged?.slow == true }
+                val slow = chosen.nodes.any { it.during == null && it.plugged?.slow == true }
+                chosen.nodes.forEach { node -> node.during?.let { node.stay?.keep(it) } }
                 // The checks are used up, so nobody knows whether one that looks faster really is.
                 val least = bestSoFar?.let { it.cost - CLEARLY_FASTER_S } ?: 0.0
                 suspend fun others(careful: Int) = search.alternatives(
@@ -618,6 +619,7 @@ class Planner(
                 nodes += Node(
                     kind, stop.label, stops[number], to, here, minArrival = stop.minArrivalPercent, chargeTo = stop.chargeToPercent, staySeconds = (stop.stayMinutes ?: 0.0) * 60,
                     leaveSeconds = stop.leaveAt?.let { Duration.between(start, it.toJavaInstant()).toMillis() / 1000.0 } ?: 0.0,
+                    stay = if (kind != StopKind.STOP || stop.chargeHere) null else vehicle.stayCharging(stops[number], stop.chargeNear, near, preferences, ::nearDetour),
                 )
                 from = to
             }
@@ -647,6 +649,13 @@ class Planner(
 
         /** Nobody knows the direction yet, so no wind. */
         private fun wh(place: LatLon, distance: Double, seconds: Double) = consumption.segmentWh(distance, seconds, 0.0, 0.0, weatherAt(place).copy(windMs = 0.0))
+
+        /** The way of the car from a stop of the user to a charger [metres] away, as for the chargers beside the road. */
+        private fun nearDetour(place: LatLon, metres: Double): Detour {
+            val distance = metres * DETOUR_FACTOR
+            val seconds = distance / DETOUR_MS
+            return Detour(distance, seconds, wh(place, distance, seconds))
+        }
 
         private fun leg(from: Node, to: Node) = verified[from to to]
             ?: Leg(base, from.index, to.index, vehicle.batteryWh, from.detour, listOfNotNull(to.detour, usual, surprises[from], surprises[to]).sum())
@@ -707,7 +716,8 @@ class Planner(
                 val seconds = if (choice.chargeTo[i] == null) 0.0 else node.plugged!!.charging.seconds(arrival, departure)
                 visits += Visit(node, leg, arrival, departure, seconds, search.passes(choice.nodes[i - 1], walk, node), leg.ferries(battery))
                 time += leg.seconds
-                val ready = time + if (node.plugged == null) 0.0 else seconds + preferences.stopOverheadMinutes * 60
+                // During a stay the car is parked anyway.
+                val ready = time + if (node.plugged == null) 0.0 else seconds + if (node.during == null) preferences.stopOverheadMinutes * 60 else 0.0
                 visits.last().waitSeconds = node.leave(time, ready) - ready
                 time = ready + visits.last().waitSeconds
                 battery = departure
@@ -718,7 +728,7 @@ class Planner(
         private fun totals(visits: List<Visit>): PlanTotals {
             val drive = visits.sumOf { it.driveSeconds } / 60
             val charge = visits.sumOf { it.chargeSeconds } / 60
-            val overhead = visits.count { it.node.plugged != null } * preferences.stopOverheadMinutes
+            val overhead = visits.count { it.node.plugged != null && it.node.during == null } * preferences.stopOverheadMinutes
             return PlanTotals(visits.sumOf { it.distanceM }, drive, charge, drive + charge + overhead + visits.sumOf { it.waitSeconds } / 60, visits.sumOf { it.leg?.wh ?: 0.0 })
         }
 
@@ -811,6 +821,10 @@ class Planner(
                 charger = node.plugged?.forUser(),
                 minimumPercent = minimum(node),
                 ferries = visit.ferries,
+                walkM = node.during?.metres?.roundToInt(),
+                // To the second, because the walk was added in fractions.
+                stayMinutes = ((node.staySeconds - 2 * (node.during?.walkSeconds ?: 0.0)).roundToInt() / 60.0).takeIf { node.kind == StopKind.STOP && it > 0 },
+                chargersNear = node.stay?.shown.orEmpty().map { it.forUser() },
             )
         }
     }

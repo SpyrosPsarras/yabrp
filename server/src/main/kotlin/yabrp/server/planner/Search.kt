@@ -92,6 +92,10 @@ internal class Node(
     val busySeconds: Double = 0.0,
     /** Where the part of the trip between two stops of the user begins, because a road can pass a charger there and back. */
     val section: Int = 0,
+    /** Chargers a short walk from a stop of the user. */
+    val stay: StayCharging? = null,
+    /** The car charges here during the stay at a stop of the user, see [StayCharging.twin]. */
+    val during: NearCharger? = null,
 ) {
     /** When the car leaves, if it arrives at [arrival] and could go on at [ready]. */
     fun leave(arrival: Double, ready: Double) = maxOf(ready, arrival + staySeconds, leaveSeconds)
@@ -120,10 +124,13 @@ internal class Search(
     private val leg: (Node, Node) -> Leg,
 ) {
     /** The best way to arrive at a node with this battery %, to the whole percent. */
-    private class State(val node: Int, val battery: Double, val cost: Double, val time: Double, val before: State?, val chargedTo: Double?)
+    private class State(val node: Int, val battery: Double, val cost: Double, val time: Double, val before: State?, val chargedTo: Double?, val via: Node?)
 
-    /** [time] is when the car leaves, in seconds from the start. The cost has the wishes of the user in it, the time has not. */
-    private class Departure(val state: State, val battery: Double, val cost: Double, val time: Double, val chargedTo: Double?)
+    /**
+     * [time] is when the car leaves, in seconds from the start. The cost has the wishes of the user in it, the time has not.
+     * [via] is where the car charged instead of the node.
+     */
+    private class Departure(val state: State, val battery: Double, val cost: Double, val time: Double, val chargedTo: Double?, val via: Node? = null)
 
     private val chargeLevels = (CHARGE_STEP_PERCENT..100 step CHARGE_STEP_PERCENT).map { it.toDouble() }
         .filter { it < preferences.maxChargePercent } + preferences.maxChargePercent
@@ -158,8 +165,11 @@ internal class Search(
     }
 
     /** What a stop costs in the search, in seconds: the charging with the network preferences and the overhead. */
-    fun stopCost(node: Node, chargeSeconds: Double, arrivalPercent: Double) =
-        if (node.plugged == null) 0.0 else nodes.indexOf(node).let { stopCost(it, arrivalPercent) + chargeSeconds * networkFactor[it] }
+    fun stopCost(node: Node, chargeSeconds: Double, arrivalPercent: Double) = when {
+        node.plugged == null -> 0.0
+        node.during != null -> chargeSeconds
+        else -> nodes.indexOf(node).let { stopCost(it, arrivalPercent) + chargeSeconds * networkFactor[it] }
+    }
 
     /** Where the user wants to charge there is no other choice. */
     private val risk = DoubleArray(nodes.size) { i -> nodes[i].run { if (kind == StopKind.CHARGER) plugRisk(plugged!!.plugs) else 0.0 } }
@@ -172,7 +182,7 @@ internal class Search(
      */
     suspend fun best(careful: Int = 0, allowed: (Plugged) -> Boolean = { true }): Found {
         val states = Array(nodes.size) { arrayOfNulls<State>(101) }
-        states[0][start.toInt()] = State(0, start, 0.0, 0.0, null, null)
+        states[0][start.toInt()] = State(0, start, 0.0, 0.0, null, null, null)
         for (from in nodes.indices) {
             currentCoroutineContext().ensureActive()
             val node = nodes[from]
@@ -198,7 +208,7 @@ internal class Search(
                     val bucket = (walk.end + EPSILON).toInt().coerceIn(0, 100)
                     val known = states[to][bucket]
                     if (known == null || cost < known.cost - EPSILON || cost < known.cost + EPSILON && walk.end > known.battery) {
-                        states[to][bucket] = State(to, walk.end, cost, departure.time + leg.seconds, departure.state, departure.chargedTo)
+                        states[to][bucket] = State(to, walk.end, cost, departure.time + leg.seconds, departure.state, departure.chargedTo, departure.via)
                     }
                 }
                 // Never past a stop of the user.
@@ -219,7 +229,7 @@ internal class Search(
 
     private fun departures(from: Int, arrivals: List<State>): List<Departure> {
         val node = nodes[from]
-        val plugged = node.plugged ?: return arrivals.map { val left = node.leave(it.time, it.time); Departure(it, it.battery, it.cost + left - it.time, left, null) }
+        val plugged = node.plugged ?: return node.stay?.let { stay(node, it, arrivals) } ?: arrivals.map { plain(node, it) }
         fun departure(state: State, level: Double): Departure {
             val charging = plugged.charging.seconds(state.battery, level)
             val ready = state.time + overhead + charging
@@ -235,13 +245,29 @@ internal class Search(
         return charged + arrivals.filter { it.battery >= full - EPSILON }.map { departure(it, full) }
     }
 
+    /** Charging near a stop of the user: the best way to leave with each battery %. A charger the user chose replaces the stop. */
+    private fun stay(node: Node, stay: StayCharging, arrivals: List<State>): List<Departure> {
+        val floor = node.minArrival ?: preferences.minArrivalChargerPercent
+        val charged = arrivals.flatMap { state ->
+            stay.options(node, state.battery, state.time, node.leave(state.time, state.time), floor, chargeLevels)
+                .map { Departure(state, it.battery, state.cost + it.left - state.time + it.cost, it.left, it.level, it.twin) }
+        }
+        val plain = arrivals.filter { state -> !stay.forced || charged.none { it.state === state } }.map { plain(node, it) }
+        return plain + charged.groupBy { it.chargedTo }.values.map { same -> same.minBy { it.cost } }
+    }
+
+    private fun plain(node: Node, state: State): Departure {
+        val left = node.leave(state.time, state.time)
+        return Departure(state, state.battery, state.cost + left - state.time, left, null)
+    }
+
     /** With [goOn], the car drives on past its reach: a full charge, then every stop that is left. */
     private fun choice(last: State, goOn: Boolean = false): Choice {
         val path = generateSequence(last) { it.before }.toList().asReversed()
         val rest = if (goOn) nodes.drop(last.node + 1).filter { it.kind != StopKind.CHARGER } else emptyList()
         fun full(node: Node) = node.plugged?.let { node.chargeTo ?: preferences.maxChargePercent }
         val chargeTo = path.drop(1).map { it.chargedTo } + (if (goOn) full(nodes[last.node]) else null) + rest.map(::full)
-        return Choice(path.map { nodes[it.node] } + rest, chargeTo, last.cost)
+        return Choice(path.mapIndexed { i, state -> path.getOrNull(i + 1)?.via ?: nodes[state.node] } + rest, chargeTo, last.cost)
     }
 
     /**

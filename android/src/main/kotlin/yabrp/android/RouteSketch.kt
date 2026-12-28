@@ -158,7 +158,7 @@ private fun otherPlans(plan: Plan, shown: PlanAlternative?, pins: List<Pin>): Li
 
 @DrawableRes
 fun stopIcon(stops: List<PlanStop>, i: Int) = when {
-    stops[i].charger != null -> R.drawable.ic_zap
+    stops[i].charger != null && !stops[i].chargesNear -> R.drawable.ic_zap
     i == 0 -> R.drawable.ic_navigate
     i == stops.lastIndex -> R.drawable.ic_flag
     else -> R.drawable.ic_map_pin

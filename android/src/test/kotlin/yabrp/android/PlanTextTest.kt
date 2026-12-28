@@ -194,6 +194,22 @@ class PlanTextTest {
     }
 
     @Test
+    fun `charging near a stop has no extra time, because the car is parked for the stay anyway`() {
+        val near = PlanCharger("test:a", "A", null, VehiclePlug.CCS2, 135.0, "Test")
+        val stops = listOf(
+            PlanStop(StopKind.ORIGIN, "Start", 60.0, 10.0, 0.0, 0.0, departurePercent = 90.0),
+            PlanStop(StopKind.STOP, "Mall", 60.5, 10.0, 50_000.0, 30.0, 60.0, 100.0, chargeMinutes = 20.0, waitMinutes = 56.4, charger = near, walkM = 350, stayMinutes = 65.0),
+            PlanStop(StopKind.CHARGER, "Road", 61.0, 10.0, 50_000.0, 30.0, 50.0, 80.0, chargeMinutes = 10.0, charger = near.copy(id = "test:b")),
+            PlanStop(StopKind.DESTINATION, "End", 61.5, 10.0, 50_000.0, 30.0, 50.0),
+        )
+        val totals = PlanTotals(150_000.0, driveMinutes = 90.0, chargeMinutes = 30.0, totalMinutes = 90 + 30 + 56.4 + 5)
+        val times = schedule(stops, totals, 0L).map { (it.first / 60_000.0) to (it.second / 60_000.0) }
+        assertEquals(30.0 + 76.4, times[1].second, 1e-3)
+        assertEquals(106.4 + 30 + 15, times[2].second, 1e-3)
+        assertTrue(stops[1].chargesNear && !stops[2].chargesNear)
+    }
+
+    @Test
     fun `the map marks the road to a stop that the battery does not reach`() {
         val scene = scene(Plan(PlanStatus.INVALID, stops = TRIP), chosen = 1)
         assertEquals(listOf("80%", "28 min", "40%", "4%"), scene.pins.map { it.text })

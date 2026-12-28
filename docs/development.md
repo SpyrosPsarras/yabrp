@@ -63,7 +63,7 @@ The free servers have limits. The road server takes one request a second and 100
 
 ### The page in a browser
 
-`webtest/` tests the page in Chromium, at a computer size and a phone size, against a server with `YABRP_SOURCES=fake`, a made-up access code and made-up chargers east of 9.6°. It needs Node 24 and a built server, and no network: Leaflet comes from `node_modules`, the map pictures are empty, and a request to anywhere else fails the test, as does an error in the console. CI runs it in the job `web`, and keeps the pictures of each test.
+`webtest/` tests the page in Chromium, at a computer size and a phone size, each against its own server with `YABRP_SOURCES=fake`, a made-up access code, made-up chargers east of 9.6° (one of them without a known power) and made-up places beside some of them. The tests send drives and a charge through the API. The phone also gets twice the text, dark and light, and a test fails when a text is cut or a control has no name. It needs Node 24 and a built server, and no network: Leaflet comes from `node_modules`, the map pictures are empty, and a request to anywhere else fails the test, as does an error in the console. CI runs it in the job `web`, and keeps the pictures of each test.
 
 ```sh
 ./gradlew :server:installDist
@@ -298,6 +298,24 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 | `OsrmTurns.kt` (server), `drive/Turns.kt` | The turns of the road server, in words, with lanes, and Android's voice. After leaving the road the drive asks for a new plan by itself |
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
+
+## Charging during a stay
+
+`StayCharge.kt` in `yabrp.server.planner`. A stop of the user without "charge here" and with a stay can charge at a charger a short walk away, while the user is there. The car drives to the charger, not to the door. The plan stop keeps the name of the place and gets `charger`, `walkM` (straight line), `stayMinutes` and `chargersNear` (up to 6, the best first). `Stop.chargeNear` in the request: null is automatic, `{}` is no, a charger ID (and plug) is that charger, also when the trip needs nothing.
+
+| Rule | Number |
+|---|---|
+| Stay | 20 minutes or more, from `stayMinutes` or `leaveAt`. Less leaves too little time between the walks |
+| Distance | 600 m in a straight line, about 10 minutes on foot |
+| Walk | 80 m a minute on ways 1.3 times the straight line, both ways. It adds to the stop, so the user keeps the whole stay at the place |
+| Chargers | the filters of the user, as on the road: plugs, power, plugs at the station, excluded chargers, avoided networks. Only a known power. AC counts, each plug kind of a station counts by itself |
+| Which | the first that reaches the battery % in the time, in this order: walks within 100 m are the same, then more plugs, then the slower one. Free plugs do not count |
+| When | only when it makes the trip faster by more than a minute. Then as much as the stay allows, up to the maximum charge. No overhead per stop |
+| The arrival at the charger | must keep the minimum of the stop |
+| Alternatives | charge at the charger of the plan or not at all |
+| Replan | keeps the charger that the plan chose (`stopsAhead` in `Plans.kt`), also while it charges. Without it (`without`), the place stays and another charger may come |
+
+The app and the page show the place with ⚡ power · walk, and on the stop the choice. A stop without a stay shows ⚡ and the number of chargers near it.
 
 ## Free plugs
 
