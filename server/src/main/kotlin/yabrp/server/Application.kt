@@ -1,5 +1,7 @@
 package yabrp.server
 
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.ServerReady
@@ -9,10 +11,20 @@ import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.http.HttpRequestLifecycle
+import io.ktor.server.http.content.ETagProvider
 import io.ktor.server.http.content.staticResources
+import io.ktor.server.plugins.compression.Compression
+import io.ktor.server.plugins.compression.CompressionConfig
+import io.ktor.server.plugins.compression.gzip
+import io.ktor.server.plugins.compression.minimumSize
+import io.ktor.server.plugins.compression.condition
+import io.ktor.server.plugins.conditionalheaders.ConditionalHeaders
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.request.path
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
+import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.localPort
 import io.ktor.server.routing.routing
@@ -65,6 +77,9 @@ import yabrp.server.places.main as importPlaces
 import yabrp.server.vehicles.OwnCars
 
 const val VERSION = "0.1"
+
+/** Smaller answers grow with gzip's own bytes and headers. */
+private const val MIN_GZIP_BYTES = 1_000L
 
 private const val COMMANDS = """Without a command, yabrp starts the server. The commands:
   code                    shows the access code
@@ -171,6 +186,16 @@ fun Application.module(
 ) {
     // With the defaults, so that a reader other than the app sees every field.
     install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
+    // A plan shrinks to a third. Never an answer with a secret: mixed with text of somebody else, its size gives the secret away (BREACH).
+    install(Compression) {
+        mode = CompressionConfig.Mode.CompressResponse
+        gzip {
+            minimumSize(MIN_GZIP_BYTES)
+            condition { request.path().let { it != "/api/v1/status" && !it.endsWith("/links") } }
+        }
+    }
+    // Answers with an ETag become "not modified" when the browser has them.
+    install(ConditionalHeaders)
     installErrorReplies()
     // Nobody waits for a plan whose page is gone.
     install(HttpRequestLifecycle) { cancelCallOnClose = true }
@@ -198,8 +223,34 @@ fun Application.module(
         metricsPort(env)?.let { localPort(it) { get("/metrics") { call.respondText(metrics.text(ChargerStore(database))) } } }
 
         // Only the page itself. All it shows comes through the API, with the code.
-        staticResources("/", "webpage")
+        webPage()
 
         // I9: vehicle routes
     }
 }
+
+/**
+ * The pages name each file with its hash, so that a browser keeps the files until they change and asks again only for the page, which
+ * is small.
+ */
+private fun Route.webPage() {
+    fun text(name: String) = checkNotNull(object {}.javaClass.getResource("/webpage/$name")) { "$name is missing" }.readBytes()
+    val hashes = listOf("app.js", "shared.js", "style.css").associateWith { tag(text(it)).take(12) }
+    for ((path, name) in listOf("/" to "index.html", "/index.html" to "index.html", "/shared.html" to "shared.html")) {
+        val page = hashes.entries.fold(text(name).decodeToString()) { page, (file, hash) -> page.replace("\"$file\"", "\"$file?v=$hash\"") }
+        val etag = "W/\"${tag(page.toByteArray())}\""
+        get(path) {
+            call.response.header(HttpHeaders.ETag, etag)
+            call.response.header(HttpHeaders.CacheControl, "no-cache")
+            call.respondText(page, ContentType.Text.Html)
+        }
+    }
+    staticResources("/", "webpage") {
+        etag(ETagProvider.StrongSha256)
+        modify { _, call -> call.response.header(HttpHeaders.CacheControl, if ("v" in call.request.queryParameters) "max-age=31536000, immutable" else "no-cache") }
+    }
+}
+
+/** A short hash for an ETag or an address. */
+internal fun tag(bytes: ByteArray): String =
+    java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(bytes).copyOf(15))
