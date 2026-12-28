@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import yabrp.android.Badge
 import yabrp.android.CardBox
+import yabrp.android.Info
 import yabrp.android.LocalColours
 import yabrp.android.R
 import yabrp.android.Sign
@@ -112,8 +113,7 @@ fun GoalCard(goal: Goal, missed: Boolean) = CardText {
 /** In the place of the turns, so that nobody wonders where they are. */
 @Composable
 fun GuessCard() = Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(LocalColours.current.card).padding(16.dp, 14.dp)) {
-    Text(NO_TURNS, color = LocalColours.current.text, style = Type.title)
-    Text(GUESSED, color = LocalColours.current.text, style = Type.text)
+    Row(verticalAlignment = Alignment.CenterVertically) { Text(NO_TURNS, Modifier.weight(1f), LocalColours.current.text, style = Type.title); Info(GUESSED) }
 }
 
 /** The largest letters of Android would push the arrow off this card, and its numbers are large already. */
@@ -147,8 +147,7 @@ fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier) = CardText {
             if (live.looksForRoad) CircularProgressIndicator(Modifier.size(32.dp), color)
             Column {
                 Text(if (live.toRoad) TO_ROAD else if (live.foundNoRoad) NO_ROAD else if (live.looksForRoad) "Looking for a new road" else "Off the road of the plan", color = color, style = Type.title)
-                if (live.toRoad) Text(if (next.metres < 50_000) "It is ${spoken(next.metres)} from here, and the turns start there." else "The turns start there.", color = color, style = Type.text)
-                else if (live.foundNoRoad) Text(ON_WATER, color = color, style = Type.text)
+                if (live.toRoad) { if (next.metres < 50_000) Text(glance(next.metres), color = color, style = Type.title.copy(fontSize = 34.sp, lineHeight = 40.sp)) } else if (live.foundNoRoad) Text(ON_WATER, color = color, style = Type.text)
             }
         }
         val shown = if (next.far) Turn(turn.lineM, "", "straight") else turn

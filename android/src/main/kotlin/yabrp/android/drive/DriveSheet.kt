@@ -66,6 +66,7 @@ import yabrp.android.duration
 import yabrp.android.fullName
 import yabrp.android.kilometres
 import yabrp.android.obd.DongleState
+import yabrp.android.obd.StopReason
 import yabrp.android.percent
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
@@ -147,23 +148,23 @@ private fun Trouble(live: DriveState) {
     val charge by driving.chargeQuestion.collectAsState()
     charge?.let { AskCharge(it) }
     // A tap that does nothing needs a reason, and the passenger a way on.
-    if (away || waits != null) Message(listOfNotNull(waits?.let { "$it waits until the car stands." }, "While the car moves there is only the drive.").joinToString(" ")) {
-        WideButton("I am not driving") { driving.passenger.value = true }
+    if (away || waits != null) Message((waits?.let { "$it: when parked" } ?: "Locked while driving") + "\nWhile the car moves there is only the drive, because the phone can be in the hand of the driver. A passenger can open everything.") {
+        WideButton("Passenger") { driving.passenger.value = true }
     }
-    live.message?.let { text -> Message(text) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
+    live.message?.let { text -> Message(text.replaceFirst(". ", ".\n")) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
     live.status?.passedChargeStop?.takeIf { !live.asks }?.let { index ->
-        Message("You passed the charger ${live.plan!!.plan.stops[index].run { charger?.network ?: name.substringBefore(',') }}.") { WideButton(if (live.seeking) "Looking for the way" else "Way back", main = true, enabled = !live.seeking) { driving.live.backToCharger() } }
+        Message("Passed ${chargerName(live.plan!!.plan.stops[index])}") { WideButton(if (live.seeking) "Looking" else "Way back", main = true, enabled = !live.seeking) { driving.live.backToCharger() } }
     }
     UrgencyLine(live)
     if (live.demo) DemoPause()
-    if ((live.atCharger || live.arrived) && !live.demo && driving.dongle.chosen != null) Message(UNPLUG)
-    if (live.noGps) Note("No GPS signal. The numbers wait for the next position.")
+    if ((live.atCharger || live.arrived) && !live.demo && driving.dongle.chosen != null) Message("Unplug the dongle\n$UNPLUG")
+    if (live.noGps) Message("No GPS\nThe numbers wait for the next position.")
     // At a charger and on a ferry the car is off, so silence is normal. Without a chosen dongle there is nothing to retry.
     val quiet = live.demo || live.atCharger || live.atPort || driving.dongle.chosen == null
-    if (!quiet && dongle == DongleState.Checking) Note("Asking the car for the battery")
+    if (!quiet && dongle == DongleState.Checking) Note("Reading the battery")
     // Also at a charger, because that is where it happens.
     if (!live.demo && dongle.asksToReadCharge) ReadCharge(driving.dongle::readCharge)
-    (dongle as? DongleState.Stopped)?.takeIf { !quiet && !dongle.asksToReadCharge }?.let { stopped -> Message(stopped.reason.text) { WideButton("Retry") { driving.dongle.retry() } } }
+    (dongle as? DongleState.Stopped)?.takeIf { !quiet && !dongle.asksToReadCharge }?.let { stopped -> Message((if (stopped.reason == StopReason.AC_CHARGING) "AC charge" else "No live battery") + "\n${stopped.reason.text}") { WideButton("Retry") { driving.dongle.retry() } } }
 }
 
 /** What the driver finds when the sheet goes up. */
@@ -340,15 +341,14 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             Trouble(live)
             Between {
                 Text(percent(status.batteryPercent), color = c.text, style = HEAD)
-                Text(if (left < 0.5) "Ready to go" else if (live.charging) "${duration(left)} to ${percent(target)}" else "${duration(left)} planned", color = c.text, style = Type.large)
+                Text(if (left < 0.5) "Ready to go" else if (live.charging) "${duration(left)} to ${percent(target)}" else duration(left), color = c.text, style = Type.large)
             }
             ChargeBar(status.batteryPercent, target)
             val sample by LocalContext.current.driving.dongle.sample.collectAsState()
             Between {
-                Text(chargeKw(sample, System.currentTimeMillis() / 1000.0)?.takeIf { live.charging } ?: batterySource(status, live.typed), color = c.muted, style = Type.small)
+                Text(chargeKw(sample, System.currentTimeMillis() / 1000.0)?.takeIf { live.charging } ?: sourceWord(status, live.typed), Modifier.semantics { contentDescription = batterySource(status, live.typed) }, c.text, style = Type.text)
                 Text("Charge to ${percent(target)}", color = c.text, style = Type.strong)
             }
-            live.ahead.getOrNull(1)?.let { Note("Next: ${it.name.substringBefore(',')}, ${kilometres(it.distanceM)}. The view changes when you drive away.") }
         },
         body = {
             val driving = LocalContext.current.driving

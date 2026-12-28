@@ -512,7 +512,7 @@ class ScreensTest {
         app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
         app.waitForIdle()
         assertEquals("Back leaves the drive while the car moves", Screen.NAVIGATION, model.state.value.screen)
-        text("While the car moves there is only the drive.").assertIsDisplayed()
+        text("Locked while driving").assertIsDisplayed()
 
         // Another way to another screen, and a share from another app.
         app.runOnUiThread { model.openForm() }
@@ -522,7 +522,7 @@ class ScreensTest {
         app.runOnUiThread { org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(app.activity, "readShare", org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.content.Intent::class.java, share)) }
         app.waitForIdle()
         assertEquals(Screen.NAVIGATION, model.state.value.screen)
-        text("The shared place waits until the car stands. While the car moves there is only the drive.").performScrollTo().assertIsDisplayed()
+        text("The shared place: when parked").performScrollTo().assertIsDisplayed()
         picture("47-only-the-drive")
         moves(3.0, kmh = 0.0)
         assertEquals("it stands, so the share opens", Screen.SEARCH, model.state.value.screen)
@@ -531,13 +531,13 @@ class ScreensTest {
         app.runOnUiThread { model.openNavigation() }
         for (i in 7..9) moves(i * 0.5)
         app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
-        text("I am not driving").performScrollTo().performClick()
+        text("Passenger").performScrollTo().performClick()
         app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
         app.waitForIdle()
         assertEquals("the passenger may", Screen.PLAN, model.state.value.screen)
 
         app.runOnUiThread { model.openNavigation(); app.activity.driving.chargeQuestion.value = yabrp.android.drive.ChargeQuestion("Charger A, Hamar", 21.4, 80.0) }
-        text("Did you charge? To how much?").performScrollTo().assertIsDisplayed()
+        text("Charged at Charger A?").performScrollTo().assertIsDisplayed()
         button("Charged one percent less").performScrollTo().performClick()
         picture("48-did-you-charge")
         text("Yes, to 79%").performScrollTo().performClick()
@@ -668,7 +668,7 @@ class ScreensTest {
         until { (it.status?.distanceM ?: 0.0) > 3_000 }
         app.runOnUiThread { app.activity.driving.paused.value = true }
         text("No turns yet").assertIsDisplayed()
-        text("The road service did not answer, so the road is a guess. yabrp asks again.").assertIsDisplayed()
+        button("The road service did not answer, so the road is a guess. yabrp asks again.").assertIsDisplayed()
         picture("53-guess")
         app.runOnUiThread { app.activity.driving.end() }
     }

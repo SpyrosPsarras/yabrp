@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import yabrp.android.CardBox
+import yabrp.android.Info
 import yabrp.android.LocalColours
 import yabrp.android.Note
 import yabrp.android.R
@@ -61,8 +62,11 @@ fun AskCharge(question: ChargeQuestion) {
     val driving = LocalContext.current.driving
     var to by rememberSaveable(question.charger) { mutableIntStateOf(question.suggestion) }
     CardBox {
-        Text(if (question.near) "Did you charge near ${question.charger.substringBefore(',')}? To how much?" else "Did you charge? To how much?", color = c.text, style = Type.large)
-        Note("${if (question.near) "Near" else "At"} ${question.charger.substringBefore(',')}. Until you answer, yabrp counts with ${percent(question.batteryPercent)}, as if you did not charge.")
+        val place = question.charger.substringBefore(',')
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (question.near) "Charged near $place?" else "Charged at $place?", Modifier.weight(1f), c.text, style = Type.large)
+            Info("Until you answer, yabrp counts with ${percent(question.batteryPercent)}, as if you did not charge.")
+        }
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             RoundButton(R.drawable.ic_minus, "Charged one percent less") { to = (to - 1).coerceAtLeast(0) }
             Text("$to%", Modifier.weight(1f), c.text, textAlign = TextAlign.Center, style = Type.title)

@@ -145,6 +145,9 @@ fun DriveState.chargeMinutesLeft(): Double {
 /** "Stay under 80 km/h to arrive with 12%". */
 fun DriveState.slowerText() = status?.slower?.let { "Stay under ${it.maxKmh} km/h to arrive with ${percent(it.arrivalPercent)}" }
 
+/** The same in one word, as under the battery slider. */
+fun sourceWord(status: LiveStatus, typed: Boolean = false) = (if (typed) "You" else if (status.batteryLive || status.batteryAgeS != null) "Car" else "Estimate").let { word -> status.batteryAgeS?.takeIf { it >= 60 }?.let { "$word · ${duration(it / 60.0)}" } ?: word }
+
 fun batterySource(status: LiveStatus?, typed: Boolean = false): String {
     val age = status?.batteryAgeS
     return when {

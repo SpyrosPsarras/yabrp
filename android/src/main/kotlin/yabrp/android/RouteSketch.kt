@@ -34,6 +34,8 @@ data class Pin(
     val other: Int? = null,
     /** The charger to stop at now. */
     val big: Boolean = false,
+    /** The car stands there, so the symbol is beside it. */
+    val beside: Boolean = false,
 )
 
 /** A ferry, from port to port. */

@@ -25,7 +25,7 @@ import yabrp.shared.plan.Stop
 /** What the map shows during a drive. A question shows its change, and a charging car shows how far the battery reaches. */
 fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhead> = emptyList(), next: NextTurn? = null, whole: Boolean = false): Scene = plainScene(state, numbers, roads, whole).run {
     val turn = next?.turn?.takeIf { next.metres < TURN_SHOWN_M && it.type != "arrive" && it.type != "depart" }
-    if (road.isEmpty()) this else copy(driving = true, turn = turn?.let { decodePolyline(state.plan!!.plan.polyline).part(it.lineM - if (goal == null) 45 else 18, it.lineM + if (goal == null) 55 else 26) }.orEmpty())
+    if (road.isEmpty()) this else copy(driving = true, turn = turn?.let { decodePolyline(state.plan!!.plan.polyline).part(it.lineM - if (goal == null) 45 else 18, it.lineM + minOf(if (goal == null) 55.0 else 26.0, (next.toStopM?.minus(next.metres) ?: 1_000.0) * 0.3)) }.orEmpty())
 }
 
 private const val TURN_SHOWN_M = 1_500.0
@@ -55,7 +55,7 @@ private fun plainScene(state: DriveState, numbers: Boolean, roads: List<RoadAhea
         )
     }
     // Arrived: the charger and nothing else.
-    if (state.atCharger) return Scene(listOf(pins[next].copy(text = "", big = true)), driving = true)
+    if (state.atCharger) return Scene(listOf(pins[next].copy(text = "", beside = true)), driving = true)
     // In the car a label takes no tap, so there it would only be in the way.
     val room = Room(listOfNotNull(state.position?.let { it.lat to it.lon }) + ahead.map { it.lat to it.lon })
     val others = if (numbers) emptyList() else state.others().withIndex().filter { room.take(it.value.stop.lat to it.value.stop.lon) }
