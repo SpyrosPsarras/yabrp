@@ -17,6 +17,8 @@ class Database(file: Path) {
         enforceForeignKeys(true)
         // Take the write lock at the start, so a read followed by a write cannot fail halfway with SQLITE_BUSY.
         setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE)
+        // Somebody who reads does not hold up who writes. The file remembers it. It needs a disk of this computer, not a network share.
+        setJournalMode(SQLiteConfig.JournalMode.WAL)
         busyTimeout = 5_000
     }
 

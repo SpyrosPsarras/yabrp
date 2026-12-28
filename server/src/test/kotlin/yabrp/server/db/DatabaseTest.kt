@@ -62,6 +62,22 @@ class DatabaseTest {
     }
 
     @Test
+    fun `a long search does not hold up somebody who writes, and the copy has what was written`() {
+        database.migrate(listOf(cars))
+        repeat(2_000) { database.execute("INSERT INTO car (name) VALUES ('Golf $it')") }
+        val copy = dir.resolve("backup.db")
+        database.read { db ->
+            db.createStatement().use { it.executeQuery("SELECT name FROM car").use { rows ->
+                rows.next()
+                // The search is in the middle. The writer gives up after 5 seconds.
+                database.execute("INSERT INTO car (name) VALUES ('New')")
+                database.copyTo(copy)
+            } }
+        }
+        assertEquals(1, Database(copy).read { db -> db.createStatement().use { it.executeQuery("SELECT count(*) FROM car WHERE name = 'New'").use { row -> row.next(); row.getInt(1) } } })
+    }
+
+    @Test
     fun `migrate refuses a database from a newer server`() {
         database.migrate(listOf(cars, trips))
 

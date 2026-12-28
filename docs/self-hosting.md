@@ -78,7 +78,7 @@ To put a copy back, also on a new machine after `docker compose up -d`:
 
 ```sh
 docker compose stop yabrp
-docker compose run --rm -T --entrypoint sh yabrp -c "cat > /data/yabrp.db" < backup.db
+docker compose run --rm -T --entrypoint sh yabrp -c "rm -f /data/yabrp.db-*; cat > /data/yabrp.db" < backup.db
 docker compose up -d
 ```
 
