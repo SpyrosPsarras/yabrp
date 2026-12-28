@@ -104,7 +104,24 @@ class InAndOutTest {
         assertEquals(listOf(late.lat to late.lon) + road, road.under(late, spot(0, 0)))
         assertEquals("there it is the road itself", road, road.under(spot(0, 0), spot(0, 0)))
         assertEquals("beside the road no line leads to the car", road, road.under(spot(-20, 0), spot(-20, 0)))
+        assertEquals("no line across the map from an old place", road, road.under(spot(-150, -90), spot(0, 0)))
         assertEquals("further on it is shorter", road.size - 1, road.under(spot(2, 14), spot(2, 14)).size)
+    }
+
+    @Test
+    fun `without a new scene the line still follows the car, far along the road and around corners`() {
+        // 400 m north, 200 m east, 200 m north.
+        val road = listOf(at(0.0), at(0.1), at(0.2), at(0.3), at(0.4), at(0.4, 0.1), at(0.4, 0.2), at(0.5, 0.2), at(0.6, 0.2)).map { it.lat to it.lon }
+        var near = road
+        for (metres in 0..760 step 10) {
+            val km = metres / 1000.0
+            val car = if (km < 0.4) at(km) else if (km < 0.6) at(0.4, km - 0.4) else at(km - 0.2, 0.2)
+            val line = near.under(car, at(9.0)) // It always glides.
+            assertTrue("$metres: starts at ${line.first()}", distanceM(line.first().let { LatLon(it.first, it.second) }, car) < 2)
+            val length = line.zipWithNext { a, b -> distanceM(LatLon(a.first, a.second), LatLon(b.first, b.second)) }.sum()
+            assertEquals("$metres: no way back", 800.0 - metres, length, 8.0)
+            near = near.from(car, anywhere = false) ?: near
+        }
     }
 
     @Test
@@ -236,6 +253,7 @@ class InAndOutTest {
     fun `the name of a charger is there once, and the longer one`() {
         fun name(name: String, network: String?) = chargerName(plan.stops[1].copy(name = name, charger = plan.stops[1].charger!!.copy(network = network)))
         assertEquals(listOf("McDonald's Eidsvoll", "Recharge", "Kiwi Brumunddal", "Circle K E6"), listOf(name("Recharge McDonald's Eidsvoll, Norway", "Recharge"), name("Recharge", "Recharge"), name("Kiwi Brumunddal", "Mer"), name("Circle K E6", null)))
+        assertEquals("the driver looks for the sign of the network", "Ionity Dal", name("Ionity Dal", "Ionity"))
         assertEquals("6 × 300 kW", plugsAndPower(plan.stops[1].charger!!.copy(plugs = 6, powerKw = 300.0)))
     }
 

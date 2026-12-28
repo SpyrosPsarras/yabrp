@@ -84,8 +84,10 @@ fun DriveFacts(state: DriveState) = CardBox {
     facts.then?.let { Text(it, Modifier.padding(top = 6.dp), c.muted, style = Type.text) }
 }
 
-/** The name once, the longer one: "Recharge McDonald's" of Recharge is "McDonald's". */
-fun chargerName(stop: PlanStop) = if (stop.chargesNear) stop.name.substringBefore(',') else stop.name.substringBefore(',').trim().let { name -> stop.charger?.network?.let { name.removePrefix(it).trim(' ', '-', ':').ifEmpty { it } } ?: name }
+/** The name once, the longer one: "Recharge McDonald's Eidsvoll" of Recharge is "McDonald's Eidsvoll". A short name fits whole, and "Dal" alone would be the town. */
+fun chargerName(stop: PlanStop) = if (stop.chargesNear) stop.name.substringBefore(',') else stop.name.substringBefore(',').trim().let { name -> stop.charger?.network?.let { name.takeIf { name.length <= SHORT_NAME } ?: name.removePrefix(it).trim(' ', '-', ':').ifEmpty { it } } ?: name }
+
+private const val SHORT_NAME = 14
 
 /** "6 × 300 kW". */
 fun plugsAndPower(charger: PlanCharger) = listOfNotNull(charger.plugs?.let { "$it ×" }, "${charger.powerKw.roundToInt()} kW").joinToString(" ")

@@ -144,7 +144,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
             when {
                 goal != null && (own == null || own.turn!!.type == "arrive") ->
                     MessageInfo.Builder(if (state.missed) "Turn back, ${goal.where()}" else goal.where()).setText("${chargerName(goal.stop)}, ${plugsAndPower(goal.stop.charger!!)}").build()
-                own != null -> RoutingInfo.Builder().setCurrentStep(carStep(carTurn(own)), distance(rounded(own.metres))).apply { own.then?.let { setNextStep(carStep(it)) } }.build()
+                own != null -> RoutingInfo.Builder().setCurrentStep(carStep(carTurn(own)), distance(rounded(own.metres))).apply { own.then?.takeUnless { it.type == "arrive" }?.let { setNextStep(carStep(it)) } }.build()
                 yielded && !state.asks -> MessageInfo.Builder("Another app gives the turns").setText(car.title).build()
                 atStop || !turns.running && state.running -> facts
                 turns.message != null -> MessageInfo.Builder(turns.message).build()

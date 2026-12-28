@@ -57,6 +57,7 @@ import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.layers.PropertyFactory.symbolSortKey
 import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
@@ -205,9 +206,12 @@ class LibreMap(private val context: Context, private val density: Float, private
             val c = colours(dark)
             if (dark) style.addImage("shield", shield(), listOf(ImageStretches(6 * density, 18 * density)), listOf(ImageStretches(5 * density, 11 * density)), ImageContent(4 * density, 2 * density, 20 * density, 14 * density))
             val arrow = arrow(c)
-            style.addImage("arrow", arrow)
+            // The light style has an "arrow" of its own, for one-way roads.
+            style.addImage("own-car", arrow)
             mark.setImageBitmap(arrow)
-            for (name in listOf("others", "walk", "end", "rest", "road", "near", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name))
+            // The mark of the car moves at once. What belongs to it must not come later, or the line hangs behind the car.
+            val withCar = setOf("near", "turn", "turn-head", "car")
+            for (name in listOf("others", "walk", "end", "rest", "road", "near", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in withCar)))
             // Below the first label, so that the line never cuts a road sign.
             val labels = style.layers.firstOrNull { it is SymbolLayer }?.id
             fun add(layer: Layer) = if (labels != null) style.addLayerBelow(layer, labels) else style.addLayer(layer)
@@ -233,7 +237,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             style.addImage("turn-head", turnHead())
             add(SymbolLayer("turn-head", "turn-head").withProperties(iconImage("turn-head"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
             style.addLayer(CircleLayer("held", "held").withProperties(circleRadius(12f), circleColor(c.accent.toArgb()), circleStrokeColor(c.routeEdge.toArgb()), circleStrokeWidth(3f)))
-            style.addLayer(SymbolLayer("car", "car").withProperties(iconImage("arrow"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
+            style.addLayer(SymbolLayer("car", "car").withProperties(iconImage("own-car"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
             style.addLayer(
                 SymbolLayer("pins", "pins").withProperties(
                     iconImage("{image}"), iconOffset(Expression.get("offset")), iconAnchor(Property.ICON_ANCHOR_BOTTOM), iconAllowOverlap(true), iconIgnorePlacement(true), symbolSortKey(Expression.get("i")),
@@ -437,6 +441,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         if (!scene.driving || near.size < 2 || now - nearDrawnAt < 80) return
         nearDrawnAt = now
         source("near")?.setGeoJson(lines(listOf(if (scene.estimate) emptyList() else near.under(at, car?.let { LatLon(it.first, it.second) } ?: at))))
+        // The next scene can be far away, so the line gets shorter here. Only what is next to the car counts, or a car park would cut it at a later corner.
+        near = near.from(at, anywhere = false) ?: near
         if (scene.turn.size > 1) source("turn")?.setGeoJson(lines(listOf(scene.turn.from(at, anywhere = false) ?: scene.turn)))
     }
 
@@ -536,8 +542,12 @@ internal fun List<Pair<Double, Double>>.from(car: LatLon, anywhere: Boolean = tr
  */
 internal fun List<Pair<Double, Double>>.under(drawn: LatLon, newest: LatLon): List<Pair<Double, Double>> {
     val rest = from(drawn, anywhere = false) ?: this
-    return if (rest.first() == first() && distanceM(drawn, newest) > 1) listOf(drawn.lat to drawn.lon) + rest else rest
+    // Further away it would be a line across the map and no road.
+    return if (rest.first() == first() && distanceM(drawn, newest) > 1 && distanceM(drawn, LatLon(first().first, first().second)) < LAG_M) listOf(drawn.lat to drawn.lon) + rest else rest
 }
+
+/** What a fast car drives between two positions, and some more. */
+private const val LAG_M = 60.0
 
 /** So much of the road ahead is drawn again with every step of the car. */
 private const val NEAR_ROAD_M = 3_000.0
