@@ -30,6 +30,8 @@ data class Plan(
     val referenceWhPerKm: Double? = null,
     /** Something the driver must know, for example what the plan had to guess. */
     val note: String? = null,
+    /** Made on board of a ferry, so it starts at the port where the car gets off. Until then the car is not off the route. */
+    val startsOnShip: Boolean = false,
     /** Null when a lower top speed does not make the trip clearly faster. */
     val slower: SpeedTip? = null,
     /** Where to turn, when the route source may tell. Google's may not (design F12). */
