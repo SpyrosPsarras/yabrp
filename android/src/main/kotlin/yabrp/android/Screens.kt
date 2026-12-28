@@ -89,6 +89,7 @@ import yabrp.android.drive.asStop
 import yabrp.android.drive.askThenDrive
 import yabrp.android.drive.askThenPlan
 import yabrp.android.drive.atCharger
+import yabrp.android.drive.atPort
 import yabrp.android.drive.drivePage
 import yabrp.android.drive.driveScene
 import yabrp.android.drive.driving
@@ -103,18 +104,29 @@ import kotlin.math.roundToInt
 
 @Composable
 fun YabrpApp(model: Model) {
-    val state by model.state.collectAsState()
+    val app = LocalContext.current.driving
+    val locked by app.locked.collectAsState()
+    val asked by model.state.collectAsState()
+    // The one place that chooses the screen. While the car moves it is the drive, whatever else asked to be shown.
+    val state = if (locked) asked.copy(screen = Screen.NAVIGATION) else asked
     val drive by Guidance.state.collectAsState()
     val live by LocalContext.current.driving.live.state.collectAsState()
     val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme(); Look.HOUR -> nightNow(state) }
     val activity = LocalActivity.current as ComponentActivity
     val pages = rememberSaveable(saver = PAGES) { PageStack() }
+    LaunchedEffect(locked, asked.screen, pages.open) {
+        if (!locked || asked.screen == Screen.NAVIGATION && !pages.open) return@LaunchedEffect
+        // Also when the car stands again, nothing may jump up that somebody opened while it moved.
+        pages.close()
+        model.openNavigation()
+        app.turnedAway.value = true
+    }
     // A drive runs on when the user looks at something else, so every other page says so.
-    val strip = live.running && (state.screen != Screen.NAVIGATION || pages.open)
+    val strip = live.running && !locked && (state.screen != Screen.NAVIGATION || pages.open)
     // The icons of the status bar must stand out from the app, not from the device setting. The strip is light in the dark look, and the other way round.
     LaunchedEffect(dark, strip) { activity.enableEdgeToEdge(SystemBarStyle.auto(Transparent, Transparent) { dark != strip }, SystemBarStyle.auto(Transparent, Transparent) { dark }) }
     YabrpTheme(dark) {
-        BackHandler(state.screen != Screen.HOME && (state.connected || state.screen != Screen.SETUP)) { model.back() }
+        BackHandler(state.screen != Screen.HOME && (state.connected || state.screen != Screen.SETUP)) { if (locked) app.turnedAway.value = true else model.back() }
         // A drive can start or end in the car too.
         LaunchedEffect(live.running) {
             if (live.running) model.openNavigation() else if (state.screen == Screen.NAVIGATION) model.back()
@@ -130,7 +142,7 @@ fun YabrpApp(model: Model) {
                     // What lies under an open page is not there for TalkBack.
                     else -> MapScreen(if (state.screen == Screen.STOP && state.stopFrom == Screen.NAVIGATION && live.running) state.copy(plan = live.plan, shown = 0) else state, drive, live, model, pages, strip, if (pages.open) Modifier.clearAndSetSemantics { } else Modifier)
                 }
-                if (state.screen != Screen.SETUP && state.screen != Screen.CAR) Pages(pages, state, model)
+                if (!locked && state.screen != Screen.SETUP && state.screen != Screen.CAR) Pages(pages, state, model)
             }
         }
     }
@@ -186,15 +198,18 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
         if (moved && scene.pins.isNotEmpty() && (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++; moved = state.map == MapKind.GOOGLE }
     }) { covered ->
         if (state.screen == Screen.NAVIGATION && drive.running) NavigationMap(state.plan?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
-        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { drives || planned && live.follows(state) }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else if (drives) { i -> scene.pins.getOrNull(i)?.other?.let { live.others().getOrNull(it) }?.let { app.driving.live.goTo(it.asStop()) } } else null, state.map, follow, long = { lat, lon -> if (!drives) model.openSpot(lat, lon) }, move = { moved = true }, drag = when {
+        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { drives || planned && live.follows(state) }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else if (drives) { i -> scene.pins.getOrNull(i)?.other?.let { live.others().getOrNull(it) }?.let { app.driving.live.goTo(it.asStop()) } } else null, driveMap(state, drives), follow, long = { lat, lon -> if (!drives) model.openSpot(lat, lon) }, move = { moved = true }, drag = when {
             drives || live.follows(state) -> null
             state.screen == Screen.FORM && road != null -> { from, to -> model.dragRoad(road.line, from, to) }
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }
             else -> null
         })
-        if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger }, covered, overview, state.sound, model) { overview = it }
+        if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort }, covered, overview, state.sound, model) { overview = it }
     }
 }
+
+/** Google's map draws no car of ours, so a drive with our own turns has the other one. */
+fun driveMap(state: AppState, drives: Boolean) = if (drives && state.map == MapKind.GOOGLE && state.mapKey == MapKey.READY && !googleGuides(state.mapKey)) MapKind.OSM else state.map
 
 /** During a drive: the turn at the top, the battery and the speed below it, and the buttons above the sheet. */
 @Composable
@@ -403,9 +418,9 @@ private fun PlanButton(state: AppState, model: Model, text: String) {
     // The model says what is wrong when the user refuses.
     val ask = askThenPlan(model::plan)
     WideButton(text, main = true) {
-        val missing = state.stops.indexOf(null)
+        val missing = state.stops.indexOfFirst { it == null || it.lost }
         when {
-            missing >= 0 -> model.openSearch(missing)
+            missing >= 0 -> { model.openSearch(missing); state.stops[missing]?.let { model.search(it.label) } }
             HERE in state.stops && !app.mayLocate -> ask()
             else -> model.plan()
         }
@@ -653,15 +668,14 @@ private fun NavigateButton(state: AppState, live: DriveState, model: Model) {
         app.driving.begin(response, activity)
         if (app.driving.live.state.value.running) model.openNavigation()
     }
-    val blocked = navigateBlocked(state.mapKey, response.plan)
     if (live.running) {
         WideButton("End the drive to ${driveGoal(live)} and start this one", main = true, icon = R.drawable.ic_navigate, tap = ask)
         DemoButton(response, Modifier.fillMaxWidth().padding(top = 8.dp)) { model.openNavigation() }
     } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        WideButton(if (blocked == null) "Navigate" else "Start drive", Modifier.weight(1.4f), main = true, icon = R.drawable.ic_navigate, tap = ask)
+        WideButton(if (googleGuides(state.mapKey)) "Navigate" else "Start drive", Modifier.weight(1.4f), main = true, icon = R.drawable.ic_navigate, tap = ask)
         DemoButton(response, Modifier.weight(1f))
     }
-    if (blocked != null && response.plan.turns.isEmpty()) Note("Without turns. They need a Google key.")
+    if (!googleGuides(state.mapKey) && response.plan.turns.isEmpty()) Note("Without turns, because the roads of your server come without them.")
 }
 
 // ---- One stop

@@ -268,7 +268,7 @@ class ModelTest {
         val model = connected()
         links = { listOf(it, "https://www.google.com/maps/place/Nidaros+Cathedral/data=!3d63.4269!4d10.3969") }
         model.share("Nidaros Cathedral\nhttps://maps.app.goo.gl/x")
-        assertEquals(listOf(HERE, Place("Nidaros Cathedral", 63.4269, 10.3969)), model.waitFor().stops)
+        assertEquals(listOf(HERE, Place("Nidaros Cathedral", 63.4269, 10.3969, googleMs = clock, link = "https://maps.app.goo.gl/x")), model.waitFor().stops)
         assertNull(model.state.value.error)
     }
 
@@ -299,6 +299,42 @@ class ModelTest {
         assertTrue(model.state.value.notice!!.isNotBlank())
         model.share("https://www.google.com/maps/placelists/list/abc")
         assertTrue("list" in model.waitFor().error!!)
+    }
+
+    @Test
+    fun `a position from Google goes after 29 days, and the saved place stays with a new one of our own`() {
+        val model = connected()
+        links = { listOf(it, "https://www.google.com/maps/place/Nidaros+Cathedral/data=!3d63.4269!4d10.3969") }
+        model.share("Nidaros Cathedral\nhttps://maps.app.goo.gl/x")
+        val place = model.waitFor().stops[1]!!
+        model.savePlace("Church", place)
+        model.saveTrip()
+        val stored = { listOf("places", "trips").joinToString { saved[it].orEmpty() } }
+        assertTrue("63.4269" in stored())
+        clock += 30 * 86_400_000L
+        links = { throw java.io.IOException("no network") }
+        val later = model()
+        assertFalse("Google's position is still on the phone: ${stored()}", "63.4269" in stored())
+        val church = later.state.value.places["Church"]!!
+        assertTrue(church.lost)
+        assertEquals("the name stays", "Nidaros Cathedral", church.label)
+        assertFalse("no trip to the position of the phone instead", later.apply { planTo(church) }.state.value.canPlan)
+        assertTrue("Nidaros Cathedral" in later.state.value.error!!)
+
+        // The server answers, but does not find it: the place stays, and the user hears of it.
+        found = "[]"
+        later.refresh()
+        assertTrue(later.waitFor { it.notice != null }.notice!!.let { "Church" in it && "did not find" in it })
+        assertTrue(later.state.value.places["Church"]!!.lost)
+        // Then our own search finds it, and that position may stay.
+        found = """[{"label":"Nidaros Cathedral, Trondheim","lat":63.427,"lon":10.397}]"""
+        later.refresh()
+        val again = later.waitFor { it.places["Church"]?.lost == false }.places["Church"]!!
+        assertEquals(63.427, again.lat!!, 0.0)
+        assertNull(again.googleMs)
+        assertTrue("Check it on the map" in later.state.value.notice!!)
+        clock += 400 * 86_400_000L
+        assertEquals(63.427, model().state.value.places["Church"]!!.lat!!, 0.0)
     }
 
     @Test

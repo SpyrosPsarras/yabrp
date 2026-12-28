@@ -400,6 +400,61 @@ class ScreensTest {
         app.runOnUiThread { app.activity.driving.end() }
     }
 
+    /** A real drive, not a demo: a car that moves at 80 km/h on the road of the plan. */
+    private fun moves(km: Double, kmh: Double = 80.0) = app.runOnUiThread {
+        val live = app.activity.driving.live
+        yabrp.android.drive.at(km).let { live.add(yabrp.shared.api.LiveSample(1_000.0 + km * 45, 88.0, speed = kmh, lat = it.lat, lon = it.lon)) }
+    }.also { app.waitForIdle() }
+
+    @Test
+    fun `while the car moves there is only the drive`() {
+        name = "390-dark"
+        org.robolectric.Shadows.shadowOf(app.activity.application).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS)
+        plan = roadPlan().plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0))
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.begin(model.state.value.plan!!, app.activity) }
+        for (i in 1..5) moves(i * 0.5)
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
+        app.waitForIdle()
+        assertEquals("Back leaves the drive while the car moves", Screen.NAVIGATION, model.state.value.screen)
+        text("While the car moves there is only the drive.").assertIsDisplayed()
+
+        // Another way to another screen, and a share from another app.
+        app.runOnUiThread { model.openForm() }
+        app.waitForIdle()
+        assertEquals(Screen.NAVIGATION, model.state.value.screen)
+        val share = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "Hamar")
+        app.runOnUiThread { org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(app.activity, "readShare", org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.content.Intent::class.java, share)) }
+        app.waitForIdle()
+        assertEquals(Screen.NAVIGATION, model.state.value.screen)
+        text("The shared place waits until the car stands. While the car moves there is only the drive.").performScrollTo().assertIsDisplayed()
+        picture("47-only-the-drive")
+        moves(3.0, kmh = 0.0)
+        assertEquals("it stands, so the share opens", Screen.SEARCH, model.state.value.screen)
+        assertEquals("Hamar", model.state.value.searchText)
+
+        app.runOnUiThread { model.openNavigation() }
+        for (i in 7..9) moves(i * 0.5)
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
+        text("I am not driving").performScrollTo().performClick()
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
+        app.waitForIdle()
+        assertEquals("the passenger may", Screen.PLAN, model.state.value.screen)
+
+        app.runOnUiThread { model.openNavigation(); app.activity.driving.chargeQuestion.value = yabrp.android.drive.ChargeQuestion("Charger A, Hamar", 21.4, 80.0) }
+        text("Did you charge? To how much?").performScrollTo().assertIsDisplayed()
+        button("Charged one percent less").performScrollTo().performClick()
+        picture("48-did-you-charge")
+        text("Yes, to 79%").performScrollTo().performClick()
+        app.waitForIdle()
+        assertEquals(79.0, app.activity.driving.live.state.value.status!!.batteryPercent, 0.6)
+        app.runOnUiThread { app.activity.driving.chargeQuestion.value = yabrp.android.drive.ChargeQuestion("Charger A, Hamar", 21.4, 80.0) }
+        text("I did not charge").performScrollTo().performClick()
+        app.waitForIdle()
+        assertEquals("nothing changes", 79.0, app.activity.driving.live.state.value.status!!.batteryPercent, 0.6)
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+
     @Test
     fun `another charger during the drive is one tap and a question`() {
         name = "390-dark"

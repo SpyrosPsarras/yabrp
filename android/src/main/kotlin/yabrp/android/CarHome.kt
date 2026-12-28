@@ -1,6 +1,7 @@
 package yabrp.android
 
 import android.Manifest
+import android.location.LocationManager
 import androidx.car.app.CarContext
 import androidx.car.app.CarToast
 import androidx.car.app.Screen
@@ -19,6 +20,7 @@ import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.MapController
 import androidx.car.app.navigation.model.MapWithContentTemplate
 import androidx.core.graphics.drawable.IconCompat
+import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
@@ -92,13 +94,19 @@ class HomeScreen(carContext: CarContext, private val map: CarMap) : Screen(carCo
         )
         for ((name, icon) in listOf("Home" to R.drawable.ic_house, "Work" to R.drawable.ic_briefcase)) state.places[name]?.let { place -> add(go(place, name, icon)) }
         add(CarRow("Chargers nearby", "The closest fast chargers", R.drawable.ic_zap) { screenManager.push(ChargersScreen(carContext, map)) })
-        add(CarRow("Battery ${state.battery}%", if (state.batteryTyped || state.carBattery == null) "Set by you. Tap to change it" else "Tap to change it", R.drawable.ic_battery_medium) { screenManager.push(BatteryScreen(carContext)) })
+        add(CarRow("Battery ${state.battery}%", "Tap to change it", R.drawable.ic_battery_medium) { screenManager.push(BatteryScreen(carContext)) })
+        if (state.places["Home"] == null && state.places["Work"] == null) add(
+            CarRow("Add Home and Work", "Then a trip there is one tap", R.drawable.ic_house) { screenManager.push(NoteScreen(carContext, "In yabrp on your phone, press long on the map at your home, then tap Home. The same for Work. $LOOK_LATER", "Home and Work")) },
+        )
         state.trips.forEach { trip -> add(CarRow(trip.name, "Saved trip", R.drawable.ic_bookmark) { model.planTrip(trip.stops); screenManager.push(PlanScreen(carContext, map)) }) }
         state.places.filterKeys { it != "Home" && it != "Work" }.forEach { (name, place) -> add(go(place, name, R.drawable.ic_bookmark)) }
         state.recent.filter { it.lat != null && it !in state.places.values }.forEach { add(go(it, it.label.substringBefore(','), R.drawable.ic_history)) }
     }
 
-    private fun go(place: Place, name: String, icon: Int) = CarRow(name, place.label.takeIf { it != name }, icon) { goTo(place, map) }
+    private fun go(place: Place, name: String, icon: Int) = CarRow(name, place.label.takeIf { it != name }, icon) {
+        // Google's position is too old, so the driver chooses it again from a search for its name.
+        if (place.lost) screenManager.push(SearchScreen(carContext, map, place.label)) else goTo(place, map)
+    }
 }
 
 /** Plans the way there from here, and shows it. */
@@ -193,7 +201,7 @@ class ChargersScreen(carContext: CarContext, private val map: CarMap) : Screen(c
         lifecycleScope.launch {
             try {
                 val model = carContext.model
-                val (lat, lon) = model.here() ?: throw ServerException("NO_POSITION", "yabrp does not know where the car is. Drive on for a moment, or allow the location for yabrp on the phone. $LOOK_LATER")
+                val (lat, lon) = model.here() ?: throw ServerException("NO_POSITION", if (LocationManagerCompat.isLocationEnabled(carContext.getSystemService(LocationManager::class.java))) "No GPS signal yet, so yabrp does not know what is near. Try again under the open sky." else "Location is switched off on this phone. Switch it on, then try again. $LOOK_LATER")
                 val line = encodePolyline(listOf(LatLon(lat, lon)))
                 suspend fun near(kw: Double) = model.client().chargers(ChargerSearch(model.state.value.vehicle!!.id, line, NEAR_M, kw)).sortedBy { it.besideM }
                 found = near(FAST_KW).ifEmpty { near(0.0) }.take(carContext.rowLimit())
@@ -207,6 +215,7 @@ class ChargersScreen(carContext: CarContext, private val map: CarMap) : Screen(c
 
     override fun onGetTemplate(): Template {
         val header = Header.Builder().setTitle("Chargers nearby").setStartHeaderAction(Action.BACK).build()
+        if (!(carContext.applicationContext as App).mayLocate) return askLocation { look(); invalidate() }
         problem?.let { return MessageTemplate.Builder(it).setHeader(header).addAction(button("Try again") { look(); found = null; invalidate() }).build() }
         val all = found ?: return carContext.withMap(ListTemplate.Builder().setLoading(true).setHeader(header), map, null)
         if (all.isEmpty()) return MessageTemplate.Builder("No charger for your car within ${kilometres(NEAR_M)}.").setHeader(header).addAction(button("Back") { finish() }).build()
@@ -225,16 +234,18 @@ class NoteScreen(carContext: CarContext, private val text: String, private val t
         .addAction(button("OK") { finish() }).build()
 }
 
-/** Android asks on the phone, so the car only lets a parked driver tap this. */
+/** Android asks on the phone, so the car only lets a parked driver tap this. [then] runs when yabrp got what it needs. */
+fun Screen.askLocation(then: () -> Unit): Template = MessageTemplate.Builder("yabrp needs your precise location, to follow the road and the battery during a drive. Your phone will ask you. $LOOK_LATER")
+    .setHeader(Header.Builder().setTitle("Your location").setStartHeaderAction(Action.BACK).build())
+    .addAction(
+        Action.Builder().setTitle("Ask on the phone").setOnClickListener(ParkedOnlyOnClickListener.create {
+            carContext.requestPermissions(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) { granted, _ ->
+                if (Manifest.permission.ACCESS_FINE_LOCATION in granted) then()
+                else CarToast.makeText(carContext, "Without the precise location there is no drive.", CarToast.LENGTH_LONG).show()
+            }
+        }).build(),
+    ).build()
+
 class LocationScreen(carContext: CarContext, private val then: () -> Unit) : Screen(carContext) {
-    override fun onGetTemplate(): Template = MessageTemplate.Builder("yabrp needs your precise location, to follow the road and the battery during a drive. Your phone will ask you. $LOOK_LATER")
-        .setHeader(Header.Builder().setTitle("Your location").setStartHeaderAction(Action.BACK).build())
-        .addAction(
-            Action.Builder().setTitle("Ask on the phone").setOnClickListener(ParkedOnlyOnClickListener.create {
-                carContext.requestPermissions(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) { granted, _ ->
-                    if (Manifest.permission.ACCESS_FINE_LOCATION in granted) { finish(); then() }
-                    else CarToast.makeText(carContext, "Without the precise location there is no drive.", CarToast.LENGTH_LONG).show()
-                }
-            }).build(),
-        ).build()
+    override fun onGetTemplate() = askLocation { finish(); then() }
 }

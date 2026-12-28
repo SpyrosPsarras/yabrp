@@ -43,9 +43,9 @@ interface KeylessMap {
     fun close()
 }
 
-/** [density] is that of the screen, which in a car is not the one of the phone. */
-fun keylessMap(kind: MapKind, context: Context, density: Float): KeylessMap? = when (kind) {
+/** [info] is the (i) for the credits, which nobody can tap in a car. [density] is that of the screen, which in a car is not the one of the phone. */
+fun keylessMap(kind: MapKind, context: Context, density: Float, info: Boolean = true): KeylessMap? = when (kind) {
     MapKind.GOOGLE -> null
     MapKind.WEB -> WebMap(context, density)
-    MapKind.OSM -> LibreMap(context, density)
+    MapKind.OSM -> LibreMap(context, density, info)
 }

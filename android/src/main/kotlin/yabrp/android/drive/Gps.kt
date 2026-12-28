@@ -16,8 +16,8 @@ private const val EVERY_MS = 5_000L
 /** A worse position can be on another road. */
 private const val WORST_ACCURACY_M = 200f
 
-/** The position during a trip, every 5 seconds. */
-class Gps(private val context: Context, private val onFix: (LiveSample) -> Unit) {
+/** The position during a trip, every 5 seconds, with its accuracy in metres when Android knows it. */
+class Gps(private val context: Context, private val onFix: (LiveSample, Float?) -> Unit) {
     private val manager = context.getSystemService(LocationManager::class.java)
     private var listener: LocationListenerCompat? = null
 
@@ -41,7 +41,7 @@ class Gps(private val context: Context, private val onFix: (LiveSample) -> Unit)
         if (listener == null || location.hasAccuracy() && location.accuracy > WORST_ACCURACY_M) return
         speedKmh = location.speed * 3.6f
         fixAt = SystemClock.elapsedRealtime()
-        onFix(LiveSample(System.currentTimeMillis() / 1000.0, speed = speedKmh.toDouble(), lat = location.latitude, lon = location.longitude, source = "obd"))
+        onFix(LiveSample(System.currentTimeMillis() / 1000.0, speed = speedKmh.toDouble().takeIf { location.hasSpeed() }, lat = location.latitude, lon = location.longitude, source = "obd"), if (location.hasAccuracy()) location.accuracy else null)
     }
 
     @SuppressLint("MissingPermission")

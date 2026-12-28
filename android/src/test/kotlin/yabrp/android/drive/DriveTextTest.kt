@@ -94,10 +94,12 @@ class DriveTextTest {
             assertEquals("stays the same on board", facts.source)
             assertEquals("After the port: Charger A, 40 km, arrive 53%", facts.then)
             assertEquals("Ferry", driveTitle(state))
-            assertEquals("After the port: Charger A, 40 km, arrive 53%", carText(state).text)
+            assertEquals("On the ferry Here–There", carText(state).title)
+            assertEquals("The battery stays at 71%. After the port: Charger A, 40 km, arrive 53%", carText(state).text)
         }
         assertEquals("Wait for the ferry Here–There. The battery stays the same on board", facts(ferry(39.8)).then)
         assertTrue(ferry(39.8).atPort)
+        assertEquals("Wait for the ferry Here–There", carText(ferry(39.8)).title)
         assertEquals("Charger A", facts(ferry(62.0)).next)
         assertEquals("Then charge to 80%, 30 min", facts(ferry(62.0)).then)
     }

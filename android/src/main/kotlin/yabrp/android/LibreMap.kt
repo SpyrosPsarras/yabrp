@@ -67,7 +67,7 @@ import kotlin.math.ln
 import kotlin.math.min
 
 /** PROTOTYPE. Vector maps from OpenStreetMap, drawn by MapLibre. OpenFreeMap serves them without a key, and anybody can host them. */
-class LibreMap(private val context: Context, private val density: Float) : KeylessMap {
+class LibreMap(private val context: Context, private val density: Float, private val info: Boolean = true) : KeylessMap {
     override var onNote: (String?) -> Unit = {}
     override var onMove: () -> Unit = {}
     override var onDrag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null
@@ -105,7 +105,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
     init {
         MapLibre.getInstance(context)
         // Without a texture the map lies in a window of its own, which a car surface does not have.
-        shown = MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true).logoEnabled(false).pixelRatio(density))
+        shown = MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true).foregroundLoadColor(0xFF101114.toInt()).logoEnabled(false).pixelRatio(density))
         // Android would lay a pale film over the whole map when it has the focus of a keyboard.
         if (Build.VERSION.SDK_INT >= 26) shown.defaultFocusHighlightEnabled = false
         shown.onCreate(null)
@@ -120,6 +120,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
             map = ready
             // It would lie on the clock of the phone, and the arrow of the car says the same.
             ready.uiSettings.isCompassEnabled = false
+            ready.uiSettings.isAttributionEnabled = info
             ready.uiSettings.setAttributionTintColor(android.graphics.Color.GRAY)
             ready.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) moved() }
             ready.addOnMapClickListener { place ->
@@ -219,7 +220,7 @@ class LibreMap(private val context: Context, private val density: Float) : Keyle
         // An estimate has the road of another plan.
         style.getLayer("road")?.setProperties(lineOpacity(if (scene.estimate) 0.45f else 1f))
         source("failed")?.setGeoJson(lines(scene.failed))
-        source("sea")?.setGeoJson(lines(scene.crossings.map { listOf(it.from, it.to) }))
+        source("sea")?.setGeoJson(lines(scene.crossings.map { it.line }))
         val pins = scene.pins.mapIndexed { i, pin ->
             style.addImage("pin$i", pinBitmap(context, density, pin, colours(dark == true)).apply { density = (160 * this@LibreMap.density).toInt() })
             Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addStringProperty("image", "pin$i"); addNumberProperty("i", i) }

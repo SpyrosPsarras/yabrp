@@ -89,7 +89,7 @@ class CarScreenTest {
     @Test
     fun `without a plan the car has places to go to`() {
         state(AppState(connected = true, vehicle = golf))
-        assertEquals("never an empty list", listOf("Chargers nearby", "Battery 80%"), titles(HomeScreen(car, map).onGetTemplate()))
+        assertEquals("never an empty list", listOf("Chargers nearby", "Battery 80%", "Add Home and Work"), titles(HomeScreen(car, map).onGetTemplate()))
         val home = Place("Storgata 1, Hamar", 60.79, 11.07)
         val recent = (1..9).map { Place("Town $it", 60.0 + it, 10.0) }
         state(AppState(connected = true, vehicle = golf, places = mapOf("Cabin" to home, "Work" to home, "Home" to home), recent = recent, plan = PlanResponse("p1", good())))
@@ -198,11 +198,16 @@ class CarScreenTest {
     }
 
     @Test
-    fun `navigation without a key is refused with a reason`() {
+    fun `Google's guidance stays off, also when the server sends an Android key`() {
         show(good())
+        state(car.model.state.value.copy(mapKey = MapKey.READY, map = MapKind.GOOGLE))
+        assertFalse(googleGuides(MapKey.READY))
         Guidance.start(car.applicationContext as App, car.model.state.value.plan!!, null)
-        assertFalse(Guidance.state.value.running)
-        assertTrue("Google key" in Guidance.state.value.message!!)
+        assertEquals("nothing reached Google", Drive(), Guidance.state.value)
+        val template = PlanScreen(car, map).onGetTemplate() as MapWithContentTemplate
+        assertEquals("Start drive", template.actionStrip!!.actions.single().title.toString())
+        assertEquals("a drive needs a map that shows the car", MapKind.OSM, driveMap(car.model.state.value, drives = true))
+        assertEquals(MapKind.GOOGLE, driveMap(car.model.state.value, drives = false))
     }
 
     @Test
