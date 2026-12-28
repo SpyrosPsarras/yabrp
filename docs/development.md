@@ -76,7 +76,7 @@ cd webtest && npm ci && npx playwright install chromium && npx playwright test
 
 `yabrp.android.obd` reads an e-Golf 2019 through a Vgate vLinker MC+. `DongleReader` holds the safety rules of design 11.7. Nothing else may send a request to the car.
 
-A DC charge is read only after a tap on Read, every 30 seconds, until the charge ends (design 11.7, rule 7). `DC_CHARGE_NEEDS_TAP` in `DongleReader.kt` decides that. AC charging is never read. The question and the kW of the charge page are in `drive/ReadCharge.kt`.
+A DC charge is read only after a tap on Read, every 30 seconds, until the charge ends (design 11.7, rule 7). AC charging is not read. The switch "Read battery while charging" on the dongle's card changes that: DC every 30 seconds and AC every 60 seconds, without a tap, and no reminder to unplug the dongle. It is for a car without an active alarm, dongle always plugged in, no problem known (one car). It is off by default, `readWhileCharging` in `Dongle.kt` keeps it, and `DongleReader` applies it. The question, the switch and the charge line "72% · 38 kW · 18 min" of the charge page, the dongle's card and the notification are in `drive/ReadCharge.kt`.
 
 A debug build has the page Dongle test in the settings. It connects, sends one check or reads one round, and gives text to copy. That text is a recording. To make it a test:
 
@@ -123,7 +123,7 @@ After a real drive the app compares the whole drive with its plan, at the real s
 | Faster | at most 2% a charge, and only when the charge before was faster too. One wrong value never makes the curve faster |
 | Limits | 50 to 110% of the profile |
 
-It learns for the car of the newest plan. The e-Golf over the dongle tells nothing while it charges (11.7), so for now only a car that sends power through `/telemetry` or `/abrp` teaches it. A real charge gave 3.18 kWh in the first 5 minutes from about 17%, at a 50 kW charger. Taken as energy into the battery, that is 1.04 times the e-Golf curve, so alone it changes nothing (`ChargeLessonsTest`).
+It learns for the car of the newest plan. The e-Golf over the dongle tells nothing while it charges unless the driver taps Read or turns on "Read battery while charging" (11.7). Until then only a car that sends power through `/telemetry` or `/abrp` teaches it. A real charge gave 3.18 kWh in the first 5 minutes from about 17%, at a 50 kW charger. Taken as energy into the battery, that is 1.04 times the e-Golf curve, so alone it changes nothing (`ChargeLessonsTest`).
 
 **Replan by itself.** Settings, Routing, Replan while driving. Off by default. `LiveDrive.autoReplan` tells it, and the replan logic asks it.
 
@@ -290,7 +290,7 @@ Without a Google key the button says Start drive, and the trip runs without turn
 YABRP_TEST_SERVER=http://127.0.0.1:8099 ./gradlew :android:testDebugUnitTest --tests '*RealServerTest*' --rerun -i
 ```
 
-yabrp does not ask a car that charges, so the dongle is silent at a charger. `TripTracker` then keeps the battery as it was. When the car has left the charger by 500 m and there is still no value, the app asks "Did you charge? To how much?" (`unseenCharge`), and takes off what the road since the charger needs. After charging, Continue asks the dongle again.
+yabrp does not ask a car that charges, unless the driver allows it (11.7 rule 7), so the dongle is often silent at a charger. `TripTracker` then keeps the battery as it was. When the car has left the charger by 500 m and there is still no value, the app asks "Did you charge? To how much?" (`unseenCharge`), and takes off what the road since the charger needs. After charging, Continue asks the dongle again.
 
 ## Maps and turns without a Google key (prototype)
 

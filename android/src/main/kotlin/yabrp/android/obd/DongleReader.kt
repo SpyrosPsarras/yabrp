@@ -20,25 +20,26 @@ enum class Extent {
     READ,
 }
 
-enum class StopReason(val text: String) {
-    CAR_OFF("The car is off."),
-    AC_CHARGING("The car charges on AC. yabrp does not read it then, because that can set off the alarm."),
+/** [short] is two or three words for a screen, [text] the whole sentence. */
+enum class StopReason(val short: String, val text: String) {
+    CAR_OFF("Car off", "The car is off."),
+    AC_CHARGING("AC charging", "AC charging. No live battery."),
 
-    /** The driver may allow this charge with a tap, see [DC_CHARGE_NEEDS_TAP]. */
-    FAST_CHARGING("Fast charging. Read the battery? Keep the car on and unlocked."),
+    /** The driver may allow this charge with a tap. */
+    FAST_CHARGING("Fast charging", "Fast charging. Read the battery? Keep the car on and unlocked."),
 
     /** No answer, or a state that says neither. */
-    CAR_OFF_OR_CHARGING("Car off or charging. No live battery."),
-    UNREACHABLE("Cannot connect to the dongle. Most likely another device uses it, such as a sensor at home or another app. If it is the one at home, drive off and tap Retry. Else check that the dongle is plugged in."),
-    OTHER_DEVICE("Another device uses the dongle at the same time. Disconnect that one, then tap Retry."),
-    DONGLE_FAULT("The dongle does not answer. It can be busy with another device. If not, unplug it and plug it in again, then tap Retry."),
-    LINK_LOST("The connection to the dongle is gone."),
-    CAR_SCREEN("Live battery stopped, because Android Auto disconnected."),
-    USER("Live battery stopped."),
-    NO_PERMISSION("yabrp may not use Bluetooth. Allow \"Nearby devices\" for yabrp in Android's settings."),
-    BLUETOOTH_OFF("Bluetooth is off."),
-    NO_DONGLE("No dongle chosen."),
-    FINISHED("Test finished."),
+    CAR_OFF_OR_CHARGING("Car silent", "Car off or charging. No live battery."),
+    UNREACHABLE("Dongle busy", "Cannot connect to the dongle. Most likely another device uses it, such as a sensor at home or another app. If it is the one at home, drive off and tap Retry. Else check that the dongle is plugged in."),
+    OTHER_DEVICE("Dongle shared", "Another device uses the dongle at the same time. Disconnect that one, then tap Retry."),
+    DONGLE_FAULT("Dongle silent", "The dongle does not answer. It can be busy with another device. If not, unplug it and plug it in again, then tap Retry."),
+    LINK_LOST("Connection lost", "The connection to the dongle is gone."),
+    CAR_SCREEN("Android Auto gone", "Live battery stopped, because Android Auto disconnected."),
+    USER("Stopped", "Live battery stopped."),
+    NO_PERMISSION("Bluetooth not allowed", "yabrp may not use Bluetooth. Allow \"Nearby devices\" for yabrp in Android's settings."),
+    BLUETOOTH_OFF("Bluetooth off", "Bluetooth is off."),
+    NO_DONGLE("No dongle", "No dongle chosen."),
+    FINISHED("Test done", "Test finished."),
 }
 
 sealed interface DongleState {
@@ -67,12 +68,8 @@ private const val STANDING_STILL_MS = 600_000L
 private const val SLOW_ROUND_MS = 60_000L
 private const val MAX_JUMP_PERCENT = 5.0
 private const val DC_ROUND_MS = 30_000L
-
-/**
- * True: the reader reads a DC charge only after the driver taps Read, and only until that charge ends. False would read every DC
- * charge by itself (design 11.7, rule 7). AC charging is never read.
- */
-const val DC_CHARGE_NEEDS_TAP = true
+private const val AC_ROUND_MS = 60_000L
+private val CHARGES = listOf(3, 4, MODE_DC)
 
 /**
  * Reads the car within the rules of design 11.7. [open], [retry] block until reading stops, so they need a thread of their own.
@@ -105,7 +102,20 @@ class DongleReader(
     private var mayRepeat = true
     private var lastBattery: Double? = null
     private var movedAt = 0L
-    private var dcAllowed = false
+    @Volatile private var dcAllowed = false
+
+    /** The state of the car while it reads, else null. */
+    @Volatile private var mode: Int? = null
+
+    /**
+     * False, the default: AC charging is never read, and a DC charge only after a tap on Read (design 11.7, rule 7). True: every charge
+     * is read by itself, for a car without an active alarm. Back to false stops the reading of a charge at once.
+     */
+    @Volatile var readWhileCharging = false
+        set(value) {
+            field = value
+            mode?.takeIf { !allowed(it) }?.let { stop(reasonFor(it)) }
+        }
 
     /** During a demo drive the dongle must stay alone. */
     @Volatile var blocked = false
@@ -143,7 +153,7 @@ class DongleReader(
     private fun start(extent: Extent, dcTapped: Boolean = false) {
         if (blocked || !running.compareAndSet(false, true)) return
         try {
-            dcAllowed = dcTapped || !DC_CHARGE_NEEDS_TAP
+            dcAllowed = dcTapped
             stopRequest = null
             carScreenAtStart = carScreen
             requests = 0
@@ -164,6 +174,7 @@ class DongleReader(
             } catch (_: IOException) {
                 if (connected) StopReason.LINK_LOST else StopReason.UNREACHABLE
             } finally {
+                mode = null
                 link.close()
             }
             onState(DongleState.Stopped(stopRequest ?: reason, detail))
@@ -194,43 +205,42 @@ class DongleReader(
         var slowAt: Long? = null
         while (true) {
             val repeatedBefore = !mayRepeat
-            val dc = mode == MODE_DC
-            val slow = !dc && slowAt.let { it == null || start - it >= SLOW_VALUES_MS }
+            val slow = mode !in CHARGES && slowAt.let { it == null || start - it >= SLOW_VALUES_MS }
             onSample(round(mode, slow, capacity = slow && slowAt == null))
             if (slow) slowAt = start
             if (extent == Extent.ROUND) return StopReason.FINISHED
             // One repeat in two rounds. So a car that switches off gets at most 9 requests, also over a bad connection.
             if (repeatedBefore) mayRepeat = true
-            start = waitForNextRound(start, dc)
+            start = waitForNextRound(start, mode)
             mode = requireCarOn(volts)
         }
     }
 
-    /** Returns [MODE_ON], or [MODE_DC] when the driver allowed this charge. Anything else stops the reader. */
+    /** Returns [MODE_ON], or a charge that may be read. Anything else stops the reader. */
     private fun requireCarOn(volts: Double): Int {
         val mode = ask(Value.MODE)?.toInt()
         detail = "$volts V, state ${mode ?: "unknown"}"
-        if (mode == MODE_ON) {
-            // The charge is over. The next one needs a new tap.
-            dcAllowed = !DC_CHARGE_NEEDS_TAP
-            return mode
-        }
-        if (mode == MODE_DC && dcAllowed) return mode
-        throw Stop(
-            when (mode) {
-                0 -> StopReason.CAR_OFF
-                3, 4 -> StopReason.AC_CHARGING
-                MODE_DC -> StopReason.FAST_CHARGING
-                else -> StopReason.CAR_OFF_OR_CHARGING
-            },
-        )
+        // The charge is over. The next one needs a new tap.
+        if (mode == MODE_ON) dcAllowed = false
+        if (mode == null || !allowed(mode)) throw Stop(reasonFor(mode))
+        this.mode = mode
+        return mode
     }
 
-    /** A DC round reads battery, power and temperatures, so a car that switches off still gets at most 9 requests (rule 6). */
+    private fun allowed(mode: Int) = mode == MODE_ON || mode in CHARGES && readWhileCharging || mode == MODE_DC && dcAllowed
+
+    private fun reasonFor(mode: Int?) = when (mode) {
+        0 -> StopReason.CAR_OFF
+        3, 4 -> StopReason.AC_CHARGING
+        MODE_DC -> StopReason.FAST_CHARGING
+        else -> StopReason.CAR_OFF_OR_CHARGING
+    }
+
+    /** A charge round reads battery, power and temperatures, so a car that switches off still gets at most 9 requests (rule 6). */
     private fun round(mode: Int, slow: Boolean, capacity: Boolean): LiveSample {
         val wanted = buildList {
             addAll(listOf(Value.BATTERY, Value.VOLTAGE, Value.CURRENT))
-            if (mode == MODE_DC) addAll(listOf(Value.TEMPERATURE_MAX, Value.TEMPERATURE_MIN))
+            if (mode in CHARGES) addAll(listOf(Value.TEMPERATURE_MAX, Value.TEMPERATURE_MIN))
             if (slow) addAll(listOf(Value.TEMPERATURE_MAX, Value.TEMPERATURE_MIN, Value.ODOMETER))
             if (capacity) add(Value.CAPACITY)
         }
@@ -262,12 +272,17 @@ class DongleReader(
         }
     }
 
-    private fun waitForNextRound(start: Long, dc: Boolean): Long {
+    private fun waitForNextRound(start: Long, mode: Int): Long {
         while (true) {
             stopRequest?.let { throw Stop(it) }
             val now = clock.now()
             if (movement() == true) movedAt = now
-            val left = start + (if (dc) DC_ROUND_MS else if (now - movedAt >= STANDING_STILL_MS) SLOW_ROUND_MS else ROUND_MS) - now
+            val every = when (mode) {
+                MODE_DC -> DC_ROUND_MS
+                3, 4 -> AC_ROUND_MS
+                else -> if (now - movedAt >= STANDING_STILL_MS) SLOW_ROUND_MS else ROUND_MS
+            }
+            val left = start + every - now
             if (left <= 0) return now
             clock.sleep(left.coerceAtMost(250))
         }

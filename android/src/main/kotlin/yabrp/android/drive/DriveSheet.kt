@@ -76,6 +76,7 @@ import kotlin.math.roundToInt
 
 private val ROW = Type.title.copy(fontSize = 30.sp, lineHeight = 38.sp)
 private val HEAD = Type.title.copy(fontSize = 24.sp, lineHeight = 30.sp)
+private val BIG = Type.title.copy(fontSize = 36.sp, lineHeight = 42.sp)
 
 /** The sheet of a drive: on the way, a question, or at the charger. In the order of docs/ui.md. */
 fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): SheetPage = when {
@@ -145,6 +146,7 @@ private fun Grey() = Column(Modifier.semantics { contentDescription = "Looking f
 private fun Trouble(live: DriveState) {
     val driving = LocalContext.current.driving
     val dongle by driving.dongle.state.collectAsState()
+    val whileCharging by driving.dongle.readWhileCharging.collectAsState()
     val away by driving.turnedAway.collectAsState()
     val waits by driving.waits.collectAsState()
     val charge by driving.chargeQuestion.collectAsState()
@@ -159,14 +161,14 @@ private fun Trouble(live: DriveState) {
     }
     UrgencyLine(live)
     if (live.demo) DemoPause()
-    if ((live.atCharger || live.arrived) && !live.demo && driving.dongle.chosen != null) Message("Unplug the dongle\n$UNPLUG")
+    if ((live.atCharger || live.arrived) && !live.demo && driving.dongle.chosen != null && !whileCharging) Message("Unplug the dongle\n$UNPLUG")
     if (live.noGps) Message("No GPS\nThe numbers wait for the next position.")
-    // At a charger and on a ferry the car is off, so silence is normal. Without a chosen dongle there is nothing to retry.
-    val quiet = live.demo || live.atCharger || live.atPort || driving.dongle.chosen == null
+    // On a ferry the car is off, so silence is normal. At a charger the driver wants to know why. Without a chosen dongle there is nothing to retry.
+    val quiet = live.demo || live.atPort || driving.dongle.chosen == null
     if (!quiet && dongle == DongleState.Checking) Note("Reading the battery")
     // Also at a charger, because that is where it happens.
-    if (!live.demo && dongle.asksToReadCharge) ReadCharge(driving.dongle::readCharge)
-    (dongle as? DongleState.Stopped)?.takeIf { !quiet && !dongle.asksToReadCharge }?.let { stopped -> Message((if (stopped.reason == StopReason.AC_CHARGING) "AC charge" else "No live battery") + "\n${stopped.reason.text}") { WideButton("Retry") { driving.dongle.retry() } } }
+    if (!live.demo) ChargeCard()
+    (dongle as? DongleState.Stopped)?.takeIf { !quiet && !dongle.asksToReadCharge && it.reason != StopReason.AC_CHARGING }?.let { stopped -> Message("${stopped.reason.short}\n${stopped.reason.text}") { WideButton("Retry") { driving.dongle.retry() } } }
 }
 
 /** What the driver finds when the sheet goes up. */
@@ -333,24 +335,25 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             val c = LocalColours.current
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Sign(R.drawable.ic_zap, c.charge, 28.dp)
-                Text(if (live.charging) "Charging" else driveTitle(live), Modifier.weight(1f).semantics { heading() }, c.text, style = Type.title.copy(fontSize = 28.sp, lineHeight = 34.sp))
+                Text(if (live.charging) "Charging" else driveTitle(live), Modifier.weight(1f).semantics { heading() }, c.text, style = Type.title)
                 if (live.demo) Badge("Demo")
             }
         },
         summary = {
             val c = LocalColours.current
             val left = live.chargeMinutesLeft()
+            val sample by LocalContext.current.driving.dongle.sample.collectAsState()
+            // Battery and power are the largest, then the minutes. An old value shows its age, never an old kW.
+            val kw = chargeKw(sample, nowS())?.takeIf { live.charging }
+            // With a fresh kW the battery comes from the same reading, as in the notification.
+            val battery = sample?.soc?.takeIf { kw != null } ?: status.batteryPercent
             Trouble(live)
             Between {
-                Text(percent(status.batteryPercent), color = c.text, style = HEAD)
-                Text(if (left < 0.5) "Ready to go" else if (live.charging) "${duration(left)} to ${percent(target)}" else duration(left), color = c.text, style = Type.large)
+                Text(percent(battery), color = c.text, style = BIG)
+                Text(kw ?: sourceWord(status, live.typed), if (kw == null) Modifier.semantics { contentDescription = batterySource(status, live.typed) } else Modifier, c.text, style = if (kw == null) Type.text else BIG)
             }
-            ChargeBar(status.batteryPercent, target)
-            val sample by LocalContext.current.driving.dongle.sample.collectAsState()
-            Between {
-                Text(chargeKw(sample, System.currentTimeMillis() / 1000.0)?.takeIf { live.charging } ?: sourceWord(status, live.typed), Modifier.semantics { contentDescription = batterySource(status, live.typed) }, c.text, style = Type.text)
-                Text("Charge to ${percent(target)}", color = c.text, style = Type.strong)
-            }
+            ChargeBar(battery, target)
+            Text(if (left < 0.5) "Ready to go" else "${duration(left)} to ${percent(target)}", color = c.text, style = Type.large)
         },
         body = {
             val driving = LocalContext.current.driving

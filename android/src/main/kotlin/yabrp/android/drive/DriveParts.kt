@@ -133,6 +133,7 @@ fun DongleSettings() {
     val dongle = context.driving.dongle
     var refused by remember { mutableStateOf(false) }
     val state by dongle.state.collectAsState()
+    val whileCharging by dongle.readWhileCharging.collectAsState()
     var allowed by remember { mutableStateOf(dongle.mayConnect) }
     var chosen by remember { mutableStateOf(dongle.chosen) }
     var paired by remember { mutableStateOf(dongle.paired()) }
@@ -145,14 +146,26 @@ fun DongleSettings() {
     val name = chosen
     if (name != null) return CardBox {
         Text(name, color = c.text, style = Type.strong)
+        val sample by dongle.sample.collectAsState()
+        // Without a drive this is where a charge shows: "72% · 38 kW", or its age.
+        val charge = chargeLine(sample, nowS()).takeIf { state == DongleState.Reading }
         val text = when (val now = state) {
             DongleState.Checking -> "Asking the car"
             DongleState.Reading -> "Reads the battery"
-            is DongleState.Stopped -> now.reason.text
+            is DongleState.Stopped -> now.reason.short
             DongleState.Idle -> "Not tried yet"
         }
-        if (state.asksToReadCharge) ReadCharge(dongle::readCharge) else Text(text, Modifier.padding(top = 4.dp, bottom = 6.dp), c.muted, style = Type.small)
-        Note(UNPLUG)
+        when {
+            state.asksToReadCharge -> ReadCharge(dongle::readCharge)
+            charge != null -> Row(Modifier.padding(vertical = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Sign(R.drawable.ic_battery_charging, c.charge, 28.dp)
+                Text(charge, color = c.text, style = Type.title)
+            }
+            state is DongleState.Stopped -> Row(Modifier.padding(top = 4.dp, bottom = 6.dp)) { Note(text, (state as DongleState.Stopped).reason.text) }
+            else -> Text(text, Modifier.padding(top = 4.dp, bottom = 6.dp), c.muted, style = Type.small)
+        }
+        ReadWhileCharging()
+        if (!whileCharging) Note(UNPLUG)
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             WideButton("Try now", Modifier.weight(1f), enabled = state != DongleState.Checking && state != DongleState.Reading) { dongle.retry() }
             WideButton("Remove", Modifier.weight(1f)) { dongle.choose(null); chosen = null }
@@ -160,7 +173,7 @@ fun DongleSettings() {
     }
     CardBox {
         Text("A Vgate vLinker MC+ reads the battery while the car is on.", Modifier.padding(bottom = 6.dp), c.text, style = Type.text)
-        Note(UNPLUG)
+        if (!whileCharging) Note(UNPLUG)
         // Vgate's guide: vLinker MC-Android is the Classic side, vLinker MC-IOS the Low Energy side.
         if (allowed) Note("Pair it in Android's Bluetooth settings first: \"vLinker MC-Android\" or \"vLinker MC\", code 1234.")
     }
