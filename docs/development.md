@@ -63,7 +63,7 @@ The free servers have limits. The road server takes one request a second and 100
 
 ### The page in a browser
 
-`webtest/` tests the page in Chromium, at a computer size and a phone size, against a server with `YABRP_SOURCES=fake`, a made-up access code and made-up chargers east of 9.6°. It needs Node 24 and a built server, and no network: Leaflet comes from `node_modules`, the map pictures are empty, and a request to anywhere else fails the test, as does an error in the console. CI runs it in the job `web`, and keeps the pictures of each test.
+`webtest/` tests the page in Chromium, at a computer size and a phone size, each against its own server with `YABRP_SOURCES=fake`, a made-up access code, made-up chargers east of 9.6° (one of them without a known power) and made-up places beside some of them. The tests send drives and a charge through the API. The phone also gets twice the text, dark and light, and a test fails when a text is cut or a control has no name. It needs Node 24 and a built server, and no network: Leaflet comes from `node_modules`, the map pictures are empty, and a request to anywhere else fails the test, as does an error in the console. CI runs it in the job `web`, and keeps the pictures of each test.
 
 ```sh
 ./gradlew :server:installDist
