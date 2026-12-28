@@ -51,7 +51,9 @@ docker compose exec yabrp yabrp code        # shows it
 docker compose exec yabrp yabrp new-code    # makes a new one, and the old one stops at once
 ```
 
-After 10 different wrong codes in 10 minutes, an address has to wait, also with the right code.
+The first log holds the code, because you need it there. Who can read that log can use the server, so make a new code if the log goes to somebody else.
+
+Your code always works, whatever others try. After 10 different wrong codes in 10 minutes, an address only hears that it was too many.
 
 ## Update
 
@@ -116,7 +118,7 @@ You need none. Settings go into the file `.env` next to `compose.yaml`, one on e
 | `YABRP_OSRM_URL`, `YABRP_PHOTON_URL` | Your own road server and place search, see below |
 | `YABRP_GOOGLE_SERVER_KEY` | Roads with traffic, heights and place search from Google, instead of the free services. Google wants a billing account. Then plans do not survive a restart, because Google does not allow storing its data |
 | `YABRP_GOOGLE_ANDROID_KEY` | Google's map and navigation in the app |
-| `YABRP_BEHIND_PROXY=1` | Only behind your own reverse proxy with HTTPS. Without it, one visitor with wrong codes blocks everybody. With the `domain` profile it is set for you |
+| `YABRP_BEHIND_PROXY=1` | Only behind your own reverse proxy with HTTPS. Without it, all visitors count as one when the server counts wrong codes. With the `domain` profile it is set for you |
 
 ## Where the data comes from
 
@@ -175,7 +177,7 @@ To get a newer map, delete the old one: `docker compose rm -sf roads`, `docker v
 | You see | Do this |
 |---|---|
 | The app cannot reach the server | Open the address in the phone's browser. If that fails too, the phone is on another network, the address is wrong, or a firewall blocks port 8080 |
-| Too many wrong access codes | Wait 10 minutes |
+| Too many wrong access codes | Compare the code with that of `yabrp code`. The right one works at once |
 | "allows only a few requests" | The free road server had enough of you. Wait as long as it says |
 | Anything else | `docker compose logs yabrp` says why. It holds no places and, after the first start, no code |
 

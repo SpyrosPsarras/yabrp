@@ -69,7 +69,7 @@ class YabrpClient(private val server: String, private val code: String, private 
         val (status, text) = withContext(Dispatchers.IO) { send(path, body, timeoutMs, method) }
         refused(status == 401)
         if (status == 401) throw ServerException("UNAUTHORIZED", if (code.isEmpty()) "This server needs its access code. $FIND_CODE" else "This is not the access code of your server. Compare it letter by letter. Capitals and lines do not matter. $FIND_CODE")
-        if (status == 429 && "TOO_MANY_TRIES" in text) throw ServerException("TOO_MANY_TRIES", "Somebody in this network tried ten wrong access codes, so the server waits. Try again in 10 minutes. Until then it does not take the right code either.")
+        if (status == 429 && "TOO_MANY_TRIES" in text) throw ServerException("TOO_MANY_TRIES", "This is not the access code of your server, and too many wrong ones came from this network. The right one works at once. $FIND_CODE")
         val answer = runCatching { json.decodeFromString<T>(text) }
         if (status == 200 && answer.isSuccess) return answer.getOrThrow()
         val error = runCatching { json.decodeFromString<ApiError>(text) }.getOrNull()
