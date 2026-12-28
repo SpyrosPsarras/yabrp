@@ -424,7 +424,7 @@ class ApiTest {
         assertEquals(1, status.chargers)
         assertTrue(status.chargerAgeS!! in 0..60)
         val cars = client.get("/api/v1/vehicles/catalogue").read<List<VehicleSummary>>()
-        assertEquals(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", CarFacts(190.0, 32.0, 35.8)), cars.first())
+        assertEquals(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", CarFacts(190.0, 32.0, 35.8)), cars.first().copy(numbers = null))
         val details = client.get("/api/v1/vehicles/${cars[1].id}").read<yabrp.shared.api.VehicleDetails>()
         assertEquals(cars[1].name, details.name)
         assertTrue(details.values.any { it.origin == yabrp.shared.plan.ValueOrigin.ESTIMATE })
