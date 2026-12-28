@@ -96,22 +96,23 @@ async function api(path, body, signal, method = body ? 'POST' : 'GET') {
     json = reply.status === 204 ? null : await reply.json()
   } catch (error) {
     if (error.name === 'AbortError') throw error
-    throw new Error('The yabrp server does not answer. Check that it runs and that this device can reach it.')
+    throw new Error('The server does not answer.\nCheck that it runs and that this device can reach it.')
   }
   if (reply.status === 401 || json?.code === 'TOO_MANY_TRIES') {
     if (used === token) await (asking ??= askToken(!!used).finally(() => { asking = null }))
     return api(path, body, signal, method)
   }
-  if (!reply.ok) throw new Error(`${json.message} (${json.code})`)
+  if (!reply.ok) throw new Error(`${json.message}\nError code ${json.code}.`)
   return json
 }
 
+const FIND_CODE = 'Your server shows it with the command "yabrp code", and in its log at the first start: "docker compose logs yabrp".'
 function askToken(wrong) {
   return new Promise((resolve, reject) => {
     let given = false
     const input = h('input', { class: 'box', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': 'Access code', required: true, autofocus: true })
     const form = h('form', { onsubmit: event => { event.preventDefault(); token = localStorage.yabrpCode = input.value.trim(); given = true; closeDialog() } },
-      h('p', { class: 'note', style: 'margin: 0 0 12px' }, wrong ? 'The server does not take this code: it has a new one, or there is a typing error. Capitals and lines do not matter. The command "yabrp code" on the server shows it.' : 'Type the access code of your server. It was in the log at the first start, and the command "yabrp code" on the server shows it.'),
+      note(wrong ? 'Wrong access code' : 'The access code of your server', `${wrong ? 'It has a new one, or there is a typing error. Capitals and lines do not matter. ' : ''}${FIND_CODE}`), h('p', { style: 'height: 8px' }),
       input, h('p', { style: 'height: 12px' }), h('button', { class: 'primary' }, 'Continue'))
     openDialog(() => ({ title: 'Access code', content: [form], closed: () => given ? resolve() : reject(new Error('The server needs its access code.')) }))
   })
@@ -155,13 +156,14 @@ function loadCards() {
   if (!facts()) return []
   const on = load(), chip = (name, text) => { const one = button('chip', `load ${text}`, () => { kept.loaded = name; keep(); drawDialog() }, text); one.setAttribute('aria-pressed', kept.loaded === name); return one }
   const input = h('input', { class: 'box', 'aria-label': 'Something else on the car', placeholder: 'Something else, for example bicycles', maxlength: 30, required: true })
-  const now = h('p', { class: 'note' }), tell = () => { now.textContent = `${consumption(loadedValues().referenceWhPerKm)} at 110 km/h with it. The first number is a guess. Compare it with what your car shows, and change it.` }
+  const now = h('span'), tell = () => { now.textContent = `${consumption(loadedValues().referenceWhPerKm)} at 110 km/h` }
   if (on) tell()
   return [
     h('h2', {}, 'On the car now'),
     h('div', { class: 'chips', style: 'flex-wrap: wrap' }, chip(null, 'Nothing'), kept.loads.map(one => chip(one.name, one.name))),
     on ? card(slider('Extra consumption', on.extra, { max: 60, text: v => `+${v}%` }, v => { on.extra = v; tell() }),
-      slider('Not faster than', on.most ?? 135, { min: 60, max: 135, step: 5, text: v => v === 135 ? 'No limit' : `${v} km/h` }, v => { on.most = v === 135 ? undefined : v }), now,
+      slider('Not faster than', on.most ?? 135, { min: 60, max: 135, step: 5, text: v => v === 135 ? 'No limit' : `${v} km/h` }, v => { on.most = v === 135 ? undefined : v }),
+      note(now, 'The first number is a guess. Compare it with what your car shows, and change it.'),
       button('secondary', 'forget the load', () => { kept.loads = kept.loads.filter(one => one !== on); kept.loaded = null; keep(); drawDialog() }, icon('trash-2'), `Forget ${on.name}`))
       : h('form', { class: 'row', onsubmit: event => {
         event.preventDefault()
@@ -205,32 +207,36 @@ function numbersCards() {
   if (!car) return []
   const reference = carValues().referenceWhPerKm ?? car.referenceWhPerKm, size = carValues().usableKwh ?? car.usableKwh, { learned } = numbers
   const day = ms => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })
-  const story = !learned ? 'This is the number of the profile. The drives with the app move it a little towards what your car needed, by at most 5% each.'
-    : `${learned.drives ? `Learned from ${Math.round(learned.km)} km in ${count(learned.drives, 'drive')}, since ${day(learned.sinceMs)}` : `From what your car showed on ${day(learned.sinceMs)}`}. The profile says ${consumption(car.referenceWhPerKm)}.`
+  const story = !learned ? 'Profile' : learned.drives ? `${Math.round(learned.km)} km, ${count(learned.drives, 'drive')}` : `Your car, ${day(learned.sinceMs)}`
+  const how = `${learned ? `${learned.drives ? `Learned from ${Math.round(learned.km)} km in ${count(learned.drives, 'drive')}, since ${day(learned.sinceMs)}` : `From what your car showed on ${day(learned.sinceMs)}`}. ` : ''}The profile says ${consumption(car.referenceWhPerKm)}. After each real drive of 20 km or more it moves a little towards what your car needed, by at most 5%.`
+  const battery = numbers.usableKwh != null ? 'Set by you. The drives teach only the consumption.' : numbers.automatic && learned?.usableKwh != null ? 'Measured with the dongle.'
+    : 'Without a dongle yabrp learns only the consumption, because a smaller battery and a thirstier car look the same. With the dongle it learns both.'
+  const charge = `${numbers.charge ? `Learned from ${count(numbers.charge.charges, 'charge')}, since ${day(numbers.charge.sinceMs)}.` : 'Nothing learned yet.'} The server compares fast charges with the power your car tells, warm and below 80%. A slower charge moves it by at most 5%, a faster one by 2% and only after two of them.`
+  const speed = Math.round((numbers.charge?.factor ?? 1) * 100), charges = numbers.charge?.charges ?? 0
   return [
-    h('h2', {}, 'Consumption'),
+    subhead('Consumption', 'What the car needs at a steady 110 km/h, on a flat road on a mild day. yabrp works out every other speed, hill and weather from it.'),
     card(segments('Consumption', [[true, 'Automatic'], [false, 'Manual']], numbers.automatic, automatic => setNumbers({ automatic, ...(!automatic && { referenceWhPerKm: numbers.referenceWhPerKm ?? reference }) })),
       h('p', { class: 'title', style: 'margin: 12px 0 4px' }, consumption(reference), h('span', { class: 'muted small' }, `  ${Math.round(reference)} Wh/km`)),
-      h('p', { class: 'note' }, 'What the car needs at a steady 110 km/h, on a flat road on a mild day. yabrp works out every other speed, hill and weather from it.'),
       numbers.automatic
-        ? [h('p', { class: 'small' }, story), learned && withLabel(button('secondary', 'reset the consumption', () => setNumbers({ learned: null }), 'Reset'), 'Reset the consumption')]
+        ? [note(story, how), learned && withLabel(button('secondary', 'reset the consumption', () => setNumbers({ learned: null }), 'Reset'), 'Reset the consumption')]
         : [slider('Your number', Math.round(reference), { min: Math.ceil(car.referenceWhPerKm * 0.6), max: Math.floor(car.referenceWhPerKm * 1.7), text: consumption }, value => setNumbers({ referenceWhPerKm: value }, false)),
+          note('Stays until you change it', 'During a drive yabrp still corrects the rest of that trip.'),
           button('secondary', 'back to the default consumption', () => setNumbers({ referenceWhPerKm: car.referenceWhPerKm }), `Back to ${consumption(car.referenceWhPerKm)}`)],
       h('p', { style: 'height: 8px' }), button('secondary', 'what your car shows', () => openDialog(shownPage), 'What your car shows')),
     h('h2', {}, 'Battery'),
     card(slider('Usable', size, { min: car.usableKwh / 2, max: car.grossKwh, step: 0.1, text: v => `${+v.toFixed(1)} kWh` }, value => setBattery(value, false)),
-      h('p', { class: 'note' }, `The profile says ${car.usableKwh} kWh. Without a dongle the drives teach only the consumption, because a smaller battery and a thirstier car look the same.`),
+      note(`Profile: ${car.usableKwh} kWh`, battery),
       numbers.usableKwh != null && button('secondary', 'back to the default battery', () => setBattery(null, true), 'Back to the default')),
-    infoHeading('Charging speed', `${numbers.charge ? `Learned from ${count(numbers.charge.charges, 'charge')}, since ${day(numbers.charge.sinceMs)}.` : 'Nothing learned yet.'} The server compares fast charges with the power your car tells, warm and below 80%. A slower charge moves it by at most 5%, a faster one by 2% and only after two of them.`),
-    card(h('p', { class: 'row title', 'aria-label': `${Math.round((numbers.charge?.factor ?? 1) * 100)}% of the charge curve of the profile, ${count(numbers.charge?.charges ?? 0, 'charge')} measured` },
-      icon('zap'), h('span', { class: 'grow' }, `${Math.round((numbers.charge?.factor ?? 1) * 100)}%`), icon('plug-zap'), h('span', { class: 'muted' }, `${numbers.charge?.charges ?? 0}`)),
+    subhead('Charging speed', charge),
+    card(h('p', { class: 'row title', role: 'img', 'aria-label': `${speed}% of the charge curve of the profile, ${count(charges, 'charge')} measured` },
+      icon('zap'), h('span', { class: 'grow' }, `${speed}%`), icon('plug-zap'), h('span', { class: 'muted' }, `${charges}`)),
       numbers.charge && withLabel(button('secondary', 'reset the charging speed', () => setNumbers({ charge: null }), 'Reset'), 'Reset the charging speed')),
   ]
 }
 
 const shownPage = () => {
-  const field = (label, unit, needed) => h('input', { class: 'box', inputmode: 'decimal', placeholder: `${label}, ${unit}`, 'aria-label': label, required: !!needed })
-  const average = field('Average, for example 15.5 or 155', 'kWh/100 km or Wh/km', true), speed = field('Average speed', 'km/h'), km = field('Over how many km', 'km'), degrees = field('Usual outside temperature', '°C')
+  const field = (label, unit, spoken, needed) => h('input', { class: 'box', inputmode: 'decimal', placeholder: `${label}, ${unit}`, 'aria-label': spoken, required: !!needed })
+  const average = field('Average', 'kWh/100 km', 'Average, for example 15.5 kWh/100 km or 155 Wh/km', true), speed = field('Speed', 'km/h', 'Average speed in km/h'), km = field('Distance', 'km', 'Over how many km'), degrees = field('Outside', '°C', 'Usual outside temperature in °C')
   const number = input => input.value.trim() ? parseFloat(input.value.replace(',', '.')) : null
   const answer = h('div', { role: 'status' })
   const ask = async event => {
@@ -249,7 +255,7 @@ const shownPage = () => {
   }
   return {
     title: 'What your car shows', side: true, content: [
-      h('p', { class: 'note' }, 'The long-term average on the display of your car. It is over all your roads, so yabrp works out what it means at 110 km/h. You can leave out what you do not know.'),
+      note('The long-term average on the display', 'It is over all your roads, so yabrp works out what it means at 110 km/h. You can leave out what you do not know.'), h('p', { style: 'height: 8px' }),
       h('form', { onsubmit: ask }, ...[average, speed, km, degrees].flatMap(input => [input, h('p', { style: 'height: 8px' })]), h('button', { class: 'primary' }, 'Work it out')), answer],
   }
 }
@@ -358,7 +364,7 @@ const carName = () => cars.find(car => car.id === kept.car)?.name
 /** The choice of the car. The list follows the typing, and the input stays. [then] goes on after the choice. */
 function carPage(then) {
   const input = h('input', { class: 'box', type: 'search', placeholder: 'Search, for example ID.4', 'aria-label': 'Search a car', autocomplete: 'off' })
-  const list = h('div', { class: 'list' }), found = h('p', { class: 'note', role: 'status' })
+  const list = h('div', { class: 'list' }), found = h('span', { role: 'status' })
   const choose = async car => {
     if (car.id !== kept.car) { kept.car = car.id; keep(); numbers = { automatic: true, changedMs: 0 }; await loadNumbers() }
     pages.pop()
@@ -366,8 +372,7 @@ function carPage(then) {
   }
   const show = () => {
     const words = input.value.toLowerCase().split(/\s+/).filter(Boolean), fits = cars.filter(car => words.every(word => car.name.toLowerCase().includes(word)))
-    const tip = 'Make an own car in the vehicle settings.'
-    found.textContent = fits.length ? `${count(fits.length, 'car')}. Not there? ${tip}` : `No such car. ${tip}`
+    found.textContent = fits.length ? count(fits.length, 'car') : 'No such car'
     list.replaceChildren(...fits.map(car => {
       const row = button('item', car.id, () => choose(car), icon('car'), h('span', { class: 'grow' }, car.name), car.own && h('span', { class: 'muted' }, 'Own'), car.id === kept.car && icon('check'))
       row.setAttribute('aria-pressed', car.id === kept.car)
@@ -376,7 +381,7 @@ function carPage(then) {
   }
   input.addEventListener('input', show)
   show()
-  return () => ({ title: 'Choose your car', side: true, content: [input, found, list] })
+  return () => ({ title: 'Choose your car', side: true, content: [input, note(found, 'Not there? Make an own car: Settings, Vehicle, New own car.'), h('p', { style: 'height: 8px' }), list] })
 }
 const origins = { estimate: 'Estimate', specification: 'From the maker', 'open-ev-data': 'open-ev-data', own: 'Yours' }
 const PLUGS = [['TYPE2', 'Type 2'], ['CCS2', 'CCS'], ['CHADEMO', 'CHAdeMO']]
@@ -384,15 +389,18 @@ const PLUGS = [['TYPE2', 'Type 2'], ['CCS2', 'CCS'], ['CHADEMO', 'CHAdeMO']]
 function ownCarPage(change, empty) {
   const chosen = cars.find(car => car.id === kept.car), start = empty ? null : chosen?.numbers
   // A few words on the screen, the whole name for a screen reader.
-  const same = text => parseFloat(text.replace(',', '.')), field = (sign, label, unit, spoken, value) => h('input', { class: 'box', inputmode: 'decimal', placeholder: `${label}, ${unit}`, title: spoken, 'aria-label': spoken, required: true, value: value == null ? '' : +value.toFixed(1), 'data-icon': sign })
+  const same = text => parseFloat(text.replace(',', '.')), field = (sign, label, unit, spoken, value) => {
+    const input = h('input', { inputmode: 'decimal', 'aria-label': spoken, required: true, value: value == null ? '' : +value.toFixed(1) })
+    return { input, box: h('label', { class: 'box labelled' }, icon(sign), h('span', { class: 'grow', 'aria-hidden': 'true' }, h('span', { class: 'small muted' }, label), input), h('span', { class: 'muted', 'aria-hidden': 'true' }, unit)) }
+  }
   const name = h('input', { class: 'box', placeholder: 'Name', 'aria-label': 'Name', maxlength: 60, required: true, value: !start ? '' : change ? start.name : `My ${start.name}` })
   const fields = [
     ['usableKwh', field('battery-medium', 'Usable', 'kWh', 'Usable battery in kWh', start?.usableKwh), same],
     ['grossKwh', field('battery-charging', 'Total', 'kWh', 'Whole battery in kWh', start?.grossKwh), same],
-    ['referenceWhPerKm', field('route', '110 km/h', 'kWh/100 km', 'Consumption at 110 km/h in kWh per 100 km', start && start.referenceWhPerKm / 10), readConsumption],
+    ['referenceWhPerKm', field('leaf', '110 km/h', 'kWh/100 km', 'Consumption at 110 km/h in kWh per 100 km', start && start.referenceWhPerKm / 10), readConsumption],
     ['massKg', field('car', 'Weight', 'kg', 'Weight in kg', start?.massKg), same],
     ['dcKw', field('zap', 'DC', 'kW', 'Fastest charging in kW', start?.dcKw), same],
-    ['acKw', field('plug-zap', 'AC', 'kW', 'Charging at home in kW', start?.acKw), same],
+    ['acKw', field('house', 'AC', 'kW', 'Charging at home in kW', start?.acKw), same],
   ]
   const plugs = new Set(start?.plugs ?? ['TYPE2', 'CCS2']), answer = h('div', { role: 'status' })
   const chips = h('div', { class: 'chips', style: 'flex-wrap: wrap' }, PLUGS.map(([plug, text]) => {
@@ -409,20 +417,18 @@ function ownCarPage(change, empty) {
   const save = async event => {
     event.preventDefault()
     const body = { name: name.value.trim(), plugs: [...plugs], from: change || empty ? null : kept.car }
-    for (const [key, input, read] of fields) body[key] = read(input.value)
+    for (const [key, { input }, read] of fields) body[key] = read(input.value)
     if (fields.some(([key]) => !Number.isFinite(body[key]))) return answer.replaceChildren(message({ title: 'A number in every field' }))
     try { await after((await api(change ? `/vehicles/${kept.car}` : '/vehicles', body, undefined, change ? 'PUT' : 'POST')).id) } catch (error) { answer.replaceChildren(message({ title: 'Not saved', text: error.message })) }
   }
   const remove = async () => {
     try { await api(`/vehicles/${kept.car}`, undefined, undefined, 'DELETE'); await after(null) } catch (error) { answer.replaceChildren(message({ title: 'Not deleted', text: error.message })) }
   }
-  // The explanation is behind the info button.
-  const about = h('p', { class: 'note', hidden: true }, `${change ? 'Old plans keep the numbers they were made with. ' : start ? `The numbers start as those of ${chosen.name}. ` : ''}yabrp guesses what is not here. Consumption: at a steady 110 km/h on a flat road on a mild day.`)
-  const info = round('info', 'About these numbers', () => { about.hidden = !about.hidden })
+  const about = `${change ? 'Old plans keep the numbers they were made with. yabrp guesses what is not here.' : start ? `The numbers start as those of ${chosen.name}. yabrp guesses the rest as for that car.` : 'yabrp guesses what is not here.'} Consumption: at a steady 110 km/h on a flat road on a mild day.`
   return () => ({
     title: change ? 'Change car' : 'Own car', side: true, content: [
-      h('form', { onsubmit: save }, h('div', { class: 'row' }, h('span', { class: 'grow' }, name), info), about, h('p', { style: 'height: 8px' }),
-        fields.flatMap(([, input]) => [h('label', { class: 'row' }, icon(input.dataset.icon), input), h('p', { style: 'height: 8px' })]),
+      h('form', { onsubmit: save }, h('div', { class: 'row' }, h('span', { class: 'grow' }, name), info(about)), h('p', { style: 'height: 8px' }),
+        fields.flatMap(([, { box }]) => [box, h('p', { style: 'height: 8px' })]),
         h('h2', {}, 'Plugs'), chips, answer, h('p', { style: 'height: 8px' }), h('button', { class: 'primary' }, icon('check'), 'Save')),
       h('p', { style: 'height: 8px' }),
       change ? button('secondary', 'delete the car', remove, icon('trash-2'), 'Delete')
@@ -434,7 +440,7 @@ async function openKnown() {
   const car = await api(`/vehicles/${kept.car}`).catch(error => ({ name: carName(), values: [], failed: error.message }))
   openDialog(() => ({
     title: car.name, side: true, content: [
-      car.failed ? message({ title: 'The values are missing', text: car.failed }) : h('p', { class: 'note' }, 'Estimates can be wrong. The consumption gets better with the drives of the app, or set your own number.'),
+      car.failed ? message({ title: 'The values are missing', text: car.failed }) : note('Estimates can be wrong', 'The consumption gets better with the drives of the app, or set your own number.'),
       h('dl', { class: 'grid' }, car.values.map(({ name, value, origin }) => h('div', {}, h('dt', {}, name), h('dd', {}, value, h('span', { class: 'muted small', style: 'display: block' }, origins[origin] ?? origin))))),
       car.source && h('p', { class: 'note' }, `Data: ${car.source}. Nobody has checked it for yabrp.`),
     ],
@@ -472,8 +478,7 @@ const chargingPage = () => ({
 })
 const routingPage = () => ({
   title: 'Routing', side: true, content: [
-    h('h2', {}, 'Charge stops'), chargeStops(),
-    h('p', { class: 'note' }, 'Optimal is the shortest total time. Fewer and Fewest accept a longer trip to stop less often.'),
+    subhead('Charge stops', 'Optimal is the shortest total time. Fewer and Fewest accept a longer trip to stop less often.'), chargeStops(),
     ...weatherCards(),
   ],
 })
@@ -486,24 +491,24 @@ function weatherCards() {
     weather && h('div', { style: 'margin-top: 12px' }, card(
       slider('Temperature', weather.temperatureC, { min: -30, max: 40, text: v => `${v} °C` }, temperatureC => change({ temperatureC })),
       slider('Wind', weather.headWindMs, { min: -20, max: 20, text: v => v ? `${Math.abs(v)} m/s ${v > 0 ? 'against you' : 'behind you'}` : 'None' }, headWindMs => change({ headWindMs })),
-      segments('Road', [[false, 'Dry'], [true, 'Rain']], weather.rain, rain => change({ rain })))),
+      segments('Road', [[false, 'Dry'], [true, 'Rain']], weather.rain, rain => change({ rain }))), note('For planning only', 'During a drive yabrp uses the forecast.')),
   ]
 }
 const excludedPage = () => ({
   title: 'Excluded chargers', side: true, content: kept.settings.excludedChargers.length
-    ? [h('p', { class: 'note', style: 'margin: 0 0 12px' }, 'No plan uses these. A tap allows one again.'),
+    ? [note('A tap allows one again', 'No plan uses these.'), h('p', { style: 'height: 8px' }),
       h('div', { class: 'list' }, kept.settings.excludedChargers.map(id => button('item', `allow ${id}`, () => {
         kept.settings.excludedChargers = kept.settings.excludedChargers.filter(other => other !== id)
         delete kept.excluded[id]
         keep()
         drawDialog()
       }, icon('ban'), h('span', { class: 'grow' }, kept.excluded[id] ?? id), icon('x'))))]
-    : [h('p', { class: 'note' }, 'To leave out a charger, open it in a plan and choose "Never use this charger".')],
+    : [note('None', 'To leave out a charger, open it in a plan and tap "Never use this charger".')],
 })
 const lookPage = () => ({
   title: 'Appearance', side: true, content: [
-    segments('Appearance', [['dark', 'Dark'], ['light', 'Light'], ['device', 'Device']], kept.look, value => { kept.look = value; paintLook() }),
-    h('p', { class: 'note' }, 'Device follows the dark or light setting of your phone or computer.'),
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, segments('Appearance', [['dark', 'Dark'], ['light', 'Light'], ['device', 'Device']], kept.look, value => { kept.look = value; paintLook() })),
+      info('Device follows the dark or light setting of your phone or computer.')),
   ],
 })
 const aboutPage = () => ({
@@ -518,20 +523,17 @@ const aboutPage = () => ({
 })
 // ---- Drives that the server followed, with what the plan expected
 
-/** A heading whose explanation opens with a tap. A screen reader hears both. */
-const infoHeading = (title, text) => h('details', { class: 'info' },
-  h('summary', {}, h('h2', { class: 'row' }, h('span', { class: 'grow' }, title), icon('info')), h('span', { class: 'hidden' }, text)), h('p', { class: 'note', 'aria-hidden': 'true' }, text))
 const when = s => new Date(s * 1000).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
 const against = n => { const p = Math.round(n); return p > 0 ? `+${p}%` : p < 0 ? `−${-p}%` : '±0%' }
 const againstText = n => { const p = Math.round(n); return p ? `at the end ${count(Math.abs(p), 'point')} ${p > 0 ? 'above' : 'below'} the plan` : 'at the end as planned' }
-const withLabel = (element, label) => { element.setAttribute('aria-label', label); return element }
 async function openDrives() {
   const drives = await api('/drives').catch(error => ({ failed: error.message }))
   openDialog(() => ({
     title: 'Your drives', side: true, content: drives.failed ? message({ title: 'The drives are missing', text: drives.failed })
-      : [infoHeading(drives.length ? count(drives.length, 'drive') : 'No drives yet', 'Each drive with the app, with its battery at the end against the plan. A demo is not. The server keeps a drive a year and the live values 30 days, without any position. They are in its backup.'),
+      : [subhead(drives.length ? count(drives.length, 'drive') : 'No drives yet', 'Each drive with the app, with its battery at the end against the plan. A demo is not. The server keeps a drive a year and the live values 30 days, without any position. They are in its backup.'),
         drives.length > 0 && h('div', { class: 'list' }, drives.map(drive => {
           const row = item('route', `${shortName(drive.from)} – ${shortName(drive.to)}`, against(drive.endPercent - drive.endExpectedPercent), () => openDrive(drive.id))
+          row.querySelector('.grow').append(h('span', { class: 'muted small', style: 'display: block' }, new Date(drive.startUtc * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })))
           row.setAttribute('aria-label', `${shortName(drive.from)} to ${shortName(drive.to)}, ${when(drive.startUtc)}, ${againstText(drive.endPercent - drive.endExpectedPercent)}`)
           return row
         })),
@@ -546,7 +548,7 @@ async function openDrive(id) {
       h('dl', { class: 'grid' }, [['Distance', km(details.drive.metres)], ['Battery', `${percent(details.drive.startPercent)} → ${percent(details.drive.endPercent)}`],
         ['Against the plan', against(details.drive.endPercent - details.drive.endExpectedPercent), againstText(details.drive.endPercent - details.drive.endExpectedPercent)]]
         .map(([name, value, said]) => h('div', {}, h('dt', {}, name), h('dd', {}, h('span', { 'aria-hidden': said ? 'true' : null }, value), said && h('span', { class: 'hidden' }, said))))),
-      infoHeading('Battery', 'The full line is your car, the dashed one what the plan expected. After a replan the new plan starts at the real battery.'),
+      subhead('Battery', 'The full line is your car, the dashed one what the plan expected. After a replan the new plan starts at the real battery.'),
       details.points.length > 1 && batteryChart(details.points.map(p => ({ distanceM: p.metres, percent: p.percent })), null, details.points.map(p => ({ distanceM: p.metres, percent: p.expectedPercent }))),
       h('p', { class: 'row small legend', 'aria-hidden': 'true' }, h('span', { class: 'car' }, '— Car'), h('span', {}, '- - Plan')),
       withLabel(button('secondary', 'forget this drive', async () => { await api(`/drives/${encodeURIComponent(id)}`, undefined, undefined, 'DELETE').catch(() => {}); pages.pop(); pages.pop(); openDrives() }, icon('trash-2'), 'Forget'), 'Forget this drive'),
@@ -559,12 +561,12 @@ const networksPage = () => {
   const input = h('input', { class: 'box', 'aria-label': 'Name of a network', placeholder: 'Name of a network', maxlength: 100, required: true })
   return {
     title: 'Charging networks', side: true, content: [
-      h('p', { class: 'note', style: 'margin: 0 0 12px' }, 'Favorite is worth a short detour. Prefer wins when two are close. Avoid counts twice the charging time.'),
+      note('Favorite, Prefer, Avoid', 'Favorite is worth a short detour. Prefer wins when two are close. Avoid counts twice the charging time.'), h('p', { style: 'height: 8px' }),
       names.length ? names.map(name => card(h('div', { class: 'title', style: 'margin-bottom: 10px' }, name), networkSwitch(name)))
-        : h('p', { class: 'note' }, 'Networks from your plans appear here. You can also add one by name.'),
-      h('h2', {}, 'Add a network'),
+        : note('None yet', 'Networks from your plans appear here. You can also add one by name.'),
+      subhead('Add a network', 'Write it as the charger data does, for example Mer.'),
       h('form', { onsubmit: event => { event.preventDefault(); const name = input.value.trim(); if (name) { setNetwork(name, 'prefer'); drawDialog() } } },
-        input, h('p', { class: 'note' }, 'Write it as the charger data does, for example Mer.'), h('p', { style: 'height: 12px' }), h('button', { class: 'secondary' }, icon('plus'), 'Add as preferred')),
+        input, h('p', { style: 'height: 12px' }), h('button', { class: 'secondary' }, icon('plus'), 'Add as preferred')),
     ],
   }
 }
@@ -697,12 +699,12 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
   const page = () => ({
     title, side: true, content: [
       segments('Charger power', [[0, 'Any'], [50, '50 kW'], [150, '150 kW'], [250, '250 kW']], minKw, kw => { minKw = kw; look() }), choices(), h('p', { style: 'height: 12px' }),
-      failed ? message({ title: 'The list failed', text: failed, again: look }) : !found ? h('p', { class: 'note' }, 'Looking for chargers') : !found.length ? h('p', { class: 'note' }, all.length ? `None of the ${all.length} chargers passes your filters.` : `No charger like this within ${km(withinM)}.`)
+      failed ? message({ title: 'The list failed', text: failed, again: look }) : !found ? h('p', { class: 'note' }, 'Looking for chargers') : !found.length ? h('p', { class: 'note' }, all.length ? `0 of ${all.length} pass the filters` : `None within ${km(withinM)}`)
         : found.slice(0, 80).map(one => card(h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, one.charger.network ?? one.charger.name),
           one.charger.network && one.charger.network !== one.charger.name && h('div', { class: 'muted small' }, one.charger.name),
           h('div', { class: 'small' }, h('span', { class: 'power' }, kilowatts(one.charger)), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`)), nearFacts(one.charger)),
         round('plus', `Use ${one.charger.name}`, () => { closeDialog(); take(one) })))),
-      found?.length > 80 && h('p', { class: 'note' }, `The first 80 of ${found.length}. Choose more power to see fewer.`),
+      found?.length > 80 && note(`80 of ${found.length}`, 'More power shows fewer.'),
       found?.length > 0 && credits([...new Set(found.map(one => one.charger.attribution)), hasNear(found) && NEAR_CREDIT]),
     ],
   })
@@ -801,13 +803,13 @@ function readTrip(hash) {
 }
 const sharePage = () => {
   const link = h('input', { class: 'box', readonly: true, value: tripAddress(), 'aria-label': 'Link to this trip', onfocus: event => event.target.select() })
-  const done = h('p', { class: 'note', role: 'status' }, 'It opens the trip on this page. Whoever opens it needs this server, and uses the own car and settings. The link has your start and all stops in it.')
   // The clipboard needs https, which a server at home often does not have.
-  const copy = async () => { try { await navigator.clipboard.writeText(link.value) } catch { link.select(); document.execCommand('copy') } done.textContent = 'Copied.' }
+  const copy = async () => { try { await navigator.clipboard.writeText(link.value) } catch { link.select(); document.execCommand('copy') } say('Copied') }
   return {
     title: 'Share this trip', content: [
       link, h('p', { style: 'height: 12px' }), button('primary', 'copy the link', copy, 'Copy the link'), h('p', { style: 'height: 8px' }),
-      /Android/.test(navigator.userAgent) && h('a', { class: 'secondary', href: `yabrp://trip/${new URL(link.value).hash}` }, 'Open in the app'), done,
+      /Android/.test(navigator.userAgent) && h('a', { class: 'secondary', href: `yabrp://trip/${new URL(link.value).hash}` }, 'Open in the app'),
+      note('With your start and all stops', 'It opens the trip on this page. Whoever opens it needs this server, and uses their own car and settings.'),
       result?.plan.status === 'ok' && [h('h2', {}, 'For somebody without your code'), button('secondary', 'links', openLinks, 'A link that only shows this plan')],
     ],
   }
@@ -827,8 +829,8 @@ async function openLinks() {
         failed && message({ text: failed }),
         fresh ? [field, h('p', { style: 'height: 12px' }), button('primary', 'copy', copy, 'Copy the link'), h('p', { class: 'note' }, 'Copy it now. The server does not keep it.')]
           : [segments('How long', [[1, '1 day'], [7, '7 days'], [30, '30 days']], wish.days, days => { wish.days = days; drawDialog() }), h('p', { style: 'height: 12px' }),
-            segments('Your start', [[false, 'Hide my start'], [true, 'Show it']], wish.exactStart, exact => { wish.exactStart = exact; drawDialog() }),
-            h('p', { class: 'note' }, wish.exactStart ? 'Whoever has the link sees where you start, to the metre.' : 'The link shows only a square of about 5 by 5 km around your start, and no road inside of it. All other stops are exact.'),
+            h('div', { class: 'row' }, h('div', { class: 'grow' }, segments('Your start', [[false, 'Hide my start'], [true, 'Show it']], wish.exactStart, exact => { wish.exactStart = exact; drawDialog() })),
+              info(wish.exactStart ? 'Whoever has the link sees where you start, to the metre.' : 'The link shows only a square of about 5 by 5 km around your start, and no road inside of it. All other stops are exact.')),
             h('p', { style: 'height: 12px' }), button('primary', 'make the link', () => act(async () => { fresh = await api(`/plans/${result.id}/links`, wish) }), 'Make the link')],
         links.length > 0 && [h('h2', {}, 'Links that work now'), h('div', { class: 'list' }, links.map(one =>
           item('trash-2', one.name, `until ${new Date(one.expiresMs).toLocaleDateString()}`, () => act(() => api(`/links/${one.id}`, undefined, undefined, 'DELETE'))))), h('p', { class: 'note' }, 'Tap one to take it back. It stops at once.')],
@@ -840,14 +842,26 @@ async function openLinks() {
 // ---- The panel, one function per view
 
 const batterySlider = label => slider(label, kept.battery, {}, value => { kept.battery = value }, icon('battery-medium'))
-const message = ({ title, text, again, info }) => h('div', { class: info ? 'message info' : 'message', role: info ? null : 'alert' }, icon(info ? 'info' : 'triangle-alert'),
-  h('div', { class: 'grow' }, title && h('b', {}, title), text, again && button('secondary', 'again', again, 'Try again')))
+/** A message in the panel, red when something is wrong. The first line of [text] shows, the rest is behind an info button, as in the app. */
+const message = ({ title, text = '', again, info: quiet }) => {
+  const [first, ...more] = text.split('\n')
+  return h('div', { class: quiet ? 'message info' : 'message', role: quiet ? null : 'alert' }, icon(quiet ? 'info' : 'triangle-alert'),
+    h('div', { class: 'grow' }, title && h('b', {}, title), first, again && button('secondary', 'again', again, 'Try again')), more.length > 0 && info(more.join(' ')))
+}
+/** An explanation behind an info button, as Info in the app. A screen reader gets the whole text on the button. */
+const info = text => round('info', text, () => { $('info-text').textContent = text; $('info').showModal() }, 'round info')
+/** A heading with its explanation behind an info button. */
+const subhead = (title, more) => h('div', { class: 'row subhead' }, h('h2', { class: 'grow' }, title), info(more))
+/** A few words, and the explanation behind an info button. */
+const note = (text, more) => h('div', { class: 'row note' }, h('span', { class: 'grow' }, text), info(more))
+const withLabel = (element, label) => { element.setAttribute('aria-label', label); return element }
 const optionsButton = () => round('sliders-horizontal', 'Plan options', () => openDialog(optionsPage))
 const heading = text => h('h1', { tabindex: -1 }, text)
 const vehicleCard = () => card(
   h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, [carName() ?? 'Choose your car', load()?.name.toLowerCase()].filter(Boolean).join(', ')), round('settings', 'Vehicle settings', () => openDialog(kept.car ? vehiclePage : carPage()))),
   batterySlider('Battery now'),
-  fromCar && Math.round(fromCar.soc) !== kept.battery && button('secondary', 'battery from the car', () => { kept.battery = Math.round(fromCar.soc); keep(); render(true) }, icon('battery-charging'), `Use ${percent(fromCar.soc)}, what the car said ${fromCar.age < 90 ? 'just now' : `${minutes(fromCar.age / 60)} ago`}`))
+  fromCar && Math.round(fromCar.soc) !== kept.battery && withLabel(button('secondary', 'battery from the car', () => { kept.battery = Math.round(fromCar.soc); keep(); render(true) }, icon('car'),
+    `${percent(fromCar.soc)} · ${fromCar.age < 90 ? 'now' : minutes(fromCar.age / 60)}`), `Use ${percent(fromCar.soc)}, read from the car, ${fromCar.age < 90 ? 'just now' : `${minutes(fromCar.age / 60)} ago`}`))
 /** The battery that a phone or another tool has sent in the last hour. */
 let fromCar = null
 async function askCar() {
@@ -915,7 +929,7 @@ const views = {
       h('div', { class: 'row', style: 'justify-content: space-between; margin: -6px 0 6px' },
         last < 26 && button('plain', 'add', () => { kept.trip.splice(last, 0, null); go('search', last) }, icon('plus'), 'Add stop'),
         button('plain', 'swap', () => { kept.trip.reverse(); keep(); render(); drawMap() }, icon('arrow-up-down'), 'Reverse')),
-      road && road.asked === roadWish() && h('p', { class: 'note', style: 'margin: 0 0 12px' }, `${minutes(road.minutes)} · ${km(road.distanceM)}, without charging.`, h('span', { class: 'desk' }, ' Pull the road on the map to go another way.')),
+      road && road.asked === roadWish() && h('div', { style: 'margin: -8px 0 8px' }, note(`${minutes(road.minutes)} · ${km(road.distanceM)}`, `Without charging. ${phone.matches ? 'Press long on the map to add a place.' : 'Pull the road on the map to go another way.'}`)),
       vehicleCard())
     body.inert = !!planning
     return {
@@ -959,14 +973,14 @@ const views = {
           h('div', { class: 'dots', 'aria-hidden': 'true' }, plans.map((_, i) => h('i', { class: i === picked ? 'on' : '' }))),
           round('chevron-right', 'Next plan', () => select((picked + 1) % plans.length), 'round')),
         !changed() && !picked && plan.slower && h('div', { class: 'list', style: 'margin-top: 12px' }, button('item', 'slower', () => { tripSpeed = { goal: goal(), kmh: plan.slower.maxSpeedKmh }; planAgain() }, icon('turtle'),
-          h('span', { class: 'grow' }, `At most ${plan.slower.maxSpeedKmh} km/h is ${minutes(plan.slower.savedMinutes)} faster`, h('span', { class: 'muted small', style: 'display: block' }, `${minutes(plan.slower.totalMinutes)}, ${count(plan.slower.chargeStops, 'charge stop')}. Plans this trip so`)), icon('chevron-right'))),
+          h('span', { class: 'grow' }, `Max ${plan.slower.maxSpeedKmh} km/h, ${minutes(plan.slower.savedMinutes)} faster`, h('span', { class: 'muted small', style: 'display: block' }, `${minutes(plan.slower.totalMinutes)} · ${count(plan.slower.chargeStops, 'charge stop')}`)), icon('chevron-right'))),
         !changed() && tripKmh() && h('div', { class: 'list', style: 'margin-top: 12px' }, button('item', 'no limit', () => { tripSpeed = null; planAgain() }, icon('turtle'),
-          h('span', { class: 'grow' }, `This trip with at most ${tripKmh()} km/h`), icon('x'))),
+          h('span', { class: 'grow' }, `Max ${tripKmh()} km/h on this trip`), icon('x'))),
         h('div', { class: 'chips', style: 'margin-top: 12px' }, button('chip', 'chargers along', openAlong, 'Chargers on the way'), button('chip', 'share', () => openDialog(sharePage), 'Share')),
         plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
         note && message({ info: true, text: note + '.' }),
-        picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: 'An estimate. The map shows the road of the best plan.' })
-          : estimated && message({ info: true, text: 'An estimate. The road to the chargers was not checked.' }),
+        picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: '~ Estimate\nThe dotted line is the road of the best plan.' })
+          : estimated && message({ info: true, text: '~ Estimate\nThe road to the chargers was not checked.' }),
         list, phone.matches && h('div', {}, h('h2', {}, 'Battery along the way'), chart(), h('h2', {}, 'All numbers'), table()),
         credits(plan.sources),
       ],
@@ -984,7 +998,7 @@ const views = {
         h('p', { class: 'title' }, stop.name),
         charger && h('p', { class: 'row', style: 'margin-top: 6px' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'muted' }, [{ CCS2: 'CCS', CHADEMO: 'CHAdeMO', TYPE2: 'Type 2' }[charger.plug], plugsOf(charger)].filter(Boolean).join(' · '))),
         charger && nearFacts(charger),
-        !stop.validStep && h('div', { style: 'margin-top: 12px' }, message({ text: 'The battery does not reach this stop with enough left.' })),
+        !stop.validStep && h('div', { style: 'margin-top: 12px' }, message({ text: 'Battery too low here.\nThe battery does not reach this stop with enough left.' })),
         h('dl', { class: 'grid' },
           line('Arrive', stop.arrivalPercent != null ? `${percent(stop.arrivalPercent)}, ${day(time.arrive)}` : null),
           line('Leave', stop.departurePercent != null ? `${percent(stop.departurePercent)}, ${day(time.leave)}` : null),
@@ -1138,7 +1152,8 @@ function enter() {
   ;(focus ?? $('head').querySelector('h1'))?.focus()
   drawMap()
 }
-addEventListener('keydown', event => { if (event.key === 'Escape' && !$('dialog').open && !planning && view !== 'home') back() })
+addEventListener('keydown', event => { if (event.key === 'Escape' && !$('dialog').open && !$('info').open && !planning && view !== 'home') back() })
+$('info').addEventListener('click', event => { if (event.target === $('info')) $('info').close() })
 
 /** The sheet of the phone: low, high, or as tall as its content when [low] is not set. */
 const sheet = {
@@ -1382,7 +1397,7 @@ const pause = (seconds, signal) => new Promise((resolve, reject) => {
 function loadingText(loading) {
   if (!loading?.length) return ''
   const left = Math.max(...loading.map(one => one.aboutS - one.sinceS))
-  return `Loading the chargers of ${loading.map(one => one.name).join(' and ')}, ${left > 15 ? `about ${left < 90 ? `${Math.round(left / 10) * 10} seconds` : minutes(left / 60)} more` : 'almost done'}. This happens once for each country, and the plan goes on by itself.`
+  return `Loading the chargers of ${loading.map(one => one.name).join(' and ')}, ${left > 15 ? `about ${left < 90 ? `${Math.round(left / 10) * 10} seconds` : minutes(left / 60)} more` : 'almost done'}.`
 }
 
 async function plan() {
@@ -1422,7 +1437,7 @@ async function plan() {
       say(plan.status === 'ok' ? `Plan ready. ${minutes(plan.totals.totalMinutes)}, ${count(plan.stops.filter(stop => stop.charger).length, 'charge stop')}.` : `This trip does not work. ${plan.reason}`)
       return
     }
-    problem = { title: plan.status === 'error' ? 'The plan failed' : 'No plan found', text: `${plan.reason}${plan.code ? ` (${plan.code})` : ''}` }
+    problem = { title: plan.status === 'error' ? 'The plan failed' : 'No plan found', text: `${plan.reason}${plan.code ? `\nError code ${plan.code}.` : ''}` }
   } catch (error) {
     planning = null
     if (error.name === 'AbortError') say('Planning cancelled')

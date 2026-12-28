@@ -134,8 +134,13 @@ dialog header { display: grid; grid-template-columns: 48px 1fr 48px; align-items
 dialog.side { width: 460px; height: calc(100dvh - 2 * var(--gap)); max-height: none; margin: var(--gap) var(--gap) var(--gap) auto; }
 @media (max-width: 800px) { dialog.side { width: 100vw; max-width: none; height: 100dvh; margin: 0; border-radius: 0; } dialog:not(.side) { width: 100vw; max-width: none; margin: auto 0 0; border-radius: var(--radius) var(--radius) 0 0; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation-duration: 6s !important; } }
-details.info summary { list-style: none; cursor: pointer; } details.info summary::-webkit-details-marker { display: none; } details.info summary .icon { color: var(--muted); } details.info > .note { margin: -4px 0 8px; }
 .legend { gap: 16px; margin: 4px 0 12px; } .legend .car { color: var(--charge); } .row.title > .grow { overflow-wrap: anywhere; }
+/* The info button and what it explains, as Info in the app */
+.round.info { width: 44px; height: 44px; background: none; color: var(--muted); } .message > .grow { flex: 1; min-width: 0; } .message > .info { margin: -12px -10px -12px 0; }
+.subhead { margin: 12px 0 2px; } .subhead h2 { margin: 0; } .row.note { gap: 4px; margin-top: 4px; }
+#info { width: 400px; padding: var(--gap); } #info p { margin-bottom: 16px; overflow-wrap: anywhere; }
 /* A long name takes more lines, which large text needs. */
 h1 { white-space: normal; overflow-wrap: break-word; }
 .chip { display: inline-flex; align-items: center; gap: 6px; } .card .secondary { margin-top: 8px; }
+.labelled { display: flex; align-items: center; gap: 10px; height: auto; min-height: 56px; padding: 6px 14px; } .labelled > .icon { color: var(--muted); }
+.labelled .small { display: block; } .labelled input { display: block; width: 100%; border: 0; padding: 0; background: none; outline: none; } .labelled:focus-within { outline: 3px solid var(--accent); }
