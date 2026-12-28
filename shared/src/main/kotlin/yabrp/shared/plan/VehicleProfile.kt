@@ -46,6 +46,8 @@ fun VehicleProfile.with(values: CarValues) = copy(
     referenceWhPerKm = values.referenceWhPerKm ?: referenceWhPerKm,
     usableKwh = values.usableKwh ?: usableKwh,
     healthPercent = if (values.usableKwh != null) 100.0 else healthPercent,
+    dcKw = dcKw * (values.chargeFactor ?: 1.0),
+    chargeCurve = chargeCurve?.map { it.copy(kw = it.kw * (values.chargeFactor ?: 1.0)) },
 )
 
 @Serializable

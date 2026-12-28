@@ -72,7 +72,11 @@ const day = time => new Date(time).toDateString() === new Date(result.start).toD
 const shortName = label => label.split(',')[0]
 /** Only the first plan is worked out in full, the others are estimates. */
 const guessed = (one, i) => i > 0 && one.estimated
-const total = (one, i) => (guessed(one, i) ? '~' : '') + minutes(one.totals.totalMinutes)
+/** Nobody knows its power, so the times with it are about right at best. */
+const unknown = stop => stop.charger?.powerKnown === false
+const kilowatts = charger => charger.powerKnown === false ? '? kW' : `${Math.round(charger.powerKw)} kW`
+const chargeTime = stop => (unknown(stop) ? '~' : '') + minutes(stop.chargeMinutes)
+const total = (one, i) => (guessed(one, i) || one.stops.some(unknown) ? '~' : '') + minutes(one.totals.totalMinutes)
 const ferriesOf = one => one.stops.flatMap(stop => stop.ferries)
 const sum = (list, value) => list.reduce((all, one) => all + value(one), 0)
 const ferryMinutes = one => sum(ferriesOf(one), ferry => ferry.crossingMinutes + ferry.boardingMinutes)
@@ -130,6 +134,7 @@ const facts = () => cars.find(car => car.id === kept.car)?.facts
 const carValues = () => ({
   referenceWhPerKm: (numbers.automatic ? numbers.learned?.referenceWhPerKm : numbers.referenceWhPerKm) ?? null,
   usableKwh: numbers.usableKwh ?? (numbers.automatic ? numbers.learned?.usableKwh : null) ?? null,
+  chargeFactor: numbers.charge && numbers.charge.factor !== 1 ? numbers.charge.factor : null,
 })
 // What the car carries now, on top of its own numbers. The drives go on teaching those of the bare car. The app has the same.
 const load = () => kept.loads.find(one => one.name === kept.loaded)
@@ -215,6 +220,10 @@ function numbersCards() {
     card(slider('Usable', size, { min: car.usableKwh / 2, max: car.grossKwh, step: 0.1, text: v => `${+v.toFixed(1)} kWh` }, value => setBattery(value, false)),
       h('p', { class: 'note' }, `The profile says ${car.usableKwh} kWh. Without a dongle the drives teach only the consumption, because a smaller battery and a thirstier car look the same.`),
       numbers.usableKwh != null && button('secondary', 'back to the default battery', () => setBattery(null, true), 'Back to the default')),
+    infoHeading('Charging speed', `${numbers.charge ? `Learned from ${count(numbers.charge.charges, 'charge')}, since ${day(numbers.charge.sinceMs)}.` : 'Nothing learned yet.'} The server compares fast charges with the power your car tells, warm and below 80%. A slower charge moves it by at most 5%, a faster one by 2% and only after two of them.`),
+    card(h('p', { class: 'row title', 'aria-label': `${Math.round((numbers.charge?.factor ?? 1) * 100)}% of the charge curve of the profile, ${count(numbers.charge?.charges ?? 0, 'charge')} measured` },
+      icon('zap'), h('span', { class: 'grow' }, `${Math.round((numbers.charge?.factor ?? 1) * 100)}%`), icon('plug-zap'), h('span', { class: 'muted' }, `${numbers.charge?.charges ?? 0}`)),
+      numbers.charge && button('secondary', 'reset the charging speed', () => setNumbers({ charge: null }), 'Reset')),
   ]
 }
 
@@ -339,7 +348,8 @@ const settingsPage = () => ({
       item('car', 'Vehicle', '', () => openDialog(vehiclePage)),
       item('zap', 'Charging', '', () => openDialog(chargingPage)),
       item('route', 'Routing', '', () => openDialog(routingPage))),
-    h('div', { class: 'list' }, item('monitor', 'Appearance', { dark: 'Dark', light: 'Light', device: 'Device' }[kept.look], () => openDialog(lookPage))),
+    h('div', { class: 'list' }, item('monitor', 'Appearance', { dark: 'Dark', light: 'Light', device: 'Device' }[kept.look], () => openDialog(lookPage)),
+      item('history', 'Your drives', '', openDrives)),
     h('div', { class: 'list' }, item('info', 'About and data', '', () => openDialog(aboutPage))),
   ],
 })
@@ -451,6 +461,43 @@ const aboutPage = () => ({
     button('secondary', 'forget', () => { localStorage.removeItem('yabrp'); localStorage.removeItem('yabrpCode'); location.reload() }, icon('trash-2'), 'Forget them'),
   ],
 })
+// ---- Drives that the server followed, with what the plan expected
+
+/** A heading whose explanation opens with a tap. A screen reader hears both. */
+const infoHeading = (title, text) => h('details', { class: 'info' },
+  h('summary', {}, h('h2', { class: 'row' }, h('span', { class: 'grow' }, title), icon('info')), h('span', { class: 'hidden' }, text)), h('p', { class: 'note', 'aria-hidden': 'true' }, text))
+const when = s => new Date(s * 1000).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+const against = n => { const p = Math.round(n); return p > 0 ? `+${p}%` : p < 0 ? `−${-p}%` : '±0%' }
+const againstText = n => { const p = Math.round(n); return p ? `at the end ${count(Math.abs(p), 'point')} ${p > 0 ? 'above' : 'below'} the plan` : 'at the end as planned' }
+const withLabel = (element, label) => { element.setAttribute('aria-label', label); return element }
+async function openDrives() {
+  const drives = await api('/drives').catch(error => ({ failed: error.message }))
+  openDialog(() => ({
+    title: 'Your drives', side: true, content: drives.failed ? message({ title: 'The drives are missing', text: drives.failed })
+      : [infoHeading(drives.length ? count(drives.length, 'drive') : 'No drives yet', 'Each drive with the app, with its battery at the end against the plan. A demo is not. The server keeps a drive a year and the live values 30 days, without any position. They are in its backup.'),
+        drives.length > 0 && h('div', { class: 'list' }, drives.map(drive => {
+          const row = item('route', `${shortName(drive.from)} – ${shortName(drive.to)}`, against(drive.endPercent - drive.endExpectedPercent), () => openDrive(drive.id))
+          row.setAttribute('aria-label', `${shortName(drive.from)} to ${shortName(drive.to)}, ${when(drive.startUtc)}, ${againstText(drive.endPercent - drive.endExpectedPercent)}`)
+          return row
+        })),
+        drives.length > 0 && withLabel(button('secondary', 'forget all drives', async () => { if (!confirm('Forget all drives and live values?')) return; await api('/drives', undefined, undefined, 'DELETE').catch(() => {}); pages.pop(); openDrives() }, icon('trash-2'), 'Forget all'), 'Forget all drives and live values')],
+  }))
+}
+async function openDrive(id) {
+  const details = await api(`/drives/${encodeURIComponent(id)}`).catch(error => ({ failed: error.message }))
+  openDialog(() => details.failed ? { title: 'Drive', side: true, content: message({ title: 'The drive is missing', text: details.failed }) } : {
+    title: `${shortName(details.drive.from)} to ${shortName(details.drive.to)}`, side: true, content: [
+      h('p', { class: 'note' }, when(details.drive.startUtc)),
+      h('dl', { class: 'grid' }, [['Distance', km(details.drive.metres)], ['Battery', `${percent(details.drive.startPercent)} → ${percent(details.drive.endPercent)}`],
+        ['Against the plan', against(details.drive.endPercent - details.drive.endExpectedPercent), againstText(details.drive.endPercent - details.drive.endExpectedPercent)]]
+        .map(([name, value, said]) => h('div', {}, h('dt', {}, name), h('dd', {}, h('span', { 'aria-hidden': said ? 'true' : null }, value), said && h('span', { class: 'hidden' }, said))))),
+      infoHeading('Battery', 'The full line is your car, the dashed one what the plan expected. After a replan the new plan starts at the real battery.'),
+      details.points.length > 1 && batteryChart(details.points.map(p => ({ distanceM: p.metres, percent: p.percent })), null, details.points.map(p => ({ distanceM: p.metres, percent: p.expectedPercent }))),
+      h('p', { class: 'row small legend', 'aria-hidden': 'true' }, h('span', { class: 'car' }, '— Car'), h('span', {}, '- - Plan')),
+      withLabel(button('secondary', 'forget this drive', async () => { await api(`/drives/${encodeURIComponent(id)}`, undefined, undefined, 'DELETE').catch(() => {}); pages.pop(); pages.pop(); openDrives() }, icon('trash-2'), 'Forget'), 'Forget this drive'),
+    ],
+  })
+}
 const networksPage = () => {
   const { favoriteNetworks, preferredNetworks, avoidedNetworks } = kept.settings
   const names = [...new Set([...kept.networks, ...favoriteNetworks, ...preferredNetworks, ...avoidedNetworks])]
@@ -574,7 +621,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
     const mine = ++asking
     all = found = failed = null
     drawDialog()
-    try { const got = await api('/chargers', { vehicleId: kept.car ?? cars[0]?.id, line, withinM, minKw }); if (mine !== asking) return; all = got.filter(one => one.charger.id !== not); filter() } catch (error) { if (mine !== asking) return; failed = error.message }
+    try { const got = await api('/chargers', { vehicleId: kept.car ?? cars[0]?.id, line, withinM, minKw, unknownPower: true }); if (mine !== asking) return; all = got.filter(one => one.charger.id !== not); filter() } catch (error) { if (mine !== asking) return; failed = error.message }
     if (pages.at(-1) === page) drawDialog()
   }
   const choices = () => {
@@ -590,7 +637,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
       failed ? message({ title: 'The list failed', text: failed, again: look }) : !found ? h('p', { class: 'note' }, 'Looking for chargers') : !found.length ? h('p', { class: 'note' }, all.length ? `None of the ${all.length} chargers passes your filters.` : `No charger like this within ${km(withinM)}.`)
         : found.slice(0, 80).map(one => card(h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, one.charger.network ?? one.charger.name),
           one.charger.network && one.charger.network !== one.charger.name && h('div', { class: 'muted small' }, one.charger.name),
-          h('div', { class: 'small' }, h('span', { class: 'power' }, `${Math.round(one.charger.powerKw)} kW`), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`))),
+          h('div', { class: 'small' }, h('span', { class: 'power' }, kilowatts(one.charger)), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`))),
         round('plus', `Use ${one.charger.name}`, () => { closeDialog(); take(one) })))),
       found?.length > 80 && h('p', { class: 'note' }, `The first 80 of ${found.length}. Choose more power to see fewer.`),
       found?.length > 0 && credits([...new Set(found.map(one => one.charger.attribution))].join(' ')),
@@ -872,12 +919,12 @@ const views = {
       low: 410, title: stop.name, head: [h('span'), heading(charger?.network ?? shortName(stop.name)), round('x', 'Close this stop', back)],
       body: [
         h('p', { class: 'title' }, stop.name),
-        charger && h('p', { class: 'row', style: 'margin-top: 6px' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), `${Math.round(charger.powerKw)} kW`), h('span', { class: 'muted' }, [{ CCS2: 'CCS', CHADEMO: 'CHAdeMO', TYPE2: 'Type 2' }[charger.plug], plugsOf(charger)].filter(Boolean).join(' · '))),
+        charger && h('p', { class: 'row', style: 'margin-top: 6px' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'muted' }, [{ CCS2: 'CCS', CHADEMO: 'CHAdeMO', TYPE2: 'Type 2' }[charger.plug], plugsOf(charger)].filter(Boolean).join(' · '))),
         !stop.validStep && h('div', { style: 'margin-top: 12px' }, message({ text: 'The battery does not reach this stop with enough left.' })),
         h('dl', { class: 'grid' },
           line('Arrive', stop.arrivalPercent != null ? `${percent(stop.arrivalPercent)}, ${day(time.arrive)}` : null),
           line('Leave', stop.departurePercent != null ? `${percent(stop.departurePercent)}, ${day(time.leave)}` : null),
-          line('Charging', charger ? minutes(stop.chargeMinutes) : null),
+          line('Charging', charger ? chargeTime(stop) : null),
           line('From the start', km(stops.slice(0, chosenStop + 1).reduce((sum, one) => sum + one.distanceM, 0)))),
         inner && wishControls(kept.trip[at]?.wish ?? {}, !!charger, { ...stop, leave: time.leave }, change => wishFor(chosenStop, change), () => render(true)),
         inner && charger && h('div', { class: 'list', style: 'margin-top: 16px' },
@@ -919,10 +966,10 @@ function stopCard(stop, i, time, length) {
       h('div', { class: 'row battery' }, icon('battery-medium'), h('b', {}, percent(stop.arrivalPercent ?? stop.departurePercent))))
   }
   return button(stop.validStep ? 'card stop' : 'card stop fails', `stop ${i}`, open,
-    h('div', { class: 'row' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), `${Math.round(charger.powerKw)} kW`), h('span', { class: 'grow muted small' }, plugsOf(charger)), h('span', { class: 'muted' }, day(time.arrive))),
+    h('div', { class: 'row' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'grow muted small' }, plugsOf(charger)), h('span', { class: 'muted' }, day(time.arrive))),
     h('div', { class: 'name' }, charger.network ?? stop.name),
     charger.network && charger.network !== stop.name && h('div', { class: 'muted small' }, stop.name),
-    h('div', { class: 'row battery' }, icon('battery-charging'), h('b', {}, `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}`), h('span', { class: 'muted' }, minutes(stop.chargeMinutes))))
+    h('div', { class: 'row battery' }, icon('battery-charging'), h('b', {}, `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}`), h('span', { class: 'muted' }, chargeTime(stop))))
 }
 
 /** When the car arrives and leaves. The extra time of a charge stop is what the total has more than driving and charging. */
@@ -942,16 +989,20 @@ function chart() {
   let passed = 0
   // An alternative has no battery line, so this one is straight between its stops.
   const line = picked ? stops.flatMap(stop => { passed += stop.distanceM; return [stop.arrivalPercent, stop.departurePercent].filter(p => p != null).map(p => ({ distanceM: passed, percent: p })) }) : result.plan.battery
+  return batteryChart(line, JSON.parse(result.asked).preferences.minArrivalChargerPercent)
+}
+/** [floor] is a red dashed line, [planned] a dashed line of what a plan expected. */
+function batteryChart(line, floor, planned) {
   const width = phone.matches ? 380 : Math.max(420, innerWidth - 570), height = 170, left = 40, bottom = 24, top = 8, right = 8, end = line.at(-1).distanceM || 1
   const x = m => left + m / end * (width - left - right), y = p => height - bottom - p / 100 * (height - bottom - top)
   const points = line.map(p => `${x(p.distanceM).toFixed(1)},${y(p.percent).toFixed(1)}`).join(' ')
   const label = `Battery from ${percent(line[0].percent)} to ${percent(line.at(-1).percent)}, lowest ${percent(Math.min(...line.map(p => p.percent)))}`
   const svg = drawing('svg', { class: 'chart', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': label })
   for (const p of [0, 25, 50, 75, 100]) svg.append(drawing('line', { class: 'rule', x1: left, x2: width - right, y1: y(p), y2: y(p) }), drawing('text', { x: left - 6, y: y(p) + 4, 'text-anchor': 'end' }, p + '%'))
-  const floor = y(JSON.parse(result.asked).preferences.minArrivalChargerPercent)
-  svg.append(drawing('line', { class: 'floor', x1: left, x2: width - right, y1: floor, y2: floor }))
+  if (floor != null) svg.append(drawing('line', { class: 'floor', x1: left, x2: width - right, y1: y(floor), y2: y(floor) }))
   for (const part of [0, .25, .5, .75, 1]) svg.append(drawing('text', { x: x(end * part), y: height - 6, 'text-anchor': part === 1 ? 'end' : part ? 'middle' : 'start' }, km(end * part)))
   svg.append(drawing('polygon', { class: 'under', points: `${x(0)},${y(0)} ${points} ${x(end)},${y(0)}` }), drawing('polyline', { class: 'curve', points }))
+  if (planned) svg.append(drawing('polyline', { class: 'planned', points: planned.map(p => `${x(p.distanceM).toFixed(1)},${y(p.percent).toFixed(1)}`).join(' ') }))
   return svg
 }
 
@@ -961,7 +1012,7 @@ function table() {
   return h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'All numbers' }, h('table', {},
     h('thead', {}, cells('th', ['Stop', 'Arrive', 'Leave', 'Charging', 'Next leg', 'Driving', 'Arrival', 'Departure'])),
     h('tbody', {}, one.stops.map((stop, i) => cells('td', [
-      shortName(stop.name), stop.arrivalPercent != null ? percent(stop.arrivalPercent) : '', stop.departurePercent != null ? percent(stop.departurePercent) : '', stop.charger ? minutes(stop.chargeMinutes) : '',
+      shortName(stop.name), stop.arrivalPercent != null ? percent(stop.arrivalPercent) : '', stop.departurePercent != null ? percent(stop.departurePercent) : '', stop.charger ? chargeTime(stop) : '',
       one.stops[i + 1] ? km(one.stops[i + 1].distanceM) : '', one.stops[i + 1] ? minutes(one.stops[i + 1].driveMinutes) : '', i ? day(times[i].arrive) : '', i < one.stops.length - 1 ? day(times[i].leave) : '']))),
     h('tfoot', {}, cells('td', ['Total', '', '', minutes(totals.chargeMinutes), km(totals.distanceM), minutes(totals.driveMinutes), minutes(totals.totalMinutes), '']))))
 }
@@ -1200,7 +1251,7 @@ function drawMap() {
       if (!stop.validStep && !picked) line(part(points, passed, passed + stop.distanceM), colour('--bad'))
       passed += stop.distanceM
       const kind = `${stop.charger ? 'charge' : ''} ${stop.validStep ? '' : 'fails'} ${view === 'stop' && chosenStop === i ? 'chosen' : ''}`
-      pin(stop, stop.charger ? 'zap' : i === 0 ? 'navigation' : i === stops.length - 1 ? 'flag' : 'map-pin', stop.charger ? minutes(stop.chargeMinutes) : percent(stop.arrivalPercent ?? stop.departurePercent), kind, i, () => { const replace = view === 'stop'; chosenStop = i; go('stop', null, replace) })
+      pin(stop, stop.charger ? 'zap' : i === 0 ? 'navigation' : i === stops.length - 1 ? 'flag' : 'map-pin', stop.charger ? chargeTime(stop) : percent(stop.arrivalPercent ?? stop.departurePercent), kind, i, () => { const replace = view === 'stop'; chosenStop = i; go('stop', null, replace) })
     })
     if (view === 'plan') otherPlans(stops, line, pin)
     if (view === 'plan' && (own || !picked)) grip(points)

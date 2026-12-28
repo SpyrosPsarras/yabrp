@@ -51,6 +51,7 @@ import yabrp.server.planner.along
 import yabrp.server.planner.otherRoad
 import yabrp.server.planner.shown
 import yabrp.server.plans.CarSettingsStore
+import yabrp.server.plans.History
 import yabrp.server.plans.NoLiveTrip
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
@@ -128,7 +129,7 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant) {
+fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, history: History, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant) {
     // Outside of the code: only what is behind one link.
     get("/shared/plan") {
         val secret = call.request.headers["Authorization"].orEmpty().removePrefix("Bearer ")
@@ -226,7 +227,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
                 val chargers = near.near(line, search.withinM)
                 withContext(Dispatchers.Default) {
                     // In parts, so that it can stop between them.
-                    chargers.chunked(200).flatMap { ensureActive(); vehicle.along(line, it, search.minKw, MAX_CHARGERS) }
+                    chargers.chunked(200).flatMap { ensureActive(); vehicle.along(line, it, search.minKw, MAX_CHARGERS, search.unknownPower) }
                 }
             } ?: throw SourceException(SOURCE_UNAVAILABLE, "The search took too long. Search along a shorter road")
             call.respond(found.sortedBy { it.besideM }.take(MAX_CHARGERS).sortedWith(compareBy({ it.alongM }, { it.besideM })))
@@ -272,6 +273,17 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
         }
         // Nothing yet is no error. A browser shows each 404 as one.
         get("/telemetry/latest") { telemetry.latest()?.let { call.respond(it) } ?: call.respond(HttpStatusCode.NoContent) }
+        get("/drives") { call.respond(withContext(Dispatchers.IO) { history.drives() }) }
+        get("/drives/{id}") { call.respond(withContext(Dispatchers.IO) { history.drive(call.parameters["id"]!!) } ?: throw notFound("This drive")) }
+        delete("/drives/{id}") {
+            if (!withContext(Dispatchers.IO) { history.forget(call.parameters["id"]!!) }) throw notFound("This drive")
+            call.respond(HttpStatusCode.NoContent)
+        }
+        // Every drive and every live sample.
+        delete("/drives") {
+            withContext(Dispatchers.IO) { history.forgetAll() }
+            call.respond(HttpStatusCode.NoContent)
+        }
     }
 }
 

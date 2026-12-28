@@ -27,7 +27,7 @@ private const val FAVORITE_BONUS_S = 300.0
 private const val AVOIDED_NETWORK = 2.0
 
 /** How the car charges at a charger. */
-internal class Plugged(val charger: Charger, val plug: VehiclePlug, val powerKw: Double, val charging: Charging) {
+internal class Plugged(val charger: Charger, val plug: VehiclePlug, val powerKw: Double, val charging: Charging, val powerKnown: Boolean = true) {
     val slow get() = plug == VehiclePlug.TYPE2
 
     /** Null when the source does not say. */

@@ -43,11 +43,14 @@ class TurnGuide(plan: Plan) {
 
     val hasTurns get() = turns.isNotEmpty() && line.size > 1
 
-    /** The turn ahead, and the sentence to say now, if any. */
-    fun at(here: LatLon, utc: Double): Pair<NextTurn, String?> {
+    /** The turn ahead, and the sentence to say now, if any. The car is not further on the line than [endM]: the way out of a charger is often the way in. */
+    fun at(here: LatLon, utc: Double, endM: Double = Double.MAX_VALUE): Pair<NextTurn, String?> {
+        val end = lineM.indexOfFirst { it >= endM }.let { if (it == -1) line.lastIndex else it }
+        // A new plan starts from its first point.
+        index = min(index, end)
         // First only the road just ahead, because a road can pass the same place twice.
-        val ahead = lineM.binarySearch(lineM[index] + 3_000).let { if (it >= 0) it else -it - 1 }.coerceIn(index, line.lastIndex)
-        val spot = line.nearest(here, index, ahead).takeIf { it.distanceM < ON_ROAD_M } ?: line.nearest(here)
+        val ahead = lineM.binarySearch(lineM[index] + 3_000).let { if (it >= 0) it else -it - 1 }.coerceIn(index, end)
+        val spot = line.nearest(here, index, ahead).takeIf { it.distanceM < ON_ROAD_M } ?: line.nearest(here, 0, end)
         if (spot.distanceM > ON_ROAD_M) return NextTurn(null, spot.distanceM) to null
         index = spot.index
         val along = lineM[index] + spot.part * (lineM[min(index + 1, line.lastIndex)] - lineM[index])

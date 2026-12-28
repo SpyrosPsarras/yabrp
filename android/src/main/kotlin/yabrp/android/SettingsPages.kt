@@ -195,6 +195,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             if (state.canAvoid) { Heading("Avoid on route"); Avoid(state, model) }
             Heading("Weather")
             Weather(state, model)
+            Heading("Replan while driving", "When the next stop gets too low, yabrp asks before it plans again. By itself it plans again without asking.")
+            Segments("Replan while driving", listOf(false to "Ask me", true to "By itself"), state.autoReplan, model::setAutoReplan)
         }
 
         Page.EXCLUDED -> {

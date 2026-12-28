@@ -57,7 +57,7 @@ fun Route.abrpRoutes(telemetry: Telemetry, mayBring: (String) -> Boolean, behind
         throw Wrong("The token is not right. The command \"yabrp send-token\" on the server shows it", HttpStatusCode.Unauthorized)
     }
 
-    fun add(samples: List<JsonElement>) {
+    suspend fun add(samples: List<JsonElement>) {
         val good = samples.map { sample(it as? JsonObject ?: throw Wrong("tlm must be a JSON object")) }
         telemetry.add(good, 0)
         metrics.add("yabrp_telemetry_samples_total", "source", "abrp", amount = good.size.toDouble())

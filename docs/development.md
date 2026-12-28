@@ -100,6 +100,31 @@ After a real drive the app compares the whole drive with its plan, at the real s
 
 `POST /api/v1/vehicles/{id}/shown` works out the number from the average on the display. A slow average has stops and short cold trips in it, which the model does not know, so it is unsure. The answer suggests a change only when it is 1.5 doubts away, and then a number between the two. 155 Wh/km without a speed gives 203 with a doubt of 37, so the 190 stays.
 
+## Drives and charges on the server
+
+`History.kt` in `yabrp.server.plans` keeps what the car told, without any position. It is in the database, so also in `yabrp backup`.
+
+| Table | Holds | Kept |
+|---|---|---|
+| `sample` | Every live sample of `/telemetry`, `/abrp` and `/plans/{id}/live`: battery, power, speed, charging, battery temperature. One a minute, and each change of the charging or of a battery point | 30 days, at most 50,000 |
+| `drive`, `drive_point` | Each drive of a plan and its replans: where on the road, the battery, what the plan in use expected there. A point each 500 m, battery point or 10 minutes | a year, at most 500 drives of 2,000 points |
+
+`GET /api/v1/drives` lists them, `GET /api/v1/drives/{id}` gives the points, `DELETE /api/v1/drives/{id}` forgets one with its samples, `DELETE /api/v1/drives` forgets all drives and samples. The web page shows them under Settings, Your drives. The app keeps its own drives, and since this version also what the plan expected (`DrivePoint.expected`).
+
+**The charge curve.** When a charge ends, `chargeSeen` compares the measured power with the curve of the profile, and `CarSettings.learnCharge` moves one factor on the power of the whole curve. The car tells power out of its battery, so the curve counts with its losses (0.92 for the e-Golf).
+
+| Rule | Number |
+|---|---|
+| A charge counts | DC, at least 5 minutes and 3 battery points below 80%, at least 5 kW, no gap over 3 minutes, battery 15 °C or warmer when the car tells it |
+| One charge | 10% doubt, for chargers that share their power. Kalman filter as for the consumption, never surer than 3% |
+| Slower | at most 5% a charge |
+| Faster | at most 2% a charge, and only when the charge before was faster too. One wrong value never makes the curve faster |
+| Limits | 50 to 110% of the profile |
+
+It learns for the car of the newest plan. The e-Golf over the dongle tells nothing while it charges (11.7), so for now only a car that sends power through `/telemetry` or `/abrp` teaches it. A real charge gave 3.18 kWh in the first 5 minutes from about 17%, at a 50 kW charger. Taken as energy into the battery, that is 1.04 times the e-Golf curve, so alone it changes nothing (`ChargeLessonsTest`).
+
+**Replan by itself.** Settings, Routing, Replan while driving. Off by default. `LiveDrive.autoReplan` tells it, and the replan logic asks it.
+
 ## Cars
 
 `yabrp.server.vehicles.catalogue` has the e-Golf, made by hand, and the cars of `vehicles/open-ev-data.json`. `tools/cars/build.py` makes that file from a release of [open-ev-data](https://github.com/open-ev-data/open-ev-data-dataset) (CDLA-Permissive-2.0) and prints what it left out. The dataset has cars from 2023 on, only what a maker publishes, and mistakes. So the script keeps the cars that are sold in Europe, gives them the European plugs, and leaves out cars without a WLTP range, a weight or fast charging, and those with an impossible range.
@@ -152,6 +177,8 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Off the route | two positions more than 1 km away. Ends within 500 m |
 | Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
 | A charge stop without a battery value | no charge, until the driver or the car says so. The car may have waited for a free charger. The warnings use the lower value |
+| The next charge stop | the way into a charger is often the way out too, so until the car has been there it can only be on the road before it. It has been there after standing within 200 m of it, after a charge or 5 minutes of standing within 1 km (`instead`: perhaps another charger), or when the driver goes on without it (`goOn`) |
+| Past the charger | near it (`pastChargeStop`) the car looks for it: nothing warns, and a new road leads back to it. More than 2 km away on the road of the plan, it is `passedChargeStop`, and its charge is not expected |
 | Typed value | counts like the best value of the car and teaches at once, also at a stop. A drive with only typed values teaches the car too, from the first value on. A stop over 30 minutes or at a planned charger begins a new stretch. More than 10 points off, it only sets the battery |
 | Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
 
@@ -178,7 +205,7 @@ The simulator is in the tests, `yabrp.server.simulator`. It drives plans with it
 mkdir -p server/build/sim-data
 cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db server/build/sim-data/
 python3 scripts/sim-tunnels.py
-cp -r ~/.local/share/yabrp-dev/structures server/build/sim-data/
+cp -r ~/.local/share/yabrp-dev/files server/build/sim-data/
 ./gradlew :server:test --tests '*SimulatedDrives*' -i
 ```
 

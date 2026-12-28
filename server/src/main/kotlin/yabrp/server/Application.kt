@@ -37,9 +37,11 @@ import yabrp.server.google.ExternalSources
 import yabrp.server.google.externalSources
 import yabrp.server.planner.ChargerSource
 import yabrp.server.plans.CarSettingsStore
+import yabrp.server.plans.History
 import yabrp.server.plans.PlanStore
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
+import yabrp.server.plans.learnCharge
 import yabrp.server.plugs.freePlugs
 import yabrp.server.share.LinkStore
 import yabrp.server.places.PLACE_FILES
@@ -173,12 +175,15 @@ fun Application.module(
     val metrics = Metrics()
     val behindProxy = env.setting("YABRP_BEHIND_PROXY") == "1"
     // Google's times and distances may never be on a disk (design 9.1).
-    val plans = Plans(sources, sourcesName, chargers, timeLimit, clock, if (sourcesName == "google") null else PlanStore(database), metrics)
-    val telemetry = Telemetry(clock)
+    // Drives keep no Google content: the labels of the user, battery % and metres.
+    val history = History(database, clock)
+    val plans = Plans(sources, sourcesName, chargers, timeLimit, clock, if (sourcesName == "google") null else PlanStore(database), metrics, history)
+    val cars = CarSettingsStore(database)
+    val telemetry = Telemetry(clock, history) { learnCharge(it, plans.lastVehicle() ?: cars.newestVehicle(), cars, clock().toEpochMilli()) }
     routing {
         get("/healthz") { call.respond(Health("ok")) }
         apiRoutes(
-            plans, CarSettingsStore(database), telemetry, sources.places, ChargerStore(database), chargers, sources.routes, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"),
+            plans, cars, telemetry, history, sources.places, ChargerStore(database), chargers, sources.routes, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"),
             code, behindProxy, metrics, timeLimit, if (sourcesName == "google") null else LinkStore(database), clock,
         )
         abrpRoutes(telemetry, { token -> code == null || code.matches(token) || sending?.matches(token) == true }, behindProxy, metrics)
