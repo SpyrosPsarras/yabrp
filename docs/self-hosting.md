@@ -40,7 +40,7 @@ The server cannot see its own address from inside Docker. On Linux `hostname -I`
 
 Type both in the app, under Server address and Access code. The phone must be on the same network. Or open the address in a browser and plan a trip there. Capitals and the lines in the code do not matter.
 
-The first trip in a country needs its chargers, and yabrp loads them then. That took two to three minutes for Norway when we measured it. Until they are there, the plan says so. Plan again after some minutes.
+The chargers of a country come with your first search or trip there. For Norway that took two to three minutes when we measured it. The first plan waits for them. The page says how long it still takes and goes on by itself. In the app, tap Plan again if it says that the chargers are still loading.
 
 ## The access code
 

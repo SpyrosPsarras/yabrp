@@ -20,7 +20,7 @@ The shared data server has no address yet. Until then a yabrp server without `YA
 | `YABRP_DATA_URL` | The address of another data server, for example your own |
 | `YABRP_CHARGER_COUNTRIES` | Not needed. Countries to load before the first trip, for example `NO,SE` |
 
-A trip loads the countries on its road that are not there yet, and the plan waits up to 20 seconds for them. If one takes longer or fails, the plan names it, for example "yabrp has no charger data for Germany yet". A country that was loaded once stays up to date every day.
+A trip loads the countries on its road that are not there yet, and the first plan waits up to 110 seconds for them, a replan 20. `/api/v1/status` says under `loading` what is on its way and how long it usually takes. If one takes longer, the reply has `retryAfterS`, and the page asks again by itself. If it takes longer or fails, the plan names it, for example "yabrp has no charger data for Germany yet". A country that was loaded once stays up to date every day.
 
 If a download fails or looks wrong, the old chargers stay and the log says why.
 
