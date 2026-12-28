@@ -83,7 +83,8 @@ fun main() {
     for (keeper in keepers) background.launch { keeper.keep { countries.toSet() } }
     val nobil = env.setting("YABRP_NOBIL_LIVE_KEY")?.let { key -> NobilStream(client, key).also { background.launch { it.run() } } }
     val plugs = plugKeeper(env, client, files, nobil)
-    background.launch { plugs.keep { plugCountries(files, countries.toSet(), nobil) } }
+    val open = env.setting("YABRP_DATA_PLUGS") == "all"
+    background.launch { plugs.keep { plugCountries(files, countries.toSet(), nobil, open) } }
     val address = env.setting("YABRP_DATA_HOST") ?: "0.0.0.0"
     embeddedServer(
         Netty,
@@ -112,10 +113,10 @@ fun chargerKeeper(env: Map<String, String>, client: HttpClient, files: FileStore
     Made(writeCountryFile(country, source, importer.chargers(country)), importer.asOf)
 }
 
-/** The countries that have a feed of free plugs for the chargers that are here. */
-fun plugCountries(files: FileStore, countries: Set<String>, nobil: LiveFeed?) = countries.filter { country ->
+/** The countries that have a feed of free plugs for the chargers that are here. With [open] also those without a key, which a yabrp server asks itself. */
+fun plugCountries(files: FileStore, countries: Set<String>, nobil: LiveFeed?, open: Boolean) = countries.filter { country ->
     val source = files.find(CHARGER_FILES.name, country)?.entry?.source
-    if (nobil != null && source in nobil.sources) nobil.snapshot() != null else openPlugFeeds.any { country in it.countries && source in it.sources }
+    if (nobil != null && source in nobil.sources) nobil.snapshot() != null else open && openPlugFeeds.any { country in it.countries && source in it.sources }
 }.toSet()
 
 /** Which plugs are free, every five minutes. Only of the chargers that this server hands out. */

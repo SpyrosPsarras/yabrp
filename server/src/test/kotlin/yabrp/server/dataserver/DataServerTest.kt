@@ -95,9 +95,11 @@ class DataServerTest {
         val client = HttpClient(MockEngine { respond(if ("statuses" in it.url.toString()) statuses else stations) })
         val plugs = plugKeeper(emptyMap(), client, files, null)
         // Without the chargers of a country there is nothing to say.
-        assertEquals(emptySet(), plugCountries(files, setOf("FI", "SE"), null))
+        assertEquals(emptySet(), plugCountries(files, setOf("FI", "SE"), null, open = true))
         chargerKeeper(emptyMap(), client, files, dir).makeDue(setOf("FI"), now)
-        assertEquals(setOf("FI"), plugCountries(files, setOf("FI", "SE"), null))
+        assertEquals(setOf("FI"), plugCountries(files, setOf("FI", "SE"), null, open = true))
+        // A yabrp server asks the open feeds itself, so without the setting nobody loads them here.
+        assertEquals(emptySet(), plugCountries(files, setOf("FI", "SE"), null, open = false))
         plugs.makeDue(setOf("FI"), now)
 
         val file = files.find("plugs", "FI")!!

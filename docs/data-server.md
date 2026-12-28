@@ -29,6 +29,7 @@ If a download fails or looks wrong, the old chargers stay and the log says why.
 | Setting | Meaning |
 |---|---|
 | `YABRP_DATA_COUNTRIES` | Required. The countries to serve, for example `NO,SE,DK` |
+| `YABRP_DATA_PLUGS=all` | Also serve the free plugs of the open feeds. Without it only those of NOBIL, because a yabrp server asks the open ones itself. The file of the Netherlands alone is 17 MB every five minutes |
 | `YABRP_NOBIL_LIVE_KEY` | Optional key for NOBIL's stream of free plugs. It is another one than `YABRP_NOBIL_KEY` |
 | `YABRP_NOBIL_KEY`, `YABRP_OCM_KEY` | Optional keys. Without a key, Germany, the Netherlands, France, Finland and Lithuania come from their official registers, and the others from OpenStreetMap |
 | `YABRP_DATA_DIR` | The data folder, `/data` by default |
@@ -53,7 +54,7 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 640m
+    mem_limit: 1g
     volumes: ["data:/data"]
     expose: ["8090"]        # the reverse proxy reaches it, the internet does not
     restart: unless-stopped
