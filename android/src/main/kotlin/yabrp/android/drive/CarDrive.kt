@@ -196,7 +196,7 @@ fun carText(state: DriveState): CarText {
     // Before anything else the driver has to know why there are no turns.
     if (state.status == null) return CarText("Waiting for GPS", "Drive on. The turns start when the phone knows where it is", facts.next)
     if (state.arrived) return CarText("You have arrived", "${facts.next}, battery ${facts.battery}", facts.next)
-    if (state.status.offRoute && !state.asks) return CarText("Off the road of the plan", if (state.rerouting) "Looking for a new road" else "Drive back to it, or tap Replan. $battery", facts.next)
+    if (state.status.offRoute && !state.asks) return if (state.foundNoRoad) CarText(NO_ROAD, "$ON_WATER $battery", facts.next) else CarText("Off the road of the plan", if (state.looksForRoad) "Looking for a new road" else "Drive back to it, or tap Replan. $battery", facts.next)
     if (state.noGps && !state.asks) return CarText("No GPS signal", "The numbers wait for the next position. $battery", facts.next)
     if (state.atPort && !state.asks) {
         val name = listOf(state.ferries.first().first, state.aboard).firstNotNullOfOrNull { it?.name }.orEmpty()

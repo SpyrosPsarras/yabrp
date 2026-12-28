@@ -103,7 +103,7 @@ private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
     val facts = facts(live)
     // Also after Ignore, as long as the battery does not last.
     if (live.low != null) live.slowerText()?.let { Slower(it, Modifier.padding(bottom = 8.dp)) }
-    if (live.rerouting) return@Column Grey()
+    if (live.looksForRoad) return@Column Grey()
     val minutes = live.minutesToNext()
     val now = System.currentTimeMillis()
     Row(verticalAlignment = Alignment.CenterVertically) {

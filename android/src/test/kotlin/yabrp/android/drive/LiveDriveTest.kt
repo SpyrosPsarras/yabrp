@@ -237,6 +237,33 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `after two answers without a road the screen stays calm, until there is one`() {
+        demo(roadPlan(), DemoKind.NORMAL, 20.0)
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(status = PlanStatus.NOTFOUND, reason = "No road") }) }
+        val seen = mutableListOf<Pair<Boolean, Boolean>>()
+        var i = 0
+        // A ferry that the plan does not have, for ten minutes.
+        fun sail(until: Int) {
+            while (i < until) {
+                drive.add(at(21.0 + i * 0.05, eastKm = 3.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon) })
+                seen += state.looksForRoad to state.foundNoRoad
+                main.idle()
+                seen += state.looksForRoad to state.foundNoRoad
+                i++
+            }
+        }
+        sail(120)
+        assertTrue("it goes on trying", server.asked.count { "/replan" in it.line } > 3)
+        assertEquals("looks twice, and then only says so", listOf(false to false, true to false, false to false, true to false, false to true), seen.fold(emptyList<Pair<Boolean, Boolean>>()) { all, one -> if (all.lastOrNull() == one) all else all + one })
+        assertEquals("No new road yet", carText(state).title)
+        assertTrue(carText(state).text, "On the water? yabrp goes on when you land." in carText(state).text)
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = encodePolyline(List(40) { km -> at(20.0 + km, eastKm = 3.0) })) }) }
+        sail(140)
+        assertEquals("p2", state.plan!!.id)
+        assertFalse(state.foundNoRoad)
+    }
+
+    @Test
     fun `another charger is one tap, and then a question`() {
         demo(roadPlan(), DemoKind.NORMAL, 20.0)
         drive.without("Charger A")

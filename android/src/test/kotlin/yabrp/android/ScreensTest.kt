@@ -338,6 +338,8 @@ class ScreensTest {
         plan = roadPlan(chargerKm = 90, endKm = 140, start = 60.0).plan.copy(totals = PlanTotals(140_000.0, 93.0, 30.0, 128.0))
         until { (it.status?.distanceM ?: 0.0) > 5_000 }
         button("Keep north at the top").assertIsDisplayed()
+        fun staysOn() = app.activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
+        assertTrue("the screen stays on", staysOn())
         picture("25-drive")
         fun sketches(view: android.view.View): List<RouteSketch> = if (view is RouteSketch) listOf(view) else (view as? android.view.ViewGroup)?.let { group -> (0 until group.childCount).flatMap { sketches(group.getChildAt(it)) } }.orEmpty()
         assertTrue("The map does not know where the car is", sketches(app.activity.window.decorView).single().car != null)
@@ -361,6 +363,7 @@ class ScreensTest {
         app.runOnUiThread { app.activity.driving.end() }
         app.waitForIdle()
         text("Start drive").assertIsDisplayed()
+        assertFalse("and not without a drive", staysOn())
         assertEquals("the plan of the user is back after a demo that made another one", mine, model.state.value.plan)
     }
 

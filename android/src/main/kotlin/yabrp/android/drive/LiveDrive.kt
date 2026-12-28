@@ -56,6 +56,9 @@ private const val OFFER_S = 30
 /** After a failed call to the server. */
 private const val AGAIN_S = 60.0
 
+/** After so long without a try it is another place, and the counting starts again. */
+private const val FORGET_S = 300.0
+
 /** An unanswered offer is worked out again after this much road, because the car may have passed its exit. */
 private const val OLD_OFFER_M = 8_000.0
 
@@ -99,6 +102,8 @@ data class DriveState(
     val seeking: Boolean = false,
     /** The car left the road, and the server works on a new one. */
     val rerouting: Boolean = false,
+    /** So many times in a row it found no road from beside the plan, for example on a ferry that the plan does not have. */
+    val noRoad: Int = 0,
     val speedKmh: Double? = null,
     /** The charger that the car has left, by its place in the stops of the plan. */
     val passed: Int = 0,
@@ -380,7 +385,8 @@ class LiveDrive(
         val old = state.value
         val plan = old.plan ?: return
         if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < againAt) return
-        mutable.update { it.copy(rerouting = true) }
+        val tries = if (time > againAt + FORGET_S) 0 else old.noRoad
+        mutable.update { it.copy(rerouting = true, noRoad = tries) }
         scope.launch {
             val response = try {
                 planAhead(plan) { it }?.response?.takeIf { problem(it.plan) == null }
@@ -388,8 +394,9 @@ class LiveDrive(
                 null
             }
             againAt = time + AGAIN_S
-            if (response != null && state.value.plan === plan) adopt(response)
-            mutable.update { it.copy(rerouting = false) }
+            val taken = response != null && state.value.plan === plan
+            if (taken) adopt(response)
+            mutable.update { it.copy(rerouting = false, noRoad = if (taken) 0 else tries + 1) }
         }
     }
 
