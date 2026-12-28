@@ -123,6 +123,12 @@ class TrafficTest {
         val standing = Drive(phone, charging).apply { stand(LatLon(charger.lat, charger.lon), 3600.0) }
         measure("At a charger, 1 hour", phone) { standing.stand(LatLon(charger.lat, charger.lon), 3600.0) }
 
+        // An app of version 0.1.0 with this server.
+        val old = plan(phone, 64.4)
+        later(60.0)
+        val oldDrive = Drive(phone, old, newApp = false).apply { run(3600.0) }
+        measure("Old app: live drive, 1 hour", phone) { oldDrive.run(3600.0) }
+
         // A new process has a new connection. The trip starts again, with the profile of the plan.
         later(60.0)
         val again = Wire(port, ::seconds) { body -> appHeaders(body) }
@@ -147,13 +153,14 @@ class TrafficTest {
         return phone.call("POST", "/api/v1/plans", appJson.encodeToString(request)).read<PlanResponse>().also { assertEquals(PlanStatus.OK, it.plan.status, it.plan.reason) }
     }
 
-    /** The phone during a trip. It keeps the samples and sends them as the app does. */
-    private inner class Drive(private val phone: Wire, private val plan: PlanResponse, var metres: Double = 0.0) {
+    /** The phone during a trip. It keeps the samples and sends them as the app does. [newApp] sends as the app of this version, otherwise as version 0.1.0 did: every 30 seconds, in calls of 200, with the whole status back. */
+    private inner class Drive(private val phone: Wire, private val plan: PlanResponse, var metres: Double = 0.0, private val newApp: Boolean = true) {
         private val line = decodePolyline(plan.plan.polyline)
         private val along = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
         private val waiting = mutableListOf<LiveSample>()
         private var version = 0
         private var sinceFlush = 0.0
+        private var dueAt: Double? = null
         private var odometer = 41_234.0
 
         private fun at(m: Double): LatLon {
@@ -210,17 +217,23 @@ class TrafficTest {
         }
 
         /** As Outbox.send. */
-        fun flush() {
+        fun flush(force: Boolean = false) {
             sinceFlush = 0.0
+            if (newApp && !force && seconds() < (dueAt ?: 0.0)) return
             while (waiting.isNotEmpty()) {
-                val batch = waiting.take(LiveRequest.MAX_SAMPLES)
-                val reply = phone.call("POST", "/api/v1/plans/${plan.id}/live", appJson.encodeToString(LiveRequest(batch, version))).read<LiveReply>()
+                val new = newApp && dueAt != null
+                val batch = waiting.take(if (new) LiveRequest.MAX_SAMPLES else LiveRequest.OLD_MAX_SAMPLES)
+                val sent = if (newApp) batch.map { it.short() } else batch
+                val body = appJson.encodeToString(if (newApp) LiveRequest(sent, version, status = false) else LiveRequest(sent, version))
+                val reply = phone.call("POST", "/api/v1/plans/${plan.id}/live", body, gzip = new).read<LiveReply>()
                 waiting.subList(0, batch.size).clear()
                 if (reply.profile != null) version = reply.profileVersion
+                dueAt = reply.nextS?.let { seconds() + it }
             }
         }
 
         fun replan() {
+            if (newApp) flush(force = true)
             val here = at(metres)
             val request = ReplanRequest(here.lat, here.lon, planned(metres) - 1.3, Correction(1.04, 0.97, 0.41), version, metres, aheadM = 640.0)
             phone.call("POST", "/api/v1/plans/${plan.id}/replan", appJson.encodeToString(request)).read<PlanResponse>().also { assertEquals(PlanStatus.OK, it.plan.status, it.plan.reason) }
@@ -352,6 +365,12 @@ class TrafficTest {
             if (dest == "document") null else "Referer: https://$HOST/", "Accept-Encoding: gzip, deflate, br, zstd", "Accept-Language: en-GB,en;q=0.9",
         )
     }
+}
+
+/** As Outbox.kt sends a sample. */
+private fun LiveSample.short(): LiveSample {
+    fun Double.digits7() = Math.round(this * 1e7) / 1e7
+    return copy(speed = speed?.toFloat()?.toString()?.toDouble(), power = power?.digits7(), lat = lat?.digits7(), lon = lon?.digits7())
 }
 
 private class Reply(val status: Int, val headers: Map<String, String>, val body: ByteArray) {

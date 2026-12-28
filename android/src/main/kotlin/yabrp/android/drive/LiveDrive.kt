@@ -163,12 +163,11 @@ class LiveDrive(
     private val onLesson: (Lesson, Double, Double) -> Unit = { _, _, _ -> },
     /** The driver lets yabrp replan without asking (setting, off by default). Ask it where a replan would be offered. */
     val autoReplan: () -> Boolean = { false },
+    private val outbox: Outbox = Outbox(),
     private val now: () -> Double = { System.currentTimeMillis() / 1000.0 },
 ) {
     private val mutable = MutableStateFlow(DriveState())
     val state: StateFlow<DriveState> = mutable
-
-    private val outbox = Outbox()
 
     /** The lowest battery value at this charger, and on the road the last one. */
     private var lowestSoc = 100.0
@@ -601,6 +600,9 @@ class LiveDrive(
 
     private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, wish: (ReplanRequest) -> ReplanRequest = { it }): PlanResponse {
         val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
+        // The samples that wait go first, or the server's trip, which is at the replan then, drops them from its history. A forecast in
+        // the answer comes again with the next call.
+        outbox.send(client(), profileVersion, now(), force = true)
         try {
             return client().replan(old.id, asked)
         } catch (e: ServerException) {
@@ -619,9 +621,9 @@ class LiveDrive(
         }
     }
 
-    /** Sends what waits. Call it every 30 seconds, and when a trip ends. */
+    /** Sends what waits, or what the server wants now. Call it every 30 seconds, and when a trip ends. */
     suspend fun flush() {
-        val reply = outbox.send(client(), profileVersion) ?: return
+        val reply = outbox.send(client(), profileVersion, now(), force = !state.value.running) ?: return
         val new = reply.profile
         if (reply.planId != state.value.plan?.id || new == null) return
         forecast = forecastChange(profile, new)

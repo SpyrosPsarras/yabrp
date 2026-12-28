@@ -38,26 +38,30 @@ data class LiveSample(
     val source: String? = null,
 )
 
-/** The samples since the last call, oldest first, at most [MAX_SAMPLES]. */
+/** The samples since the last call, oldest first, at most [MAX_SAMPLES], or [OLD_MAX_SAMPLES] to a server whose reply has no [LiveReply.nextS]. */
 @Serializable
 data class LiveRequest(
     val samples: List<LiveSample>,
     /** The [LiveReply.profileVersion] the caller has. 0 is the profile of the plan. */
     val profileVersion: Int = 0,
+    /** False when the caller works out the [LiveStatus] itself, so the reply leaves it out. An old server sends it anyway. */
+    val status: Boolean = true,
 ) {
     init {
         require(samples.size <= MAX_SAMPLES) { "Send at most $MAX_SAMPLES samples in one call" }
     }
 
     companion object {
-        const val MAX_SAMPLES = 200
+        const val MAX_SAMPLES = 1_000
+        const val OLD_MAX_SAMPLES = 200
     }
 }
 
 @Serializable
 data class LiveReply(
     val planId: String,
-    val status: LiveStatus,
+    /** Null when the caller asked without it. */
+    val status: LiveStatus? = null,
     /** Warnings that ended since the last call. */
     val ended: List<Notice>,
     /** Samples without any use: older than the last one, or with impossible values. */
@@ -65,6 +69,11 @@ data class LiveReply(
     val profileVersion: Int,
     /** The road with newer weather. Null when the caller has this version. */
     val profile: EnergyProfile? = null,
+    /**
+     * The samples may wait so many seconds, until the next forecast is due. Such a server also takes [LiveRequest.MAX_SAMPLES] and a body
+     * in gzip. Null from an old server.
+     */
+    val nextS: Int? = null,
 )
 
 /** The trip as it stands. The phone computes the same without a signal. */

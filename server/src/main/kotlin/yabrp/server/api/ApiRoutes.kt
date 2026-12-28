@@ -10,7 +10,7 @@ import io.ktor.server.plugins.PayloadTooLargeException
 import io.ktor.server.plugins.bodylimit.RequestBodyLimit
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.contentType
-import io.ktor.server.request.receiveText
+import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
@@ -93,11 +93,16 @@ import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.facts
 import yabrp.shared.plan.VehicleProfile
 import yabrp.shared.plan.with
+import java.io.IOException
 import java.time.Instant
+import java.util.zip.GZIPInputStream
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 private const val MAX_BODY_BYTES = 100_000L
+
+/** A body in gzip may grow to this, and not to a bomb. */
+private const val MAX_UNZIPPED_BYTES = 1_000_000
 private const val MAX_SEARCH_TEXT = 200
 private const val MAX_AHEAD_MS = 86_400_000L
 private const val MAX_CHARGERS = 300
@@ -349,12 +354,23 @@ private suspend inline fun <reified T> RoutingContext.tagged(value: T) {
 private suspend fun RoutingContext.json(): JsonElement {
     // A web page of someone else can post plain text to this machine, but the browser stops JSON.
     if (!call.request.contentType().match(ContentType.Application.Json)) throw badRequest("The request must be application/json")
-    val text = call.receiveText()
+    val body = call.receive<ByteArray>()
+    val text = if (call.request.headers[HttpHeaders.ContentEncoding].equals("gzip", ignoreCase = true)) unzip(body) else body.decodeToString()
     return try {
         Json.parseToJsonElement(text)
     } catch (_: SerializationException) {
         throw badRequest("The request is not the JSON that this call needs")
     }
+}
+
+private fun unzip(body: ByteArray): String {
+    val text = try {
+        GZIPInputStream(body.inputStream()).use { it.readNBytes(MAX_UNZIPPED_BYTES + 1) }
+    } catch (_: IOException) {
+        throw badRequest("The request is not the gzip that it says")
+    }
+    if (text.size > MAX_UNZIPPED_BYTES) throw RequestException(HttpStatusCode.PayloadTooLarge, ApiError("BAD_REQUEST", "The request is too large"))
+    return text.decodeToString()
 }
 
 private inline fun <reified T> decode(body: JsonElement, json: Json = lenient): T {
