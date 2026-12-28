@@ -1,7 +1,6 @@
 package yabrp.android
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -352,7 +351,7 @@ class Model(
 
     private suspend fun renew(place: Place): Place? {
         place.link?.let { link ->
-            val at = runCatching { withContext(Dispatchers.IO) { expand(link) }.reversed().map(ShareParser::parse).firstOrNull { it.kind == ShareKind.PLACE } }.getOrNull()?.places?.singleOrNull()
+            val at = runCatching { withContext(network) { expand(link) }.reversed().map(ShareParser::parse).firstOrNull { it.kind == ShareKind.PLACE } }.getOrNull()?.places?.singleOrNull()
             if (at?.lat != null && at.lon != null) return place.copy(lat = at.lat, lon = at.lon, googleMs = now())
         }
         if (place.label == PIN) return null
@@ -998,7 +997,7 @@ class Model(
         }
         set { copy(screen = Screen.FORM) }
         work("Reading the shared link") {
-            val link = withContext(Dispatchers.IO) { expand(url) }.reversed().map(ShareParser::parse).firstOrNull { it.kind != ShareKind.UNKNOWN }
+            val link = withContext(network) { expand(url) }.reversed().map(ShareParser::parse).firstOrNull { it.kind != ShareKind.UNKNOWN }
             when (link?.kind) {
                 ShareKind.PLACE, ShareKind.DIRECTIONS -> fill(link, words, url)
                 ShareKind.LIST -> set { copy(error = "This link is a list of places. Share one place or directions instead.") }

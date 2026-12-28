@@ -3,7 +3,7 @@ package yabrp.android
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -21,6 +21,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import kotlinx.serialization.json.Json
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -92,6 +93,11 @@ private val GOOD = Plan(
 private val BAD = GOOD.copy(status = PlanStatus.INVALID, reason = "No charger within range between km 244 and 489", alternatives = emptyList(),
     stops = NORTH.take(3) + NORTH.last().copy(distanceM = 245_000.0, driveMinutes = 205.0, arrivalPercent = -20.0, validStep = false))
 
+/** A screen is ready when no call to the server is on its way. */
+object NoCalls : IdlingResource {
+    override val isIdleNow get() = Calls.none
+}
+
 /** Goes through the app like a user, against a small server on this machine. Every step leaves a picture in build/pictures. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -116,7 +122,19 @@ class ScreensTest {
     }
     private val model get() = app.activity.model
 
+    @Before fun answers() = app.registerIdlingResource(NoCalls)
     @After fun stop() = server.close()
+
+    /** Goes on frame by frame, so a slow machine sees as many of them as a fast one. */
+    private fun comes(what: () -> Boolean): Boolean {
+        repeat(600) {
+            app.waitForIdle()
+            if (what()) return true
+            app.mainClock.advanceTimeByFrame()
+            yabrp.android.drive.wait(0.016)
+        }
+        return false
+    }
 
     private fun picture(step: String) {
         app.waitForIdle()
@@ -129,11 +147,9 @@ class ScreensTest {
     }
 
     private fun text(text: String): SemanticsNodeInteraction {
-        try {
-            app.waitUntil(10_000) { app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
-        } catch (e: ComposeTimeoutException) {
+        if (!comes { app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }) {
             picture("99-stuck")
-            throw AssertionError("No \"$text\" on ${model.state.value.copy(plan = null)}", e)
+            throw AssertionError("No \"$text\" on ${model.state.value.copy(plan = null)}")
         }
         return app.onAllNodesWithText(text)[0]
     }
@@ -247,7 +263,7 @@ class ScreensTest {
         button("Close").performClick()
         server.close()
         tap("Plan")
-        app.waitUntil(20_000) { model.state.value.error != null }
+        assertTrue(comes { model.state.value.error != null })
         picture("24-server-down")
     }
 
@@ -290,9 +306,9 @@ class ScreensTest {
         text("Without ferry").assertIsDisplayed()
         picture("28-without-ferry")
         tap("Use this plan")
-        app.waitUntil(10_000) { server.asked.count { "/plans" in it.line } == 2 }
+        assertTrue(comes { server.asked.count { "/plans" in it.line } == 2 })
         assertTrue(Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body).preferences.avoidFerries)
-        app.waitUntil(10_000) { model.state.value.busy == null }
+        assertTrue(comes { model.state.value.busy == null })
         button("Plan options").performClick()
         tap("Avoid ferries")
         assertTrue(model.state.value.preferences.avoidFerries)
@@ -499,7 +515,7 @@ class ScreensTest {
         assertEquals("another destination has no limit", null, model.state.value.copy(stops = listOf(HERE, Place("Bergen", 60.39, 5.32))).wishes.maxSpeedKmh)
         text("This trip with at most 120 km/h").performClick()
         app.waitForIdle()
-        app.waitUntil(10_000) { model.state.value.busy == null && model.state.value.tripKmh == null }
+        assertTrue(comes { model.state.value.busy == null && model.state.value.tripKmh == null })
         assertEquals(null, asked())
     }
 
@@ -543,7 +559,7 @@ class ScreensTest {
         code = 200
         app.onAllNodesWithText("Access code")[0].performTextInput("abcd-efgh-jkmn")
         text("Use this code").performScrollTo().performClick()
-        app.waitUntil(10_000) { !model.state.value.codeRefused }
+        assertTrue(comes { !model.state.value.codeRefused })
         assertEquals("abcd-efgh-jkmn", model.code)
     }
 

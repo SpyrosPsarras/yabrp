@@ -2,10 +2,8 @@ package yabrp.android.drive
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -14,6 +12,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import yabrp.android.MainThread
 import yabrp.android.TinyServer
 import yabrp.android.YabrpClient
 import yabrp.shared.api.LiveReply
@@ -26,7 +25,6 @@ import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanTotals
-import java.util.concurrent.Executors
 
 class LiveDriveTest {
     private val json = Json { ignoreUnknownKeys = true }
@@ -50,15 +48,12 @@ class LiveDriveTest {
     private val shown = mutableListOf<PlanResponse>()
 
     /** Like the main thread of the app: an answer of the server never comes in the middle of a sample. */
-    private val one = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-    private val drive = LiveDrive(CoroutineScope(SupervisorJob() + one), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 5_000.0 }
+    private val main = MainThread()
+    private val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 5_000.0 }
     private val state get() = drive.state.value
 
     @After
-    fun close() {
-        server.close()
-        one.close()
-    }
+    fun close() = server.close()
 
     private fun demo(plan: PlanResponse, kind: DemoKind, toKm: Double, each: () -> Unit = {}): DemoDrive {
         drive.start(plan, demo = true)
@@ -68,12 +63,17 @@ class LiveDriveTest {
     private fun DemoDrive.driveTo(km: Double, each: () -> Unit = {}) {
         while ((state.status?.distanceM ?: 0.0) < km * 1000) {
             val sample = next() ?: return
-            runBlocking(one) { drive.add(sample) }
+            drive.add(sample)
+            // The answer of the server takes no time here. MovingCarTest has the slow ones.
+            main.idle()
             each()
         }
     }
 
-    private fun waitFor(what: (DriveState) -> Boolean) = runBlocking { withTimeout(10_000) { drive.state.first(what) } }
+    private fun waitFor(what: (DriveState) -> Boolean): DriveState {
+        main.until({ what(state) }) { state.copy(plan = null) }
+        return state
+    }
 
     // The plan and the car agree
 
@@ -226,10 +226,12 @@ class LiveDriveTest {
     @Test
     fun `off the road it follows a new one without a question`() {
         val beside = encodePolyline(List(40) { at(20.0 + it, eastKm = 3.0) })
-        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = beside) }) }
+        // Not faster than the first one, so more battery than planned is no question either.
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = beside, totals = PlanTotals(120_000.0, 500.0, 0.0, 500.0)) }) }
         demo(roadPlan(), DemoKind.NORMAL, 20.0)
         for (i in 0..2) drive.add(at(21.0 + i, eastKm = 3.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon) })
-        waitFor { it.plan?.id == "p2" }
+        main.idle()
+        assertEquals("p2", state.plan!!.id)
         assertFalse(state.asks)
         assertNull(state.message)
     }
@@ -347,7 +349,7 @@ class LiveDriveTest {
         for (i in 0..400) drive.add(at(i * 0.1).let { LiveSample(5_000.0 + i * 4, lat = it.lat, lon = it.lon) })
         assertEquals("estimate from the plan", facts(state).source)
         val before = state.status!!.stops.first().arrivalPercent
-        val typing = LiveDrive(CoroutineScope(SupervisorJob() + one), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 6_610.0 }
+        val typing = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 6_610.0 }
         typing.start(roadPlan())
         for (i in 0..400) typing.add(at(i * 0.1).let { LiveSample(5_000.0 + i * 4, lat = it.lat, lon = it.lon) })
         typing.type(66)
