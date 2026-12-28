@@ -2,7 +2,7 @@
 // node_modules, and the map pictures are empty.
 const base = require('@playwright/test')
 const { join } = require('node:path')
-const { CODE } = require('./server')
+const { CODE, UNKNOWN } = require('./server')
 
 const { expect } = base
 const leaflet = join(__dirname, 'node_modules/leaflet/dist')
@@ -45,13 +45,13 @@ const test = base.test.extend({
 })
 
 /** The code, the car and a trip in the browser, as a visit before left them. */
-async function before(page, trip) {
+async function before(page, trip, more) {
   await page.addInitScript(({ code, kept }) => {
     if (sessionStorage.seeded) return
     sessionStorage.seeded = '1'
     localStorage.yabrpCode = code
     localStorage.yabrp = JSON.stringify(kept)
-  }, { code: CODE, kept: { car: 'vw-e-golf-2019', trip } })
+  }, { code: CODE, kept: { car: 'vw-e-golf-2019', trip, ...more } })
 }
 const picture = (page, name) => page.screenshot({ path: test.info().outputPath(`${name}.png`) })
 const stopRows = page => page.locator('#trip .stop-row .item .grow')
@@ -183,3 +183,224 @@ test('opens a trip link, and a link that only shows the plan', async ({ page, br
     await context.close()
   }
 })
+
+// ---- Settings, drives and chargers, with live values and places that the tests send to the server
+
+/** A call of the API with the code, as the app makes them. */
+const call = (request, path, data, method = data ? 'POST' : 'GET') =>
+  request.fetch('/api/v1' + path, { method, data, headers: { Authorization: 'Bearer ' + CODE } }).then(async reply => {
+    expect(reply.ok(), `${method} ${path}: ${await reply.text()}`).toBe(true)
+    return reply.status() === 204 ? null : reply.json()
+  })
+function decode(line) {
+  const points = []
+  let i = 0, lat = 0, lon = 0
+  const next = () => { let value = 0, shift = 0, byte; do { byte = line.charCodeAt(i++) - 63; value |= (byte & 31) << shift; shift += 5 } while (byte >= 32); return value & 1 ? ~(value >> 1) : value >> 1 }
+  while (i < line.length) points.push([(lat += next()) / 1e5, (lon += next()) / 1e5])
+  return points
+}
+const egolf = 'vw-e-golf-2019'
+const planOf = (request, from, to) => call(request, '/plans', { stops: [from, to], startBatteryPercent: 90, vehicleId: egolf })
+/** A drive along a plan, as the app sends it: one sample every 3 minutes, the battery [end] at the end. [hoursAgo] is its start. */
+async function driveAlong(request, from, to, end, hoursAgo) {
+  const { id, plan } = await planOf(request, from, to)
+  const points = decode(plan.polyline), start = Date.now() / 1000 - hoursAgo * 3600
+  for (let k = 0; k <= 10; k++) {
+    const [lat, lon] = points[Math.floor(k * (points.length - 1) / 10)]
+    await call(request, `/plans/${id}/live`, { samples: [{ utc: start + k * 360, lat, lon, soc: 90 - k * (90 - end) / 10, speed: 90 }] })
+  }
+  return plan
+}
+const openSettings = async (page, row) => {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: row }).click()
+}
+
+test('makes, changes and deletes an own car', async ({ page, errors }) => {
+  await before(page, [])
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Vehicle settings' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'New own car' }).click()
+  await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Own car')
+  // It starts as the chosen car.
+  await expect(dialog.getByLabel('Name')).toHaveValue('My Volkswagen e-Golf 2019')
+  await expect(dialog.getByLabel('Usable battery in kWh')).toHaveValue(/^\d+(\.\d)?$/)
+  await picture(page, 'own-car')
+  await dialog.getByLabel('Name').fill('Test car')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Vehicle')
+  await expect(dialog.getByRole('button', { name: 'Test car' })).toBeVisible()
+
+  // Wrong numbers.
+  await dialog.getByRole('button', { name: 'Change car' }).click()
+  await dialog.getByLabel('Usable battery in kWh').fill('400')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('The usable battery must be 5 to 250 kWh')
+  // The browser writes each refusal of the server as an error.
+  expect(errors.splice(0).map(error => error.replace(/own-\w+/, 'own'))).toEqual([`Failed to load resource: the server responded with a status of 400 (Bad Request) ${page.url()}api/v1/vehicles/own`])
+  await dialog.getByLabel('Usable battery in kWh').fill('abc')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('A number in every field')
+  await picture(page, 'own-car-wrong')
+  await dialog.getByLabel('Usable battery in kWh').fill('35,5')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Vehicle')
+  await expect(dialog.getByRole('slider', { name: 'Usable' })).toHaveAttribute('aria-valuetext', '35.5 kWh')
+
+  // Empty, from nothing.
+  await dialog.getByRole('button', { name: 'New own car' }).click()
+  await dialog.getByRole('button', { name: 'Start empty' }).click()
+  await expect(dialog.getByLabel('Name')).toHaveValue('')
+  await expect(dialog.getByLabel('Usable battery in kWh')).toHaveValue('')
+  await dialog.getByRole('button', { name: 'Back' }).click()
+
+  await dialog.getByRole('button', { name: 'Change car' }).click()
+  await dialog.getByRole('button', { name: 'Delete' }).click()
+  await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Vehicle')
+  await expect(dialog.getByRole('button', { name: 'Test car' })).toHaveCount(0)
+})
+
+test('shows the drives against the plan, and forgets one and all', async ({ page, request }) => {
+  await driveAlong(request, places.oslo, places.lillehammer, 14, 3)
+  await driveAlong(request, places.lillehammer, places.trondheim, 30, 2)
+  await before(page, [])
+  page.on('dialog', question => question.accept())
+  await page.goto('/')
+  await openSettings(page, 'Your drives')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { level: 2 })).toContainText('2 drives')
+  const first = dialog.getByRole('button', { name: /^Oslo \(fake\) to Lillehammer \(fake\)/ })
+  await expect(first).toContainText('−3%')
+  await picture(page, 'drives')
+  await first.click()
+  await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Oslo (fake) to Lillehammer (fake)')
+  await expect(dialog.locator('dd').first()).toHaveText('149 km')
+  await expect(dialog.locator('dd').nth(1)).toHaveText('90% → 14%')
+  await expect(dialog.locator('svg.chart .curve')).toBeVisible()
+  await expect(dialog.locator('svg.chart .planned')).toBeVisible()
+  await picture(page, 'drive')
+  await dialog.getByRole('button', { name: 'Forget this drive' }).click()
+  await expect(dialog.getByRole('heading', { level: 2 })).toContainText('1 drive')
+  await expect(first).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Forget all drives and live values' }).click()
+  await expect(dialog.getByRole('heading', { level: 2 })).toContainText('No drives yet')
+})
+
+test('learns the charging speed, and resets it', async ({ page, request }) => {
+  await planOf(request, places.oslo, places.lillehammer)
+  // A fast charge from 30% to 50%, slower than the curve of the car, and the first sample after it.
+  const start = Date.now() / 1000 - 3000, charge = []
+  for (let k = 0; k < 20; k++) charge.push({ utc: start + k * 60, soc: 30 + k, power: -28, is_charging: 1, is_dcfc: 1, batt_temp: 25 })
+  charge.push({ utc: start + 1200, soc: 50, power: 0, is_charging: 0 })
+  await call(request, '/telemetry', charge)
+  await before(page, [])
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Vehicle settings' }).click()
+  const speed = page.getByRole('dialog').getByText('95%', { exact: true })
+  await speed.scrollIntoViewIfNeeded()
+  await expect(page.getByRole('dialog').getByLabel(/95% of the charge curve/)).toBeVisible()
+  await picture(page, 'charging-speed')
+  await page.getByRole('dialog').getByRole('button', { name: 'Reset the charging speed' }).click()
+  await expect(page.getByRole('dialog').getByLabel(/100% of the charge curve/)).toBeVisible()
+  await expect.poll(async () => (await call(request, `/vehicles/${egolf}/settings`)).charge).toBeNull()
+})
+
+test('chargers on the way: places nearby, the filter Food nearby, and a charger of unknown power', async ({ page }) => {
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
+  await page.getByRole('button', { name: 'Chargers on the way' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Chargers along the road' })
+  const cards = dialog.locator('.card')
+  await expect(cards).toHaveCount(5)
+  await expect(cards.filter({ hasText: UNKNOWN.name })).toContainText('? kW')
+  await expect(cards.filter({ hasText: 'Charger 40' }).locator('.facts')).toContainText('60 m')
+  await expect(dialog).toContainText('Places nearby')
+  await dialog.getByRole('button', { name: 'Food nearby' }).click()
+  await expect(dialog.getByRole('button', { name: 'Food nearby' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(cards).toHaveCount(2)
+  await picture(page, 'chargers-food')
+  await dialog.getByRole('button', { name: 'Use Charger 40' }).click()
+  await page.locator('#foot').getByRole('button', { name: 'Plan again' }).click()
+  const stop = page.locator('.stops .card.stop').filter({ hasText: 'Charger 40' })
+  await expect(stop).toBeVisible({ timeout: 45_000 })
+  await stop.click()
+  await expect(page.locator('#body .facts').first()).toContainText('Food')
+  await expect(page.locator('#body')).toContainText('Places nearby')
+  await picture(page, 'stop-places')
+
+  // Another charger here, one whose power nobody knows.
+  await page.getByRole('button', { name: 'Use another charger here' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: `Use ${UNKNOWN.name}` }).click()
+  await page.locator('#foot').getByRole('button', { name: 'Plan again' }).click()
+  const unknown = page.locator('.stops .card.stop').filter({ hasText: UNKNOWN.name })
+  await expect(unknown).toContainText('? kW', { timeout: 45_000 })
+  await expect(page.locator('.plans .card .title').first()).toHaveText(/^~/)
+  await picture(page, 'unknown-power')
+})
+
+/** The text of the browser at twice its size, as a phone with the largest text: every size in pixels of the page's styles doubles. */
+const bigText = page => page.addInitScript(() => addEventListener('DOMContentLoaded', () => {
+  const grow = rule => {
+    for (const inner of rule.cssRules ?? []) grow(inner)
+    if (rule.style?.fontSize.endsWith('px')) rule.style.fontSize = `${parseFloat(rule.style.fontSize) * 2}px`
+  }
+  for (const sheet of document.styleSheets) try { grow(sheet) } catch { /* Leaflet's, from another address */ }
+}))
+/** Texts that the page cuts or that leave their box, beside those that end with … on purpose. */
+const cut = page => page.evaluate(() => [...document.querySelectorAll('#panel *, dialog[open] *')].filter(element => {
+  const style = getComputedStyle(element), box = element.getBoundingClientRect()
+  if (!box.width || style.visibility === 'hidden' || element.closest('.hidden, svg, .one-line, .chips, .scroll, .plans')) return false
+  const text = [...element.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim())
+  return text && (element.scrollWidth > element.clientWidth + 1 && style.overflowX !== 'visible' || box.right > innerWidth + 1 || box.left < -1)
+}).map(element => element.textContent.trim().slice(0, 60)))
+/** Controls without a name for a screen reader. */
+const unnamed = page => page.evaluate(() => [...document.querySelectorAll('#panel :is(button, input), dialog[open] :is(button, input)')]
+  .filter(control => !control.closest('[aria-hidden=true]') && !(control.getAttribute('aria-label') || control.labels?.length || control.textContent.trim()))
+  .map(control => control.outerHTML.slice(0, 80)))
+
+for (const look of ['dark', 'light']) {
+  test(`with the largest text, ${look}`, async ({ page, request }, { project }) => {
+    test.skip(project.name !== 'phone', 'The text of a phone')
+    await driveAlong(request, places.oslo, places.lillehammer, 14, 1)
+    await bigText(page)
+    await before(page, [places.oslo, places.lillehammer], { look, battery: 40 })
+    await page.goto('/')
+    const look_ = async name => {
+      await picture(page, `${look}-${name}`)
+      expect(await cut(page), name).toEqual([])
+      expect(await unnamed(page), name).toEqual([])
+    }
+    await look_('home')
+    await page.locator('[data-key="last trip"]').click()
+    await look_('trip')
+    await planButton(page).click()
+    await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
+    await page.locator('#handle').click()
+    await look_('plan')
+    await page.locator('.stops .card.stop').filter({ hasText: 'Test network' }).first().click()
+    await look_('stop')
+    await page.getByRole('button', { name: 'Close this stop' }).click()
+    await page.getByRole('button', { name: 'Chargers on the way' }).click()
+    await look_('chargers')
+    await page.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await look_('settings')
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: 'Vehicle' }).click()
+    await look_('vehicle')
+    await dialog.getByText('Charging speed').scrollIntoViewIfNeeded()
+    await look_('vehicle-end')
+    await dialog.getByRole('button', { name: 'New own car' }).click()
+    await look_('own-car')
+    await dialog.getByRole('button', { name: 'Back' }).click()
+    await dialog.getByRole('button', { name: 'Back' }).click()
+    await dialog.getByRole('button', { name: 'Your drives' }).click()
+    await look_('drives')
+    await dialog.getByRole('button', { name: /^Oslo \(fake\) to Lillehammer/ }).first().click()
+    await look_('drive')
+  })
+}

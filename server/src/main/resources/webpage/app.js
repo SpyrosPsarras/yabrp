@@ -80,7 +80,8 @@ const total = (one, i) => (guessed(one, i) || one.stops.some(unknown) ? '~' : ''
 const ferriesOf = one => one.stops.flatMap(stop => stop.ferries)
 const sum = (list, value) => list.reduce((all, one) => all + value(one), 0)
 const ferryMinutes = one => sum(ferriesOf(one), ferry => ferry.crossingMinutes + ferry.boardingMinutes)
-const credits = text => h('p', { class: 'note credits' }, 'Data: ', text.split(/(https:\/\/[^\s,]*[^\s,.])/).map((bit, i) => i % 2 ? h('a', { href: bit, target: '_blank', rel: 'noopener' }, bit.slice(8)) : bit))
+/** One sentence for each source. */
+const credits = texts => h('p', { class: 'note credits' }, 'Data: ', texts.filter(Boolean).map(text => text.replace(/\.$/, '')).join('. ').concat('.').split(/(https:\/\/[^\s,]*[^\s,.])/).map((bit, i) => i % 2 ? h('a', { href: bit, target: '_blank', rel: 'noopener' }, bit.slice(8)) : bit))
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 // ---- Server
@@ -212,7 +213,7 @@ function numbersCards() {
       h('p', { class: 'title', style: 'margin: 12px 0 4px' }, consumption(reference), h('span', { class: 'muted small' }, `  ${Math.round(reference)} Wh/km`)),
       h('p', { class: 'note' }, 'What the car needs at a steady 110 km/h, on a flat road on a mild day. yabrp works out every other speed, hill and weather from it.'),
       numbers.automatic
-        ? [h('p', { class: 'small' }, story), learned && button('secondary', 'reset the consumption', () => setNumbers({ learned: null }), 'Reset')]
+        ? [h('p', { class: 'small' }, story), learned && withLabel(button('secondary', 'reset the consumption', () => setNumbers({ learned: null }), 'Reset'), 'Reset the consumption')]
         : [slider('Your number', Math.round(reference), { min: Math.ceil(car.referenceWhPerKm * 0.6), max: Math.floor(car.referenceWhPerKm * 1.7), text: consumption }, value => setNumbers({ referenceWhPerKm: value }, false)),
           button('secondary', 'back to the default consumption', () => setNumbers({ referenceWhPerKm: car.referenceWhPerKm }), `Back to ${consumption(car.referenceWhPerKm)}`)],
       h('p', { style: 'height: 8px' }), button('secondary', 'what your car shows', () => openDialog(shownPage), 'What your car shows')),
@@ -223,7 +224,7 @@ function numbersCards() {
     infoHeading('Charging speed', `${numbers.charge ? `Learned from ${count(numbers.charge.charges, 'charge')}, since ${day(numbers.charge.sinceMs)}.` : 'Nothing learned yet.'} The server compares fast charges with the power your car tells, warm and below 80%. A slower charge moves it by at most 5%, a faster one by 2% and only after two of them.`),
     card(h('p', { class: 'row title', 'aria-label': `${Math.round((numbers.charge?.factor ?? 1) * 100)}% of the charge curve of the profile, ${count(numbers.charge?.charges ?? 0, 'charge')} measured` },
       icon('zap'), h('span', { class: 'grow' }, `${Math.round((numbers.charge?.factor ?? 1) * 100)}%`), icon('plug-zap'), h('span', { class: 'muted' }, `${numbers.charge?.charges ?? 0}`)),
-      numbers.charge && button('secondary', 'reset the charging speed', () => setNumbers({ charge: null }), 'Reset')),
+      numbers.charge && withLabel(button('secondary', 'reset the charging speed', () => setNumbers({ charge: null }), 'Reset'), 'Reset the charging speed')),
   ]
 }
 
@@ -383,7 +384,7 @@ const PLUGS = [['TYPE2', 'Type 2'], ['CCS2', 'CCS'], ['CHADEMO', 'CHAdeMO']]
 function ownCarPage(change, empty) {
   const chosen = cars.find(car => car.id === kept.car), start = empty ? null : chosen?.numbers
   // A few words on the screen, the whole name for a screen reader.
-  const same = v => v, field = (sign, label, unit, spoken, value) => h('input', { class: 'box', inputmode: 'decimal', placeholder: `${label}, ${unit}`, title: spoken, 'aria-label': spoken, required: true, value: value == null ? '' : +value.toFixed(1), 'data-icon': sign })
+  const same = text => parseFloat(text.replace(',', '.')), field = (sign, label, unit, spoken, value) => h('input', { class: 'box', inputmode: 'decimal', placeholder: `${label}, ${unit}`, title: spoken, 'aria-label': spoken, required: true, value: value == null ? '' : +value.toFixed(1), 'data-icon': sign })
   const name = h('input', { class: 'box', placeholder: 'Name', 'aria-label': 'Name', maxlength: 60, required: true, value: !start ? '' : change ? start.name : `My ${start.name}` })
   const fields = [
     ['usableKwh', field('battery-medium', 'Usable', 'kWh', 'Usable battery in kWh', start?.usableKwh), same],
@@ -408,7 +409,7 @@ function ownCarPage(change, empty) {
   const save = async event => {
     event.preventDefault()
     const body = { name: name.value.trim(), plugs: [...plugs], from: change || empty ? null : kept.car }
-    for (const [key, input, read] of fields) body[key] = read(parseFloat(input.value.replace(',', '.')))
+    for (const [key, input, read] of fields) body[key] = read(input.value)
     if (fields.some(([key]) => !Number.isFinite(body[key]))) return answer.replaceChildren(message({ title: 'A number in every field' }))
     try { await after((await api(change ? `/vehicles/${kept.car}` : '/vehicles', body, undefined, change ? 'PUT' : 'POST')).id) } catch (error) { answer.replaceChildren(message({ title: 'Not saved', text: error.message })) }
   }
@@ -690,7 +691,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
     const names = {}
     for (const { charger } of all ?? []) if (charger.network) names[charger.network] = (names[charger.network] ?? 0) + 1
     const chip = (text, on, change) => { const one = button('chip', `filter ${text}`, () => { change(); filter(); drawDialog() }, text); one.setAttribute('aria-pressed', on); return one }
-    return (Object.keys(names).length > 1 || hasNear(all)) && h('div', { class: 'chips', style: 'margin-top: 12px' }, hasNear(all) && (() => { const one = chip('', food, () => { food = !food }); one.replaceChildren(icon('utensils'), 'Food nearby'); one.setAttribute('aria-label', 'filter Food nearby'); return one })(), [2, 6].map(n => chip(`${n} plugs or more`, minPlugs === n, () => { minPlugs = minPlugs === n ? 1 : n })),
+    return (Object.keys(names).length > 1 || hasNear(all)) && h('div', { class: 'chips', style: 'margin-top: 12px' }, hasNear(all) && (() => { const one = chip('Food nearby', food, () => { food = !food }); one.prepend(icon('utensils')); return one })(), [2, 6].map(n => chip(`${n} plugs or more`, minPlugs === n, () => { minPlugs = minPlugs === n ? 1 : n })),
       Object.entries(names).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([name]) => chip(name, networks.has(name), () => networks.has(name) ? networks.delete(name) : networks.add(name))))
   }
   const page = () => ({
@@ -702,7 +703,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
           h('div', { class: 'small' }, h('span', { class: 'power' }, kilowatts(one.charger)), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`)), nearFacts(one.charger)),
         round('plus', `Use ${one.charger.name}`, () => { closeDialog(); take(one) })))),
       found?.length > 80 && h('p', { class: 'note' }, `The first 80 of ${found.length}. Choose more power to see fewer.`),
-      found?.length > 0 && credits([...new Set(found.map(one => one.charger.attribution)), hasNear(found) && NEAR_CREDIT].filter(Boolean).join(' ')),
+      found?.length > 0 && credits([...new Set(found.map(one => one.charger.attribution)), hasNear(found) && NEAR_CREDIT]),
     ],
   })
   openDialog(page)
@@ -967,7 +968,7 @@ const views = {
         picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: 'An estimate. The map shows the road of the best plan.' })
           : estimated && message({ info: true, text: 'An estimate. The road to the chargers was not checked.' }),
         list, phone.matches && h('div', {}, h('h2', {}, 'Battery along the way'), chart(), h('h2', {}, 'All numbers'), table()),
-        credits(`${plan.sources.join('. ')}.`),
+        credits(plan.sources),
       ],
       foot: changed() ? [button('primary', 'plan', planAgain, 'Plan again')] : [],
     }
@@ -995,7 +996,7 @@ const views = {
           item('ban', 'Never use this charger', '', () => exclude(charger)),
           at > 0 && item('trash-2', 'Take it out of the trip', '', () => { kept.trip.splice(at, 1); keep(); back() })),
         charger?.network && [h('h2', {}, `${charger.network} in your plans`), networkSwitch(charger.network, () => render(true))],
-        charger && credits([charger.attribution, charger.near?.length && NEAR_CREDIT].filter(Boolean).join(' ')),
+        charger && credits([charger.attribution, charger.near?.length && NEAR_CREDIT]),
       ],
       foot: changed() ? [button('primary', 'plan', planAgain, 'Plan again')] : [],
     }
@@ -1056,14 +1057,16 @@ function chart() {
 }
 /** [floor] is a red dashed line, [planned] a dashed line of what a plan expected. */
 function batteryChart(line, floor, planned) {
-  const width = phone.matches ? 380 : Math.max(420, innerWidth - 570), height = 170, left = 40, bottom = 24, top = 8, right = 8, end = line.at(-1).distanceM || 1
+  // Large text needs more room for the numbers, and fewer of them below.
+  const big = parseFloat(getComputedStyle(document.body).fontSize) / 16
+  const width = phone.matches ? 380 : Math.max(420, innerWidth - 570), height = 170 * big, left = 40 * big, bottom = 24 * big, top = 8 * big, right = 8, end = line.at(-1).distanceM || 1
   const x = m => left + m / end * (width - left - right), y = p => height - bottom - p / 100 * (height - bottom - top)
   const points = line.map(p => `${x(p.distanceM).toFixed(1)},${y(p.percent).toFixed(1)}`).join(' ')
   const label = `Battery from ${percent(line[0].percent)} to ${percent(line.at(-1).percent)}, lowest ${percent(Math.min(...line.map(p => p.percent)))}`
   const svg = drawing('svg', { class: 'chart', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': label })
-  for (const p of [0, 25, 50, 75, 100]) svg.append(drawing('line', { class: 'rule', x1: left, x2: width - right, y1: y(p), y2: y(p) }), drawing('text', { x: left - 6, y: y(p) + 4, 'text-anchor': 'end' }, p + '%'))
+  for (const p of [0, 25, 50, 75, 100]) svg.append(drawing('line', { class: 'rule', x1: left, x2: width - right, y1: y(p), y2: y(p) }), drawing('text', { x: left - 6, y: y(p) + 4 * big, 'text-anchor': 'end' }, p + '%'))
   if (floor != null) svg.append(drawing('line', { class: 'floor', x1: left, x2: width - right, y1: y(floor), y2: y(floor) }))
-  for (const part of [0, .25, .5, .75, 1]) svg.append(drawing('text', { x: x(end * part), y: height - 6, 'text-anchor': part === 1 ? 'end' : part ? 'middle' : 'start' }, km(end * part)))
+  for (const part of big > 1.4 ? [0, .5, 1] : [0, .25, .5, .75, 1]) svg.append(drawing('text', { x: x(end * part), y: height - 6, 'text-anchor': part === 1 ? 'end' : part ? 'middle' : 'start' }, km(end * part)))
   svg.append(drawing('polygon', { class: 'under', points: `${x(0)},${y(0)} ${points} ${x(end)},${y(0)}` }), drawing('polyline', { class: 'curve', points }))
   if (planned) svg.append(drawing('polyline', { class: 'planned', points: planned.map(p => `${x(p.distanceM).toFixed(1)},${y(p.percent).toFixed(1)}`).join(' ') }))
   return svg
@@ -1341,7 +1344,8 @@ function fit(maxZoom = 13) {
   if (!bounds) return
   map.invalidateSize({ animate: false })
   const wide = !phone.matches
-  map.fitBounds(bounds, { animate: false, maxZoom, paddingTopLeft: wide ? [490, 60] : [50, 80],
+  // On a phone the credit is at the top, and large text makes it tall.
+  map.fitBounds(bounds, { animate: false, maxZoom, paddingTopLeft: wide ? [490, 60] : [50, map.attributionControl.getContainer().offsetHeight + 40],
     paddingBottomRight: wide ? [110, $('more').hidden ? 50 : $('more').offsetHeight + 50] : [90, Math.min(sheet.height(), innerHeight - 200) + 20] })
 }
 
