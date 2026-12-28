@@ -6,25 +6,26 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsBytes
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.headersOf
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.io.TempDir
-import yabrp.server.dataserver.CountryFiles
 import yabrp.server.dataserver.dataServer
-import yabrp.server.osm.SharedFiles
-import yabrp.server.osm.gzip
+import yabrp.server.files.FileStore
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.file.Path
+import java.time.Duration
+import java.time.Instant
 import java.util.zip.Deflater
+import java.util.zip.GZIPOutputStream
 import kotlin.io.path.name
 import kotlin.io.path.walk
 import kotlin.io.path.writeBytes
 import kotlin.test.Test
 import kotlin.test.assertContains
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
@@ -91,7 +92,8 @@ class ImportPlacesTest {
         if ("index" in it.url.encodedPath) respond(index) else respond(answer, headers = headersOf(HttpHeaders.ContentLength, "${size ?: answer.size}"))
     }) { install(HttpTimeout) }
 
-    private fun mine() = Places(dir.resolve("places"), geofabrikPlaces(geofabrik, dir) { said += it })
+    private fun store(name: String = "files") = FileStore(dir.resolve(name), listOf(PLACE_FILES))
+    private suspend fun load() = geofabrikPlaces("NO", geofabrik, dir) { said += it }
     private fun files() = dir.walk().map { it.name }.toList().sorted()
 
     @Test
@@ -101,46 +103,42 @@ class ImportPlacesTest {
     }
 
     @Test
-    fun `an import keeps the places and deletes the map, and a running server finds them`() = runBlocking {
-        val running = mine()
-        mine().load("NO")
-        assertContains(said.last(), "NO: 2 toilets, 1 restaurant, 1 hotel, 1 speed camera.")
-        assertEquals(listOf("NO.json.gz"), files())
-        assertNull(running.bytes("NO"))
-        running.look()
-        assertEquals(places.toSet(), readPlaces(running.bytes("NO")!!, "NO").toSet())
-        assertEquals(5, running.list.countries.single().count)
+    fun `an import keeps the places and deletes the map`() = runBlocking {
+        val bytes = load()
+        assertContains(said.last(), "2 toilets, 1 restaurant, 1 hotel, 1 speed camera.")
+        assertEquals(places.toSet(), readPlaces(bytes, "NO").toSet())
+        assertEquals(emptyList(), files())
+        assertContentEquals(bytes, load(), "the same places are the same file")
     }
 
     @Test
-    fun `half a map or a full disk changes nothing and leaves no map`() = runBlocking {
-        val files = mine()
-        files.load("NO")
-        val before = files.list
+    fun `half a map or a full disk gives nothing and leaves no map`() = runBlocking {
         answer = norway.copyOf(norway.size - 5)
-        assertContains(assertFailsWith<IllegalStateException> { files.load("NO") }.message!!, "ends too early")
+        assertContains(assertFailsWith<IllegalStateException> { load() }.message!!, "ends too early")
         size = Long.MAX_VALUE / 2
-        assertContains(assertFailsWith<IllegalStateException> { files.load("NO") }.message!!, "free")
-        assertEquals(listOf("NO.json.gz"), files())
-        assertEquals(before, mine().list)
+        assertContains(assertFailsWith<IllegalStateException> { load() }.message!!, "free")
+        assertEquals(emptyList(), files())
     }
 
     @Test
     fun `a data server makes the file once, and a yabrp server takes only that`() = testApplication {
-        val served = mine().apply { load("NO") }
-        application { dataServer(CountryFiles(dir.resolve("chargers"), listOf("NO")), osm = mapOf("places" to served)) }
-        assertContains(client.get("/v1/places.json").bodyAsText(), "ODbL")
+        val served = store("shared")
+        placeKeeper(geofabrik, served, dir).makeDue(setOf("NO"))
+        application { dataServer(served) }
         val asked = mutableListOf<String>()
         val http = HttpClient(MockEngine { request -> asked += request.url.encodedPath; respond(client.get(request.url.encodedPath).bodyAsBytes()) })
-        val yabrp = Places(dir.resolve("mine")) { SharedFiles(http, "http://data", "places").file(it, bytes(it)) }
-        repeat(2) { yabrp.load("NO") }
-        assertEquals(served.list.countries.single().sha256, yabrp.list.countries.single().sha256)
-        assertEquals(listOf("/v1/places.json", "/v1/places/NO.json.gz", "/v1/places.json"), asked)
+        val mine = store()
+        val keeper = sharedPlaceKeeper(mapOf("YABRP_DATA_URL" to "http://data"), http, mine)!!
+        keeper.makeDue(setOf("NO"))
+        keeper.makeDue(setOf("NO"), Instant.now() + Duration.ofDays(31))
+        assertEquals(places.toSet(), readPlaces(mine.find("places", "NO")!!.bytes, "NO").toSet())
+        assertEquals(listOf("/v1/files.json", "/v1/places/NO.json.gz", "/v1/files.json"), asked)
+        assertNull(sharedPlaceKeeper(mapOf("YABRP_CHARGER_SOURCE" to "osm"), http, mine), "nobody loads a map of gigabytes without asking")
     }
 
     @Test
     fun `a file from the internet with an impossible place is not taken, and an unknown kind does no harm`() {
-        fun file(places: String) = gzip("""{"format":1,"country":"NO","licence":"","licenceUrl":"","credit":"","changes":"","places":{$places}}""")
+        fun file(places: String) = ByteArrayOutputStream().apply { GZIPOutputStream(this).use { it.write("""{"format":1,"country":"NO","licence":"","licenceUrl":"","credit":"","changes":"","places":{$places}}""".toByteArray()) } }.toByteArray()
         assertEquals(listOf(OsmPlace(PlaceKind.CAFE, 60.0, 10.0, "A B")), readPlaces(file(""""CAFE":["60 10 A B"],"SPA":["1 1"]"""), "NO"))
         for (bad in listOf(""""CAFE":["91 10"]""", """"CAFE":["x"]""", """"CAFE":["NaN 10"]""", "")) assertFailsWith<IllegalStateException>(bad) { readPlaces(file(bad), "NO") }
         assertFailsWith<IllegalStateException> { readPlaces(file(""""CAFE":["60 10"]"""), "SE") }

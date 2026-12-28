@@ -11,6 +11,9 @@ import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.io.TempDir
 import yabrp.server.db.Database
 import yabrp.server.db.migrate
+import yabrp.server.files.FileEntry
+import yabrp.server.files.FileList
+import yabrp.server.files.sha256
 import yabrp.server.planner.Charger
 import yabrp.server.planner.Connector
 import yabrp.server.planner.LatLon
@@ -39,7 +42,7 @@ class SharedImporterTest {
         asked += request.url.toString()
         if (down) throw IOException("connection refused")
         when (request.url.encodedPath) {
-            "/v1/countries.json" -> respond(Json.encodeToString(CountryList(1, listOf(entry))))
+            "/v1/files.json" -> respond(Json.encodeToString(FileList(1, listOf(entry))))
             "/v1/chargers/NO.json.gz" -> respond(file)
             else -> respondError(HttpStatusCode.NotFound)
         }
@@ -52,7 +55,7 @@ class SharedImporterTest {
         import()
 
         assertEquals(listOf("osm:node/1"), stored())
-        assertEquals(listOf("https://data.example/v1/countries.json", "https://data.example/v1/chargers/NO.json.gz"), asked)
+        assertEquals(listOf("https://data.example/v1/files.json", "https://data.example/v1/chargers/NO.json.gz"), asked)
     }
 
     @Test
@@ -62,7 +65,7 @@ class SharedImporterTest {
 
         import()
 
-        assertEquals(listOf("https://data.example/v1/countries.json"), asked)
+        assertEquals(listOf("https://data.example/v1/files.json"), asked)
         assertEquals(listOf("osm:node/1"), stored())
     }
 
@@ -81,7 +84,7 @@ class SharedImporterTest {
         import()
         assertEquals(Instant.parse("2026-12-26T00:00:00Z"), runBlocking { store.summary() }.second)
 
-        entry = entry.copy(imported = "2026-12-27T00:00:00Z")
+        entry = entry.copy(asOf = "2026-12-27T00:00:00Z")
         import()
 
         assertEquals(Instant.parse("2026-12-27T00:00:00Z"), runBlocking { store.summary() }.second)
@@ -115,9 +118,9 @@ class SharedImporterTest {
         refused("checksum") { file = good.copyOf().also { it[30] = (it[30] + 1).toByte() } }
         refused("checksum") { entry = entry.copy(sha256 = "0".repeat(64)) }
         refused("too large") { entry = entry.copy(size = Int.MAX_VALUE) }
-        refused("stations") { entry = entry.copy(stations = 5) }
-        refused("time") { entry = entry.copy(imported = "yesterday") }
-        refused("time") { entry = entry.copy(imported = "2999-01-01T00:00:00Z") }
+        refused("entries") { entry = entry.copy(count = 5) }
+        refused("time") { entry = entry.copy(asOf = "yesterday") }
+        refused("time") { entry = entry.copy(asOf = "2999-01-01T00:00:00Z") }
         refused("format") { publish(ByteArray(100)) }
 
         down = false
@@ -182,8 +185,8 @@ class SharedImporterTest {
         entry = entry(bytes)
     }
 
-    private fun entry(bytes: ByteArray) = CountryEntry(
-        "NO", "osm", osm.licence, osm.licenceUrl, osm.credit, "changed", "2026-12-26T00:00:00Z", 1, bytes.size, sha256(bytes),
+    private fun entry(bytes: ByteArray) = FileEntry(
+        "chargers", "NO", "osm", osm.licence, osm.licenceUrl, osm.credit, "changed", "2026-12-26T00:00:00Z", 1, bytes.size, sha256(bytes),
     )
 
     private fun file(id: String) = writeCountryFile(

@@ -55,6 +55,23 @@ The first log holds the code, because you need it there. Who can read that log c
 
 Your code always works, whatever others try. After 10 different wrong codes in 10 minutes, an address only hears that it was too many.
 
+## Show a plan to somebody else
+
+On the page of a plan, Share makes a link for somebody without your code. It opens that one plan in a browser and nothing else. It ends after 1, 7 or 30 days, and in the same place you can take it back at once. Your start is hidden unless you want to show it: the link has only a square of about 5 by 5 km, and no road inside of it. All other stops are exact, also the last one, unless it is in that square.
+
+The link works where your server can be reached. With only a home network, it works only at home. With Tailscale, only for people in your network there. For everybody you need a domain, see below.
+
+## Live data from other tools
+
+Tools that were made to send live data to ABRP, for example for TeslaMate, can send it to yabrp. They need two things:
+
+- The address `https://your-server/abrp/1` in place of `https://api.iternio.com/1`. Many tools have ABRP's address fixed inside, so somebody has to change that one line.
+- As the token, what this shows: `docker compose exec yabrp yabrp send-token`. It can only send. `new-send-token` replaces it.
+
+Do not use your access code there. These tools put the token into the address of each request, and that ends up in logs.
+
+The page then offers the battery of the car for a new plan. yabrp keeps only the newest value, in memory and without the position.
+
 ## Update
 
 Make a backup first. Then, in the folder with `compose.yaml`:
@@ -114,6 +131,7 @@ You need none. Settings go into the file `.env` next to `compose.yaml`, one on e
 | `YABRP_PORT` | Another port than 8080 on your computer. Only with Compose. The log still says 8080. With `docker run`, change the first number of `-p 8080:8080` |
 | `YABRP_TOKEN` | Your own access code, 12 characters or more. yabrp then makes none |
 | `YABRP_NOBIL_KEY`, `YABRP_OCM_KEY` | Better charger data, see below |
+| `YABRP_FREE_PLUGS=off` | Asks nobody which plugs are free. Without it, yabrp asks the open national feeds of the Netherlands, France, Finland and Lithuania, for the whole country and only when a plan goes there |
 | `YABRP_CHARGER_COUNTRIES` | Countries to load at the start and not with the first trip, for example `NO,SE` |
 | `YABRP_OSRM_URL`, `YABRP_PHOTON_URL` | Your own road server and place search, see below |
 | `YABRP_GOOGLE_SERVER_KEY` | Roads with traffic, heights and place search from Google, instead of the free services. Google wants a billing account. Then plans do not survive a restart, because Google does not allow storing its data |
@@ -132,7 +150,7 @@ Without a key, yabrp uses services that others run for free. It names itself to 
 | Heights | [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) | Open data, with credit | Keeps up to 500 MB |
 | Map in the browser | [OpenStreetMap](https://operations.osmfoundation.org/policies/tiles/) | Normal viewing, with credit | Your browser loads it, not the server |
 | Map in the app | [OpenFreeMap](https://openfreemap.org/) | No limit | The phone loads it, not the server |
-| Chargers, tunnels and bridges | Official registers of Germany, the Netherlands and France. [Overpass of Christian Dresel](https://ovp.dresel.systems/) for the rest of Europe | "Fair" use | The chargers of each country once a day, its tunnels and bridges once a month |
+| Chargers, tunnels and bridges | Official registers of Germany, the Netherlands, France, Finland and Lithuania. [Overpass of Christian Dresel](https://ovp.dresel.systems/) for the rest of Europe | "Fair" use | The chargers of each country once a day, its tunnels and bridges once a month |
 
 None of them promises to be there tomorrow. For a trip now and then they are enough. **If you plan every day, run your own road server and place search**: the limit of the road server counts everybody who uses yabrp, and FOSSGIS may block yabrp when we are too many. The others can stay.
 
@@ -140,13 +158,15 @@ Chargers will later come from a shared yabrp data server. It has no address yet.
 
 ## Toilets, food, hotels and speed cameras
 
-These come from OpenStreetMap, and only when you ask for them. No screen shows them yet.
+These come from OpenStreetMap. No screen shows them yet.
 
 ```sh
 docker compose exec yabrp yabrp import-places NO
 ```
 
-It loads the whole map of the country from [Geofabrik](https://download.geofabrik.de/), keeps what yabrp needs in `places.db`, and deletes the map. Measured for Norway on 28 December 2026: a download of 1.4 GB in 13 minutes, 69 seconds to read it, and 2 MB that stay. The disk needs 1 GB more than the download for that time. Other countries on that day: Denmark 0.5 GB, Finland 0.8 GB, Sweden 1.1 GB, Germany 4.9 GB. A backup does not have these places. Run the command again when you want newer ones.
+It loads the whole map of the country from [Geofabrik](https://download.geofabrik.de/), keeps the few places that yabrp needs, and deletes the map. Measured for Norway on 28 December 2026: a download of 1.4 GB in 13 minutes, and 69 seconds to read it. The disk needs 1 GB more than the download for that time. Other countries on that day: Denmark 0.5 GB, Finland 0.8 GB, Sweden 1.1 GB, Germany 4.9 GB. Then restart yabrp with `docker compose restart yabrp`. Run both again when you want newer places.
+
+When the shared data server has an address, your server gets these places from there by itself, in a small file, and you do not need the command.
 
 ## Your own road server and place search
 

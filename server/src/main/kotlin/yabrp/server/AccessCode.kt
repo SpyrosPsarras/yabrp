@@ -36,7 +36,7 @@ class AccessCode private constructor(private val own: String?, private val file:
         val random = SecureRandom()
         val code = List(3) { List(4) { LETTERS[random.nextInt(LETTERS.length)] }.joinToString("") }.joinToString("-")
         file.parent.createDirectories()
-        val part = file.resolveSibling("access-code.part").apply { deleteIfExists() }
+        val part = file.resolveSibling("${file.fileName}.part").apply { deleteIfExists() }
         Files.createFile(part, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
         part.writeText("$code\n")
         Files.move(part, file, REPLACE_EXISTING, ATOMIC_MOVE)
@@ -45,11 +45,15 @@ class AccessCode private constructor(private val own: String?, private val file:
 
     /** A made code also fits with capitals and without its lines, because people type it on a phone. */
     fun matches(given: String): Boolean {
+        if (own == null && !file.exists()) return false
         fun plain(text: String) = if (own != null) text else text.lowercase().filter { it.isLetterOrDigit() }
         return MessageDigest.isEqual(plain(current()).toByteArray(), plain(given).toByteArray())
     }
 
     companion object {
+        /** A second code that may only send live data, for tools of others. It does not exist until somebody asks for it. */
+        fun toSend(dataDir: Path) = AccessCode(null, dataDir.resolve("send-token"))
+
         /** Null for the test sources without YABRP_TOKEN. Then only this machine may connect. */
         fun of(env: Map<String, String>, dataDir: Path): AccessCode? {
             val own = env.setting("YABRP_TOKEN")

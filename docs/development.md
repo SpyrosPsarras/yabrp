@@ -13,7 +13,8 @@ Each issue works in its own package, with tests in the same package under `src/t
 | I16 live correction, I14 telemetry | `yabrp.server.plans` | `yabrp.shared.live`, `yabrp.shared.api` (`Live.kt`) | none |
 | I8 access code | `yabrp.server` (`AccessCode.kt`) | none | none, `0001_accounts.sql` stays empty |
 | I9 vehicles | `yabrp.server.vehicles` | `yabrp.shared.vehicles` | `0002_vehicles.sql` |
-| I30 shared data server | `yabrp.server.dataserver`, and the download in `yabrp.server.chargers` and `yabrp.server.structures` | none | none |
+| I30 shared data server | `yabrp.server.dataserver` and `yabrp.server.files`, and the download in `yabrp.server.chargers` and `yabrp.server.structures` | none | none |
+| I21 free plugs | `yabrp.server.plugs` | `yabrp.shared.plan` (`PlugsNow`) | `0010_plug_ids.sql` |
 
 Files that several issues touch:
 
@@ -251,6 +252,26 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
 
+## Free plugs
+
+`yabrp.server.plugs`. A charger of a plan has `now`: how many of its plugs are free, broken and known, and when the source said so (`PlugsNow`). `GET /api/v1/plans/{id}/plugs` gives the newest for all chargers of a plan, by their ID. [data-server.md](data-server.md#free-plugs) has the sources.
+
+| Rule | Number |
+|---|---|
+| Changes a plan | only news of the last 15 minutes. Up to 30 minutes it is shown |
+| All plugs in use | counts as 15 minutes of waiting for a car that is there now, and nothing for one that comes in an hour |
+| All plugs broken | counts as 30 minutes for a car that is there within 6 hours |
+
+The numbers are estimates. They decide only between chargers that are almost as good, and the times of the plan do not have them. `wait` in `Search.kt` holds them.
+
+## Links and live data for others
+
+**A link to a plan.** `POST /api/v1/plans/{id}/links` with `{"days":7,"exactStart":false}` gives `path`, which goes behind the address of the server. `GET /api/v1/links` lists the links, `DELETE /api/v1/links/{id}` takes one back. The page `shared.html` asks `/shared/plan` with the secret, which is behind the `#` and so in no log of a proxy. The database has only its SHA-256 and a copy of the plan (`SharedPlan`), made when the link is made. With Google there are no links, because its roads may not be stored.
+
+A hidden start is a square of a fixed grid. Everything inside it is left out, and the metres count only the road that is shown. A circle around the home would give its middle away after a few links, and the true length of the first leg would lead back to the door.
+
+**ABRP's format.** `GET` and `POST /abrp/1/tlm/send` and `/abrp/1/tlm/bulk` take what ABRP's [telemetry API](https://abetterrouteplanner.com/resources/api/telemetry) takes: parameters in the address, a form or JSON, also mixed. The token is the access code or the send token. Tried on 28 December 2026 with [teslamate-abrp](https://github.com/fetzu/teslamate-abrp), with a made-up car on an MQTT broker and only the address changed in its code. It has no setting for the address.
+
 ## Tunnels and bridges
 
 `yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner does not use it yet.
@@ -264,15 +285,23 @@ structures.credit
 
 It never waits for a network. `withinM` is 8 for a road that comes from OpenStreetMap and 20 for one of Google. `along` can be left out. Then the metres are those of the line itself.
 
-Checked on 28 December 2026 against the surveyed road heights of the Norwegian road authority (NVDB), a height every 200 m. Climb in metres:
+Checked on 28 December 2026 against the surveyed road heights of the Norwegian road authority, a height every 200 m. Climb in metres, and in brackets how far the worst 5% of the heights are off:
 
 | Road | Surveyed | Terrain | `roadHeights` | Straight through tunnels and bridges | The same, following the terrain only beyond ±5 m |
 |---|---|---|---|---|---|
-| Voss to Bergen, 100 km | 761 | 5,274 | 1,411 | 1,375 | 799 |
-| E6 Vinstra to Sjoa past Kvam, 18 km | 298 | 1,032 | 330 | 326 | 255 |
-| Lysebotn to Sirdal, 35 km | 1,222 | 1,546 | 1,183 | 1,305 | 1,150 |
+| Voss to Bergen, 100 km | 774 | 5,301 (233) | 1,570 (68) | 1,406 (24) | 808 (22) |
+| E6 Vinstra to Sjoa past Kvam, 18 km | 298 | 1,037 (642) | 336 (7) | 326 (11) | 255 (16) |
+| Lysebotn to Sirdal, 35 km | 1,222 | 1,547 (18) | 1,270 (17) | 1,306 (17) | 1,150 (20) |
 
-So real tunnels fix the wrong heights: the worst 5% are off by 25 m or more between Voss and Bergen, and by 68 m with `roadHeights`. On the Lysebotn road `roadHeights` is off by 133 m there and the real tunnel by 17 m. The climb that is left over is noise of the terrain on a road cut into a mountainside, and not tunnels.
+To repeat it, with a folder that keeps what it downloads. The first run takes some minutes:
+
+```sh
+YABRP_SURVEY=$HOME/yabrp-survey ./gradlew :server:test --tests '*SurveyedRoads*' --rerun -i
+```
+
+The surveyed heights are from Statens vegvesen, Nasjonal vegdatabank (NVDB), under the [Norwegian Licence for Open Government Data](https://www.nvdb.no/en/how-to-use-nvdb/terms-of-use-of-data-in-nvdb/). The repository has none of them.
+
+The real tunnels matter where many short ones follow each other, as between Voss and Bergen. There `roadHeights` alone is off by up to 68 m. On the other two roads it is as good. The climb that is left over is mostly noise of the terrain beside a road cut into a mountainside, and not tunnels.
 
 ## Where things are set
 

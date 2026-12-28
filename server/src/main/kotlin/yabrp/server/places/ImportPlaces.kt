@@ -20,9 +20,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
 import yabrp.server.chargers.importClient
-import yabrp.server.osm.OsmFiles
+import yabrp.server.chargers.SHARED_DATA_SERVER
+import yabrp.server.chargers.setting
+import yabrp.server.files.FileKeeper
+import yabrp.server.files.FileStore
+import yabrp.server.files.Made
+import yabrp.server.files.SharedFiles
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Duration
 import java.util.Locale
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
@@ -49,32 +55,47 @@ fun main(args: Array<String>) {
     }
     val dataDir = Path.of(System.getenv("YABRP_DATA_DIR") ?: "/data")
     val failed = importClient().use { client ->
-        val files = Places(dataDir.resolve("places"), geofabrikPlaces(client, dataDir) { println(it) })
+        val files = FileStore(dataDir.resolve("files"), listOf(PLACE_FILES))
         countries.filter { country ->
-            runCatching { runBlocking { files.load(country) } }
+            runCatching { files.publish(PLACE_FILES, country, runBlocking { geofabrikPlaces(country, client, dataDir) { println("$country: $it") } }) }
                 .onFailure { System.err.println("$country: import failed, the old places stay. ${it.message ?: it.javaClass.simpleName}") }.isFailure
         }
     }
+    println("Restart yabrp now, so that the server takes them")
     if (failed.isNotEmpty()) exitProcess(1)
 }
 
 private val log = LoggerFactory.getLogger("yabrp.places")
 
+/** A country is a download of gigabytes, so not often, and not soon again after a failure. */
+private val EVERY = Duration.ofDays(30)
+private val RETRY = Duration.ofDays(1)
+
+/** For the data server: makes the places from the map of the country. */
+fun placeKeeper(client: HttpClient, files: FileStore, dataDir: Path) = FileKeeper(files, PLACE_FILES, EVERY, RETRY) { country -> Made(geofabrikPlaces(country, client, dataDir) { log.info("$country: $it") }) }
+
+/** For a yabrp server: takes them from the data server. Null without one, and then only the command import-places loads them. */
+fun sharedPlaceKeeper(env: Map<String, String>, client: HttpClient, files: FileStore): FileKeeper? {
+    val url = (env.setting("YABRP_DATA_URL") ?: SHARED_DATA_SERVER).takeIf { env.setting("YABRP_CHARGER_SOURCE") in listOf(null, "shared") } ?: return null
+    val shared = SharedFiles(client, url)
+    return FileKeeper(files, PLACE_FILES, EVERY, RETRY) { shared.file(PLACE_FILES, it, files.find(PLACE_FILES.name, it)?.bytes) }
+}
+
 /** Loads the map of a country from Geofabrik, keeps the places that yabrp shows, and deletes the map. */
-fun geofabrikPlaces(client: HttpClient, dataDir: Path, say: (String) -> Unit = log::info): suspend OsmFiles<*>.(String) -> ByteArray = { country ->
+suspend fun geofabrikPlaces(country: String, client: HttpClient, dataDir: Path, say: (String) -> Unit): ByteArray {
     val url = checkNotNull(mapFile(client.get(FILES).run { check(status.isSuccess()) { "Geofabrik answered with HTTP status ${status.value}" }; bodyAsText() }, country)) { "Geofabrik has no map of $country" }
     dataDir.createDirectories()
     val map = dataDir.resolve("map-$country.osm.pbf")
     try {
         val start = TimeSource.Monotonic.markNow()
-        load(client, url, map) { say("$country: $it") }
+        load(client, url, map, say)
         val loaded = start.elapsedNow()
         val size = map.fileSize()
         val places = withContext(Dispatchers.IO) { places(map) }
         check(places.isNotEmpty()) { "The map has no places" }
         val counts = places.groupingBy { it.kind }.eachCount().toSortedMap().entries.joinToString { (kind, count) -> "$count ${kind.name.lowercase().replace('_', ' ')}" }
-        writePlaces(country, places).also {
-            say("$country: $counts. Loaded ${size / MB} MB in ${loaded.inWholeSeconds} s, read in ${(start.elapsedNow() - loaded).inWholeSeconds} s. ${it.size / 1000} kB stay")
+        return writePlaces(country, places).also {
+            say("$counts. Loaded ${size / MB} MB in ${loaded.inWholeSeconds} s, read in ${(start.elapsedNow() - loaded).inWholeSeconds} s. ${it.size / 1000} kB stay")
         }
     } finally {
         map.deleteIfExists()

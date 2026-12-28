@@ -53,7 +53,7 @@ internal fun VehicleProfile.plug(charger: Charger, minKw: Double, wanted: Set<Ve
     .maxByOrNull { (plug, kw) -> min(kw, if (plug == VehiclePlug.TYPE2) acKw else dcKw) }
     ?.let { (plug, kw) -> Plugged(charger, plug, kw, Charging(this, plug, kw)) }
 
-internal fun Plugged.forUser() = PlanCharger(charger.id, charger.name, charger.network, plug, powerKw, charger.attribution, plugs)
+internal fun Plugged.forUser() = PlanCharger(charger.id, charger.name, charger.network, plug, powerKw, charger.attribution, plugs, now)
 
 /** The chargers for this car along [line], in the order of the road, at most [count]. Close ones win when there are more. */
 internal fun VehicleProfile.along(line: List<LatLon>, chargers: List<Charger>, minKw: Double, count: Int): List<FoundCharger> {

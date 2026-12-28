@@ -4,26 +4,26 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import yabrp.server.chargers.OSM_CREDIT
 import yabrp.server.chargers.fileJson
-import yabrp.server.osm.OSM_FORMAT
-import yabrp.server.osm.OSM_LICENCE
-import yabrp.server.osm.OSM_LICENCE_URL
-import yabrp.server.osm.OsmFiles
-import yabrp.server.osm.gunzip
-import yabrp.server.osm.gzip
-import java.nio.file.Path
-import java.time.Duration
+import yabrp.server.files.About
+import yabrp.server.files.FileKind
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.Locale
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 private const val CHANGES = "yabrp kept only public toilets, places to eat, hotels and speed cameras, and of a building only one corner."
 private const val LONGEST_NAME = 100
+private const val PLACES_FORMAT = 1
+private const val MAX_PLACES_BYTES = 8_000_000
+private const val MAX_UNPACKED_BYTES = 32_000_000
+private const val LICENCE = "ODbL 1.0"
+private const val LICENCE_URL = "https://opendatacommons.org/licenses/odbl/1-0/"
 
 enum class PlaceKind { TOILETS, RESTAURANT, CAFE, FAST_FOOD, HOTEL, SPEED_CAMERA }
 
 /** [maxSpeed] and [direction] are only of a speed camera, as they are in OpenStreetMap. Most cameras have no direction. */
 data class OsmPlace(val kind: PlaceKind, val lat: Double, val lon: Double, val name: String? = null, val maxSpeed: String? = null, val direction: String? = null)
-
-/** What a driver may look for near a charger, and the speed cameras. After a failure it waits a day, because a try can cost gigabytes. */
-class Places(dir: Path, fetch: suspend OsmFiles<*>.(country: String) -> ByteArray) : OsmFiles<OsmPlace>(dir, "places", ::readPlaces, Duration.ofDays(1), fetch)
 
 /** All places of one country, as `/v1/places/NO.json.gz`. The licence travels with the data. */
 @Serializable
@@ -43,17 +43,24 @@ private fun text(place: OsmPlace): String {
 /** The same places always give the same bytes. */
 fun writePlaces(country: String, places: List<OsmPlace>): ByteArray {
     val texts = places.groupBy { it.kind }.toSortedMap().map { (kind, same) -> kind.name to same.map(::text).distinct().sorted() }.toMap()
-    return gzip(fileJson.encodeToString(PlacesFile(OSM_FORMAT, country, OSM_LICENCE, OSM_LICENCE_URL, OSM_CREDIT, CHANGES, texts)))
+    val bytes = ByteArrayOutputStream()
+    GZIPOutputStream(bytes).use { it.write(fileJson.encodeToString(PlacesFile(PLACES_FORMAT, country, LICENCE, LICENCE_URL, OSM_CREDIT, CHANGES, texts)).toByteArray()) }
+    return bytes.toByteArray()
 }
 
 /** Reads a file from the internet. Throws when anything in it cannot be right. */
 fun readPlaces(gzip: ByteArray, country: String): List<OsmPlace> {
+    check(gzip.size <= MAX_PLACES_BYTES) { "The places of $country are too large" }
     val file = try {
-        fileJson.decodeFromString<PlacesFile>(gunzip(gzip, "places of $country"))
+        val text = GZIPInputStream(gzip.inputStream()).use { it.readNBytes(MAX_UNPACKED_BYTES + 1) }
+        check(text.size <= MAX_UNPACKED_BYTES) { "The places of $country are too large" }
+        fileJson.decodeFromString<PlacesFile>(text.decodeToString())
+    } catch (e: IOException) {
+        throw IllegalStateException("The places of $country have an unexpected format", e)
     } catch (e: SerializationException) {
         throw IllegalStateException("The places of $country have an unexpected format", e)
     }
-    check(file.format == OSM_FORMAT && file.country == country) { "The file with the places of $country is of another country or version" }
+    check(file.format == PLACES_FORMAT && file.country == country) { "The file with the places of $country is of another country or version" }
     return file.places.flatMap { (name, texts) ->
         // A newer data server can have more kinds.
         val kind = PlaceKind.entries.find { it.name == name } ?: return@flatMap emptyList()
@@ -69,3 +76,6 @@ fun readPlaces(gzip: ByteArray, country: String): List<OsmPlace> {
         }
     }.also { check(it.isNotEmpty()) { "The file with the places of $country is empty" } }
 }
+
+/** The places as a kind of country file. */
+val PLACE_FILES = FileKind("places", MAX_PLACES_BYTES) { bytes, country -> About("osm", LICENCE, LICENCE_URL, OSM_CREDIT, CHANGES, readPlaces(bytes, country).size) }

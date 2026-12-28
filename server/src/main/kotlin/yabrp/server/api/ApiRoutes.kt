@@ -10,9 +10,11 @@ import io.ktor.server.plugins.bodylimit.RequestBodyLimit
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.contentType
 import io.ktor.server.request.receiveText
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.RoutingContext
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
@@ -39,6 +41,7 @@ import yabrp.server.chargers.RoadChargers
 import yabrp.server.google.MAX_PLACES
 import yabrp.server.google.PlaceSearch
 import yabrp.server.google.SOURCE_UNAVAILABLE
+import yabrp.server.google.withoutMessage
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
@@ -51,6 +54,9 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.NoLiveTrip
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
+import yabrp.server.share.LinkStore
+import yabrp.server.share.nameOf
+import yabrp.server.share.shared
 import yabrp.server.vehicles.catalogue
 import yabrp.server.vehicles.details
 import yabrp.server.visitor
@@ -64,6 +70,7 @@ import yabrp.shared.api.RoadReply
 import yabrp.shared.api.RoadRequest
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
+import yabrp.shared.api.ShareRequest
 import yabrp.shared.api.ShownAverage
 import yabrp.shared.api.Status
 import yabrp.shared.api.VehicleSummary
@@ -73,6 +80,7 @@ import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.facts
 import yabrp.shared.plan.with
 import java.time.Instant
@@ -112,7 +120,7 @@ fun Application.installErrorReplies() {
         // The page is gone, so there is nobody to answer.
         exception<CancellationException> { _, _ -> }
         exception<Throwable> { call, e ->
-            log.error("A request failed", e)
+            log.error("A request failed", e.withoutMessage())
             call.respond(HttpStatusCode.InternalServerError, ApiError("INTERNAL", "Something went wrong on the server. Its log says more"))
         }
         status(HttpStatusCode.NotFound) { call, status -> call.respond(status, ApiError("NOT_FOUND", "This address does not exist")) }
@@ -120,7 +128,14 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration) =
+fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant) {
+    // Outside of the code: only what is behind one link.
+    get("/shared/plan") {
+        val secret = call.request.headers["Authorization"].orEmpty().removePrefix("Bearer ")
+        val plan = withContext(Dispatchers.IO) { links?.find(secret, clock().toEpochMilli()) }
+        call.response.header("Cache-Control", "no-store")
+        if (plan == null) call.respond(HttpStatusCode.Gone, ApiError("NO_LINK", "This link has ended, or its owner took it back")) else call.respond(plan)
+    }
     route("/api/v1") {
         if (code != null) {
             val guesses = Guesses()
@@ -219,6 +234,29 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
         get("/networks") { call.respond(chargers.networks()) }
         get("/plans/{id}") { call.respond(plans.find(call.parameters["id"]!!) ?: throw notFound("This plan")) }
         get("/plans/{id}/trace") { call.respond(plans.trace(call.parameters["id"]!!) ?: throw notFound("This plan")) }
+        get("/plans/{id}/plugs") {
+            val plan = plans.find(call.parameters["id"]!!)?.plan ?: throw notFound("This plan")
+            val wanted = plan.stops.mapNotNull { it.charger }
+            val here = chargers.find(wanted.map { it.id }.toSet()).let { (near as? RoadChargers)?.now(it) ?: it }.associateBy { it.id }
+            // The answer has only the stops where somebody knows it.
+            call.respond(
+                wanted.mapNotNull { stop -> here[stop.id]?.connectors?.find { it.plug.name == stop.plug.name && it.powerKw == stop.powerKw }?.now?.let { stop.id to it } }.toMap(),
+            )
+        }
+        post("/plans/{id}/links") {
+            val wish = read<ShareRequest>()
+            val (plan, start) = plans.shareable(call.parameters["id"]!!) ?: throw notFound("This plan")
+            if (links == null) throw badRequest("This server may not keep a plan, because Google gives its roads")
+            if (plan.status != PlanStatus.OK) throw badRequest("Only a plan that works can be shared")
+            val now = clock().toEpochMilli()
+            val copy = shared(plan, nameOf(plan, wish.exactStart), start.toEpochMilli(), now + wish.days * 86_400_000L, wish.exactStart)
+            call.respond(withContext(Dispatchers.IO) { links.add(copy, now) } ?: throw badRequest("There are too many links. Take some back first"))
+        }
+        get("/links") { call.respond(withContext(Dispatchers.IO) { links?.all(clock().toEpochMilli()) }.orEmpty()) }
+        delete("/links/{id}") {
+            if (withContext(Dispatchers.IO) { links?.remove(call.parameters["id"]!!) } != true) throw notFound("This link")
+            call.respond(HttpStatusCode.NoContent)
+        }
         post("/plans/{id}/live") {
             val body = json()
             val request = decode<LiveRequest>(body)
@@ -234,6 +272,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
         }
         get("/telemetry/latest") { call.respond(telemetry.latest() ?: throw notFound("A battery value")) }
     }
+}
 
 private fun line(text: String): List<LatLon> {
     val points = try {

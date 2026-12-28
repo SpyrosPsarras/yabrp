@@ -40,6 +40,8 @@ val sources = listOf(
     Source("irve", null, setOf("FR"), "Licence Ouverte", "https://www.etalab.gouv.fr/licence-ouverte-open-licence", IRVE_CREDIT) { access, _ ->
         IrveImporter(access.client)
     },
+    Source("fintraffic", null, setOf("FI"), "CC BY 4.0", CC_BY, FINTRAFFIC_CREDIT) { access, _ -> FinlandImporter(access.client) },
+    Source("vialietuva", null, setOf("LT"), "CC BY 4.0", CC_BY, VIALIETUVA_CREDIT) { access, _ -> LithuaniaImporter(access.client) },
     Source("ocm", "YABRP_OCM_KEY", null, "CC BY 4.0, or the licence named at the station", CC_BY, "Open Charge Map") { access, key ->
         OcmImporter(access.client, key, access.forSharing)
     },
