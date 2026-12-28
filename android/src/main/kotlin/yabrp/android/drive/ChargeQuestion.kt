@@ -41,7 +41,7 @@ import kotlin.math.roundToInt
 /** The car stood at a charger of the plan, and nobody told the battery since. yabrp must not guess that it charged. */
 data class ChargeQuestion(
     val charger: String,
-    /** What yabrp counts with until there is an answer: the battery without a charge. */
+    /** What yabrp counted with when the car left the charger: the battery without a charge. */
     val batteryPercent: Double,
     /** What the plan had for leaving. It is only a suggestion. */
     val plannedPercent: Double,

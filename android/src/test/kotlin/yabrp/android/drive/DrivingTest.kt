@@ -354,6 +354,7 @@ class DrivingTest {
         demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 5_000 }
         driving.paused.value = true
         val question = ChargeQuestion("Charger A, Hamar", 21.4, 80.0)
+        assertTrue(state.status!!.batteryPercent > 21.4)
         val (car, screen) = car()
         val alert = chargeAlert(3, question, driving) { }
         assertEquals("Did you charge to 80%?", alert.title.toString())
@@ -370,6 +371,29 @@ class DrivingTest {
         tap(rows(page)[0])
         assertNull(driving.chargeQuestion.value)
         assertEquals(75.0, state.status!!.batteryPercent, 0.6)
+    }
+
+    @Test
+    fun `a late answer about the charge counts from the charger, and not from here`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        driving.paused.value = true
+        val now = state.status!!.batteryPercent
+        // At the charger yabrp counted with 10 points more than now, so the car used 10 since then.
+        driving.chargeQuestion.value = ChargeQuestion("Charger A", now + 10, 80.0)
+        driving.charged(80)
+        assertEquals(70.0, state.status!!.batteryPercent, 0.6)
+        driving.charged(50)
+        assertEquals("no question, so no answer", 70.0, state.status!!.batteryPercent, 0.6)
+    }
+
+    @Test
+    fun `the answer about the charge also counts at the destination`() {
+        demoUntil(DemoKind.NORMAL, roadPlan()) { it.arrived }
+        wait(2.0)
+        val now = state.status!!.batteryPercent
+        driving.chargeQuestion.value = ChargeQuestion("Charger A", now, 80.0)
+        driving.charged(80)
+        assertEquals(80.0, state.status!!.batteryPercent, 0.6)
     }
 
     @Test

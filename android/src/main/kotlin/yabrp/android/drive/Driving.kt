@@ -30,6 +30,7 @@ import yabrp.shared.api.PlanResponse
 import yabrp.shared.geo.LatLon
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 val Context.driving get() = (applicationContext as App).driving
 
@@ -85,10 +86,15 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** Set it when the car stood at a charger of the plan and nobody told the battery since. The screens ask until [charged]. */
     val chargeQuestion = MutableStateFlow<ChargeQuestion?>(null)
 
-    /** The answer of the driver. Null: the car did not charge, so the battery stays as it is. */
+    /**
+     * The answer of the driver. Null: the car did not charge, so the battery stays as it is. The number is what the car had when it
+     * left the charger. An answer can come much later, so what the car used since then goes off.
+     */
     fun charged(percent: Int?) {
+        val question = chargeQuestion.value ?: return
         chargeQuestion.value = null
-        if (percent != null) live.type(percent)
+        val now = live.state.value.status?.batteryPercent ?: return
+        if (percent != null) live.type((percent - (question.batteryPercent - now).coerceAtLeast(0.0)).roundToInt().coerceIn(0, 100))
     }
 
     /** Another navigation app took over: no turns, no voice and nothing for the car's own display. */
