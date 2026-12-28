@@ -103,7 +103,7 @@ YABRP_DOMAIN=yabrp.example.org
 COMPOSE_PROFILES=domain
 ```
 
-After `docker compose up -d`, Caddy gets a certificate by itself and the address is `https://yabrp.example.org`. Never forward port 8080: it has no HTTPS.
+After `docker compose up -d`, Caddy gets a certificate by itself and the address is `https://yabrp.example.org`. Port 8080 then answers only on the server itself, so use the domain at home too. Without a domain, never forward port 8080 in your router: it has no HTTPS.
 
 ## Settings
 
@@ -118,7 +118,7 @@ You need none. Settings go into the file `.env` next to `compose.yaml`, one on e
 | `YABRP_OSRM_URL`, `YABRP_PHOTON_URL` | Your own road server and place search, see below |
 | `YABRP_GOOGLE_SERVER_KEY` | Roads with traffic, heights and place search from Google, instead of the free services. Google wants a billing account. Then plans do not survive a restart, because Google does not allow storing its data |
 | `YABRP_GOOGLE_ANDROID_KEY` | Google's map and navigation in the app |
-| `YABRP_BEHIND_PROXY=1` | Only behind your own reverse proxy with HTTPS. Without it, all visitors count as one when the server counts wrong codes. With the `domain` profile it is set for you |
+| `YABRP_BEHIND_PROXY=1` | Only behind your own reverse proxy with HTTPS, and only when nobody can reach port 8080 past it. Without it, all visitors count as one when the server counts wrong codes. With the `domain` profile it is set for you |
 
 ## Where the data comes from
 
