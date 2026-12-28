@@ -91,8 +91,8 @@ private class RoadLine(plan: Plan) {
 
     private val cuts = cuts(line.map { it.latLon }, plan.stops, plan.turns)
 
-    /** From [fromM] of the plan to its stop number [stop]. */
-    fun to(fromM: Double, stop: Int) = cuts.getOrElse(stop) { Double.MAX_VALUE }.let { end -> line.part(minOf(fromM * scale, end), end) }
+    /** From [fromM] of the plan to its stop number [stop], and not from before the stop in front of it: the way in is no way out. */
+    fun to(fromM: Double, stop: Int) = cuts.getOrElse(stop) { Double.MAX_VALUE }.let { end -> line.part((fromM * scale).coerceIn(cuts.getOrElse(stop - 1) { 0.0 }.coerceAtMost(end), end), end) }
 
     /** All that is left, part by part. */
     fun partsFrom(fromM: Double, stop: Int) = listOf(to(fromM, stop)) + (stop until cuts.lastIndex).map { line.part(cuts[it], if (it + 1 == cuts.lastIndex) Double.MAX_VALUE else cuts[it + 1]) }

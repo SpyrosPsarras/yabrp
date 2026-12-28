@@ -51,6 +51,7 @@ class TurnGuide(private val plan: Plan) {
     private val ends = cuts(line, plan.stops, plan.turns).withIndex().filter { (i, _) -> plan.stops[i].chargeMinutes > 0 }.map { (i, metres) -> End(i, metres, plan.stops[i].run { charger?.network ?: name.substringBefore(',') }) }
     private val turns = plan.turns.map(::named)
     private var index = 0
+    private var lastStop: Int? = null
     private var last: Pair<Double, Double>? = null
     private var said = -1 to 0
     private var toldStop = -1
@@ -79,6 +80,9 @@ class TurnGuide(private val plan: Plan) {
         val end = ends.find { it.stop == stop }
         // A point more, so that the car can stand a bit behind it.
         val lastPoint = end?.let { lineM.binarySearch(it.lineM).let { i -> if (i >= 0) i else -i - 1 } }?.coerceIn(1, line.lastIndex) ?: line.lastIndex
+        // The car was at the stop, so on the same road it is now on the way out.
+        if (lastStop != stop) ends.find { it.stop == lastStop }?.let { was -> index = max(index, lineM.indexOfFirst { it >= was.lineM - 5 }) }
+        lastStop = stop
         index = min(index, lastPoint)
         // First only the road just ahead, because a road can pass the same place twice.
         val ahead = lineM.binarySearch(lineM[index] + 3_000).let { if (it >= 0) it else -it - 1 }.coerceIn(index, lastPoint)

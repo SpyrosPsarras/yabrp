@@ -94,11 +94,17 @@ class ChargeStopTest {
         drive(P(0.0, 21.4), each = ::quiet)
         assertTrue(status.pastChargeStop && status.passedChargeStop == null, "$status")
         assertEquals(1_400.0, status.chargeStopM!!, 20.0)
-        drive(P(0.0, 20.35), P(0.06, 20.35), P(0.06, 20.0), kmh = 30.0, each = ::quiet)
+        assertEquals(plan.stops[1].distanceM, status.openEndM)
+        assertTrue(status.distanceM <= status.openEndM!!)
+        drive(P(0.0, 20.35), P(0.06, 20.35), P(0.06, 20.0), kmh = 30.0) {
+            quiet()
+            assertTrue(status.expectedPercent > 17, "$status")
+        }
         assertFalse(status.pastChargeStop)
         dongle = false
         stand(25)
         assertNull(status.chargeStop, "it has been there")
+        assertNull(status.openEndM)
         percent = 65.0
         drive(P(0.06, 20.35), P(0.0, 20.35), P(0.0, 22.0))
         assertEquals(1, tracker.unseenCharge)
@@ -177,5 +183,63 @@ class ChargeStopTest {
         assertNull(late.status().passedChargeStop)
         near(41_100.0, late.status().distanceM, 500.0)
         near(plan.battery.last().percent + 19.5 * use, late.status().expectedPercent, 1.5)
+    }
+
+    @Test
+    fun `a low battery stays a warning while the car looks for the charger`() {
+        // The plan was made with 28%, but the real car has 15% at departure.
+        percent = 15.0
+        drive(P(0.0, 18.0))
+        assertTrue(status.notices.any { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }, "The approach must already warn")
+        drive(P(0.0, 20.35), P(0.0, 21.4))
+        assertTrue(status.batteryPercent < 6.0)
+        assertTrue(status.notices.any { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }, "The low battery did not improve, and the missed charger is now 1.4 km behind: $status")
+    }
+
+    @Test
+    fun `who turns round on the way in has not passed the charger`() {
+        drive(P(0.0, 20.35), P(0.06, 20.35), P(0.06, 20.0))
+        // No wait, no charge. Return south on the approach road instead of going on north.
+        drive(P(0.06, 20.35), P(0.0, 20.35), P(0.0, 18.5))
+        assertEquals(1, status.chargeStop, "Only the way in has been driven, so this is not a passed charger: $status")
+    }
+
+    @Test
+    fun `no position is no stop`() {
+        drive(P(0.0, 20.6))
+        repeat(80) { utc += 5; percent -= 0.03; tracker.add(LiveSample(utc, percent, speed = 90.0)) }
+        assertEquals(1, status.chargeStop, "No position or stop evidence arrived, but the car consumed energy at 90 kmh: $status")
+    }
+
+    @Test
+    fun `a gap over the stop is no charge`() {
+        drive(P(0.0, 19.0))
+        utc += 600
+        here = P(0.0, 25.0)
+        percent -= 6 * use
+        sample()
+        assertTrue(status.expectedPercent < 25.0, "No stop and no charge happened during the gap: $status")
+    }
+
+    @Test
+    fun `a wait at the charger is no charge`() {
+        drive(P(0.0, 20.35), P(0.06, 20.35), P(0.06, 20.0))
+        dongle = false
+        stand(10)
+        drive(P(0.06, 20.35), P(0.0, 20.35), P(0.0, 23.0))
+        assertTrue(status.expectedPercent < 25.0, "The car waited, but never charged: $status")
+    }
+
+    @Test
+    fun `one charge is one stop`() {
+        val base = plan(chargerKm = 20, endKm = 60, start = 28.0)
+        val secondPlace = at(20.8)
+        val nearbyStops = base.copy(stops = listOf(base.stops[0], base.stops[1], base.stops[1].copy(name = "Second charger", lat = secondPlace.lat, lon = secondPlace.lon, distanceM = 800.0), base.stops[2].copy(distanceM = 39_200.0)))
+        val other = TripTracker(nearbyStops)
+        val car = TestCar(other, nearbyStops.profile!!, 28.0)
+        other.add(car.sample())
+        car.drive(20.0)
+        car.stand(0.25, kw = -10.0, isCharging = 1)
+        assertEquals(2, other.status().chargeStop, "The car has not visited or stood at the second station 800 m ahead")
     }
 }
