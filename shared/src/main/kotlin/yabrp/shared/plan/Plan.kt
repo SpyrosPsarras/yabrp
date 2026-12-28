@@ -130,6 +130,8 @@ data class PlanCharger(
     val plugs: Int? = null,
     /** Which of them are free. Null when nobody knows, or when it is too old. */
     val now: PlugsNow? = null,
+    /** When somebody last changed the entry of the station at the source. An old one can have the wrong place. Null when the source does not say. */
+    val changedMs: Long? = null,
 )
 
 /** What the source knew at [atMs] about [known] plugs. Those that are neither free nor broken are in use. */

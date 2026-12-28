@@ -36,6 +36,13 @@ private val socket = Regex("socket:([a-z0-9_]+)")
 private val power = Regex("""(\d+(?:[.,]\d+)?)\s*(kw|w)?""", RegexOption.IGNORE_CASE)
 private val publicAccess = setOf(null, "yes", "permissive", "public", "customers")
 
+/** The lines of an element, not those of its tags. */
+private val mapper = Regex("""(?m)^ {2}"(?:user|uid|changeset)": .*\n""")
+
+/** An old import from NOBIL put the names of the Swedish stations there. Other descriptions are about plugs or payment. */
+private val noPlace = Regex("""\d\s*x|\d\s*kw|type\s*-?\s*[12]|https?:|\n""", RegexOption.IGNORE_CASE)
+private fun saysWhere(description: String) = description.length <= 60 && noPlace !in description
+
 /** OpenStreetMap charging stations through an Overpass server. Needs no key. */
 class OsmImporter(private val client: HttpClient, private val url: String, private val cacheDir: Path) : ChargerImporter {
     /** The server can be days behind OpenStreetMap, and says so. */
@@ -49,9 +56,10 @@ class OsmImporter(private val client: HttpClient, private val url: String, priva
             [out:json][timeout:180];
             area["ISO3166-1"="$country"][admin_level=2]->.country;
             nwr[amenity=charging_station](area.country);
-            out center;
+            out center meta;
         """.trimIndent()
-        val reply = Overpass(client, url).ask(query)
+        // The mappers are nobody's business here.
+        val reply = Overpass(client, url).ask(query).replace(mapper, "")
         val chargers = parse(reply)
         check(chargers.isNotEmpty()) { "Overpass has no chargers for $country" }
         withContext(Dispatchers.IO) {
@@ -82,7 +90,7 @@ class OsmImporter(private val client: HttpClient, private val url: String, priva
         val network = tags.text("brand") ?: tags.text("network") ?: tags.text("operator")
         return Charger(
             id = "osm:${element.text("type")}/${element.text("id")}",
-            name = tags.text("name") ?: network ?: "Charging station",
+            name = tags.text("name") ?: tags.text("description")?.takeIf(::saysWhere) ?: network ?: "Charging station",
             position = LatLon(
                 place.text("lat")?.toDoubleOrNull() ?: return null,
                 place.text("lon")?.toDoubleOrNull() ?: return null,
@@ -91,7 +99,7 @@ class OsmImporter(private val client: HttpClient, private val url: String, priva
             connectors = tags.keys.flatMap { connectors(tags, it) },
             source = "osm",
             attribution = OSM_CREDIT,
-            updated = null,
+            updated = element.text("timestamp")?.let { runCatching { Instant.parse(it) }.getOrNull() },
         )
     }
 
