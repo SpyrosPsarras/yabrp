@@ -64,7 +64,7 @@ data class Place(
     val wish: StopWish = StopWish(),
     /** When Google gave the position. It may stay on the phone for 29 days (design 9.1, P65). Null for one of our own or of the user. */
     val googleMs: Long? = null,
-    /** The link that it came from, to look it up again. */
+    /** The short link that it came from, to look it up again. A long one holds the position itself, so it may not stay. */
     val link: String? = null,
 ) {
     /** The position had to go, and there is no new one yet. This is not the position of the phone. */
@@ -116,6 +116,12 @@ data class Finder(
 data class SavedTrip(val name: String, val stops: List<Place?>)
 
 val HERE = Place("Current position")
+
+/** The name of a shared place without one. Nobody can search for it. */
+private const val PIN = "Pin on the map"
+
+/** The names that yabrp gives to a place that the user touched on the map. */
+private val OWN_PIN = Regex("(Via )?-?\\d+\\.\\d+ -?\\d+\\.\\d+")
 
 private const val CAR_BATTERY_MOVES = 5
 
@@ -299,16 +305,28 @@ class Model(
         forgetOld()
     }
 
-    /** Google's positions go after 29 days, also when nobody opens the place. Its name and link stay. */
+    /** Google's positions go after 29 days, also when nobody opens the place. Its name and a short link stay. */
     private fun forgetOld() {
-        fun Place.kept() = if (lat != null && googleMs != null && now() - googleMs > KEEP_MS) copy(lat = null, lon = null, placeId = null) else this
+        val all = read<List<SavedPlace>>("recent").orEmpty()
+        if (recent().size < all.size) {
+            write("recent", recent())
+            set { copy(recent = recent().map { it.place }) }
+        }
+        // Before yabrp kept the origin, a place could be from Google. Only a pin that has its position as its name is surely not.
+        val unknown = store["origins"] == null
+        fun Place.kept(): Place {
+            val old = if (googleMs != null) now() - googleMs > KEEP_MS else unknown && lat != null && charger == null && !OWN_PIN.matches(label)
+            return if (old) copy(lat = null, lon = null, placeId = null, googleMs = googleMs ?: 0, link = link?.takeIf(ShareParser::isShort)) else this
+        }
         val old = state.value
         val places = old.places.mapValues { it.value.kept() }
         val trips = old.trips.map { trip -> trip.copy(stops = trip.stops.map { it?.kept() }) }
-        if (places == old.places && trips == old.trips) return
-        set { copy(places = places, trips = trips) }
-        write("places", places)
-        write("trips", trips)
+        if (places != old.places || trips != old.trips) {
+            set { copy(places = places, trips = trips) }
+            write("places", places)
+            write("trips", trips)
+        }
+        if (unknown && store["server"] != null) store["origins"] = "known"
     }
 
     /** Looks up the lost places again, by their link or with the search of our server, and says so. A place that is not found stays, and asks the user. */
@@ -324,7 +342,7 @@ class Model(
                 places = places.mapValues { found[it.value] ?: it.value }, trips = trips.map { trip -> trip.copy(stops = trip.stops.map { found[it] ?: it }) },
                 notice = listOfNotNull(
                     found.values.map { it.label }.takeIf { it.isNotEmpty() }?.let { "yabrp looked up ${it.joinToString()} again, because a position from Google may stay for 29 days only. Check it on the map." },
-                    lost.takeIf { it.isNotEmpty() }?.let { "The position of ${it.joinToString()} was from Google and too old, and yabrp did not find it again. Open it to search for it." },
+                    lost.takeIf { it.isNotEmpty() }?.let { "yabrp had to forget the position of ${it.joinToString()}, because one from Google may stay for 29 days only, and did not find it again. Open it to search for it." },
                 ).joinToString("\n"),
             )
         }
@@ -337,12 +355,16 @@ class Model(
             val at = runCatching { withContext(Dispatchers.IO) { expand(link) }.reversed().map(ShareParser::parse).firstOrNull { it.kind == ShareKind.PLACE } }.getOrNull()?.places?.singleOrNull()
             if (at?.lat != null && at.lon != null) return place.copy(lat = at.lat, lon = at.lon, googleMs = now())
         }
+        if (place.label == PIN) return null
         val hit = runCatching { client().search(place.label).firstOrNull() }.getOrNull() ?: return null
         return place.copy(lat = hit.lat, lon = hit.lon, placeId = hit.placeId, googleMs = searched())
     }
 
     /** Our server searches with Google only when it has a key for it. */
     private fun searched() = now().takeIf { state.value.status?.sources == "google" }
+
+    /** A place of the search, with its origin. */
+    fun found(result: SearchResult) = Place(result.label, result.lat, result.lon, result.placeId, googleMs = searched())
 
     fun client() = store["token"].orEmpty().let { code ->
         // An answer to an old code says nothing about the new one.
@@ -478,6 +500,7 @@ class Model(
         val vehicles = client.vehicles()
         val vehicle = read<VehicleSummary>("vehicle")?.let { old -> vehicles.find { it.id == old.id } }
         store["server"] = url
+        store["origins"] = "known"
         store["token"] = code.trim()
         store["key"] = status.androidKey
         if (vehicle == null) store["vehicle"] = null
@@ -611,7 +634,7 @@ class Model(
 
     fun planTrip(stops: List<Place?>) {
         stops.firstOrNull { it?.lost == true }?.let { lost ->
-            return set { copy(stops = stops, screen = Screen.FORM, error = "The position of ${lost.label} was from Google and too old. Search for it again.") }
+            return set { copy(stops = stops, screen = Screen.FORM, error = "yabrp had to forget the position of ${lost.label}, because one from Google may stay for 29 days only. Search for it again.") }
         }
         set { copy(stops = stops, leaveAt = null, shown = 0, screen = Screen.FORM) }
         plan()
@@ -825,7 +848,7 @@ class Model(
 
     /** A result of the search. */
     fun openSpot(result: SearchResult) = set {
-        copy(screen = Screen.SPOT, spot = Place(result.label, result.lat, result.lon, result.placeId), spotFrom = Screen.SEARCH, error = null)
+        copy(screen = Screen.SPOT, spot = found(result), spotFrom = Screen.SEARCH, error = null)
     }
 
     /** Goes there. With a trip on the screen it becomes a stop of it. */
@@ -990,7 +1013,7 @@ class Model(
         val missing = mutableListOf<String>()
         val places = link.places.mapNotNull { place ->
             val name = place.name?.ifBlank { null } ?: words.substringBefore(", ").takeIf { it.isNotEmpty() && link.places.size == 1 }
-            if (place.lat != null && place.lon != null) return@mapNotNull Place(name ?: "Pin on the map", place.lat, place.lon, googleMs = now(), link = url.takeIf { _ -> link.kind == ShareKind.PLACE })
+            if (place.lat != null && place.lon != null) return@mapNotNull Place(name ?: PIN, place.lat, place.lon, googleMs = now(), link = url.takeIf { _ -> link.kind == ShareKind.PLACE && ShareParser.isShort(url) })
             val found = name?.let { client().search(it).firstOrNull() }
             if (found == null) null.also { missing += name ?: "a place without a name" }
             else Place(name, found.lat, found.lon, found.placeId, googleMs = searched()).also { searched += name }

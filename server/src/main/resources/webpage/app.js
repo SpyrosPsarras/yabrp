@@ -81,7 +81,7 @@ async function api(path, body, signal, method = body ? 'POST' : 'GET') {
     if (error.name === 'AbortError') throw error
     throw new Error('The yabrp server does not answer. Check that it runs and that this device can reach it.')
   }
-  if (reply.status === 401) {
+  if (reply.status === 401 || json.code === 'TOO_MANY_TRIES') {
     if (used === token) await (asking ??= askToken(!!used).finally(() => { asking = null }))
     return api(path, body, signal, method)
   }

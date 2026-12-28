@@ -27,6 +27,9 @@ object ShareParser {
         return url.startsWith("https://") && (host == "goo.gl" || host.endsWith(".goo.gl") || GOOGLE.matches(host))
     }
 
+    /** A short link has no position in it. A long one can have it in many forms. */
+    fun isShort(url: String) = isGoogle(url) && URI(url).host.lowercase().let { it == "goo.gl" || it.endsWith(".goo.gl") }
+
     /** In the EEA Google may answer with its consent page. The real link is in `continue`. */
     fun unwrapConsent(url: String): String =
         if (runCatching { URI(url).host }.getOrNull()?.startsWith("consent.google.") == true) query(url)["continue"] ?: url else url

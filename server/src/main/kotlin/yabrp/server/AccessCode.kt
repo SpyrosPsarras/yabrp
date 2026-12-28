@@ -60,7 +60,7 @@ class AccessCode private constructor(private val own: String?, private val file:
     }
 }
 
-/** An address may send [MOST] different wrong codes in [WINDOW]. After that it has to wait, also with the right one. */
+/** An address may send [MOST] different wrong codes in [WINDOW]. After that it only hears that it was too many. The right code still works. */
 class Guesses(private val time: TimeSource.WithComparableMarks = TimeSource.Monotonic) {
     private class Tries(val since: ComparableTimeMark, val codes: MutableSet<Int> = mutableSetOf())
 

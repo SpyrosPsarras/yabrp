@@ -59,9 +59,9 @@ class YabrpClientTest {
             assertTrue("needs its access code" in failure(server.url).message!!)
         }
         TinyServer { 429 to """{"code":"TOO_MANY_TRIES","message":"no"}""" }.use { server ->
-            val e = failure(server.url, "right")
+            val e = failure(server.url, "wrong")
             assertEquals("TOO_MANY_TRIES", e.code)
-            assertTrue(e.message!!, "10 minutes" in e.message!! && "right code either" in e.message!!)
+            assertTrue(e.message!!, "right one works at once" in e.message!! && "yabrp code" in e.message!!)
         }
     }
 

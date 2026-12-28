@@ -236,6 +236,13 @@ class DevSourcesTest {
     }
 
     @Test
+    fun `other roads come from the own road server too, and never from the public one`() {
+        runBlocking { OsrmRoutes(http(osrmReply()), own = "http://roads:5000").others(oslo, trondheim) }
+        assertEquals("roads", requests.single().url.host)
+        assertTrue("alternatives=2" in requests.single().url.toString())
+    }
+
+    @Test
     fun `a ferry to a port that is not on the map of an own road server is left out`() {
         // A map of Norway: ports south of 58.1 or east of 11 degrees are moved to a road far away.
         val http = HttpClient(MockEngine { request ->
