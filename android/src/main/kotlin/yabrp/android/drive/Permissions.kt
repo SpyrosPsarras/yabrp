@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts.RequestMultiple
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -24,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -32,14 +34,29 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import yabrp.android.App
+import yabrp.android.Info
 import yabrp.android.LocalColours
+import yabrp.android.Model
+import yabrp.android.model
 import yabrp.android.Type
 import yabrp.android.WideButton
 
 private fun Context.has(permission: String) = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
 /** Android 12 and later let the user give only an approximate position, which is up to 3 km off. That is too far to follow a road. */
-val Context.mayFollow get() = has(Manifest.permission.ACCESS_FINE_LOCATION)
+val Context.mayFollow get() = model.state.value.location == true && has(Manifest.permission.ACCESS_FINE_LOCATION)
+
+/** What yabrp does with the location. The user agrees before the first use (design 10.3). */
+const val LOCATION_CONSENT = "yabrp reads your location only to start a plan where you are and to follow a drive. " +
+    "Your location and the battery values of the car go only to your own server. It keeps your last 200 plans, and forgets a drive when it restarts. " +
+    "While Google guides you, Google gets your position too.\n\nWithout it you can still plan: search for the start. You can change this in the settings."
+
+/** The question in one line. [LOCATION_CONSENT] is behind the info tap. */
+const val LOCATION_ASK = "For plans from where you are, and drives. Only to your server."
+
+/** Asks once, also after an update from a version without this question. */
+@Composable
+fun LocationQuestion(model: Model) = Reason("Your location", LOCATION_ASK, "Allow", { model.setLocation(true) }, "No", { model.setLocation(false) }, LOCATION_CONSENT)
 
 private const val ASKED = "asked for notifications"
 private val Context.asked get() = getSharedPreferences("drive", Context.MODE_PRIVATE)
@@ -63,19 +80,25 @@ fun askThenDrive(begin: () -> Unit): () -> Unit {
     val notifications = rememberLauncherForActivityResult(RequestMultiplePermissions()) { begin() }
     when (ask) {
         Ask.NOTHING -> Unit
-        Ask.LOCATION -> Reason(
-            "Your location", "yabrp follows the car along the road of your plan, to compare the battery with it. It does that only while a drive runs. In the next question choose Precise.",
+        Ask.LOCATION -> if (context.model.state.value.location != true) Reason(
+            "Your location", LOCATION_ASK,
+            "Allow", { ask = Ask.NOTHING; context.model.setLocation(true); location.launch(App.LOCATION) }, "No", { ask = Ask.NOTHING; context.model.setLocation(false) }, LOCATION_CONSENT,
+        ) else Reason(
+            "Your location", "Next, choose Precise.",
             "Continue", { ask = Ask.NOTHING; location.launch(App.LOCATION) }, "Not now", { ask = Ask.NOTHING },
+            "yabrp follows the car along the road of your plan, to compare the battery with it. It does that only while a drive runs.",
         )
         Ask.REFUSED -> Reason(
-            "No drive without the precise location", "Without it yabrp does not know where on the road you are. You can still make plans. To change it, open the settings of yabrp, then Permissions, Location, and switch on precise location.",
+            "No drive without the precise location", "Switch on Precise in the settings of yabrp.",
             "Open settings", { ask = Ask.NOTHING; context.openSettings() }, "Not now", { ask = Ask.NOTHING },
+            "Without it yabrp does not know where on the road you are. You can still make plans. In the settings of yabrp open Permissions, Location, and switch on precise location.",
         )
         Ask.NOTIFICATIONS -> {
             val done = { ask = Ask.NOTHING; context.asked.edit { putBoolean(ASKED, true) } }
             Reason(
-                "Warnings while another app is open", "During a drive yabrp shows your battery in a notification, and warns you when the next charger gets too far. Nothing else.",
+                "Warnings while another app is open", "Battery and warnings only.",
                 "Continue", { done(); notifications.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) }, "Without warnings", { done(); begin() },
+                "During a drive yabrp shows your battery in a notification, and warns you when the next charger gets too far. Nothing else.",
             )
         }
     }
@@ -87,9 +110,14 @@ fun askThenDrive(begin: () -> Unit): () -> Unit {
 fun askThenPlan(then: () -> Unit): () -> Unit {
     var open by rememberSaveable { mutableStateOf(false) }
     val location = rememberLauncherForActivityResult(RequestMultiplePermissions()) { then() }
-    if (open) Reason(
-        "Your location", "Your trip starts at your current position, so yabrp has to read it once. You can also search for the start.",
+    val model = LocalContext.current.model
+    if (open && model.state.value.location != true) Reason(
+        "Your location", LOCATION_ASK,
+        "Allow", { open = false; model.setLocation(true); location.launch(App.LOCATION) }, "No", { open = false; model.setLocation(false); then() }, LOCATION_CONSENT,
+    ) else if (open) Reason(
+        "Your location", "Your trip starts where you are.",
         "Continue", { open = false; location.launch(App.LOCATION) }, "Not now", { open = false },
+        "yabrp reads your position once. You can also search for the start.",
     )
     return { open = true }
 }
@@ -101,12 +129,15 @@ fun Context.openSettings() = try {
 }
 
 @Composable
-private fun Reason(title: String, text: String, yes: String, onYes: () -> Unit, no: String, onNo: () -> Unit) = Dialog(onNo) {
+private fun Reason(title: String, text: String, yes: String, onYes: () -> Unit, no: String, onNo: () -> Unit, info: String? = null) = Dialog(onNo) {
     val c = LocalColours.current
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.panel).verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(12.dp),
     ) {
-        Text(title, color = c.text, style = Type.title)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), c.text, style = Type.title)
+            info?.let { Info(it) }
+        }
         Text(text, color = c.text, style = Type.text)
         WideButton(yes, main = true, tap = onYes)
         WideButton(no, tap = onNo)

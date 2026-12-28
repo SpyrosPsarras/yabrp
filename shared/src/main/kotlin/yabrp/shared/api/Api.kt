@@ -22,7 +22,11 @@ data class LoadingCountry(val name: String, val sinceS: Long, val aboutS: Long)
 data class SearchRequest(val text: String)
 
 @Serializable
-data class SearchResult(val label: String, val lat: Double, val lon: Double, val placeId: String? = null)
+data class SearchResult(
+    val label: String, val lat: Double, val lon: Double, val placeId: String? = null,
+    /** What sort of place, in plain words, such as city or restaurant. Null when the search does not say. */
+    val kind: String? = null,
+)
 
 @Serializable
 data class Position(val lat: Double, val lon: Double) {
@@ -123,7 +127,7 @@ data class ShownReply(
     val text: String,
 )
 
-/** Every request that fails answers with this. [code] is one of design 8.6, or BAD_REQUEST, NOT_FOUND, UNAUTHORIZED. */
+/** Every request that fails answers with this. [code] is the name of an [ErrorCode]. */
 @Serializable
 data class ApiError(val code: String, val message: String)
 

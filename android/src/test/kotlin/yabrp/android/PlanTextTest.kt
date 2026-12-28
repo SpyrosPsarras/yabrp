@@ -1,9 +1,12 @@
 package yabrp.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import yabrp.shared.api.ErrorCode
+import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
@@ -93,10 +96,24 @@ class PlanTextTest {
         assertEquals("No charger between km 210 and 340", problem(Plan(PlanStatus.INVALID, reason = "No charger between km 210 and 340"))!!.second)
         assertTrue(problem(Plan(PlanStatus.NOTFOUND))!!.second.isNotBlank())
         assertTrue("key" in problem(Plan(PlanStatus.ERROR, code = "GOOGLE_KEY_REJECTED"))!!.second)
-        assertTrue("charger" in problem(Plan(PlanStatus.ERROR, code = "CHARGER_DATA_EMPTY", reason = "x"))!!.second)
         assertTrue("log" in problem(Plan(PlanStatus.ERROR, code = "INTERNAL"))!!.second)
         assertTrue("did not answer" in problem(Plan(PlanStatus.ERROR, code = "SOURCE_UNAVAILABLE"))!!.second)
         assertTrue("SOMETHING_NEW" in problem(Plan(PlanStatus.ERROR, code = "SOMETHING_NEW"))!!.second)
+    }
+
+    @Test
+    fun `a search result says what sort of place it is`() {
+        assertEquals("City · Norway · 12 km", details(SearchResult("Trondheim, Norway", 63.4, 10.4, kind = "city"), "12 km"))
+        assertEquals("Norway", details(SearchResult("Trondheim, Norway", 63.4, 10.4), null))
+        assertNull(details(SearchResult("Trondheim", 63.4, 10.4), null))
+    }
+
+    @Test
+    fun `every code of the server has its own words`() {
+        val texts = ErrorCode.entries.associateWith { explain(it.name, null) }
+        texts.forEach { (code, text) -> assertFalse("$code has no words", code.name in text || "reported" in text) }
+        assertEquals("two codes share their words", texts.size, texts.values.toSet().size)
+        assertEquals("The server reported X.\nDetails: y", explain("X", "y"))
     }
 
     @Test
@@ -129,7 +146,7 @@ class PlanTextTest {
         val plan = Plan(PlanStatus.OK, stops = TRIP)
         assertNull(navigateBlocked(MapKey.READY, plan))
         assertTrue("Google key" in navigateBlocked(MapKey.NONE, plan)!!)
-        assertTrue("again" in navigateBlocked(MapKey.RESTART, plan)!!)
+        assertTrue("Restart" in navigateBlocked(MapKey.RESTART, plan)!!)
         assertTrue("plan" in navigateBlocked(MapKey.READY, Plan(PlanStatus.NOTFOUND))!!)
     }
 

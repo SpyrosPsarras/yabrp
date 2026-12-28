@@ -93,6 +93,30 @@ class ModelTest {
     private fun request() = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body)
 
     @Test
+    fun `an estimate goes when it cannot be true, a value of the car stays`() {
+        val model = model()
+        model.carEstimate(16.0)
+        assertEquals(16, model.state.value.battery)
+        model.carEstimate(null)
+        assertNull(model.state.value.carBattery)
+        model.carBattery(CarBattery(72.0, live = true, atMs = 0))
+        model.carEstimate(null)
+        assertEquals(72.0, model.state.value.carBattery!!.percent, 0.0)
+    }
+
+    @Test
+    fun `the location is asked once, also after an update, and never over a drive`() {
+        val model = connected()
+        assertTrue("a new user, and one whose old version did not ask", asksLocation(model.state.value, driving = false))
+        assertFalse("a running drive goes on without the question", asksLocation(model.state.value, driving = true))
+        model.setLocation(false)
+        assertFalse("no is an answer", asksLocation(model.state.value, driving = false))
+        assertEquals("the answer stays after a restart", false, model().state.value.location)
+        model.setLocation(true)
+        assertEquals(true, model().state.value.location)
+    }
+
+    @Test
     fun `first run asks for the server, then the car, then the trip`() {
         val model = model()
         assertEquals(Screen.SETUP, model.state.value.screen)

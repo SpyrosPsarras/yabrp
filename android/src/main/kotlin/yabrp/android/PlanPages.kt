@@ -127,7 +127,7 @@ fun alternativesPage(state: AppState, model: Model): SheetPage {
                     }
                 }
             }
-            if (plan.alternatives.any { it.estimated }) Note("~ is an estimate. yabrp checks the road when you use that plan.")
+            if (plan.alternatives.any { it.estimated }) Note("~ Estimate", "~ is an estimate. yabrp checks the road when you use that plan.")
         },
     )
 }
@@ -187,10 +187,10 @@ fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): S
             val found = finder.shown
             when {
                 found == null -> if (state.error == null) Note("Looking for chargers")
-                found.isEmpty() -> Note(if (finder.found.isNullOrEmpty()) "No charger like this within ${kilometres(finder.withinM)}." else "None of the ${finder.found.size} chargers passes your filters.")
+                found.isEmpty() -> Note(if (finder.found.isNullOrEmpty()) "None within ${kilometres(finder.withinM)}" else "0 of ${finder.found.size} pass the filters")
                 else -> found.take(MOST_ROWS).forEach { ChargerCard(it, finder.line.size == 1, if (finder.replaces != null) "Use ${it.charger.name} instead" else "Add ${it.charger.name}") { take(it) } }
             }
-            if ((found?.size ?: 0) > MOST_ROWS) Note("The first $MOST_ROWS of ${found?.size}. Choose more power to see fewer.")
+            if ((found?.size ?: 0) > MOST_ROWS) Note("$MOST_ROWS of ${found?.size}", "More power shows fewer.")
         },
         body = { finder.found?.map { it.charger.attribution }?.distinct()?.forEach { Text(it, color = LocalColours.current.muted, style = Type.tiny) } },
     )

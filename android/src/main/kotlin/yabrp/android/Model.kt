@@ -193,6 +193,8 @@ data class AppState(
     val spotFrom: Screen = Screen.HOME,
     val searchFrom: Screen = Screen.FORM,
     val sound: Sound = Sound.ON,
+    /** The user lets yabrp read and send the location (design 10.3). Null means never asked. */
+    val location: Boolean? = null,
     val northUp: Boolean = false,
     /** The server does not take the access code any more. */
     val codeRefused: Boolean = false,
@@ -297,7 +299,7 @@ class Model(
     private val expand: (String) -> List<String>,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK, map = MapKind.entries.find { it.name == store["map"] } ?: MapKind.OSM, sound = Sound.entries.find { it.name == store["sound"] } ?: Sound.ON))
+    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK, map = MapKind.entries.find { it.name == store["map"] } ?: MapKind.OSM, sound = Sound.entries.find { it.name == store["sound"] } ?: Sound.ON, location = store["location"]?.toBooleanStrictOrNull()))
     val state: StateFlow<AppState> = mutable
     private var job: Job? = null
     private var waitingShare: String? = null
@@ -643,6 +645,12 @@ class Model(
 
     fun carBattery(value: CarBattery) = set { copy(carBattery = value, battery = if (batteryTyped) battery else value.percent.roundToInt()) }
 
+    /** The estimate of a running drive, or null when it cannot be true any more: at a charge stop, or after the drive. A value read from the car stays. */
+    fun carEstimate(percent: Double?) {
+        if (percent != null) return carBattery(CarBattery(percent, live = false, atMs = now()))
+        if (state.value.carBattery?.live == false) set { copy(carBattery = null) }
+    }
+
     fun useCarBattery() = set { copy(batteryTyped = false, battery = carBattery?.percent?.roundToInt() ?: battery) }
 
     /** The position of the phone, for a list of what is near. */
@@ -969,6 +977,12 @@ class Model(
     fun setSound(sound: Sound) {
         store["sound"] = sound.name
         set { copy(sound = sound) }
+    }
+
+    /** A running drive goes on until its end. Only new plans and drives ask. */
+    fun setLocation(allowed: Boolean) {
+        store["location"] = allowed.toString()
+        set { copy(location = allowed) }
     }
 
     fun openNavigation() = set { copy(screen = Screen.NAVIGATION) }

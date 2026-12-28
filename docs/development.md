@@ -236,7 +236,7 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 | `LiveService.kt` | The foreground service and the notifications |
 | `DrivePanel.kt`, `DriveParts.kt` | The phone |
 | `CarDrive.kt` | The car |
-| `Permissions.kt` | Asks for the location and the notifications, each with its reason |
+| `Permissions.kt` | Asks for the user's yes to the location (design 10.3), then for Android's permissions for the location and the notifications, each with its reason. Without the yes yabrp reads no position and sends no values of the dongle outside a drive |
 | `DongleTest.kt` | The page Dongle test in the settings of test builds |
 
 Without a Google key the button says Start drive, and the trip runs without turns. With a key it says Navigate, and trip and guidance start and end together.

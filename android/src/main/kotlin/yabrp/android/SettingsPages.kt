@@ -56,6 +56,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import yabrp.android.drive.DongleSettings
 import yabrp.android.drive.DongleTest
+import yabrp.android.drive.LOCATION_CONSENT
 import yabrp.android.drive.driving
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.FixedWeather
@@ -122,6 +123,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             ))
             Heading("Sound during a drive")
             Segments("Sound", Sound.entries.map { it to it.label }, state.sound, model::setSound)
+            Heading("Your location", LOCATION_CONSENT)
+            Segments("Your location", listOf(true to "Allow", false to "No"), state.location == true, model::setLocation)
             if (LocalContext.current.driving.canDemo) ListBox(listOf({ Item(R.drawable.ic_plug_zap, "Dongle test") { pages.open(Page.DONGLE_TEST) } }))
             ListBox(listOf(
                 { Item(R.drawable.ic_server, "Server", value = state.server.substringAfter("://")) { pages.close(); model.openSetup() } },
@@ -166,8 +169,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.NETWORKS -> {
             LaunchedEffect(Unit) { model.loadNetworks() }
             val names = (wishes.favoriteNetworks + wishes.preferredNetworks + wishes.avoidedNetworks + state.networks).distinctBy { it.lowercase() }
-            Note("Favorite is worth a short detour. Prefer wins when two are close. Avoid counts twice the charging time.")
-            if (names.isEmpty()) Note("Networks from your plans appear here. You can also add one by name.")
+            Note("Favorite, Prefer, Avoid", "Favorite is worth a short detour. Prefer wins when two are close. Avoid counts twice the charging time.")
+            if (names.isEmpty()) Note("None yet", "Networks from your plans appear here. You can also add one by name.")
             names.forEach { name -> CardBox { Text(name, Modifier.padding(bottom = 10.dp), LocalColours.current.text, style = Type.strong); NetworkChoice(name, state, model) } }
             Heading("Add a network")
             var name by rememberSaveable { mutableStateOf("") }
@@ -185,9 +188,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         }
 
         Page.ROUTING -> {
-            Heading("Charge stops")
+            Heading("Charge stops", "Optimal is the shortest total time. Fewer and Fewest accept a longer trip to stop less often.")
             Stops(state, model)
-            Note("Optimal is the shortest total time. Fewer and Fewest accept a longer trip to stop less often.")
             Heading("Ferries")
             Ferries(state, model)
             if (state.canAvoid) { Heading("Avoid on route"); Avoid(state, model) }
@@ -196,12 +198,12 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         }
 
         Page.EXCLUDED -> {
-            if (state.excluded.isEmpty()) Note("To leave out a charger, open it in a plan and tap \"Never use this charger\".")
+            if (state.excluded.isEmpty()) Note("None", "To leave out a charger, open it in a plan and tap \"Never use this charger\".")
             else ListBox(state.excluded.map { (id, name) -> { Item(R.drawable.ic_ban, name, end = R.drawable.ic_close) { model.allow(id) } } })
         }
 
         Page.SAVED -> {
-            if (state.places.isEmpty() && state.trips.isEmpty()) Note("Press long on the map to save a place, or tap Save under a plan.")
+            if (state.places.isEmpty() && state.trips.isEmpty()) Note("None yet", "Press long on the map to save a place, or tap Save under a plan.")
             if (state.trips.isNotEmpty()) {
                 Heading("Trips")
                 ListBox(state.trips.map { trip -> { Item(R.drawable.ic_route, trip.name, end = R.drawable.ic_trash_2, more = "Forget ${trip.name}" to { model.forgetTrip(trip.name) }) { pages.close(); model.openTrip(trip) } } })
@@ -221,10 +223,10 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.DONGLE_TEST -> DongleTest()
 
         Page.LOOK -> {
+            Heading("Look", "Day and night is dark from sunset to sunrise. Device follows the setting of your phone.")
             Segments("Appearance", Look.entries.map { it to it.label }, state.look, model::setLook)
-            Note("Day and night is dark from sunset to sunrise. Device follows the setting of your phone.")
+            Heading("Map", "OpenStreetMap needs no key and has our night look. Google key is the official map. Google website is a test.")
             Segments("Map", MapKind.entries.map { it to it.label }, state.map, model::setMap)
-            Note("OpenStreetMap needs no key and has our night look. Google key is the official map. Google website is a test.")
         }
 
         Page.ABOUT -> {
@@ -301,14 +303,14 @@ private fun Weather(state: AppState, model: Model) {
         SlideRow("Wind", wish.headWindMs.roundToInt(), -20..20, text = { if (it == 0) "None" else if (it > 0) "$it m/s against you" else "${-it} m/s behind you" }) { model.prefer { copy(weather = wish.copy(headWindMs = it.toDouble())) } }
     }
     Segments("Road", listOf(false to "Dry", true to "Rain"), wish.rain) { model.prefer { copy(weather = wish.copy(rain = it)) } }
-    Note("For planning only. During a drive yabrp uses the forecast.")
+    Note("For planning only", "During a drive yabrp uses the forecast.")
 }
 
 @Composable
 private fun Cars(state: AppState, model: Model) {
     state.error?.let { Message(it, bad = true) }
     if (state.vehicles.isEmpty()) {
-        Note(state.busy ?: "There is no car to choose from. Check the connection to your server.")
+        Note(state.busy ?: "No cars. Check the server.")
         if (state.busy == null) WideButton("Try again", tap = model::loadCars)
     } else ListBox(state.vehicles.map { car ->
         { Item(R.drawable.ic_car, car.name, Modifier.semantics { selected = car.id == state.vehicle?.id }, end = R.drawable.ic_check.takeIf { car.id == state.vehicle?.id }) { model.chooseCar(car) } }
@@ -374,12 +376,12 @@ fun SetupScreen(state: AppState, model: Model) {
         model.connect(server, code)
     }
     FirstPage(if (state.connected) "Server" else "Welcome to yabrp", if (state.connected) ({ model.back() }) else null) {
-        Text("yabrp plans trips on your own yabrp server. Type its address and its access code. You need them only once.", color = LocalColours.current.text, style = Type.text)
+        Note("Your yabrp server, once", "yabrp plans trips on your own yabrp server. Type its address and its access code. You need them only once.")
         state.error?.let { Message(it, bad = true) }
         state.notice?.let { Message(it) }
         OutlinedTextField(
             server, { server = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Server address") },
-            placeholder = { Text("192.168.1.10:8080") }, supportingText = { Text("Outside your home network it must start with https://") },
+            placeholder = { Text("192.168.1.10:8080") }, supportingText = { Text("Away from home: https://") },
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
         )
         CodeField(code, { code = it }) { connect() }
@@ -391,7 +393,7 @@ fun SetupScreen(state: AppState, model: Model) {
 /** It is no secret from its owner, who reads it from another screen, so it shows what one types. */
 @Composable
 private fun CodeField(code: String, change: (String) -> Unit, done: () -> Unit) = OutlinedTextField(
-    code, change, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Access code") }, placeholder = { Text("abcd-efgh-jkmn") }, supportingText = { Text(FIND_CODE) },
+    code, change, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Access code") }, placeholder = { Text("abcd-efgh-jkmn") }, trailingIcon = { Info(FIND_CODE) },
     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { done() },
 )
 
@@ -406,7 +408,6 @@ fun NewCode(state: AppState, model: Model) {
     CardBox {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Your server has a new access code", color = LocalColours.current.text, style = Type.strong)
-            Note("It does not take the old one any more. Type the new one, and everything goes on.")
             CodeField(code, { code = it }, send)
             if (tried) state.error?.let { Message(it, bad = true) }
             WideButton(if (state.busy != null) "${state.busy}" else "Use this code", main = true, enabled = code.isNotBlank() && state.busy == null, tap = send)

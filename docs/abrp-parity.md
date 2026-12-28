@@ -107,7 +107,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 64 | Real map: light, dark, low detail, satellite | free | app | OpenStreetMap without a key, in our night look and in a light one. Google's map with a key | Satellite and low detail | S | key for satellite |
 | 65 | Look: light, dark, by the hour, as the device | free | app | Have | | | |
 | 66 | Landscape: banner and sheet at the left, map at the right | free | app | Have | | | |
-| 67 | Results while typing, with kind of place and distance | free | app | After a tap on Search, with the distance | Kind of place | S | |
+| 67 | Results while typing, with kind of place and distance | free | app | After a tap on Search, with the distance, and the kind of place from OpenStreetMap | Kind of place with Google as the source | S | key |
 | 68 | Grey lines in the shape of the answer while planning | free | app | Bar, seconds and Cancel. They tell more than grey lines | | | |
 | 69 | Units, currency, language, choice of kWh or km | free | app | Metric, English | Languages first, then miles | M | |
 | 70 | Holiday mode: a slider like a candy cane | free | app | Nothing | Nothing | | |

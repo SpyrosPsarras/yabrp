@@ -72,7 +72,8 @@ open class App : Application() {
         }
     }
 
-    val mayLocate get() = LOCATION.any { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
+    /** Android allows it, and so does the user in yabrp (design 10.3). */
+    val mayLocate get() = model.state.value.location == true && LOCATION.any { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
 
     @SuppressLint("MissingPermission") // mayLocate checks it
     private suspend fun locate(): Pair<Double, Double>? {
