@@ -63,4 +63,6 @@ enum class ValueOrigin {
     /** What the dataset says. Nobody of yabrp has checked it. */
     @SerialName("open-ev-data") OPEN_EV_DATA,
     @SerialName("estimate") ESTIMATE,
+    /** The user typed it for an own car. */
+    @SerialName("own") OWN,
 }

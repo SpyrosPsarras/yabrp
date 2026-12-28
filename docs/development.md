@@ -101,6 +101,10 @@ After a real drive the app compares the whole drive with its plan, at the real s
 
 The method knows one car only, the e-Golf. Every car that somebody has measured makes it better.
 
+### Own cars
+
+The user can make an own car, from a car of the catalogue or empty, in the vehicle settings of the app and the page. `POST /api/v1/vehicles` makes one from `CarNumbers`, `PUT` and `DELETE /api/v1/vehicles/{id}` change and delete it. They are in the table `own_car`, so the backup has them, and the catalogue lists them first with `own`. A number that differs from the start has the origin `own`. The rest comes from the start car, or is guessed as for the cars of open-ev-data. A saved plan keeps a copy of its car, so it still opens and replans after its car is deleted. Deleting a car also deletes its settings.
+
 ## Speed
 
 100% in the setting Speed is the speed limit, and the energy counts with it on every piece of road.

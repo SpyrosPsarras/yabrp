@@ -6,6 +6,7 @@ import yabrp.shared.plan.Plan
 import yabrp.shared.plan.ValueOrigin
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.VehiclePlug
 
 /**
  * A saved plan. The ID also finds its trace. [retryAfterS] is there when the server still loads the chargers of a country on the road:
@@ -89,6 +90,25 @@ data class VehicleSummary(
     val name: String,
     /** The numbers of the profile, for the settings of the car. Null from an old server. */
     val facts: CarFacts? = null,
+    /** The start of an own car. Null from an old server. */
+    val numbers: CarNumbers? = null,
+    /** The user made it, and can change and delete it. */
+    val own: Boolean = false,
+)
+
+/** What the user gives for an own car. The rest comes from the car [from] of the catalogue, or is guessed. */
+@Serializable
+data class CarNumbers(
+    val name: String,
+    val usableKwh: Double,
+    val grossKwh: Double,
+    /** At a steady 110 km/h, flat, 20 °C, no wind. */
+    val referenceWhPerKm: Double,
+    val massKg: Double,
+    val acKw: Double,
+    val dcKw: Double,
+    val plugs: Set<VehiclePlug>,
+    val from: String? = null,
 )
 
 /** Everything that yabrp knows about a car. [source] is the dataset, null when somebody made the profile by hand. */

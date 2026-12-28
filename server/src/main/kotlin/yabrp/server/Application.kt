@@ -58,6 +58,7 @@ import kotlin.time.Duration.Companion.seconds
 import yabrp.server.chargers.main as importChargers
 import yabrp.server.dataserver.main as dataServer
 import yabrp.server.places.main as importPlaces
+import yabrp.server.vehicles.OwnCars
 
 const val VERSION = "0.1"
 
@@ -178,7 +179,7 @@ fun Application.module(
     routing {
         get("/healthz") { call.respond(Health("ok")) }
         apiRoutes(
-            plans, CarSettingsStore(database), telemetry, sources.places, ChargerStore(database), chargers, sources.routes, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"),
+            plans, CarSettingsStore(database), OwnCars(database), telemetry, sources.places, ChargerStore(database), chargers, sources.routes, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"),
             code, behindProxy, metrics, timeLimit, if (sourcesName == "google") null else LinkStore(database), clock,
         )
         abrpRoutes(telemetry, { token -> code == null || code.matches(token) || sending?.matches(token) == true }, behindProxy, metrics)
