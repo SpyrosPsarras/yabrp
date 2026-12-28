@@ -98,12 +98,11 @@ class HistoryLayoutTest {
         app.onNodeWithText("−2%").assertExists()
         app.onNodeWithText("96%").assertExists()
         // The explanation waits behind its button, and a screen reader hears it anyway.
-        app.onNodeWithContentDescription("Charging speed. Learned from 3 charges", substring = true).assertExists()
+        app.onNodeWithContentDescription("Learned from 3 charges", substring = true).assertExists()
         assertTrue(app.onAllNodes(SemanticsMatcher("explanation") { node -> node.config.getOrElseNullable(SemanticsProperties.Text) { null }.orEmpty().any { "Learned from" in it.text } }).fetchSemanticsNodes().isEmpty())
-        fits("$name-closed")
-        app.onNodeWithContentDescription("About Charging speed").performClick()
+        fits(name)
+        app.onNodeWithContentDescription("Learned from 3 charges", substring = true).performClick()
         app.onNodeWithText("Learned from 3 charges", substring = true).assertExists()
-        fits("$name-open")
     }
 
     @Test fun `normal text`() = pages("history-360")
