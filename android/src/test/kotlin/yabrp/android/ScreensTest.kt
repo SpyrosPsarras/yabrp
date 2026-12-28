@@ -319,7 +319,7 @@ class ScreensTest {
         // What the server answers during the drive.
         plan = roadPlan(chargerKm = 90, endKm = 140, start = 60.0).plan.copy(totals = PlanTotals(140_000.0, 93.0, 30.0, 128.0))
         until { (it.status?.distanceM ?: 0.0) > 5_000 }
-        button("Show the way that is left").assertIsDisplayed()
+        button("Keep north at the top").assertIsDisplayed()
         picture("25-drive")
         fun sketches(view: android.view.View): List<RouteSketch> = if (view is RouteSketch) listOf(view) else (view as? android.view.ViewGroup)?.let { group -> (0 until group.childCount).flatMap { sketches(group.getChildAt(it)) } }.orEmpty()
         assertTrue("The map does not know where the car is", sketches(app.activity.window.decorView).single().car != null)
@@ -496,6 +496,35 @@ class ScreensTest {
         app.waitForIdle()
         app.waitUntil(10_000) { model.state.value.busy == null && model.state.value.tripKmh == null }
         assertEquals(null, asked())
+    }
+
+    @Test
+    fun `one button for three views, a sign without internet, and wishes for the next stop`() {
+        name = "390-dark"
+        plan = roadPlan(chargerKm = 150, endKm = 200).plan.copy(totals = PlanTotals(200_000.0, 134.0, 30.0, 169.0))
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 20) }
+        until { (it.status?.distanceM ?: 0.0) > 3_000 }
+        app.runOnUiThread { app.activity.driving.paused.value = true; app.activity.driving.offline.value = true }
+        text("Offline").assertIsDisplayed()
+        button("Keep north at the top").performClick()
+        assertTrue(model.state.value.northUp)
+        picture("50-north-up-offline")
+        button("Show the way that is left").performClick()
+        button("Follow the car").performClick()
+        assertFalse(model.state.value.northUp)
+
+        app.runOnUiThread { model.openStop(1, app.activity.driving.live.state.value.plan) }
+        tap("Own target")
+        plan = roadPlan(chargerKm = 147, endKm = 197).plan.copy(totals = PlanTotals(197_000.0, 132.0, 35.0, 172.0))
+        text("Plan the rest with this").performScrollTo()
+        picture("51-wishes-in-the-drive")
+        text("Plan the rest with this").performClick()
+        until { it.offer != null }
+        val asked = Json.decodeFromString<yabrp.shared.api.ReplanRequest>(server.asked.last { "/replan" in it.line }.body).via!!
+        assertEquals("Charger A", asked.label)
+        assertEquals(80.0, asked.chargeToPercent)
+        app.runOnUiThread { app.activity.driving.end() }
     }
 
     @Test

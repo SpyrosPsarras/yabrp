@@ -82,6 +82,7 @@ import yabrp.android.drive.driveGoal
 import yabrp.android.drive.follows
 import yabrp.android.drive.others
 import yabrp.android.drive.NextTurn
+import yabrp.android.drive.OfflinePill
 import yabrp.android.drive.SpeedPill
 import yabrp.android.drive.StartBattery
 import yabrp.android.drive.TurnCard
@@ -203,7 +204,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
             state.screen == Screen.FORM && road != null -> { from, to -> model.dragRoad(road.line, from, to) }
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }
             else -> null
-        })
+        }, northUp = state.northUp)
         if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort }, covered, overview, state.sound, model) { overview = it }
     }
 }
@@ -226,11 +227,19 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
         turn?.let { TurnCard(it, live.rerouting, Modifier) }
         // Google draws its own card at the top.
         if (!google) Between { BatteryPill(live); SpeedPill(live) }
+        // The drive goes on, so it is a sign and not a warning.
+        if (LocalContext.current.driving.offline.collectAsState().value) OfflinePill()
     }
     Column(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = side(covered.bottom) + 12.dp), Arrangement.spacedBy(8.dp), Alignment.End) {
         if (google) BatteryPill(live)
         if (!live.asks) {
-            if (!google && !live.atCharger) MapButton(if (overview) R.drawable.ic_navigate else R.drawable.ic_route, if (overview) "Follow the car" else "Show the way that is left") { show(!overview) }
+            if (!google && !live.atCharger) {
+                // One button, three views in turn: with the car, north at the top, the whole way.
+                val north = model.state.collectAsState().value.northUp
+                MapButton(if (overview) R.drawable.ic_navigate else if (north) R.drawable.ic_route else R.drawable.ic_compass, if (overview) "Follow the car" else if (north) "Show the way that is left" else "Keep north at the top") {
+                    when { overview -> { model.setNorthUp(false); show(false) }; north -> show(true); else -> model.setNorthUp(true) }
+                }
+            }
             val icon = when (sound) { Sound.ON -> R.drawable.ic_volume_2; Sound.WARNINGS -> R.drawable.ic_volume_1; Sound.OFF -> R.drawable.ic_volume_x }
             MapButton(icon, "Sound: ${sound.label}") { model.setSound(Sound.entries[(sound.ordinal + 2) % 3]) }
         }
@@ -242,7 +251,7 @@ private fun finderPins(state: AppState): List<Pin> {
     val finder = state.finder ?: return emptyList()
     val middle = finder.line.singleOrNull()?.let { (lat, lon) -> listOf(Pin(lat, lon, R.drawable.ic_map_pin, "", "Here", chosen = true)) }.orEmpty()
     // Along a road the strongest one of each stretch, or all pins would stand in the cities.
-    return middle + finder.found.orEmpty().let { all -> if (finder.line.size == 1) all.take(25) else all.groupBy { (it.alongM * 12 / all.maxOf { last -> last.alongM + 1 }).toInt() }.values.map { some -> some.maxBy { it.charger.powerKw } } }
+    return middle + finder.shown.orEmpty().let { all -> if (finder.line.size == 1) all.take(25) else all.groupBy { (it.alongM * 12 / all.maxOf { last -> last.alongM + 1 }).toInt() }.values.map { some -> some.maxBy { it.charger.powerKw } } }
         .map { Pin(it.lat, it.lon, R.drawable.ic_zap, "${it.charger.powerKw.roundToInt()}", it.charger.name, charge = true) }
 }
 
@@ -730,6 +739,20 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                 // Changing numbers is not for the road. Another charger is one tap, and then a question.
                 val driving = LocalContext.current.driving
                 if (charger != null && live.ahead.any { it.index == i }) WideButton("Use another charger", icon = R.drawable.ic_replace) { driving.live.without(charger.id); model.openNavigation() }
+                // The car stands, or a passenger has the phone. Only the next stop, because every later one can still change.
+                if (live.ahead.firstOrNull()?.index == i && i < stops.lastIndex) {
+                    var wish by remember(stop.name) { mutableStateOf(StopWish()) }
+                    StopWishes(wish, charger != null, stop, time?.second) { change -> wish = wish.change() }
+                    if (!wish.empty) WideButton("Plan the rest with this", main = true, icon = R.drawable.ic_route) {
+                        driving.live.goTo(
+                            Stop(
+                                stop.lat, stop.lon, stop.name, chargeHere = charger != null, minArrivalPercent = wish.arrive?.toDouble(), chargeToPercent = wish.chargeTo?.toDouble(),
+                                leaveAt = wish.leaveAt?.let(kotlin.time.Instant::fromEpochMilliseconds), stayMinutes = wish.stay?.toDouble(),
+                            ),
+                        )
+                        model.openNavigation()
+                    }
+                }
                 return@SheetPage
             }
             if (i in 1 until stops.lastIndex) {

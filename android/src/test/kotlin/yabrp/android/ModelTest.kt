@@ -493,6 +493,17 @@ class ModelTest {
     }
 
     @Test
+    fun `the list of chargers has filters for network and plugs`() {
+        fun one(id: String, network: String?, plugs: Int?) = yabrp.shared.api.FoundCharger(yabrp.shared.plan.PlanCharger(id, id, network, yabrp.shared.plan.VehiclePlug.CCS2, 150.0, "", plugs), 60.0, 10.0, 0.0, 0.0)
+        val all = Finder("x", emptyList(), 1.0, found = listOf(one("a", "Mer", 4), one("b", "Kople", 2), one("c", "Mer", null), one("d", null, 8)))
+        assertEquals(listOf("Mer", "Kople"), all.choices)
+        assertEquals(4, all.shown!!.size)
+        assertEquals(listOf("a", "c"), all.copy(networks = setOf("Mer")).shown!!.map { it.charger.id })
+        assertEquals(listOf("a"), all.copy(networks = setOf("Mer"), minPlugs = 2).shown!!.map { it.charger.id })
+        assertEquals("the server is still looking", null, all.copy(found = null, minPlugs = 2).shown)
+    }
+
+    @Test
     fun `a trailer needs more and goes slower, and the bare car stays as it is`() {
         val car = VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", yabrp.shared.car.CarFacts(190.0, 32.0, 35.8))
         val bare = AppState(vehicle = car)

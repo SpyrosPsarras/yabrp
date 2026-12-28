@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -61,6 +63,18 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     /** The car asked for a test drive, so the next drive is a simulated one (Google's rule NF-7). */
     var autoDrive = false
+
+    /** The phone has no internet. */
+    val offline = MutableStateFlow(false)
+
+    private fun watchNetwork() {
+        val network = app.getSystemService(ConnectivityManager::class.java) ?: return
+        offline.value = network.activeNetwork == null
+        network.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(it: Network) { offline.value = false }
+            override fun onLost(it: Network) { offline.value = true }
+        })
+    }
 
     /** Somebody else drives, and the one with the phone says so. It counts until the drive ends. */
     val passenger = MutableStateFlow(false)
@@ -157,6 +171,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     val canDemo = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     init {
+        watchNetwork()
         dongle.movement = { gps.moving }
         scope.launch {
             dongle.sample.filterNotNull().collect { sample ->

@@ -100,7 +100,16 @@ data class Finder(
     /** Null while the server looks. */
     val found: List<FoundCharger>? = null,
     val minKw: Int = 50,
-)
+    /** Empty means every network. */
+    val networks: Set<String> = emptySet(),
+    val minPlugs: Int = 1,
+) {
+    /** The chargers that pass the filters. One with an unknown number of plugs counts as 1. */
+    val shown get() = found?.filter { (networks.isEmpty() || it.charger.network in networks) && (it.charger.plugs ?: 1) >= minPlugs }
+
+    /** The networks to choose from, those with the most chargers here first. */
+    val choices get() = found.orEmpty().mapNotNull { it.charger.network }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+}
 
 @Serializable
 data class SavedTrip(val name: String, val stops: List<Place?>)
@@ -176,6 +185,7 @@ data class AppState(
     val spotFrom: Screen = Screen.HOME,
     val searchFrom: Screen = Screen.FORM,
     val sound: Sound = Sound.ON,
+    val northUp: Boolean = false,
     /** Home, Work and bookmarks by their names. */
     val places: Map<String, Place> = emptyMap(),
     val trips: List<SavedTrip> = emptyList(),
@@ -347,7 +357,7 @@ class Model(
             screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle),
             preferences = read<Preferences>("preferences") ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
             places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
-            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], excluded = read<Map<String, String>>("excluded").orEmpty(),
+            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
         return if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }
     }
@@ -873,6 +883,13 @@ class Model(
     fun loadNetworks() {
         if (state.value.known.isEmpty()) scope.launch { runCatching { client().networks() }.onSuccess { set { copy(known = it) } } }
     }
+
+    fun setNorthUp(on: Boolean) {
+        store["north up"] = "yes".takeIf { on }
+        set { copy(northUp = on) }
+    }
+
+    fun filter(change: Finder.() -> Finder) = set { copy(finder = finder?.change()) }
 
     fun setSound(sound: Sound) {
         store["sound"] = sound.name

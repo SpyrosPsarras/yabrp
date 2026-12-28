@@ -24,6 +24,9 @@ interface KeylessMap {
     /** The user pulled the road from the first place to the second. Null when the road stays as it is. */
     var onDrag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)?
 
+    /** While it follows the car: north at the top, flat, with the car in the middle. Otherwise the map turns with the car. */
+    var northUp: Boolean
+
     /** The user moved the map. */
     var onMove: () -> Unit
 
