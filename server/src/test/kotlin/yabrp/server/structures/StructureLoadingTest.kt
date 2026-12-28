@@ -45,8 +45,17 @@ class StructureLoadingTest {
         val ways = listOf(6.05, 5.0).filter { it in box[1]..box[3] && 49.6 in box[0]..box[2] }.map {
             """{"type":"way","id":1,"geometry":[{"lat":49.6,"lon":$it},{"lat":49.61,"lon":$it}],"tags":{"highway":"trunk","tunnel":"yes","layer":"-1"}}"""
         }
-        respond("""{"elements":[${ways.joinToString(",")}]}""")
+        // A car ferry in two pieces, a boat for people, and the roads at both quays of the ferry.
+        val ferry = if (box[1] > 6.1 || box[3] < 6.14 || 49.7 !in box[0]..box[2]) emptyList() else listOf(
+            """{"type":"way","id":2,"geometry":[{"lat":49.7,"lon":6.10},{"lat":49.7,"lon":6.12}],"tags":{"route":"ferry","motor_vehicle":"yes","name":"A - B"}}""",
+            """{"type":"way","id":3,"geometry":[{"lat":49.7,"lon":6.12},{"lat":49.7,"lon":6.14}],"tags":{"route":"ferry","ferry":"secondary"}}""",
+            """{"type":"way","id":4,"geometry":[{"lat":49.7,"lon":6.12},{"lat":49.8,"lon":6.12}],"tags":{"route":"ferry","foot":"yes"}}""",
+            """{"type":"node","id":5,"lat":49.7,"lon":6.10}""", """{"type":"node","id":6,"lat":49.7,"lon":6.14}""",
+        )
+        respond("""{"elements":[${(ways + ferry).joinToString(",")}]}""")
     })
+
+    private suspend fun OverpassStructures.structures(country: String) = readStructures(make(country).bytes, country)
 
     private val road = listOf(LatLon(49.59, 6.05), LatLon(49.62, 6.05))
 
@@ -134,6 +143,16 @@ class StructureLoadingTest {
         count = 11
         make()
         assertEquals(1, at(6.10))
+    }
+
+    @Test
+    fun `the car ferries come with the tunnels`() = runBlocking {
+        val store = store()
+        overpassStructureKeeper(env, overpass, store).makeDue(setOf("LU"))
+        val ferry = RoadStructures(store).ferriesNear(LatLon(49.701, 6.12)).single()
+        assertEquals("A - B", ferry.name)
+        assertEquals(setOf(LatLon(49.7, 6.10), LatLon(49.7, 6.14)), setOf(ferry.line.first(), ferry.line.last()))
+        assertTrue(ferry.estimated)
     }
 
     @Test

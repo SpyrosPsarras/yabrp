@@ -270,7 +270,7 @@ A hidden start is a square of a fixed grid. Everything inside it is left out, an
 
 ## Tunnels and bridges
 
-`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner does not use it yet.
+`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner does not use it yet. It also knows the car ferries: `RoadStructures.ferriesNear(place)`, see [data-server.md](data-server.md#car-ferries).
 
 ```kotlin
 val found = structures.along(route.points, withinM = 8.0, along = metresOfEachPoint)

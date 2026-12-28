@@ -36,6 +36,8 @@ If a download fails or looks wrong, the old chargers stay and the log says why.
 | `YABRP_DATA_BEHIND_PROXY=1` | Set it behind a reverse proxy, and only there. The rate limit then counts the last address in `X-Forwarded-For`. Without it, all visitors share the limit of the proxy's address |
 | `YABRP_DATA_HOST` | The address to listen on, all by default |
 
+For Kubernetes there is [a page of its own](data-server-kubernetes.md) with a manifest.
+
 Port 8090 is for the public, behind a reverse proxy with HTTPS. Port 8091 has `/metrics` for Prometheus. Never publish 8091.
 
 It is the image of the yabrp server with another command:
@@ -79,7 +81,7 @@ If you run a data server for others, you publish the data. Read the licences in 
 | `/v1/<kind>/NO.json.gz` | One kind of data for one country, with the licence and the credit inside |
 | `/healthz` | The program runs |
 
-The kinds are `chargers`, `structures` (tunnels and bridges) and `plugs` (which plugs are free). All have an `ETag`. A request with `If-None-Match` gets HTTP 304 when nothing changed. A yabrp server does not need it: it compares the SHA-256 in the list with its last file and asks for nothing more when they match.
+The kinds are `chargers`, `structures` (tunnels, bridges and car ferries) and `plugs` (which plugs are free). All have an `ETag`. A request with `If-None-Match` gets HTTP 304 when nothing changed. A yabrp server does not need it: it compares the SHA-256 in the list with its last file and asks for nothing more when they match.
 
 One address can take 30 MB in 10 minutes, and each request counts as at least 0.5 MB, so 60 requests. All visitors together can take 100 MB a minute. Above that the answer is HTTP 429.
 
@@ -128,10 +130,24 @@ Measured on 28 December 2026 with the public Overpass server:
 
 | Country | Tunnels | Bridges | File | Time |
 |---|---|---|---|---|
-| Norway | 1,558 | 1,308 | 60 kB | 7 minutes, 70 boxes |
-| Denmark | 32 | 344 | 5 kB | 2 minutes, 7 boxes |
+| Norway | 1,558 | 1,308 | 82 kB with the ferries | 12 to 15 minutes, 70 boxes |
+| Denmark | 32 | 344 | 5 kB, without ferries | 2 minutes, 7 boxes |
 
-Sweden and Germany are not measured. The server was overloaded that day. yabrp then waits and asks again, at most four times for a box, and goes on two hours later where it stopped.
+Sweden and Germany are not measured. The server was overloaded that day. It says so with an error status or with a web page and status 200. yabrp then waits and asks again, at most four times for a box, and goes on two hours later where it stopped.
+
+## Car ferries
+
+The file of the tunnels also has the ferries that take cars, so that yabrp knows when the car is on board. Each has its name, its course from port to port, exact to 30 m, and the crossing time. They come with the same request to Overpass.
+
+- A ferry takes cars when `motorcar` or else `motor_vehicle` says so. Without both, it does when `ferry` names a kind of road: Bognes - Lødingen has only `ferry=trunk`.
+- OpenStreetMap cuts lines on the water. yabrp joins the pieces from port to port. A port is where the line touches a road, or an end without a road.
+- The time is the one of the map when it is for this course. Otherwise it is 2.66 × metres^0.72 seconds, marked `estimated`. Half of the 205 known times are within 13% of that, one in ten is more than 47% off.
+- A ferry that has the car tags only on its route relation is missing. Around Norway these are 35 of 227 relations, for example Askrova - Florø.
+- A name can be empty.
+
+`RoadStructures.ferriesNear(place)` gives the ferries within 1.5 km of a place on the water, the nearest first.
+
+Measured on 28 December 2026: the file of Norway has 407 ferries. They are 374 different connections with both ports in Norway, and some to other countries or drawn twice. 113 of the 374 have their time from the map, and 99 have no name. The file grew from 60 to 82 kB.
 
 ## Add a source
 
