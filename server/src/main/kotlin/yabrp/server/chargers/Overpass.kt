@@ -30,7 +30,11 @@ class Overpass(private val client: HttpClient, private val url: String, private 
             } catch (_: IOException) {
                 null
             }
-            if (reply != null && reply.status !in busy) return reply.textOrFail("Overpass")
+            if (reply != null && reply.status !in busy) {
+                val text = reply.textOrFail("Overpass")
+                // It says 200 before it has the data, so what follows can also be an error page or half an answer.
+                if (text.startsWith("{") && text.trimEnd().endsWith("}")) return text
+            }
             pause(minutes.minutes)
         }
         return send(query).textOrFail("Overpass")

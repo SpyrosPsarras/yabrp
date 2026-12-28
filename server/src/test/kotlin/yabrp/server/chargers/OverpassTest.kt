@@ -32,13 +32,22 @@ class OverpassTest {
         var asked = 0
         var status = HttpStatusCode.TooManyRequests
         val pauses = mutableListOf<Long>()
-        val overpass = Overpass(HttpClient(MockEngine { asked++; if (asked < 3) respond("", status) else respond("good") }), "http://overpass") { pauses += it.inWholeSeconds }
-        assertEquals("good", overpass.ask("query"))
+        val overpass = Overpass(HttpClient(MockEngine { asked++; if (asked < 3) respond("", status) else respond("{}") }), "http://overpass") { pauses += it.inWholeSeconds }
+        assertEquals("{}", overpass.ask("query"))
         assertEquals(listOf(60L, 120L), pauses)
 
         asked = 0
         status = HttpStatusCode.BadRequest
         assertFailsWith<IllegalStateException> { overpass.ask("query") }
         assertEquals(1, asked)
+    }
+
+    @Test
+    fun `an answer that is not the data is asked for again, also with status 200`() = runBlocking {
+        val replies = ArrayDeque(listOf("<html>too busy</html>", """{"elements": [""", """{"elements": []}
+"""))
+        val overpass = Overpass(HttpClient(MockEngine { respond(replies.removeFirst()) }), "http://overpass") {}
+        assertEquals("""{"elements": []}
+""", overpass.ask("query"))
     }
 }
