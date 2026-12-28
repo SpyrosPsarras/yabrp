@@ -9,6 +9,13 @@ const usual = {
 const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
 kept.settings = { ...usual, ...kept.changed }
+// A position from Google may stay for 29 days only. Google's places have an ID, and those from before had no date.
+const tooOld = place => (place?.placeId || place?.googleMs) && !(Date.now() - place.googleMs < 29 * 864e5)
+if (kept.trip.some(tooOld) || kept.recent.some(tooOld)) {
+  kept.trip = kept.trip.map(place => tooOld(place) ? null : place)
+  kept.recent = kept.recent.filter(place => !tooOld(place))
+  keep()
+}
 /** Keeps only the settings that differ from the defaults, so that a new default reaches everybody who never chose one. */
 function keep() {
   kept.changed = Object.fromEntries(Object.entries(kept.settings).filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(usual[name])))
@@ -608,7 +615,7 @@ const plugsOf = charger => charger.plugs ? count(charger.plugs, 'plug') : null
 
 function tripAddress() {
   const trip = {
-    stops: kept.trip.map(({ label, lat, lon, charger, wish }) => ({ label, lat, lon, charger: charger?.id, arrive: wish?.arrive, chargeTo: wish?.chargeTo, stay: wish?.stay, leaveAt: wish?.leaveAt ? Date.parse(wish.leaveAt) : undefined })),
+    stops: kept.trip.map(({ label, lat, lon, charger, wish, googleMs }) => ({ label, lat, lon, googleMs, charger: charger?.id, arrive: wish?.arrive, chargeTo: wish?.chargeTo, stay: wish?.stay, leaveAt: wish?.leaveAt ? Date.parse(wish.leaveAt) : undefined })),
     battery: kept.battery, leaveAt: leaveAt ? Date.parse(leaveAt) : undefined,
   }
   const bytes = new TextEncoder().encode(JSON.stringify(trip))
@@ -624,7 +631,7 @@ function readTrip(hash) {
       if (!(Math.abs(stop.lat) <= 90 && Math.abs(stop.lon) <= 180)) throw new Error()
       const inside = i > 0 && i < length - 1, time = number(stop.leaveAt, 0, 4e12)
       const wish = Object.fromEntries(Object.entries({ arrive: number(stop.arrive, 0, 100), chargeTo: number(stop.chargeTo, 0, 100), stay: number(stop.stay, 0, 20160), leaveAt: time && local(time) }).filter(([, value]) => value != null))
-      return { label: String(stop.label || 'Place').slice(0, 200), lat: +stop.lat, lon: +stop.lon, ...(inside && { wish, ...(stop.charger && { charger: { id: String(stop.charger).slice(0, 200) }, chosen: true }) }) }
+      return { label: String(stop.label || 'Place').slice(0, 200), lat: +stop.lat, lon: +stop.lon, googleMs: number(stop.googleMs, 0, Date.now()), ...(inside && { wish, ...(stop.charger && { charger: { id: String(stop.charger).slice(0, 200) }, chosen: true }) }) }
     })
     return stops.length > 1 && stops.length <= 27 ? { stops, battery: number(trip.battery, 0, 100), leaveAt: number(trip.leaveAt, 0, 4e12) } : null
   } catch { return null }
@@ -681,7 +688,7 @@ const views = {
       found = []
       list.replaceChildren(h('p', { class: 'note', style: 'text-align: center; padding: 16px' }, 'Searching…'))
       try {
-        const places = (await api('/destinations/search', { text })).filter(place => place.label)
+        const places = (await api('/destinations/search', { text })).filter(place => place.label).map(place => place.placeId ? { ...place, googleMs: Date.now() } : place)
         if (shown !== text) return
         found = places
         if (found.length) show(found, 'map-pin')

@@ -21,6 +21,8 @@ data class LinkStop(
     /** The ID of the charger to use here. */
     val charger: String? = null,
     val arrive: Int? = null, val chargeTo: Int? = null, val leaveAt: Long? = null, val stay: Int? = null,
+    /** When Google gave the position, so that it does not stay longer on another phone. */
+    val googleMs: Long? = null,
 )
 
 private const val MARK = "#trip="
@@ -50,14 +52,16 @@ fun tripLink(state: AppState): TripLink? {
     val stops = state.stops.mapIndexed { i, place ->
         val at = if (place?.lat != null) null else state.shownStops.getOrNull(if (i == 0) 0 else return null)
         val wish = place?.wish ?: StopWish()
-        LinkStop(at?.name ?: place!!.label, at?.lat ?: place?.lat ?: return null, at?.lon ?: place?.lon ?: return null, place?.charger?.id, wish.arrive, wish.chargeTo, wish.leaveAt, wish.stay)
+        LinkStop(at?.name ?: place!!.label, at?.lat ?: place?.lat ?: return null, at?.lon ?: place?.lon ?: return null, place?.charger?.id, wish.arrive, wish.chargeTo, wish.leaveAt, wish.stay, place?.googleMs)
     }
     return TripLink(stops, state.battery, state.leaveAt)
 }
 
-fun LinkStop.place(inside: Boolean) = Place(
+fun LinkStop.place(inside: Boolean, now: Long = System.currentTimeMillis()) = Place(
     label.take(200).ifBlank { "Place" }, lat, lon,
     // The plan brings the rest of the charger.
     charger = charger?.takeIf { inside }?.let { PlanCharger(it.take(200), label.take(200), null, VehiclePlug.CCS2, 0.0, "") },
     wish = if (inside) StopWish(arrive?.coerceIn(0, 100), chargeTo?.coerceIn(0, 100), leaveAt, stay?.coerceIn(0, 14 * 24 * 60)) else StopWish(),
+    // A date in the future would make it stay longer.
+    googleMs = googleMs?.coerceIn(0, now),
 )

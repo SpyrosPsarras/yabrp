@@ -985,7 +985,7 @@ class Model(
             return set {
                 copy(
                     screen = Screen.FORM, error = null, notice = "A trip from a link. Check the battery, then tap Plan.",
-                    stops = trip.stops.mapIndexed { i, stop -> stop.place(inside = i in 1 until trip.stops.lastIndex) },
+                    stops = trip.stops.mapIndexed { i, stop -> stop.place(inside = i in 1 until trip.stops.lastIndex, now()) },
                     battery = trip.battery ?: battery, batteryTyped = trip.battery != null || batteryTyped, leaveAt = trip.leaveAt,
                 )
             }

@@ -421,6 +421,18 @@ class ModelTest {
     }
 
     @Test
+    fun `a position from Google keeps its age in a trip link`() {
+        val model = connected()
+        val stops = listOf(LinkStop("Oslo", 59.91, 10.74, googleMs = 400), LinkStop("Hamar", 60.79, 11.07), LinkStop("Trondheim", 63.43, 10.4, googleMs = clock + 9_000_000_000))
+        model.share(TripLink(stops).address(server.url))
+        assertEquals("never younger than now", listOf(400L, null, clock), model.state.value.stops.map { it!!.googleMs })
+        assertEquals(listOf(400L, null, clock), readTrip(tripLink(model.state.value)!!.address(server.url))!!.stops.map { it.googleMs })
+        model.saveTrip()
+        clock += 30 * 86_400_000L
+        assertEquals(listOf(true, false, true), model().state.value.trips.single().stops.map { it!!.lost })
+    }
+
+    @Test
     fun `a share before the first run waits for it`() {
         val model = model()
         model.share("https://www.google.com/maps/place/Nidaros+Cathedral/data=!3d63.4269!4d10.3969")
