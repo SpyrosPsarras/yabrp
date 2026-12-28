@@ -120,6 +120,9 @@ val HERE = Place("Current position")
 /** The name of a shared place without one. Nobody can search for it. */
 private const val PIN = "Pin on the map"
 
+/** The names that yabrp gives to a place that the user touched on the map. */
+private val OWN_PIN = Regex("(Via )?-?\\d+\\.\\d+ -?\\d+\\.\\d+")
+
 private const val CAR_BATTERY_MOVES = 5
 
 /** Something on the car or behind it, that needs more energy at every speed. */
@@ -304,14 +307,26 @@ class Model(
 
     /** Google's positions go after 29 days, also when nobody opens the place. Its name and a short link stay. */
     private fun forgetOld() {
-        fun Place.kept() = if (googleMs != null && now() - googleMs > KEEP_MS) copy(lat = null, lon = null, placeId = null, link = link?.takeIf(ShareParser::isShort)) else this
+        val all = read<List<SavedPlace>>("recent").orEmpty()
+        if (recent().size < all.size) {
+            write("recent", recent())
+            set { copy(recent = recent().map { it.place }) }
+        }
+        // Before yabrp kept the origin, a place could be from Google. Only a pin that has its position as its name is surely not.
+        val unknown = store["origins"] == null
+        fun Place.kept(): Place {
+            val old = if (googleMs != null) now() - googleMs > KEEP_MS else unknown && lat != null && charger == null && !OWN_PIN.matches(label)
+            return if (old) copy(lat = null, lon = null, placeId = null, googleMs = googleMs ?: 0, link = link?.takeIf(ShareParser::isShort)) else this
+        }
         val old = state.value
         val places = old.places.mapValues { it.value.kept() }
         val trips = old.trips.map { trip -> trip.copy(stops = trip.stops.map { it?.kept() }) }
-        if (places == old.places && trips == old.trips) return
-        set { copy(places = places, trips = trips) }
-        write("places", places)
-        write("trips", trips)
+        if (places != old.places || trips != old.trips) {
+            set { copy(places = places, trips = trips) }
+            write("places", places)
+            write("trips", trips)
+        }
+        if (unknown && store["server"] != null) store["origins"] = "known"
     }
 
     /** Looks up the lost places again, by their link or with the search of our server, and says so. A place that is not found stays, and asks the user. */
@@ -327,7 +342,7 @@ class Model(
                 places = places.mapValues { found[it.value] ?: it.value }, trips = trips.map { trip -> trip.copy(stops = trip.stops.map { found[it] ?: it }) },
                 notice = listOfNotNull(
                     found.values.map { it.label }.takeIf { it.isNotEmpty() }?.let { "yabrp looked up ${it.joinToString()} again, because a position from Google may stay for 29 days only. Check it on the map." },
-                    lost.takeIf { it.isNotEmpty() }?.let { "The position of ${it.joinToString()} was from Google and too old, and yabrp did not find it again. Open it to search for it." },
+                    lost.takeIf { it.isNotEmpty() }?.let { "yabrp had to forget the position of ${it.joinToString()}, because one from Google may stay for 29 days only, and did not find it again. Open it to search for it." },
                 ).joinToString("\n"),
             )
         }
@@ -347,6 +362,9 @@ class Model(
 
     /** Our server searches with Google only when it has a key for it. */
     private fun searched() = now().takeIf { state.value.status?.sources == "google" }
+
+    /** A place of the search, with its origin. */
+    fun found(result: SearchResult) = Place(result.label, result.lat, result.lon, result.placeId, googleMs = searched())
 
     fun client() = store["token"].orEmpty().let { code ->
         // An answer to an old code says nothing about the new one.
@@ -482,6 +500,7 @@ class Model(
         val vehicles = client.vehicles()
         val vehicle = read<VehicleSummary>("vehicle")?.let { old -> vehicles.find { it.id == old.id } }
         store["server"] = url
+        store["origins"] = "known"
         store["token"] = code.trim()
         store["key"] = status.androidKey
         if (vehicle == null) store["vehicle"] = null
@@ -615,7 +634,7 @@ class Model(
 
     fun planTrip(stops: List<Place?>) {
         stops.firstOrNull { it?.lost == true }?.let { lost ->
-            return set { copy(stops = stops, screen = Screen.FORM, error = "The position of ${lost.label} was from Google and too old. Search for it again.") }
+            return set { copy(stops = stops, screen = Screen.FORM, error = "yabrp had to forget the position of ${lost.label}, because one from Google may stay for 29 days only. Search for it again.") }
         }
         set { copy(stops = stops, leaveAt = null, shown = 0, screen = Screen.FORM) }
         plan()
@@ -829,7 +848,7 @@ class Model(
 
     /** A result of the search. */
     fun openSpot(result: SearchResult) = set {
-        copy(screen = Screen.SPOT, spot = Place(result.label, result.lat, result.lon, result.placeId), spotFrom = Screen.SEARCH, error = null)
+        copy(screen = Screen.SPOT, spot = found(result), spotFrom = Screen.SEARCH, error = null)
     }
 
     /** Goes there. With a trip on the screen it becomes a stop of it. */
