@@ -4,6 +4,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.UserAgent
+import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.client.plugins.websocket.pingInterval
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
@@ -33,6 +35,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
 private val log = LoggerFactory.getLogger("yabrp.chargers")
@@ -60,6 +63,8 @@ fun main(args: Array<String>) {
 fun importClient() = HttpClient(Java) {
     // The Overpass and NOBIL terms ask for a name and a way to reach the project.
     install(UserAgent) { agent = "yabrp/0.1 (+https://github.com/SpyrosPsarras/yabrp)" }
+    // For NOBIL's stream.
+    install(WebSockets) { pingInterval = 30.seconds }
     install(HttpTimeout) {
         connectTimeoutMillis = 30_000
         requestTimeoutMillis = 300_000

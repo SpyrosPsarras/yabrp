@@ -38,6 +38,8 @@ dependencies {
 
     testImplementation(kotlin("test"))
     testImplementation(libs.ktor.server.test.host)
+    // A made-up NOBIL stream.
+    testImplementation(libs.ktor.server.websockets)
 }
 
 tasks.test {

@@ -40,6 +40,7 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.PlanStore
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
+import yabrp.server.plugs.freePlugs
 import yabrp.server.share.LinkStore
 import yabrp.server.structures.STRUCTURE_FILES
 import yabrp.server.structures.structureKeeper
@@ -95,7 +96,7 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     val client = importClient()
     val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     background.launch { refreshChargers(env, dataDir, store, client) }
-    val chargers = RoadChargers(store, background) { loadCountry(it, env, client, dataDir, store) }
+    val chargers = RoadChargers(store, background, plugs = freePlugs(env, client, background) { store.countries().keys }) { loadCountry(it, env, client, dataDir, store) }
     // After the chargers of a country, its tunnels and bridges.
     val files = FileStore(dataDir.resolve("files"), listOf(STRUCTURE_FILES))
     background.launch { structureKeeper(env, client, files).keep { store.countries().keys } }

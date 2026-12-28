@@ -238,6 +238,31 @@ class ApiTest {
     }
 
     @Test
+    fun `free plugs are in the plan, and can be asked for again`() {
+        var free = 2
+        val feed = object : yabrp.server.plugs.LiveFeed {
+            override val sources = setOf("nobil")
+            override val countries = setOf("NO")
+            override fun snapshot() = yabrp.server.plugs.Snapshot(
+                java.time.Instant.now(), mapOf("NOR_1" to List(4) { yabrp.server.plugs.PlugStatus(if (it < free) yabrp.server.plugs.PlugState.FREE else yabrp.server.plugs.PlugState.BUSY, java.time.Instant.now()) }), byStation = true,
+            )
+        }
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val halfWay = runBlocking { FakeRoutes.route(listOf(LatLon(59.9111, 10.7528), LatLon(61.1151, 10.4663))) }.points.let { it[it.size / 2] }
+        val store = ChargerStore(database).also { it.replace("NO", listOf(Charger("nobil:NOR_1", "Half way", halfWay, null, listOf(Connector(Plug.CCS2, 50.0, 4)), "nobil", "Test chargers", null))) }
+        val chargers = yabrp.server.chargers.RoadChargers(store, scope, plugs = yabrp.server.plugs.FreePlugs(listOf(feed), yabrp.server.chargers.importClient(), scope)) { }
+        testApplication {
+            application { module(database, fake, externalSources(database, fake), chargers = chargers) }
+            val made = post("/plans", trip(start = 65)).read<PlanResponse>()
+            assertEquals(2, made.plan.stops[1].charger!!.now!!.free)
+            free = 0
+            val again = client.get("/api/v1/plans/${made.id}/plugs").read<Map<String, yabrp.shared.plan.PlugsNow>>()
+            assertEquals(0, again.getValue("nobil:NOR_1").free)
+            assertEquals(404, client.get("/api/v1/plans/none/plugs").status.value)
+        }
+    }
+
+    @Test
     fun `the road before there is a plan`() = server {
         val road = post("/road", """{"places":[{"lat":60.0,"lon":11.0},{"lat":60.5,"lon":11.0},{"lat":61.0,"lon":11.0}]}""").read<yabrp.shared.api.RoadReply>()
         val line = yabrp.shared.geo.decodePolyline(road.polyline)

@@ -37,7 +37,7 @@ class ChargerStoreTest {
             name = "Test station",
             position = LatLon(60.5, 10.0),
             network = "Test network",
-            connectors = listOf(Connector(Plug.CCS2, 150.0, 4), Connector(Plug.TYPE2, 22.0, null)),
+            connectors = listOf(Connector(Plug.CCS2, 150.0, 4, listOf("NOTSTE1", "NOTSTE2")), Connector(Plug.TYPE2, 22.0, null)),
             source = "nobil",
             attribution = "NOBIL",
             updated = Instant.parse("2026-01-02T03:04:05Z"),

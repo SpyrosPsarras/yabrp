@@ -51,7 +51,7 @@ data class FileCharger(
 )
 
 @Serializable
-data class FileConnector(val plug: Plug = Plug.OTHER, val kw: Double, val count: Int? = null)
+data class FileConnector(val plug: Plug = Plug.OTHER, val kw: Double, val count: Int? = null, val ids: List<String> = emptyList())
 
 internal val fileJson = Json {
     ignoreUnknownKeys = true
@@ -67,7 +67,7 @@ fun writeCountryFile(country: String, source: Source, chargers: List<Charger>): 
             val network = cleanText(charger.network)
             FileCharger(
                 charger.id, cleanText(charger.name) ?: network ?: "Charging station", charger.position.lat, charger.position.lon,
-                network, charger.connectors.map { FileConnector(it.plug, it.powerKw, it.count) },
+                network, charger.connectors.map { FileConnector(it.plug, it.powerKw, it.count, it.ids) },
                 charger.updated?.toString(), charger.attribution.takeIf { it != source.credit },
             )
         },
@@ -102,14 +102,16 @@ private fun isPossible(charger: FileCharger) = isText(charger.name) &&
     listOfNotNull(charger.network, charger.credit).all(::isText) &&
     charger.lat in -90.0..90.0 && charger.lon in -180.0..180.0 &&
     charger.connectors.size <= 1000 &&
-    charger.connectors.all { it.kw > 0 && it.kw < 4000 && (it.count == null || it.count in 1..10_000) }
+    charger.connectors.all { it.kw > 0 && it.kw < 4000 && (it.count == null || it.count in 1..10_000) && it.ids.size <= 1000 && it.ids.all(plugId::matches) }
+
+private val plugId = Regex("[A-Z0-9]{3,60}")
 
 private fun isText(text: String) = text.isNotBlank() && text.length <= 500 && text.none { it.isISOControl() }
 
 fun CountryFile.toChargers() = chargers.map { charger ->
     Charger(
         charger.id, charger.name, LatLon(charger.lat, charger.lon), charger.network,
-        charger.connectors.map { Connector(it.plug, it.kw, it.count) },
+        charger.connectors.map { Connector(it.plug, it.kw, it.count, it.ids) },
         source, charger.credit ?: credit, charger.updated?.let(Instant::parse),
     )
 }

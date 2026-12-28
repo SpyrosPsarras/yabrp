@@ -35,6 +35,7 @@ import yabrp.server.chargers.bestSource
 import yabrp.server.chargers.countries
 import yabrp.server.chargers.importClient
 import yabrp.server.chargers.open
+import yabrp.server.chargers.readCountryFile
 import yabrp.server.chargers.setting
 import yabrp.server.chargers.writeCountryFile
 import yabrp.server.files.FileKeeper
@@ -42,6 +43,11 @@ import yabrp.server.files.FileStore
 import yabrp.server.files.Made
 import yabrp.server.files.StoredFile
 import yabrp.server.files.sha256
+import yabrp.server.plugs.LiveFeed
+import yabrp.server.plugs.NobilStream
+import yabrp.server.plugs.PLUG_FILES
+import yabrp.server.plugs.openPlugFeeds
+import yabrp.server.plugs.writePlugs
 import yabrp.server.structures.STRUCTURE_FILES
 import yabrp.server.structures.overpassStructureKeeper
 import yabrp.server.visitor
@@ -69,11 +75,15 @@ fun main() {
         "Set YABRP_DATA_COUNTRIES to country codes, for example NO,SE"
     }
     val dataDir = Path.of(env.setting("YABRP_DATA_DIR") ?: "/data")
-    val files = FileStore(dataDir.resolve("shared"), listOf(CHARGER_FILES, STRUCTURE_FILES), countries.toSet())
+    val files = FileStore(dataDir.resolve("shared"), listOf(CHARGER_FILES, STRUCTURE_FILES, PLUG_FILES), countries.toSet())
     val client = importClient()
     // To add a kind of data, add it to the list above and its keeper here.
     val keepers = listOf(chargerKeeper(env, client, files, dataDir), overpassStructureKeeper(env, client, files))
-    for (keeper in keepers) CoroutineScope(Dispatchers.IO).launch { keeper.keep { countries.toSet() } }
+    val background = CoroutineScope(Dispatchers.IO)
+    for (keeper in keepers) background.launch { keeper.keep { countries.toSet() } }
+    val nobil = env.setting("YABRP_NOBIL_LIVE_KEY")?.let { key -> NobilStream(client, key).also { background.launch { it.run() } } }
+    val plugs = plugKeeper(env, client, files, nobil)
+    background.launch { plugs.keep { plugCountries(files, countries.toSet(), nobil) } }
     val address = env.setting("YABRP_DATA_HOST") ?: "0.0.0.0"
     embeddedServer(
         Netty,
@@ -89,7 +99,7 @@ fun main() {
             responseWriteTimeoutSeconds = 60
         },
     ) {
-        dataServer(files, env.setting("YABRP_DATA_BEHIND_PROXY") == "1", Metrics { keepers.sumOf { it.failures.get() } })
+        dataServer(files, env.setting("YABRP_DATA_BEHIND_PROXY") == "1", Metrics { (keepers + plugs).sumOf { it.failures.get() } })
     }.start(wait = true)
 }
 
@@ -100,6 +110,22 @@ fun chargerKeeper(env: Map<String, String>, client: HttpClient, files: FileStore
     val source = bestSource(country, env)
     val importer = source.open(Access(client, env, dataDir, forSharing = true))
     Made(writeCountryFile(country, source, importer.chargers(country)), importer.asOf)
+}
+
+/** The countries that have a feed of free plugs for the chargers that are here. */
+fun plugCountries(files: FileStore, countries: Set<String>, nobil: LiveFeed?) = countries.filter { country ->
+    val source = files.find(CHARGER_FILES.name, country)?.entry?.source
+    if (nobil != null && source in nobil.sources) nobil.snapshot() != null else openPlugFeeds.any { country in it.countries && source in it.sources }
+}.toSet()
+
+/** Which plugs are free, every five minutes. Only of the chargers that this server hands out. */
+fun plugKeeper(env: Map<String, String>, client: HttpClient, files: FileStore, nobil: LiveFeed?) = FileKeeper(files, PLUG_FILES, every = Duration.ofMinutes(5), retry = Duration.ofMinutes(5), env) { country ->
+    val chargers = files.find(CHARGER_FILES.name, country)!!
+    val feed = openPlugFeeds.find { country in it.countries && chargers.entry.source in it.sources }
+    val snapshot = feed?.read(client) ?: checkNotNull(nobil?.snapshot()) { "NOBIL's stream has said nothing yet" }
+    val stations = readCountryFile(chargers.bytes, country).chargers
+    val has = if (snapshot.byStation) stations.map { it.id.substringAfter(':') } else stations.flatMap { it.connectors }.flatMap { it.ids }
+    Made(writePlugs(country, chargers.entry.source, snapshot, has.toSet()), snapshot.at)
 }
 
 /** Whole countries and nothing else. No request is logged. */

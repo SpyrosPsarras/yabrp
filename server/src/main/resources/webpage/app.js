@@ -639,7 +639,23 @@ function tag(one) {
   return one.name ?? (stops(one) < stops(best) ? 'Fewer stops' : one.totals.energyWh > 0 && one.totals.energyWh < best.totals.energyWh * .97 ? 'Saves energy'
     : one.totals.chargeMinutes < best.totals.chargeMinutes - 5 ? 'Less charging' : one.totals.distanceM < best.totals.distanceM * .98 ? 'Shorter' : null)
 }
-const plugsOf = charger => charger.plugs ? count(charger.plugs, 'plug') : null
+const plugsOf = charger => freeOf(charger.now) ?? (charger.plugs ? count(charger.plugs, 'plug') : null)
+/** "2 of 4 free, 3 min ago". Null when nobody knows, or when it is too old to help. */
+function freeOf(now) {
+  const age = now && (Date.now() - now.atMs) / 60000
+  if (!now || age > 30) return null
+  const what = now.broken === now.known ? 'Out of order' : `${now.free} of ${now.known} free`
+  return `${what}${now.wholeStation ? ', all plugs of the station' : ''}, ${age < 1 ? 'just now' : `${minutes(age)} ago`}`
+}
+/** Asks for news about the plugs of the plan that is open. */
+async function askPlugs() {
+  if (view !== 'plan' && view !== 'stop' || !result || document.hidden) return
+  const mine = result, news = await api(`/plans/${mine.id}/plugs`).catch(() => null)
+  if (!news || mine !== result) return
+  for (const stop of mine.plans.flatMap(one => one.stops)) if (stop.charger && news[stop.charger.id] && news[stop.charger.id].known) stop.charger.now = news[stop.charger.id]
+  if (!$('dialog').open) render(true)
+}
+setInterval(askPlugs, 5 * 60000)
 
 // ---- A trip inside a link. The part after # never reaches a server. The app has the same in TripLink.kt.
 

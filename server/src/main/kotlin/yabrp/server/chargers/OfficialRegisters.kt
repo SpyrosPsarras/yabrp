@@ -12,11 +12,14 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.DecodeSequenceMode
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.decodeToSequence
 import yabrp.server.planner.Charger
 import yabrp.server.planner.Connector
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Plug
+import yabrp.server.plugs.plugId
 import java.io.InputStream
 import java.io.Reader
 import java.time.LocalDate
@@ -27,6 +30,8 @@ import java.util.zip.GZIPInputStream
 
 internal const val BNETZA_CREDIT = "Bundesnetzagentur.de, Ladesäulenregister, CC BY 4.0"
 internal const val NDW_CREDIT = "NDW, https://opendata.ndw.nu, CC0 1.0"
+internal const val FINTRAFFIC_CREDIT = "Fintraffic / digitraffic.fi, CC BY 4.0"
+internal const val VIALIETUVA_CREDIT = "Via Lietuva, ev.vialietuva.lt, CC BY 4.0"
 internal const val IRVE_CREDIT = "Base nationale des IRVE, data.gouv.fr, Licence Ouverte"
 
 /** AC plugs give no more than 63 A on three phases. */
@@ -77,67 +82,136 @@ class BundesnetzagenturImporter(private val client: HttpClient) : ChargerImporte
     }
 }
 
-/** The Netherlands. All public charging points in the OCPI format, from the national road data office. */
-class NdwImporter(private val client: HttpClient) : ChargerImporter {
+/** A charging place in the OCPI format, with the fields that yabrp needs. The Netherlands and Lithuania name some of them differently. */
+@Serializable
+internal class OcpiLocation(
+    val id: JsonPrimitive,
+    val name: String? = null,
+    val address: String? = null,
+    val city: String? = null,
+    val country: String? = null,
+    val publish: Boolean = true,
+    val operator: Operator? = null,
+    val coordinates: Coordinates? = null,
+    val evses: List<Evse> = emptyList(),
+) {
     @Serializable
-    private class Location(
-        val id: String,
-        val name: String? = null,
-        val address: String? = null,
-        val city: String? = null,
-        val country: String? = null,
-        val publish: Boolean = true,
-        val operator: Operator? = null,
-        val coordinates: Coordinates? = null,
-        val evses: List<Evse> = emptyList(),
-    )
+    class Operator(val name: String? = null)
 
     @Serializable
-    private class Operator(val name: String? = null)
+    class Coordinates(val latitude: String, val longitude: String)
 
     @Serializable
-    private class Coordinates(val latitude: String, val longitude: String)
+    class Evse(@SerialName("evse_id") val id: String? = null, val status: String? = null, @SerialName("last_updated") val updated: String? = null, val connectors: List<Socket> = emptyList())
 
     @Serializable
-    private class Evse(val status: String? = null, val connectors: List<Socket> = emptyList())
-
-    @Serializable
-    private class Socket(
+    class Socket(
         val standard: String? = null,
         @SerialName("power_type") val powerType: String? = null,
         @SerialName("max_voltage") val volts: Double? = null,
         @SerialName("max_amperage") val amperes: Double? = null,
         @SerialName("max_electric_power") val watts: Double? = null,
-    ) {
-        fun kw() = when {
-            watts != null && watts > 0 -> watts / 1000
-            volts == null || amperes == null -> null
-            // OCPI gives the volts between a phase and neutral.
-            powerType == "AC_3_PHASE" -> volts * amperes * 3 / 1000
-            powerType == "AC_1_PHASE" -> volts * amperes / 1000
-            else -> null
-        }
+    )
+}
+
+/** The volts are those between a phase and neutral, as OCPI has it. */
+private fun kilowatts(powerType: String?, watts: Double?, volts: Double?, amperes: Double?) = when {
+    watts != null && watts > 0 -> watts / 1000
+    volts == null || amperes == null -> null
+    powerType == "AC_3_PHASE" -> volts * amperes * 3 / 1000
+    powerType == "AC_1_PHASE" -> volts * amperes / 1000
+    else -> null
+}
+
+private val ocpiPlugs = mapOf("IEC_62196_T2" to Plug.TYPE2, "IEC_62196_T2_COMBO" to Plug.CCS2, "CHADEMO" to Plug.CHADEMO)
+private val notThere = setOf("REMOVED", "PLANNED", "INOPERATIVE")
+private val fast = setOf(Plug.CCS2, Plug.CHADEMO)
+
+internal val OcpiLocation.Socket.isFast get() = ocpiPlugs[standard] in fast
+
+/** Only a fast plug keeps its ID. Nobody plans a trip by a free slow one, and there are 20 times as many. */
+private fun connector(plug: Plug, kw: Double, id: String?) = Connector(plug, kw, null, if (plug in fast) listOfNotNull(plugId(id)) else emptyList())
+
+@OptIn(ExperimentalSerializationApi::class)
+internal fun ocpiLocations(stream: InputStream): Sequence<OcpiLocation> = fileJson.decodeToSequence<OcpiLocation>(stream.buffered(), DecodeSequenceMode.ARRAY_WRAPPED)
+
+private fun Stations.add(location: OcpiLocation) {
+    val position = location.coordinates?.let { position(it.latitude, it.longitude) } ?: return
+    val plugs = location.evses.filter { it.status !in notThere }.flatMap { evse ->
+        evse.connectors.mapNotNull { socket -> kilowatts(socket.powerType, socket.watts, socket.volts, socket.amperes)?.let { connector(ocpiPlugs[socket.standard] ?: Plug.OTHER, it, evse.id) } }
     }
+    add(location.id.content, location.id.content, placeName(location.name, location.address, location.city), position, location.operator?.name, plugs)
+}
+
+/** The Netherlands. All public charging points, from the national road data office. */
+class NdwImporter(private val client: HttpClient) : ChargerImporter {
+    override suspend fun chargers(country: String): List<Charger> =
+        client.download("https://opendata.ndw.nu/charging_point_locations_ocpi.json.gz", "NDW") { stream ->
+            Stations("ndw", NDW_CREDIT).apply { for (location in ocpiLocations(GZIPInputStream(stream))) if (location.country == "NLD" && location.publish) add(location) }.all()
+        }
+}
+
+/** All in one answer. The pages have 100 places otherwise. */
+internal const val LITHUANIA_URL = "https://ev.vialietuva.lt/ocpi/2.3.0/locations?limit=10000"
+
+@Serializable
+private class LithuanianFile(val timestamp: String, val data: List<OcpiLocation>)
+
+/** When it was made, and the places. */
+@OptIn(ExperimentalSerializationApi::class)
+internal fun lithuanianFile(stream: InputStream): Pair<String, List<OcpiLocation>> = fileJson.decodeFromStream<LithuanianFile>(stream).let { it.timestamp to it.data }
+
+/** Lithuania, from the national road company. */
+class LithuaniaImporter(private val client: HttpClient) : ChargerImporter {
+    override suspend fun chargers(country: String): List<Charger> = client.download(LITHUANIA_URL, "Via Lietuva") { stream ->
+        Stations("vialietuva", VIALIETUVA_CREDIT).apply { for (location in lithuanianFile(stream).second) if (location.publish) add(location) }.all()
+    }
+}
+
+/** Finland, from Fintraffic. */
+class FinlandImporter(private val client: HttpClient) : ChargerImporter {
+    @Serializable
+    private class File(val features: List<Feature>)
+
+    @Serializable
+    private class Feature(val geometry: Geometry, val properties: Place)
+
+    @Serializable
+    private class Geometry(val coordinates: List<Double>)
+
+    @Serializable
+    private class Place(val id: String, val name: String? = null, val operator: Operator? = null, val address: Address? = null, val evses: List<Evse> = emptyList())
+
+    @Serializable
+    private class Operator(val details: Details? = null)
+
+    @Serializable
+    private class Details(val name: String? = null)
+
+    @Serializable
+    private class Address(val street: String? = null, val city: String? = null)
+
+    @Serializable
+    private class Evse(val id: String, val connectors: List<Socket> = emptyList())
+
+    @Serializable
+    private class Socket(val standard: String? = null, val powerType: String? = null, val maxVoltage: Double? = null, val maxAmperage: Double? = null, val maxElectricPower: Double? = null)
 
     @OptIn(ExperimentalSerializationApi::class)
     override suspend fun chargers(country: String): List<Charger> =
-        client.download("https://opendata.ndw.nu/charging_point_locations_ocpi.json.gz", "NDW") { stream ->
-            val stations = Stations("ndw", NDW_CREDIT)
-            for (location in fileJson.decodeToSequence<Location>(GZIPInputStream(stream).buffered(), DecodeSequenceMode.ARRAY_WRAPPED)) {
-                if (location.country != "NLD" || !location.publish) continue
-                val position = location.coordinates?.let { position(it.latitude, it.longitude) } ?: continue
-                val plugs = location.evses.filter { it.status !in notThere }.flatMap { it.connectors }
-                    .mapNotNull { socket -> socket.kw()?.let { Connector(plugs[socket.standard] ?: Plug.OTHER, it, null) } }
-                val network = location.operator?.name
-                stations.add(location.id, location.id, placeName(location.name, location.address, location.city), position, network, plugs)
+        client.download("https://afir.digitraffic.fi/api/charging-network/v1/locations/all", "Fintraffic") { stream ->
+            val stations = Stations("fintraffic", FINTRAFFIC_CREDIT)
+            for (feature in fileJson.decodeFromStream<File>(stream).features) {
+                val place = feature.properties
+                val (lon, lat) = feature.geometry.coordinates.takeIf { it.size >= 2 } ?: continue
+                val position = position("$lat", "$lon") ?: continue
+                val plugs = place.evses.flatMap { evse ->
+                    evse.connectors.mapNotNull { socket -> kilowatts(socket.powerType, socket.maxElectricPower, socket.maxVoltage, socket.maxAmperage)?.let { connector(ocpiPlugs[socket.standard] ?: Plug.OTHER, it, evse.id) } }
+                }
+                stations.add(place.id, place.id, placeName(place.name, place.address?.street, place.address?.city), position, place.operator?.details?.name, plugs)
             }
             stations.all()
         }
-
-    private companion object {
-        val notThere = setOf("REMOVED", "PLANNED", "INOPERATIVE")
-        val plugs = mapOf("IEC_62196_T2" to Plug.TYPE2, "IEC_62196_T2_COMBO" to Plug.CCS2, "CHADEMO" to Plug.CHADEMO)
-    }
 }
 
 /** France. The national list puts the files of all operators together, so a point can be in it twice. */
@@ -160,8 +234,8 @@ class IrveImporter(private val client: HttpClient) : ChargerImporter {
                 val position = position(field("consolidated_latitude"), field("consolidated_longitude")) ?: continue
                 val kw = number(field("puissance_nominale")) ?: continue
                 val plugs = buildList {
-                    if (yes("prise_type_combo_ccs")) add(Connector(Plug.CCS2, kw, null))
-                    if (yes("prise_type_chademo")) add(Connector(Plug.CHADEMO, kw, null))
+                    if (yes("prise_type_combo_ccs")) add(connector(Plug.CCS2, kw, field("id_pdc_itinerance")))
+                    if (yes("prise_type_chademo")) add(connector(Plug.CHADEMO, kw, field("id_pdc_itinerance")))
                     if (yes("prise_type_2")) add(Connector(Plug.TYPE2, minOf(kw, MAX_AC_KW), null))
                 }
                 val network = field("nom_enseigne").ifEmpty { field("nom_operateur") }
@@ -207,7 +281,8 @@ private class Stations(private val source: String, private val credit: String) {
     }
 
     fun all() = stations.values.map { station ->
-        station.copy(connectors = station.connectors.filter { it.powerKw > 0 && it.powerKw < 4000 }.groupingBy { it }.eachCount().map { (plug, count) -> plug.copy(count = count) })
+        station.copy(connectors = station.connectors.filter { it.powerKw > 0 && it.powerKw < 4000 }
+            .groupBy { it.plug to it.powerKw }.map { (_, same) -> same.first().copy(count = same.size, ids = same.flatMap { it.ids }.distinct()) })
     }.distinctBy { it.id }
 }
 

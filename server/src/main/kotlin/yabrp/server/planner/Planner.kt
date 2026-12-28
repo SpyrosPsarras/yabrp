@@ -570,7 +570,10 @@ class Planner(
             // Nobody knows the direction yet, so no wind.
             val wh = consumption.segmentWh(distance, seconds, 0.0, 0.0, weatherAt(charger.position).copy(windMs = 0.0))
             val index = if (spot.part >= 0.5) spot.index + 1 else spot.index
-            return Node(StopKind.CHARGER, charger.name, charger.position, index, plugged, Detour(distance, seconds, wh))
+            val now = System.currentTimeMillis()
+            // Without the charging before it, so a charger further on counts as busy for a bit longer.
+            val there = (start.toEpochMilli() - now) / 1000.0 + base.seconds[index]
+            return Node(StopKind.CHARGER, charger.name, charger.position, index, plugged, Detour(distance, seconds, wh), busySeconds = plugged.now?.wait(there, now) ?: 0.0)
         }
 
         private fun leg(from: Node, to: Node) = verified[from to to]

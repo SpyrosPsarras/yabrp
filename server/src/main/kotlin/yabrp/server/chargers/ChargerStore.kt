@@ -99,7 +99,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
             query.executeQuery("SELECT coalesce(max(row_id), 0) + 1 FROM charger").use { it.next(); it.getLong(1) }
         }
         db.prepareStatement("INSERT INTO charger ($columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").use { station ->
-            db.prepareStatement("INSERT INTO charger_connector VALUES (?, ?, ?, ?)").use { connector ->
+            db.prepareStatement("INSERT INTO charger_connector (charger_row, plug, power_kw, count, ids) VALUES (?, ?, ?, ?, ?)").use { connector ->
                 chargers.forEachIndexed { index, charger ->
                     val row = first + index
                     listOf(
@@ -112,10 +112,24 @@ class ChargerStore(private val database: Database) : ChargerSource {
                         connector.setString(2, it.plug.name)
                         connector.setDouble(3, it.powerKw)
                         connector.setObject(4, it.count)
+                        connector.setString(5, it.ids.joinToString(" "))
                         connector.executeUpdate()
                     }
                 }
             }
+        }
+    }
+
+    /** The chargers with these IDs that are here. */
+    suspend fun find(ids: Set<String>): List<Charger> = withContext(Dispatchers.IO) {
+        database.read { db ->
+            val rows = db.prepareStatement("SELECT row_id FROM charger WHERE id = ?").use { query ->
+                ids.mapNotNullTo(linkedSetOf()) { id ->
+                    query.setString(1, id)
+                    query.executeQuery().use { if (it.next()) it.getLong(1) else null }
+                }
+            }
+            read(db, rows)
         }
     }
 
@@ -158,7 +172,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
     }
 
     private fun read(db: Connection, rows: Set<Long>): List<Charger> =
-        db.prepareStatement("SELECT plug, power_kw, count FROM charger_connector WHERE charger_row = ?").use { plugs ->
+        db.prepareStatement("SELECT plug, power_kw, count, ids FROM charger_connector WHERE charger_row = ?").use { plugs ->
             db.prepareStatement("SELECT * FROM charger WHERE row_id = ?").use { station ->
                 rows.mapNotNull { row ->
                     plugs.setLong(1, row)
@@ -166,7 +180,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
                         buildList {
                             while (it.next()) {
                                 val count = it.getInt(3).takeUnless { _ -> it.wasNull() }
-                                add(Connector(Plug.valueOf(it.getString(1)), it.getDouble(2), count))
+                                add(Connector(Plug.valueOf(it.getString(1)), it.getDouble(2), count, it.getString(4).split(' ').filter(String::isNotEmpty)))
                             }
                         }
                     }

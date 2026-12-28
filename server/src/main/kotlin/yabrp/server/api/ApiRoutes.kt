@@ -234,6 +234,15 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
         get("/networks") { call.respond(chargers.networks()) }
         get("/plans/{id}") { call.respond(plans.find(call.parameters["id"]!!) ?: throw notFound("This plan")) }
         get("/plans/{id}/trace") { call.respond(plans.trace(call.parameters["id"]!!) ?: throw notFound("This plan")) }
+        get("/plans/{id}/plugs") {
+            val plan = plans.find(call.parameters["id"]!!)?.plan ?: throw notFound("This plan")
+            val wanted = plan.stops.mapNotNull { it.charger }
+            val here = chargers.find(wanted.map { it.id }.toSet()).let { (near as? RoadChargers)?.now(it) ?: it }.associateBy { it.id }
+            // The answer has only the stops where somebody knows it.
+            call.respond(
+                wanted.mapNotNull { stop -> here[stop.id]?.connectors?.find { it.plug.name == stop.plug.name && it.powerKw == stop.powerKw }?.now?.let { stop.id to it } }.toMap(),
+            )
+        }
         post("/plans/{id}/links") {
             val wish = read<ShareRequest>()
             val (plan, start) = plans.shareable(call.parameters["id"]!!) ?: throw notFound("This plan")

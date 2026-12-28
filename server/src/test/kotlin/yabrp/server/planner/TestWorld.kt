@@ -9,6 +9,7 @@ import yabrp.shared.plan.VehicleProfile
 import java.time.Instant
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.time.toKotlinInstant
 
 private const val KM_PER_DEGREE = 111.19492664455873
 
@@ -81,9 +82,10 @@ fun plan(
     weather: WeatherSource = FakeWeather(),
     preferences: Preferences = testLimits,
     vehicle: VehicleProfile = testCar,
+    departure: Instant? = null,
 ): Plan = runBlocking {
     Planner(routes, elevations, weather, chargers)
-        .plan(PlanRequest(stops.toList(), start, vehicle.id, preferences = preferences), vehicle)
+        .plan(PlanRequest(stops.toList(), start, vehicle.id, departure?.toKotlinInstant(), preferences), vehicle)
 }
 
 val Plan.names get() = stops.map { it.name }

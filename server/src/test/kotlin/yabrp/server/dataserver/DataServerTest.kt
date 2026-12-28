@@ -25,6 +25,7 @@ import yabrp.server.files.FileList
 import yabrp.server.files.FileStore
 import yabrp.server.files.sha256
 import yabrp.server.planner.LatLon
+import yabrp.server.plugs.PLUG_FILES
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.nio.file.Path
@@ -84,6 +85,27 @@ class DataServerTest {
 
         assertEquals(now.minus(Duration.ofDays(5)).toString(), files.all.single().entry.asOf)
         assertEquals(1, asked)
+    }
+
+    @Test
+    fun `free plugs of a country come as one file that is never on the disk`() = runBlocking {
+        val files = FileStore(dir.resolve("live"), listOf(CHARGER_FILES, PLUG_FILES))
+        val stations = """{"features":[{"geometry":{"coordinates":[24.9,60.2]},"properties":{"id":"abc","name":"Testi","evses":[{"id":"FI*TST*E1","connectors":[{"powerType":"DC","standard":"IEC_62196_T2_COMBO","maxElectricPower":300000}]}]}}]}"""
+        val statuses = """{"modifiedAt":"${now.minusSeconds(60)}","statuses":[{"evseId":"FI*TST*E1","lastUpdatedAt":"${now.minusSeconds(600)}","status":"AVAILABLE"},{"evseId":"FI*TST*E9","lastUpdatedAt":"$now","status":"AVAILABLE"}]}"""
+        val client = HttpClient(MockEngine { respond(if ("statuses" in it.url.toString()) statuses else stations) })
+        val plugs = plugKeeper(emptyMap(), client, files, null)
+        // Without the chargers of a country there is nothing to say.
+        assertEquals(emptySet(), plugCountries(files, setOf("FI", "SE"), null))
+        chargerKeeper(emptyMap(), client, files, dir).makeDue(setOf("FI"), now)
+        assertEquals(setOf("FI"), plugCountries(files, setOf("FI", "SE"), null))
+        plugs.makeDue(setOf("FI"), now)
+
+        val file = files.find("plugs", "FI")!!
+        assertEquals(listOf(now.minusSeconds(60).toString(), "1", "CC BY 4.0"), file.entry.run { listOf(asOf, "$count", licence) })
+        assertEquals(setOf("FITSTE1"), yabrp.server.plugs.readPlugs(file.bytes, "FI").plugs.keys)
+        assertEquals(listOf("chargers"), dir.resolve("live").toFile().list()!!.toList())
+        assertEquals(emptyList(), plugs.due(setOf("FI"), now.plusSeconds(200)))
+        assertEquals(listOf("FI"), plugs.due(setOf("FI"), now.plusSeconds(300)))
     }
 
     @Test

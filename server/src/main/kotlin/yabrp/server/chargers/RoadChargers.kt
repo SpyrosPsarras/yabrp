@@ -9,6 +9,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import yabrp.server.planner.Charger
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.LatLon
+import yabrp.server.plugs.FreePlugs
 import yabrp.shared.api.LoadingCountry
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.ComparableTimeMark
@@ -33,6 +34,7 @@ class RoadChargers(
     private val scope: CoroutineScope,
     private val patience: Duration = 20.seconds,
     val planPatience: Duration = 90.seconds,
+    private val plugs: FreePlugs? = null,
     /** Throws when it fails, after it has written down why. */
     private val load: suspend (String) -> Unit,
 ) : ChargerSource {
@@ -46,8 +48,11 @@ class RoadChargers(
 
     override suspend fun near(line: List<LatLon>, distanceM: Double): List<Charger> {
         wait(line, patience)
-        return store.near(line, distanceM)
+        return now(store.near(line, distanceM))
     }
+
+    /** With the plugs that are free, where somebody knows it. */
+    suspend fun now(chargers: List<Charger>) = plugs?.now(chargers) ?: chargers
 
     /** Starts to load what the road needs, before somebody asks for it. */
     suspend fun prepare(line: List<LatLon>) = (Borders.along(line) - store.countries().keys).mapNotNull(::start)

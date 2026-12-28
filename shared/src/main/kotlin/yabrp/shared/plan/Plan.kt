@@ -126,6 +126,19 @@ data class PlanCharger(
     val attribution: String,
     /** How many of these plugs the station has. Null when the source does not say. */
     val plugs: Int? = null,
+    /** Which of them are free. Null when nobody knows, or when it is too old. */
+    val now: PlugsNow? = null,
+)
+
+/** What the source knew at [atMs] about [known] plugs. Those that are neither free nor broken are in use. */
+@Serializable
+data class PlugsNow(
+    val free: Int,
+    val known: Int,
+    val broken: Int = 0,
+    val atMs: Long,
+    /** True when the source counts all plugs of the station, also slow ones and those of another kind. */
+    val wholeStation: Boolean = false,
 )
 
 @Serializable
