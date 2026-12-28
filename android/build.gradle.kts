@@ -72,6 +72,7 @@ dependencies {
     "carTestImplementation"(libs.car.app.automotive)
     implementation(libs.navigation.sdk)
     implementation(libs.maplibre)
+    debugImplementation(libs.okhttp)
     coreLibraryDesugaring(libs.desugar)
 
     testImplementation(libs.junit4)
