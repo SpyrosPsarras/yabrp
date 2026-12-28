@@ -76,12 +76,12 @@ async function api(path, body, signal, method = body ? 'POST' : 'GET') {
   const used = token
   try {
     reply = await fetch('/api/v1' + path, { method, headers, body: body && JSON.stringify(body), signal })
-    json = await reply.json()
+    json = reply.status === 204 ? null : await reply.json()
   } catch (error) {
     if (error.name === 'AbortError') throw error
     throw new Error('The yabrp server does not answer. Check that it runs and that this device can reach it.')
   }
-  if (reply.status === 401 || json.code === 'TOO_MANY_TRIES') {
+  if (reply.status === 401 || json?.code === 'TOO_MANY_TRIES') {
     if (used === token) await (asking ??= askToken(!!used).finally(() => { asking = null }))
     return api(path, body, signal, method)
   }
@@ -105,7 +105,7 @@ async function connect() {
   try {
     [server, cars] = await Promise.all([api('/status'), api('/vehicles/catalogue')])
     if (!cars.some(car => car.id === kept.car)) kept.car = cars.length === 1 ? cars[0].id : null
-    await loadNumbers()
+    await Promise.all([loadNumbers(), askCar()])
   } catch (error) { problem = { title: 'No connection', text: error.message, again: connect } }
   render()
 }
@@ -670,8 +670,33 @@ const sharePage = () => {
     title: 'Share this trip', content: [
       link, h('p', { style: 'height: 12px' }), button('primary', 'copy the link', copy, 'Copy the link'), h('p', { style: 'height: 8px' }),
       /Android/.test(navigator.userAgent) && h('a', { class: 'secondary', href: `yabrp://trip/${new URL(link.value).hash}` }, 'Open in the app'), done,
+      result?.plan.status === 'ok' && [h('h2', {}, 'For somebody without your code'), button('secondary', 'links', openLinks, 'A link that only shows this plan')],
     ],
   }
+}
+/** Links that open one plan in a browser, read-only. The server tells the address of a link only once. */
+async function openLinks() {
+  const wish = { days: 7, exactStart: false }
+  let links = [], fresh = null, failed = null
+  const load = async () => { try { links = await api('/links'); failed = null } catch (error) { failed = error.message } }
+  const act = async work => { try { await work(); await load() } catch (error) { failed = error.message } drawDialog() }
+  await load()
+  openDialog(() => {
+    const field = fresh && h('input', { class: 'box', readonly: true, value: new URL(fresh.path, location).href, 'aria-label': 'The new link', onfocus: event => event.target.select() })
+    const copy = async () => { try { await navigator.clipboard.writeText(field.value) } catch { field.select(); document.execCommand('copy') } say('Copied') }
+    return {
+      title: 'Links to this plan', content: [
+        failed && message({ text: failed }),
+        fresh ? [field, h('p', { style: 'height: 12px' }), button('primary', 'copy', copy, 'Copy the link'), h('p', { class: 'note' }, 'Copy it now. The server does not keep it.')]
+          : [segments('How long', [[1, '1 day'], [7, '7 days'], [30, '30 days']], wish.days, days => { wish.days = days; drawDialog() }), h('p', { style: 'height: 12px' }),
+            segments('Your start', [[false, 'Hide my start'], [true, 'Show it']], wish.exactStart, exact => { wish.exactStart = exact; drawDialog() }),
+            h('p', { class: 'note' }, wish.exactStart ? 'Whoever has the link sees where you start, to the metre.' : 'The link shows only a square of about 5 by 5 km around your start, and no road inside of it. All other stops are exact.'),
+            h('p', { style: 'height: 12px' }), button('primary', 'make the link', () => act(async () => { fresh = await api(`/plans/${result.id}/links`, wish) }), 'Make the link')],
+        links.length > 0 && [h('h2', {}, 'Links that work now'), h('div', { class: 'list' }, links.map(one =>
+          item('trash-2', one.name, `until ${new Date(one.expiresMs).toLocaleDateString()}`, () => act(() => api(`/links/${one.id}`, undefined, undefined, 'DELETE'))))), h('p', { class: 'note' }, 'Tap one to take it back. It stops at once.')],
+      ],
+    }
+  })
 }
 
 // ---- The panel, one function per view
@@ -683,7 +708,14 @@ const optionsButton = () => round('sliders-horizontal', 'Plan options', () => op
 const heading = text => h('h1', { tabindex: -1 }, text)
 const vehicleCard = () => card(
   h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, [carName() ?? 'Choose your car', load()?.name.toLowerCase()].filter(Boolean).join(', ')), round('settings', 'Vehicle settings', () => openDialog(kept.car ? vehiclePage : carPage()))),
-  batterySlider('Battery now'))
+  batterySlider('Battery now'),
+  fromCar && Math.round(fromCar.soc) !== kept.battery && button('secondary', 'battery from the car', () => { kept.battery = Math.round(fromCar.soc); keep(); render(true) }, icon('battery-charging'), `Use ${percent(fromCar.soc)}, what the car said ${fromCar.age < 90 ? 'just now' : `${minutes(fromCar.age / 60)} ago`}`))
+/** The battery that a phone or another tool has sent in the last hour. */
+let fromCar = null
+async function askCar() {
+  const last = await api('/telemetry/latest').catch(() => null)
+  fromCar = last?.sample.soc != null && last.ageS < 3600 ? { soc: last.sample.soc, age: last.ageS } : null
+}
 
 const views = {
   home: () => {
@@ -1228,10 +1260,10 @@ async function plan() {
       await pause(reply.retryAfterS, mine.signal)
       reply = await api('/plans', asked, mine.signal)
     }
-    const { plan } = reply
+    const { plan, id } = reply
     planning = null
     if (plan.stops.length) {
-      result = { plan, plans: [plan, ...plan.alternatives], asked: JSON.stringify(asked), start: asked.departure ? Date.parse(asked.departure) : Date.now() }
+      result = { id, plan, plans: [plan, ...plan.alternatives], asked: JSON.stringify(asked), start: asked.departure ? Date.parse(asked.departure) : Date.now() }
       for (const stop of result.plans.flatMap(one => one.stops)) if (stop.charger?.network && !kept.networks.includes(stop.charger.network)) kept.networks.push(stop.charger.network)
       kept.networks.sort((a, b) => a.localeCompare(b))
       keep()

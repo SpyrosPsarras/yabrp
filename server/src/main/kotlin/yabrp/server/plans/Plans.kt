@@ -49,6 +49,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
+import kotlin.time.toJavaInstant
 import kotlin.time.toKotlinInstant
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
@@ -157,6 +158,9 @@ class Plans(
     suspend fun find(id: String) = saved(id)?.response
 
     suspend fun trace(id: String) = saved(id)?.let { it.trace.copy(live = it.trip?.steps?.toList().orEmpty()) }
+
+    /** A plan and when it starts. */
+    suspend fun shareable(id: String): Pair<Plan, Instant>? = saved(id)?.let { it.response.plan to (it.trace.request.departure?.toJavaInstant() ?: it.created) }
 
     /** Null when the plan does not exist. */
     suspend fun live(id: String, request: LiveRequest): LiveReply? {

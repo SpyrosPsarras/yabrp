@@ -247,6 +247,14 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
 
+## Links and live data for others
+
+**A link to a plan.** `POST /api/v1/plans/{id}/links` with `{"days":7,"exactStart":false}` gives `path`, which goes behind the address of the server. `GET /api/v1/links` lists the links, `DELETE /api/v1/links/{id}` takes one back. The page `shared.html` asks `/shared/plan` with the secret, which is behind the `#` and so in no log of a proxy. The database has only its SHA-256 and a copy of the plan (`SharedPlan`), made when the link is made. With Google there are no links, because its roads may not be stored.
+
+A hidden start is a square of a fixed grid. Everything inside it is left out, and the metres count only the road that is shown. A circle around the home would give its middle away after a few links, and the true length of the first leg would lead back to the door.
+
+**ABRP's format.** `GET` and `POST /abrp/1/tlm/send` and `/abrp/1/tlm/bulk` take what ABRP's [telemetry API](https://abetterrouteplanner.com/resources/api/telemetry) takes: parameters in the address, a form or JSON, also mixed. The token is the access code or the send token. Tried on 28 December 2026 with [teslamate-abrp](https://github.com/fetzu/teslamate-abrp), with a made-up car on an MQTT broker and only the address changed in its code. It has no setting for the address.
+
 ## Tunnels and bridges
 
 `yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner does not use it yet.

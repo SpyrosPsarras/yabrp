@@ -55,6 +55,23 @@ The first log holds the code, because you need it there. Who can read that log c
 
 Your code always works, whatever others try. After 10 different wrong codes in 10 minutes, an address only hears that it was too many.
 
+## Show a plan to somebody else
+
+On the page of a plan, Share makes a link for somebody without your code. It opens that one plan in a browser and nothing else. It ends after 1, 7 or 30 days, and in the same place you can take it back at once. Your start is hidden unless you want to show it: the link has only a square of about 5 by 5 km, and no road inside of it. All other stops are exact, also the last one, unless it is in that square.
+
+The link works where your server can be reached. With only a home network, it works only at home. With Tailscale, only for people in your network there. For everybody you need a domain, see below.
+
+## Live data from other tools
+
+Tools that were made to send live data to ABRP, for example for TeslaMate, can send it to yabrp. They need two things:
+
+- The address `https://your-server/abrp/1` in place of `https://api.iternio.com/1`. Many tools have ABRP's address fixed inside, so somebody has to change that one line.
+- As the token, what this shows: `docker compose exec yabrp yabrp send-token`. It can only send. `new-send-token` replaces it.
+
+Do not use your access code there. These tools put the token into the address of each request, and that ends up in logs.
+
+The page then offers the battery of the car for a new plan. yabrp keeps only the newest value, in memory and without the position.
+
 ## Update
 
 Make a backup first. Then, in the folder with `compose.yaml`:
