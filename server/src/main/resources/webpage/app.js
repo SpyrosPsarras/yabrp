@@ -285,7 +285,7 @@ function request() {
       // The start and the destination have their own numbers.
       ...(i > 0 && i < length - 1 && {
         chargeHere: !!charger, minArrivalPercent: wish?.arrive, chargeToPercent: charger ? wish?.chargeTo : undefined,
-        leaveAt: wish?.leaveAt ? new Date(wish.leaveAt).toISOString() : undefined, stayMinutes: wish?.stay,
+        leaveAt: wish?.leaveAt ? new Date(wish.leaveAt).toISOString() : undefined, stayMinutes: wish?.stay, chargeNear: wish?.chargeNear,
       }),
     })),
     startBatteryPercent: kept.battery, vehicleId: kept.car,
@@ -631,13 +631,37 @@ function wishControls(wish, charges, planned, change, redraw) {
 }
 const local = time => new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 
+// ---- Charging near a stop of the user, during the stay
+
+/** The car charges a short walk from a place of the user. Then the stop is that place, with its charger. */
+const near = stop => stop.walkM != null
+const NEAR_INFO = 'While you stay 20 minutes or more, yabrp can charge the car at a charger up to 600 m away, when that makes the trip faster. The walk both ways counts in the time. Only chargers with a known power that fit your filters.'
+/** Power and walk, as icons with numbers. */
+const nearCharge = (charger, metres) => h('div', { class: 'row battery' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'muted' }, '·'), h('span', { class: 'muted row', style: 'gap: 4px' }, icon('footprints'), h('span', { class: 'hidden' }, 'Walk '), `${metres} m`))
+/** As planned, no charge, or one of the chargers near the stop. A charger needs a stay, so it gets one. */
+function nearChoice(stop, wish, change, redraw) {
+  if (!stop.chargersNear?.length) return null
+  const put = chargeNear => { change(old => ({ ...old, chargeNear, ...(chargeNear?.chargerId && old.stay == null && !old.leaveAt && { stay: 45 }) })); setTimeout(redraw) }
+  const pressed = (element, on) => { element.setAttribute('aria-pressed', on); return element }
+  const used = one => wish.chargeNear ? wish.chargeNear.chargerId === one.charger.id && [undefined, null, one.charger.plug].includes(wish.chargeNear.plug)
+    : near(stop) && stop.charger.id === one.charger.id && stop.charger.plug === one.charger.plug
+  return [
+    subhead('Charge nearby', NEAR_INFO),
+    h('div', { class: 'chips' }, pressed(button('chip', 'near as planned', () => put(undefined), 'As planned'), !wish.chargeNear),
+      pressed(button('chip row', 'no charge', () => put({}), icon('ban'), 'No charge'), !!wish.chargeNear && !wish.chargeNear.chargerId)),
+    h('div', { class: 'list' }, stop.chargersNear.map((one, n) => pressed(button('item', `near ${n}`, () => put({ chargerId: one.charger.id, plug: one.charger.plug }),
+      h('span', { class: 'grow' }, nearCharge(one.charger, one.metres), h('span', { class: 'muted small', style: 'display: block' }, [one.charger.network, one.charger.name].filter(Boolean).join(', '))),
+      used(one) && icon('check')), used(one)))),
+  ]
+}
+
 const shownStops = () => result.plans[picked].stops
 const inTrip = stop => kept.trip.findIndex(place => place?.charger && place.charger.id === stop.charger?.id)
 /** Where in the trip the stop [i] of the plan is, or -1. The trip can already have chargers that this plan does not know. */
 const placeOf = i => {
   const stop = shownStops()[i]
-  if (stop.charger) return inTrip(stop)
-  const nth = shownStops().slice(0, i).filter(other => !other.charger).length
+  if (stop.charger && !near(stop)) return inTrip(stop)
+  const nth = shownStops().slice(0, i).filter(other => !other.charger || near(other)).length
   return kept.trip.findIndex((place, at) => !place?.charger && kept.trip.slice(0, at).filter(other => !other?.charger).length === nth)
 }
 /** Where in the trip the stop [i] would be: after the last one before it. */
@@ -780,7 +804,7 @@ setInterval(askPlugs, 5 * 60000)
 
 function tripAddress() {
   const trip = {
-    stops: kept.trip.map(({ label, lat, lon, charger, wish, googleMs }) => ({ label, lat, lon, googleMs, charger: charger?.id, arrive: wish?.arrive, chargeTo: wish?.chargeTo, stay: wish?.stay, leaveAt: wish?.leaveAt ? Date.parse(wish.leaveAt) : undefined })),
+    stops: kept.trip.map(({ label, lat, lon, charger, wish, googleMs }) => ({ label, lat, lon, googleMs, charger: charger?.id, arrive: wish?.arrive, chargeTo: wish?.chargeTo, stay: wish?.stay, leaveAt: wish?.leaveAt ? Date.parse(wish.leaveAt) : undefined, chargeNear: wish?.chargeNear })),
     battery: kept.battery, leaveAt: leaveAt ? Date.parse(leaveAt) : undefined,
   }
   const bytes = new TextEncoder().encode(JSON.stringify(trip))
@@ -795,7 +819,8 @@ function readTrip(hash) {
     const stops = trip.stops.map((stop, i, { length }) => {
       if (!(Math.abs(stop.lat) <= 90 && Math.abs(stop.lon) <= 180)) throw new Error()
       const inside = i > 0 && i < length - 1, time = number(stop.leaveAt, 0, 4e12)
-      const wish = Object.fromEntries(Object.entries({ arrive: number(stop.arrive, 0, 100), chargeTo: number(stop.chargeTo, 0, 100), stay: number(stop.stay, 0, 20160), leaveAt: time && local(time) }).filter(([, value]) => value != null))
+      const chargeNear = stop.chargeNear && typeof stop.chargeNear === 'object' ? (stop.chargeNear.chargerId ? { chargerId: String(stop.chargeNear.chargerId).slice(0, 200), plug: PLUGS.some(([plug]) => plug === stop.chargeNear.plug) ? stop.chargeNear.plug : undefined } : {}) : undefined
+      const wish = Object.fromEntries(Object.entries({ arrive: number(stop.arrive, 0, 100), chargeTo: number(stop.chargeTo, 0, 100), stay: number(stop.stay, 0, 20160), leaveAt: time && local(time), chargeNear }).filter(([, value]) => value != null))
       return { label: String(stop.label || 'Place').slice(0, 200), lat: +stop.lat, lon: +stop.lon, googleMs: number(stop.googleMs, 0, Date.now()), ...(inside && { wish, ...(stop.charger && { charger: { id: String(stop.charger).slice(0, 200) }, chosen: true }) }) }
     })
     return stops.length > 1 && stops.length <= 27 ? { stops, battery: number(trip.battery, 0, 100), leaveAt: number(trip.leaveAt, 0, 4e12) } : null
@@ -991,12 +1016,15 @@ const views = {
   stop: () => {
     const { stops } = result.plans[picked], stop = stops[chosenStop], { charger } = stop, time = schedule(result.plans[picked])[chosenStop]
     const at = placeOf(chosenStop), inner = chosenStop > 0 && chosenStop < stops.length - 1
+    // A place of the user where the car charges nearby is still that place.
+    const own = near(stop) ? null : charger
     const line = (name, value) => value != null && h('div', {}, h('dt', {}, name), h('dd', {}, value))
     return {
-      low: 410, title: stop.name, head: [h('span'), heading(charger?.network ?? shortName(stop.name)), round('x', 'Close this stop', back)],
+      low: 410, title: stop.name, head: [h('span'), heading(own?.network ?? shortName(stop.name)), round('x', 'Close this stop', back)],
       body: [
         h('p', { class: 'title' }, stop.name),
         charger && h('p', { class: 'row', style: 'margin-top: 6px' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'muted' }, [{ CCS2: 'CCS', CHADEMO: 'CHAdeMO', TYPE2: 'Type 2' }[charger.plug], plugsOf(charger)].filter(Boolean).join(' · '))),
+        near(stop) && h('div', { class: 'facts small' }, fact('footprints', `${stop.walkM} m · ${charger.network ?? charger.name}`, 'Walk')),
         charger && nearFacts(charger),
         !stop.validStep && h('div', { style: 'margin-top: 12px' }, message({ text: 'Battery too low here.\nThe battery does not reach this stop with enough left.' })),
         h('dl', { class: 'grid' },
@@ -1004,10 +1032,11 @@ const views = {
           line('Leave', stop.departurePercent != null ? `${percent(stop.departurePercent)}, ${day(time.leave)}` : null),
           line('Charging', charger ? chargeTime(stop) : null),
           line('From the start', km(stops.slice(0, chosenStop + 1).reduce((sum, one) => sum + one.distanceM, 0)))),
-        inner && wishControls(kept.trip[at]?.wish ?? {}, !!charger, { ...stop, leave: time.leave }, change => wishFor(chosenStop, change), () => render(true)),
-        inner && charger && h('div', { class: 'list', style: 'margin-top: 16px' },
+        inner && wishControls(kept.trip[at]?.wish ?? {}, !!own, { ...stop, leave: time.leave }, change => wishFor(chosenStop, change), () => render(true)),
+        inner && !own && nearChoice(stop, kept.trip[at]?.wish ?? {}, change => wishFor(chosenStop, change), () => render(true)),
+        inner && own && h('div', { class: 'list', style: 'margin-top: 16px' },
           item('replace', 'Use another charger here', '', () => openReplace(chosenStop)),
-          item('ban', 'Never use this charger', '', () => exclude(charger)),
+          item('ban', 'Never use this charger', '', () => exclude(own)),
           at > 0 && item('trash-2', 'Take it out of the trip', '', () => { kept.trip.splice(at, 1); keep(); back() })),
         charger?.network && [h('h2', {}, `${charger.network} in your plans`), networkSwitch(charger.network, () => render(true))],
         charger && credits([charger.attribution, charger.near?.length && NEAR_CREDIT]),
@@ -1038,10 +1067,15 @@ function drive(stop, left) {
 
 function stopCard(stop, i, time, length) {
   const { charger } = stop, open = () => { chosenStop = i; go('stop') }
-  if (!charger) {
+  if (!charger || near(stop)) {
+    const stay = stop.stayMinutes ?? stop.waitMinutes ?? 0, hint = !charger && stay < 1 && i > 0 && i < length - 1 && stop.chargersNear?.length
     return button(stop.validStep ? 'card stop' : 'card stop fails', `stop ${i}`, open,
       h('div', { class: 'row' }, icon(i === 0 ? 'navigation' : i === length - 1 ? 'flag' : 'map-pin'), h('span', { class: 'grow name', style: 'margin: 0' }, shortName(stop.name)), h('span', { class: 'muted' }, day(i ? time.arrive : time.leave))),
-      h('div', { class: 'row battery' }, icon('battery-medium'), h('b', {}, percent(stop.arrivalPercent ?? stop.departurePercent))))
+      h('div', { class: 'row battery' }, icon(charger ? 'battery-charging' : 'battery-medium'),
+        h('b', {}, charger ? `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}` : percent(stop.arrivalPercent ?? stop.departurePercent)),
+        stay >= 1 && h('span', { class: 'muted' }, `stay ${minutes(stay)}`),
+        hint && h('span', { class: 'hint' }, icon('zap'), hint, h('span', { class: 'hidden' }, ' chargers near. Choose a stay'))),
+      charger && nearCharge(charger, stop.walkM))
   }
   return button(stop.validStep ? 'card stop' : 'card stop fails', `stop ${i}`, open,
     h('div', { class: 'row' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'grow muted small' }, plugsOf(charger)), h('span', { class: 'muted' }, day(time.arrive))),
@@ -1052,11 +1086,12 @@ function stopCard(stop, i, time, length) {
 
 /** When the car arrives and leaves. The extra time of a charge stop is what the total has more than driving and charging. */
 function schedule({ stops, totals }) {
-  const extra = (totals.totalMinutes - totals.driveMinutes - totals.chargeMinutes - sum(stops, stop => stop.waitMinutes ?? 0)) / (stops.filter(stop => stop.charger).length || 1)
+  // During a stay the car is parked anyway.
+  const extra = (totals.totalMinutes - totals.driveMinutes - totals.chargeMinutes - sum(stops, stop => stop.waitMinutes ?? 0)) / (stops.filter(stop => stop.charger && !near(stop)).length || 1)
   let time = result.start
   return stops.map(stop => {
     const arrive = time += stop.driveMinutes * 60000
-    if (stop.charger) time += (stop.chargeMinutes + extra) * 60000
+    if (stop.charger) time += (stop.chargeMinutes + (near(stop) ? 0 : extra)) * 60000
     time += (stop.waitMinutes ?? 0) * 60000
     return { arrive, leave: time }
   })

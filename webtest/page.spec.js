@@ -406,3 +406,32 @@ for (const look of ['dark', 'light']) {
     await look_('info')
   })
 }
+
+test('charges during a long stay near a stop, and the user can say no', async ({ page }) => {
+  // About 300 m from a made-up charger, and an hour there.
+  const mall = { label: 'Mall (fake)', lat: 60.8027, lon: 10.8, wish: { stay: 65 } }
+  await before(page, [places.oslo, mall, places.trondheim])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  const card = page.locator('.stops .card.stop').filter({ hasText: 'Mall (fake)' })
+  await expect(card).toContainText('300 m', { timeout: 45_000 })
+  await expect(card).toContainText('stay 1 h 05 min')
+  await expect(card.locator('use[href="#i-footprints"]')).toBeAttached()
+  await card.scrollIntoViewIfNeeded()
+  await picture(page, 'stay-card')
+
+  await card.click()
+  await expect(page.getByRole('heading', { name: 'Charge nearby' })).toBeVisible()
+  await page.locator('[data-key="near 0"]').scrollIntoViewIfNeeded()
+  await expect(page.locator('[data-key="near 0"]')).toHaveAttribute('aria-pressed', 'true')
+  await picture(page, 'stay-choice')
+  await page.locator('[data-key="no charge"]').click()
+  await expect(page.locator('[data-key="no charge"]')).toHaveAttribute('aria-pressed', 'true')
+  const asked = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
+  await planButton(page).click()
+  expect(JSON.parse((await asked).postData()).stops[1].chargeNear).toEqual({})
+  await expect(page.locator('#head h1')).toHaveText('Trondheim (fake)', { timeout: 45_000 })
+  await expect(card).toBeVisible()
+  await expect(card).not.toContainText('300 m')
+})
