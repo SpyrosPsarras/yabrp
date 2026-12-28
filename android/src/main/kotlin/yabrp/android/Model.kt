@@ -187,6 +187,8 @@ data class AppState(
     val searchFrom: Screen = Screen.FORM,
     val sound: Sound = Sound.ON,
     val northUp: Boolean = false,
+    /** The server does not take the access code any more. */
+    val codeRefused: Boolean = false,
     /** Home, Work and bookmarks by their names. */
     val places: Map<String, Place> = emptyMap(),
     val trips: List<SavedTrip> = emptyList(),
@@ -342,7 +344,21 @@ class Model(
     /** Our server searches with Google only when it has a key for it. */
     private fun searched() = now().takeIf { state.value.status?.sources == "google" }
 
-    fun client() = YabrpClient(store["server"].orEmpty(), store["token"].orEmpty())
+    fun client() = store["token"].orEmpty().let { code ->
+        // An answer to an old code says nothing about the new one.
+        YabrpClient(store["server"].orEmpty(), code) { refused -> if (code == store["token"].orEmpty()) set { if (codeRefused == refused) this else copy(codeRefused = refused) } }
+    }
+
+    /** What the user typed once is there again. */
+    val code get() = store["token"].orEmpty()
+
+    /** The code of the server changed. Everything else stays as it is. */
+    fun newCode(code: String) = work("Asking your server") {
+        YabrpClient(store["server"].orEmpty(), code.trim()).status()
+        store["token"] = code.trim()
+        set { copy(codeRefused = false, notice = null) }
+        refresh()
+    }
     private fun set(change: AppState.() -> AppState) = mutable.update { it.change() }
     private inline fun <reified T> write(name: String, value: T) { store[name] = json.encodeToString(value) }
     private inline fun <reified T> read(name: String): T? = store[name]?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
@@ -445,27 +461,27 @@ class Model(
         }
     }
 
-    fun connect(address: String, token: String) = work("Connecting") {
+    fun connect(address: String, code: String) = work("Connecting") {
         val urls = serverUrls(address)
         val (url, status) = try {
-            urls.first().let { it to YabrpClient(it, token.trim()).status() }
+            urls.first().let { it to YabrpClient(it, code.trim()).status() }
         } catch (e: ServerException) {
-            // A refused token means that the server is there.
+            // A refused code means that the server is there.
             if (urls.size == 1 || e.code != "UNREACHABLE" && e.code != "NOT_YABRP") throw e
             try {
-                urls.last().let { it to YabrpClient(it, token.trim()).status() }
+                urls.last().let { it to YabrpClient(it, code.trim()).status() }
             } catch (_: ServerException) {
                 throw e
             }
         }
-        val client = YabrpClient(url, token.trim())
+        val client = YabrpClient(url, code.trim())
         val vehicles = client.vehicles()
         val vehicle = read<VehicleSummary>("vehicle")?.let { old -> vehicles.find { it.id == old.id } }
         store["server"] = url
-        store["token"] = token.trim()
+        store["token"] = code.trim()
         store["key"] = status.androidKey
         if (vehicle == null) store["vehicle"] = null
-        set { copy(screen = Screen.CAR, server = url, connected = true, status = status, mapKey = useKey(status.androidKey), vehicles = vehicles, vehicle = vehicle) }
+        set { copy(screen = Screen.CAR, server = url, connected = true, codeRefused = false, status = status, mapKey = useKey(status.androidKey), vehicles = vehicles, vehicle = vehicle) }
     }
 
     fun setLook(look: Look) {

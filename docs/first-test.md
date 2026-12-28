@@ -5,7 +5,7 @@ You need your phone, the APK file, and for the last part the car and the dongle.
 ## 1. Install and set up
 
 1. Open the APK file on the phone. Android asks if this app may install apps. Allow it, go back, and tap Install.
-2. Open yabrp. Type the server address, for example `http://192.168.1.10:8080`, and under Token the access code of the server. It is in the log of the first start. A test server that was started without `YABRP_TOKEN` answers only its own machine, so the phone cannot reach it.
+2. Open yabrp. Type the server address, for example `http://192.168.1.10:8080`, and under Access code the code of the server. It is in the log of the first start. A test server that was started without `YABRP_TOKEN` answers only its own machine, so the phone cannot reach it.
 3. Tap Connect, then choose Volkswagen e-Golf 2019.
 
 If it says "Cannot reach your server", the phone is not on your home Wi-Fi, the address has a typing error, or it is a test server without `YABRP_TOKEN`.

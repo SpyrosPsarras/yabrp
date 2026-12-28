@@ -38,7 +38,7 @@ yabrp runs. Type this in the app, or open the address in a browser:
 
 The server cannot see its own address from inside Docker. On Linux `hostname -I` shows it, and it is the first number, for example `192.168.1.10`. Then the address is `http://192.168.1.10:8080`.
 
-Type both in the app, under Server address and Token. The phone must be on the same network. Or open the address in a browser and plan a trip there. Capitals and the lines in the code do not matter.
+Type both in the app, under Server address and Access code. The phone must be on the same network. Or open the address in a browser and plan a trip there. Capitals and the lines in the code do not matter.
 
 The first trip in a country needs its chargers, and yabrp loads them then. That took two to three minutes for Norway when we measured it. Until they are there, the plan says so. Plan again after some minutes.
 

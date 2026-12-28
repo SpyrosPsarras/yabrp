@@ -94,7 +94,7 @@ function askToken(wrong) {
     let given = false
     const input = h('input', { class: 'box', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': 'Access code', required: true, autofocus: true })
     const form = h('form', { onsubmit: event => { event.preventDefault(); token = localStorage.yabrpCode = input.value.trim(); given = true; closeDialog() } },
-      h('p', { class: 'note', style: 'margin: 0 0 12px' }, wrong ? 'The server did not accept that code. Try again.' : 'Type the access code of your server. It was in the log at the first start, and the command "yabrp code" on the server shows it.'),
+      h('p', { class: 'note', style: 'margin: 0 0 12px' }, wrong ? 'The server does not take this code: it has a new one, or there is a typing error. Capitals and lines do not matter. The command "yabrp code" on the server shows it.' : 'Type the access code of your server. It was in the log at the first start, and the command "yabrp code" on the server shows it.'),
       input, h('p', { style: 'height: 12px' }), h('button', { class: 'primary' }, 'Continue'))
     openDialog(() => ({ title: 'Access code', content: [form], closed: () => given ? resolve() : reject(new Error('The server needs its access code.')) }))
   })

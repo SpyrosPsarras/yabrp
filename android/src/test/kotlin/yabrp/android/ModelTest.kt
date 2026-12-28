@@ -37,9 +37,10 @@ class ModelTest {
     private var clock = 1_000L
     private var links = { url: String -> listOf(url) }
 
+    private var good = "good"
     private val server = TinyServer { asked ->
         when {
-            asked.headers["authorization"] != "Bearer good" -> 401 to """{"code":"UNAUTHORIZED","message":"x"}"""
+            asked.headers["authorization"] != "Bearer $good" -> 401 to """{"code":"UNAUTHORIZED","message":"x"}"""
             "/status" in asked.line -> 200 to status
             "/vehicles" in asked.line -> 200 to """[{"id":"e-golf","name":"e-Golf"}]"""
             "/search" in asked.line -> 200 to found
@@ -107,14 +108,38 @@ class ModelTest {
     }
 
     @Test
-    fun `a wrong token or address keeps the setup open and saves nothing`() {
+    fun `a wrong code or address keeps the setup open and saves nothing`() {
         val model = model()
         model.connect(server.url, "bad")
-        assertTrue("token" in model.waitFor().error!!)
+        assertTrue("access code" in model.waitFor().error!!)
         model.connect("http://example.com", "good")
         assertTrue("https" in model.waitFor().error!!)
         assertEquals(Screen.SETUP, model.state.value.screen)
         assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun `a new code on the server asks for it once, and everything else stays`() {
+        val model = ready()
+        model.plan()
+        model.waitFor { it.plan != null && it.busy == null }
+        val before = model.state.value
+        assertEquals("nobody types it twice", "good", model.code)
+        good = "new"
+        model.plan()
+        assertTrue(model.waitFor { it.busy == null && it.error != null }.codeRefused)
+        assertEquals(before.plan, model.state.value.plan)
+        assertEquals(before.stops, model.state.value.stops)
+        model.newCode("wrong")
+        assertTrue("not the access code" in model.waitFor { it.busy == null && it.error != null }.error!!)
+        assertTrue(model.state.value.codeRefused)
+        assertEquals("good", model.code)
+        model.newCode(" new ")
+        val after = model.waitFor { !it.codeRefused && it.busy == null }
+        assertNull(after.error)
+        assertEquals("new", model.code)
+        assertEquals(before.plan, after.plan)
+        assertEquals("the server is only away, so the code is not in doubt", false, model.apply { server.close(); plan() }.waitFor { it.busy == null && it.error != null }.codeRefused)
     }
 
     @Test

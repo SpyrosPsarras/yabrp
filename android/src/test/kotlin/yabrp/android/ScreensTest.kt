@@ -102,8 +102,10 @@ class ScreensTest {
     @get:Rule(order = 1) val app = createAndroidComposeRule<MainActivity>()
     private var plan = GOOD
     private var name = "390"
+    private var code = 200
     private val server = TinyServer { asked ->
         when {
+            code != 200 -> code to """{"code":"UNAUTHORIZED","message":"x"}"""
             "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000}"""
             "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
             "/search" in asked.line && "hamar" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
@@ -525,6 +527,21 @@ class ScreensTest {
         assertEquals("Charger A", asked.label)
         assertEquals(80.0, asked.chargeToPercent)
         app.runOnUiThread { app.activity.driving.end() }
+    }
+
+    @Test
+    fun `a changed access code asks on the page where the user is`() {
+        name = "390-dark"
+        toPlan(Look.DARK)
+        code = 401
+        app.runOnUiThread { model.plan() }
+        text("Your server has a new access code").performScrollTo().assertIsDisplayed()
+        picture("52-new-code")
+        code = 200
+        app.onAllNodesWithText("Access code")[0].performTextInput("abcd-efgh-jkmn")
+        text("Use this code").performScrollTo().performClick()
+        app.waitUntil(10_000) { !model.state.value.codeRefused }
+        assertEquals("abcd-efgh-jkmn", model.code)
     }
 
     @Test

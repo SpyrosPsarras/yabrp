@@ -274,7 +274,8 @@ private fun placeIcon(i: Int, last: Int) = when (i) { 0 -> R.drawable.ic_navigat
 private fun OptionsButton(pages: PageStack) = RoundButton(R.drawable.ic_sliders_horizontal, "Plan options") { pages.open(Page.OPTIONS) }
 
 @Composable
-private fun Messages(state: AppState) {
+private fun Messages(state: AppState, model: Model) {
+    NewCode(state, model)
     state.error?.let { Message(it, bad = true) }
     state.notice?.let { Message(it) }
 }
@@ -312,7 +313,7 @@ private fun homePage(state: AppState, model: Model, pages: PageStack) = SheetPag
         }
     },
     summary = {
-        Messages(state)
+        Messages(state, model)
         if (state.error != null && state.status == null) WideButton("Check the server again", tap = model::refresh)
         if (state.places.isNotEmpty() || state.trips.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
             if (state.trips.isNotEmpty()) SignChip(R.drawable.ic_route, "Saved trips") { pages.open(Page.SAVED) }
@@ -367,7 +368,7 @@ private fun searchPage(state: AppState, model: Model, instead: (Place) -> Boolea
             }
         },
         summary = {
-            Messages(state)
+            Messages(state, model)
             val results = state.results
             when {
                 state.busy != null -> Waiting(state, model)
@@ -406,7 +407,7 @@ private fun tripPage(state: AppState, model: Model, pages: PageStack) = SheetPag
     "trip",
     head = { TopRow("Your trip", { RoundButton(R.drawable.ic_back, "Back") { model.back() } }, { OptionsButton(pages) }) },
     summary = {
-        Messages(state)
+        Messages(state, model)
         TripList(state, model, pages)
         Between {
             PlainButton(R.drawable.ic_add, "Add stop", model::addStop)
@@ -485,7 +486,7 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
         val (title, reason) = plan?.let(::problem) ?: ("No plan yet" to "")
         return SheetPage(
             "no plan", head = { TopRow(state.stops.last()?.short ?: "Plan", back, { OptionsButton(pages) }) },
-            summary = { Messages(state); Message(reason, bad = true, title = title) },
+            summary = { Messages(state, model); Message(reason, bad = true, title = title) },
             foot = { if (state.busy != null) Waiting(state, model) else if (state.changed) PlanButton(state, model, "Plan again") else WideButton("Change the trip") { model.back() } },
         )
     }
@@ -495,7 +496,7 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
         head = { TopRow(plan.stops.last().name.substringBefore(','), back, { OptionsButton(pages) }) },
         summary = {
             if (here) DriveFacts(live)
-            Messages(state)
+            Messages(state, model)
             drive.message?.takeIf { !drive.running }?.let { Message(it, bad = true) { WideButton("OK", tap = Guidance::clearMessage) } }
             live.message?.takeIf { !live.running }?.let { Message(it, bad = true) }
             problem(plan)?.let { (title, reason) -> Message(reason, bad = true, title = title) }
