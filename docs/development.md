@@ -277,7 +277,7 @@ A hidden start is a square of a fixed grid. Everything inside it is left out, an
 
 ## Tunnels and bridges
 
-`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner takes a height at both ends and draws a straight line between (`KnownTunnels`). The 15% rule of `RoadHeights.kt` is only for a road through a country without data yet.
+`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner takes a height at both ends and draws a straight line between (`KnownTunnels`). The 15% rule of `RoadHeights.kt` is only for a road through a country without data yet. It also knows the car ferries: `RoadStructures.ferriesNear(place)`, see [data-server.md](data-server.md#car-ferries).
 
 ```kotlin
 val found = structures.along(route.points, withinM = 8.0, along = metresOfEachPoint)
