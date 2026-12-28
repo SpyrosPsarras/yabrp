@@ -41,7 +41,8 @@ fun BatteryLine(line: List<BatteryPoint>, floor: Double?, planned: List<BatteryP
     if (line.size < 2) return
     val label = "Battery from ${percent(line.first().percent)} to ${percent(line.last().percent)}, lowest ${percent(line.minOf { it.percent })}"
     Canvas(Modifier.fillMaxWidth().height(170.dp).semantics { contentDescription = label }) {
-        val left = 38.dp.toPx()
+        // Room for "100%", also with large text.
+        val left = maxOf(38.dp.toPx(), text.measure("100%", Type.tiny).size.width + 8.dp.toPx())
         val bottom = size.height - 22.dp.toPx()
         val top = 8.dp.toPx()
         val right = size.width - 4.dp.toPx()

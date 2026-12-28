@@ -25,7 +25,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -122,6 +126,17 @@ fun Item(@DrawableRes icon: Int?, text: String, modifier: Modifier = Modifier, v
 
 @Composable
 fun Heading(text: String) = Text(text, Modifier.padding(top = 8.dp).semantics { heading() }, LocalColours.current.text, style = Type.strong)
+
+/** A heading whose explanation shows only after a tap on its info button. A screen reader hears both. */
+@Composable
+fun InfoHeading(text: String, info: String) {
+    var open by rememberSaveable(text) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f).padding(top = 8.dp).semantics { heading(); contentDescription = "$text. $info" }, LocalColours.current.text, style = Type.strong)
+        RoundButton(R.drawable.ic_info, if (open) "Hide the explanation" else "About $text", color = Color.Transparent) { open = !open }
+    }
+    if (open) Note(info)
+}
 
 @Composable
 fun Note(text: String) = Text(text, color = LocalColours.current.muted, style = Type.small)

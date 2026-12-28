@@ -19,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import yabrp.shared.api.ShownAverage
@@ -113,10 +115,26 @@ fun CarNumbers(state: AppState, model: Model) {
         Note("${batteryText(settings)} The profile says ${tenth(facts.usableKwh)} kWh.")
         if (settings.usableKwh != null) WideButton("Back to the default", Modifier.padding(top = 8.dp)) { model.changeCar { battery(null, facts, changedMs) } }
     }
-    Heading("Charging speed")
+    ChargeSpeed(settings, model)
+}
+
+/** How fast the car charged against its profile, with a reset. */
+@Composable
+fun ChargeSpeed(settings: CarSettings, model: Model) {
+    val c = LocalColours.current
+    InfoHeading("Charging speed", chargeText(settings.charge))
     CardBox {
-        Text("${((settings.charge?.factor ?: 1.0) * 100).roundToInt()}% of the profile", color = c.text, style = Type.title)
-        Note(chargeText(settings.charge))
+        val speed = ((settings.charge?.factor ?: 1.0) * 100).roundToInt()
+        val charges = settings.charge?.charges ?: 0
+        Row(
+            Modifier.semantics(mergeDescendants = true) { contentDescription = "$speed% of the charge curve of the profile, ${if (charges == 1) "1 charge" else "$charges charges"} measured" },
+            Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+        ) {
+            Sign(R.drawable.ic_zap, c.muted)
+            Text("$speed%", Modifier.weight(1f, fill = false), c.text, style = Type.title)
+            Sign(R.drawable.ic_plug_zap, c.muted, size = 16.dp)
+            Text("$charges", color = c.muted, style = Type.text)
+        }
         if (settings.charge != null) WideButton("Reset", Modifier.padding(top = 8.dp)) { model.changeCar { forgetCharge(changedMs) } }
     }
 }

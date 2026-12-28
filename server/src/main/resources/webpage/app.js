@@ -216,10 +216,9 @@ function numbersCards() {
     card(slider('Usable', size, { min: car.usableKwh / 2, max: car.grossKwh, step: 0.1, text: v => `${+v.toFixed(1)} kWh` }, value => setBattery(value, false)),
       h('p', { class: 'note' }, `The profile says ${car.usableKwh} kWh. Without a dongle the drives teach only the consumption, because a smaller battery and a thirstier car look the same.`),
       numbers.usableKwh != null && button('secondary', 'back to the default battery', () => setBattery(null, true), 'Back to the default')),
-    h('h2', {}, 'Charging speed'),
-    card(h('p', { class: 'title', style: 'margin-bottom: 4px' }, `${Math.round((numbers.charge?.factor ?? 1) * 100)}% of the profile`),
-      h('p', { class: 'small' }, numbers.charge ? `Learned from ${count(numbers.charge.charges, 'charge')}, since ${day(numbers.charge.sinceMs)}.` : 'Nothing learned yet.'),
-      h('p', { class: 'note' }, 'The server compares fast charges with the power your car tells, warm and below 80%. A slower charge moves it by at most 5%, a faster one by 2% and only after two of them.'),
+    infoHeading('Charging speed', `${numbers.charge ? `Learned from ${count(numbers.charge.charges, 'charge')}, since ${day(numbers.charge.sinceMs)}.` : 'Nothing learned yet.'} The server compares fast charges with the power your car tells, warm and below 80%. A slower charge moves it by at most 5%, a faster one by 2% and only after two of them.`),
+    card(h('p', { class: 'row title', 'aria-label': `${Math.round((numbers.charge?.factor ?? 1) * 100)}% of the charge curve of the profile, ${count(numbers.charge?.charges ?? 0, 'charge')} measured` },
+      icon('zap'), h('span', { class: 'grow' }, `${Math.round((numbers.charge?.factor ?? 1) * 100)}%`), icon('plug-zap'), h('span', { class: 'muted' }, `${numbers.charge?.charges ?? 0}`)),
       numbers.charge && button('secondary', 'reset the charging speed', () => setNumbers({ charge: null }), 'Reset')),
   ]
 }
@@ -460,29 +459,38 @@ const aboutPage = () => ({
 })
 // ---- Drives that the server followed, with what the plan expected
 
+/** A heading whose explanation opens with a tap. A screen reader hears both. */
+const infoHeading = (title, text) => h('details', { class: 'info' },
+  h('summary', {}, h('h2', { class: 'row' }, h('span', { class: 'grow' }, title), icon('info')), h('span', { class: 'hidden' }, text)), h('p', { class: 'note', 'aria-hidden': 'true' }, text))
 const when = s => new Date(s * 1000).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
-const against = n => `${n >= 0 ? '+' : ''}${Math.round(n)} ${Math.abs(Math.round(n)) === 1 ? 'point' : 'points'}`
+const against = n => { const p = Math.round(n); return p > 0 ? `+${p}%` : p < 0 ? `−${-p}%` : '±0%' }
+const againstText = n => { const p = Math.round(n); return p ? `at the end ${count(Math.abs(p), 'point')} ${p > 0 ? 'above' : 'below'} the plan` : 'at the end as planned' }
+const withLabel = (element, label) => { element.setAttribute('aria-label', label); return element }
 async function openDrives() {
   const drives = await api('/drives').catch(error => ({ failed: error.message }))
   openDialog(() => ({
     title: 'Your drives', side: true, content: drives.failed ? message({ title: 'The drives are missing', text: drives.failed })
-      : !drives.length ? h('p', { class: 'note' }, 'Each drive with the app is here afterwards, with its battery against the plan. A demo is not.')
-      : [h('div', { class: 'list' }, drives.map(drive => item('route', `${shortName(drive.from)} to ${shortName(drive.to)}, ${when(drive.startUtc)}`, against(drive.endPercent - drive.endExpectedPercent), () => openDrive(drive.id)))),
-        h('p', { class: 'note' }, 'The number is the battery at the end against the plan. The server keeps a drive a year and the live values 30 days, without any position. They are in its backup.'),
-        button('secondary', 'forget all drives', async () => { if (!confirm('Forget all drives and live values?')) return; await api('/drives', undefined, undefined, 'DELETE').catch(() => {}); pages.pop(); openDrives() }, icon('trash-2'), 'Forget all drives and live values')],
+      : [infoHeading(drives.length ? count(drives.length, 'drive') : 'No drives yet', 'Each drive with the app, with its battery at the end against the plan. A demo is not. The server keeps a drive a year and the live values 30 days, without any position. They are in its backup.'),
+        drives.length > 0 && h('div', { class: 'list' }, drives.map(drive => {
+          const row = item('route', `${shortName(drive.from)} – ${shortName(drive.to)}`, against(drive.endPercent - drive.endExpectedPercent), () => openDrive(drive.id))
+          row.setAttribute('aria-label', `${shortName(drive.from)} to ${shortName(drive.to)}, ${when(drive.startUtc)}, ${againstText(drive.endPercent - drive.endExpectedPercent)}`)
+          return row
+        })),
+        drives.length > 0 && withLabel(button('secondary', 'forget all drives', async () => { if (!confirm('Forget all drives and live values?')) return; await api('/drives', undefined, undefined, 'DELETE').catch(() => {}); pages.pop(); openDrives() }, icon('trash-2'), 'Forget all'), 'Forget all drives and live values')],
   }))
 }
 async function openDrive(id) {
   const details = await api(`/drives/${encodeURIComponent(id)}`).catch(error => ({ failed: error.message }))
   openDialog(() => details.failed ? { title: 'Drive', side: true, content: message({ title: 'The drive is missing', text: details.failed }) } : {
     title: `${shortName(details.drive.from)} to ${shortName(details.drive.to)}`, side: true, content: [
-      h('p', { class: 'note' }, `${when(details.drive.startUtc)}, ${km(details.drive.metres)}.`),
-      h('dl', { class: 'grid' }, [['Battery', `${percent(details.drive.startPercent)} to ${percent(details.drive.endPercent)}`], ['Against the plan', against(details.drive.endPercent - details.drive.endExpectedPercent)]]
-        .map(([name, value]) => h('div', {}, h('dt', {}, name), h('dd', {}, value)))),
-      h('h2', {}, 'Battery against the plan'),
+      h('p', { class: 'note' }, when(details.drive.startUtc)),
+      h('dl', { class: 'grid' }, [['Distance', km(details.drive.metres)], ['Battery', `${percent(details.drive.startPercent)} → ${percent(details.drive.endPercent)}`],
+        ['Against the plan', against(details.drive.endPercent - details.drive.endExpectedPercent), againstText(details.drive.endPercent - details.drive.endExpectedPercent)]]
+        .map(([name, value, said]) => h('div', {}, h('dt', {}, name), h('dd', {}, h('span', { 'aria-hidden': said ? 'true' : null }, value), said && h('span', { class: 'hidden' }, said))))),
+      infoHeading('Battery', 'The full line is your car, the dashed one what the plan expected. After a replan the new plan starts at the real battery.'),
       details.points.length > 1 && batteryChart(details.points.map(p => ({ distanceM: p.metres, percent: p.percent })), null, details.points.map(p => ({ distanceM: p.metres, percent: p.expectedPercent }))),
-      h('p', { class: 'note' }, 'The full line is your car, the dashed one what the plan expected. After a replan the new plan starts at the real battery.'),
-      button('secondary', 'forget this drive', async () => { await api(`/drives/${encodeURIComponent(id)}`, undefined, undefined, 'DELETE').catch(() => {}); pages.pop(); pages.pop(); openDrives() }, icon('trash-2'), 'Forget this drive'),
+      h('p', { class: 'row small legend', 'aria-hidden': 'true' }, h('span', { class: 'car' }, '— Car'), h('span', {}, '- - Plan')),
+      withLabel(button('secondary', 'forget this drive', async () => { await api(`/drives/${encodeURIComponent(id)}`, undefined, undefined, 'DELETE').catch(() => {}); pages.pop(); pages.pop(); openDrives() }, icon('trash-2'), 'Forget'), 'Forget this drive'),
     ],
   })
 }

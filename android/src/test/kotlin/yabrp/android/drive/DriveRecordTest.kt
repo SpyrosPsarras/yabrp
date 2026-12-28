@@ -5,6 +5,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import yabrp.android.againstPlan
+import yabrp.android.againstText
+import yabrp.android.signed
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.live.TripTracker
 
@@ -54,8 +56,10 @@ class DriveRecordTest {
     fun `the end against the plan`() {
         fun record(vararg points: DrivePoint) = DriveRecord(0, 1, "A", "B", 1_000.0, 90.0, 80.0, batteryKwh = 32.0, live = true, points = points.toList())
         assertNull(againstPlan(record(DrivePoint(0, 0.0, 90.0))))
-        assertEquals("At the end 3 points below the plan", againstPlan(record(DrivePoint(0, 0.0, 90.0, expected = 90.0), DrivePoint(1, 1_000.0, 80.0, expected = 83.2))))
-        assertEquals("At the end 1 point above the plan", againstPlan(record(DrivePoint(1, 1_000.0, 80.0, expected = 79.0))))
+        val below = againstPlan(record(DrivePoint(0, 0.0, 90.0, expected = 90.0), DrivePoint(1, 1_000.0, 80.0, expected = 83.2)))!!
+        assertEquals("−3%" to "At the end 3 points below the plan", signed(below) to againstText(below))
+        val above = againstPlan(record(DrivePoint(1, 1_000.0, 80.0, expected = 79.0)))!!
+        assertEquals("+1%" to "At the end 1 point above the plan", signed(above) to againstText(above))
     }
 
     @Test
