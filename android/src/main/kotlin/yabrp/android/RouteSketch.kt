@@ -22,6 +22,7 @@ import yabrp.shared.geo.nearest
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.Turn
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -48,8 +49,10 @@ data class Scene(
     val rest: List<Pair<Double, Double>> = emptyList(),
     /** The road between two stops each, when there is more than one. Neighbours have another colour. */
     val parts: List<List<Pair<Double, Double>>> = emptyList(),
-    /** During a drive: what comes after the next stop. Thin and pale, and under everything else, because the same road can lead in and out. */
-    val later: List<Pair<Double, Double>> = emptyList(),
+    /** Where the road to the next stop ends, for a ring on the ground. */
+    val end: Pair<Double, Double>? = null,
+    /** From there to the charger, when it is beside the road. */
+    val walk: List<Pair<Double, Double>> = emptyList(),
     /** The road through the next turn, for an arrow on it. */
     val turn: List<Pair<Double, Double>> = emptyList(),
     /** While driving the route is the brightest thing on the map. */
@@ -59,7 +62,7 @@ data class Scene(
     /** The roads of other plans. */
     val others: List<List<Pair<Double, Double>>> = emptyList(),
 ) {
-    val points get() = road + rest + later + pins.map { it.lat to it.lon }
+    val points get() = road + rest + pins.map { it.lat to it.lon }
 }
 
 /** With [others], the other plans have a pale label that chooses them. [numbers] puts the number of the stop in front, because the list in a car has the same ones. */
@@ -84,32 +87,37 @@ fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numb
         }
     }
     val labels = if (!others) emptyList() else otherPlans(plan, other, pins)
-    return Scene(pins + labels.mapNotNull { it.first }, road, if (other != null || plan.estimated) emptyList() else failedParts(road, stops), if (other != null) other.polyline == null else plan.estimated, crossings, others = labels.mapNotNull { it.second }, parts = if (stops.size < 3 || plan.estimated || other != null && other.polyline == null) emptyList() else legs(road, stops))
+    return Scene(pins + labels.mapNotNull { it.first }, road, if (other != null || plan.estimated) emptyList() else failedParts(road, stops), if (other != null) other.polyline == null else plan.estimated, crossings, others = labels.mapNotNull { it.second }, parts = if (stops.size < 3 || plan.estimated || other != null && other.polyline == null) emptyList() else legs(road, stops, if (other == null) plan.turns else emptyList()))
 }
 
 /**
- * How far along the [line] each stop is, in metres of the line. The way to a charger and the way back are often the same road, so the
- * metres of the plan alone are not exact enough: it is the place next to the stop within a kilometre of them.
+ * How far along the [line] each stop is, in metres of the line. The plan says it with its [turns], one arrival for each stop. Without
+ * them it is the place next to the stop around the metres of the plan: first close by, because the way out often passes the stop again.
  */
-fun cuts(line: List<LatLon>, stops: List<PlanStop>): List<Double> {
+fun cuts(line: List<LatLon>, stops: List<PlanStop>, turns: List<Turn>): List<Double> {
     val at = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
     if (line.size < 2) return stops.map { 0.0 }
+    val arrivals = turns.filter { it.type == "arrive" }.map { it.lineM }
+    if (arrivals.size == stops.size - 1) return (listOf(0.0) + arrivals.dropLast(1)).map { it.coerceIn(0.0, at.last()) } + at.last()
     val scale = at.last() / stops.sumOf { it.distanceM }.coerceAtLeast(1.0)
     var planned = 0.0
     var last = 0.0
+    fun index(metres: Double) = at.binarySearch(metres).let { if (it >= 0) it else -it - 1 }.coerceIn(0, line.lastIndex)
     return stops.mapIndexed { i, stop ->
         planned += stop.distanceM * scale
         if (i == 0) return@mapIndexed 0.0
         if (i == stops.lastIndex) return@mapIndexed at.last()
-        val room = 1_000 + planned * 0.005
-        fun index(metres: Double) = at.binarySearch(metres).let { if (it >= 0) it else -it - 1 }.coerceIn(0, line.lastIndex)
-        val (from, to) = (index(maxOf(last, planned - room)) - 1).coerceAtLeast(0) to index(planned + room)
-        val spot = line.nearest(LatLon(stop.lat, stop.lon), from, to.coerceAtLeast(from + 1).coerceAtMost(line.lastIndex))
-        (at[spot.index] + spot.part * (at[minOf(spot.index + 1, line.lastIndex)] - at[spot.index])).coerceAtLeast(last).also { last = it }
+        fun around(room: Double): Pair<Double, Double> {
+            val from = (index(maxOf(last, planned - room)) - 1).coerceAtLeast(0)
+            val spot = line.nearest(LatLon(stop.lat, stop.lon), from, index(planned + room).coerceAtLeast(from + 1).coerceAtMost(line.lastIndex))
+            return at[spot.index] + spot.part * (at[minOf(spot.index + 1, line.lastIndex)] - at[spot.index]) to spot.distanceM
+        }
+        val (metres, _) = around(60 + planned * 0.001).takeIf { it.second < 60 } ?: around(1_000 + planned * 0.005)
+        metres.coerceAtLeast(last).also { last = it }
     }
 }
 
-private fun legs(road: List<Pair<Double, Double>>, stops: List<PlanStop>) = cuts(road.map { it.latLon }, stops).zipWithNext { a, b -> road.part(a, b) }
+private fun legs(road: List<Pair<Double, Double>>, stops: List<PlanStop>, turns: List<Turn>) = cuts(road.map { it.latLon }, stops, turns).zipWithNext { a, b -> road.part(a, b) }
 
 /** The pale label of another road, "+12 min", at a place that only it has. */
 fun roadPin(road: OtherRoad, minutes: Double, i: Int) = Pin(road.via.lat, road.via.lon, R.drawable.ic_split, difference(road.minutes - minutes), "Another road", other = i)
@@ -271,7 +279,6 @@ class RouteSketch(context: Context) : View(context) {
             drawPath(path, lines)
         }
         scene.others.forEach { draw(it, c.muted.toArgb(), 5f) }
-        draw(scene.later, (c.route.toArgb() and 0xFFFFFF) or (0x80 shl 24), 4f)
         if (scene.rest.isNotEmpty()) { draw(scene.rest, c.routeEdge.toArgb(), 10f); draw(scene.rest, c.muted.toArgb(), 6f) }
         draw(scene.road, c.routeEdge.toArgb(), 10f)
         if (scene.estimate) lines.pathEffect = DashPathEffect(floatArrayOf(1f, 11 * density), 0f)
@@ -280,6 +287,16 @@ class RouteSketch(context: Context) : View(context) {
         scene.parts.filterIndexed { i, _ -> i % 2 == 0 }.forEach { draw(it, c.route.toArgb(), 4f) }
         lines.pathEffect = null
         scene.failed.forEach { draw(it, c.bad.toArgb(), 6f) }
+        if (scene.walk.isNotEmpty()) {
+            lines.pathEffect = DashPathEffect(floatArrayOf(1f, 8 * density), 0f)
+            draw(scene.walk, c.route.toArgb(), 5f)
+            lines.pathEffect = null
+        }
+        scene.end?.let { (lat, lon) ->
+            lines.color = c.routeEdge.toArgb()
+            lines.strokeWidth = 4 * density
+            drawCircle(flat.x(lon) + area.left, flat.y(lat) + area.top, 9 * density, lines)
+        }
         scene.crossings.forEach { sea ->
             draw(listOf(sea.from, sea.to), c.routeEdge.toArgb(), 8f)
             lines.pathEffect = DashPathEffect(floatArrayOf(1f, 9 * density), 0f)

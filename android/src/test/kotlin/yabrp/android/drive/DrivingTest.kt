@@ -578,11 +578,11 @@ class DrivingTest {
         wait(2.0)
         driving.paused.value = true
         val target = yabrp.android.percent(state.plan!!.plan.stops[1].departurePercent!!)
-        assertEquals("At the charger, charge to $target", carText(state).title)
+        assertEquals("Arrived, charge to $target", carText(state).title)
         assertTrue(carText(state).text, "Battery" in carText(state).text)
         val offer = Offer(roadPlan(chargerKm = 60, endKm = 120).copy(id = "p2"), emptyList(), emptyList(), -12.0, untilM = 1e9, fromM = 0.0, sinceUtc = 0.0, null)
         val asked = carText(state.copy(offer = offer))
-        assertTrue(asked.title, asked.title.startsWith("At the charger, "))
+        assertTrue(asked.title, asked.title.startsWith("Arrived, "))
         assertEquals("12 min longer. Charge longer at the same chargers", asked.text)
         val now = state.status!!.batteryPercent.toInt()
         driving.live.type(now)

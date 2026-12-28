@@ -215,7 +215,7 @@ fun carText(state: DriveState): CarText {
         else CarText("Wait for the ferry $name".trim(), "Check when it leaves. The battery stays at ${facts.battery} on board", facts.next)
     }
     // Nobody may read that the car charges as long as only the plan says so.
-    val left = if (state.charging) "Charging, ${facts.battery}, about ${duration(state.chargeMinutesLeft())} left" else "At the charger, ${facts.arrival.replaceFirstChar(Char::lowercase).removeSuffix(" here")}"
+    val left = if (state.charging) "Charging, ${facts.battery}, about ${duration(state.chargeMinutesLeft())} left" else "Arrived, ${facts.arrival.replaceFirstChar(Char::lowercase).removeSuffix(" here")}"
     // The car stands at the charger, so that comes first, and the question is about what comes after.
     if (atCharger && state.asks) return CarText(left, "${questionTitle(state)}. ${questionText(state)}", facts.next)
     val title = if (state.asks) questionTitle(state) else if (atCharger) left else state.low?.let(::headline) ?: battery

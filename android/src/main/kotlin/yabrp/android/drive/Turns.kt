@@ -48,7 +48,7 @@ class TurnGuide(private val plan: Plan) {
     private val line = decodePolyline(plan.polyline)
     private val lineM = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
     /** The charge stops: the number in the plan, the place on the line, and what to call it. */
-    private val ends = cuts(line, plan.stops).withIndex().filter { (i, _) -> plan.stops[i].chargeMinutes > 0 }.map { (i, metres) -> End(i, metres, plan.stops[i].run { charger?.network ?: name.substringBefore(',') }) }
+    private val ends = cuts(line, plan.stops, plan.turns).withIndex().filter { (i, _) -> plan.stops[i].chargeMinutes > 0 }.map { (i, metres) -> End(i, metres, plan.stops[i].run { charger?.network ?: name.substringBefore(',') }) }
     private val turns = plan.turns.map(::named)
     private var index = 0
     private var last: Pair<Double, Double>? = null

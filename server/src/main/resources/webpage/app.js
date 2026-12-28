@@ -1098,9 +1098,12 @@ function decode(line) {
 
 /** The part of the road between two distances. */
 /** How far along the line each stop is, in metres of the plan as [part] counts them. The place next to the stop counts, because the way in is often the way out too. */
-function cuts(points, stops) {
+function cuts(points, stops, turns) {
   const at = [0]
   points.forEach((point, i) => { if (i) at.push(at[i - 1] + map.distance(points[i - 1], point)) })
+  // The plan knows it best, with one arrival for each stop.
+  const arrivals = turns.filter(turn => turn.type === 'arrive').map(turn => turn.lineM), whole = turns.at(-1)?.lineM
+  if (arrivals.length === stops.length - 1) return [0, ...arrivals.slice(0, -1).map(metres => metres * at.at(-1) / whole), Infinity]
   let planned = 0, last = 0
   return stops.map((stop, i) => {
     planned += stop.distanceM
@@ -1202,7 +1205,7 @@ function drawMap() {
     const line = (track, color, options) => L.polyline(track, { color, weight: 6, interactive: false, ...options }).addTo(layer)
     line(points, colour('--panel'), { weight: 10, opacity: .8 })
     // Neighbouring parts have two colours, and where the road into a charger is also the road out of it, both can be seen.
-    const legs = stops.length > 2 && (own || !picked) && !(result.plan.estimated && !picked) ? cuts(points, stops).map((to, i, all) => part(points, i ? all[i - 1] : 0, to)).slice(1) : []
+    const legs = stops.length > 2 && (own || !picked) && !(result.plan.estimated && !picked) ? cuts(points, stops, picked ? [] : result.plan.turns ?? []).map((to, i, all) => part(points, i ? all[i - 1] : 0, to)).slice(1) : []
     for (const odd of [1, 0]) legs.forEach((leg, i) => i % 2 === odd && line(leg, colour(odd ? '--route-next' : '--accent'), { weight: odd ? 8 : 4 }))
     if (!legs.length) line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : result.plan.estimated && !picked ? { dashArray: '1 9' } : {})
     let passed = 0

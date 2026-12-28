@@ -145,13 +145,13 @@ class DriveTextTest {
     }
 
     @Test
-    fun `at the charger the map shows the reach, and the car that drives is not charging`() {
+    fun `at the charger the map shows only the charger, and the car that drives is not charging`() {
         val state = state(DemoKind.NORMAL, 99.9).copy(speedKmh = 0.0)
         assertTrue(state.atCharger)
         val scene = driveScene(state)
-        assertTrue("the rest is grey", scene.rest.size > 1)
-        assertEquals("the battery at the end without charging", "6%", scene.pins.last().text)
-        assertTrue(scene.pins.map { it.text }.toString(), scene.pins.any { it.text.endsWith(" km") })
+        assertTrue("the next part comes when it drives on", scene.road.isEmpty() && scene.rest.isEmpty())
+        assertTrue(scene.pins.single().charge)
+        assertTrue(driveScene(state.copy(speedKmh = 80.0, passed = 1)).road.size > 1)
         assertFalse(state.copy(speedKmh = 80.0).atCharger)
         assertEquals("End", facts(state.copy(speedKmh = 80.0, passed = 1)).next)
     }

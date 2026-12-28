@@ -36,6 +36,7 @@ import org.maplibre.android.style.layers.Layer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
+import org.maplibre.android.style.layers.PropertyFactory.circlePitchAlignment
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
@@ -203,7 +204,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             val arrow = arrow(c)
             style.addImage("arrow", arrow)
             mark.setImageBitmap(arrow)
-            for (name in listOf("others", "later", "rest", "road", "near", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name))
+            for (name in listOf("others", "walk", "end", "rest", "road", "near", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name))
             // Below the first label, so that the line never cuts a road sign.
             val labels = style.layers.firstOrNull { it is SymbolLayer }?.id
             fun add(layer: Layer) = if (labels != null) style.addLayerBelow(layer, labels) else style.addLayer(layer)
@@ -212,7 +213,6 @@ class LibreMap(private val context: Context, private val density: Float, private
             fun line(id: String, source: String, color: Int, share: Float, more: Float = 0f) = LineLayer(id, source)
                 .withProperties(lineColor(color), lineWidth(wide(share, more)), lineCap(Property.LINE_CAP_ROUND), lineJoin(Property.LINE_JOIN_ROUND))
             add(line("others", "others", c.route.toArgb(), 0.7f).apply { setProperties(lineOpacity(0.45f)) })
-            add(line("later", "later", c.route.toArgb(), 0.4f).apply { setProperties(lineOpacity(0.5f)) })
             add(line("rest-edge", "rest", c.routeEdge.toArgb(), 1f, 4f))
             add(line("rest", "rest", c.muted.toArgb(), 1f))
             add(line("road-edge", "road", c.routeEdge.toArgb(), 1f, 4f))
@@ -224,6 +224,8 @@ class LibreMap(private val context: Context, private val density: Float, private
             add(line("failed", "failed", c.bad.toArgb(), 1f))
             add(line("sea-edge", "sea", c.routeEdge.toArgb(), 0.6f, 4f))
             add(line("sea", "sea", c.route.toArgb(), 0.5f).apply { setProperties(lineDasharray(arrayOf(0.1f, 2.5f))) })
+            add(line("walk", "walk", c.routeEdge.toArgb(), 0.3f).apply { setProperties(lineDasharray(arrayOf(0.1f, 2f))) })
+            add(CircleLayer("end", "end").withProperties(circleRadius(11f), circleColor(c.route.toArgb()), circleStrokeColor(c.routeEdge.toArgb()), circleStrokeWidth(4f), circlePitchAlignment(Property.CIRCLE_PITCH_ALIGNMENT_MAP)))
             add(line("turn", "turn", android.graphics.Color.WHITE, 0.42f))
             style.addImage("turn-head", turnHead())
             add(SymbolLayer("turn-head", "turn-head").withProperties(iconImage("turn-head"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
@@ -262,7 +264,8 @@ class LibreMap(private val context: Context, private val density: Float, private
             Feature.fromGeometry(point(way.last())).apply { addNumberProperty("heading", Math.toDegrees(atan2(eastM(a, b), northM(a, b)))) }
         })))
         dim(style, scene.driving)
-        source("later")?.setGeoJson(lines(listOf(scene.later)))
+        source("walk")?.setGeoJson(lines(listOf(scene.walk)))
+        source("end")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(scene.end?.let { Feature.fromGeometry(point(it)) })))
         source("failed")?.setGeoJson(lines(scene.failed))
         source("sea")?.setGeoJson(lines(scene.crossings.map { it.line } + listOf(scene.road.takeIf { scene.estimate }.orEmpty())))
         val pins = scene.pins.mapIndexed { i, pin ->
@@ -339,7 +342,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         if (points.isEmpty() || shown.width == 0) return
         val map = map ?: return
         val room = min((44 * density).toInt(), min(shown.width - sides.left - sides.right, shown.height - sides.top - sides.bottom) / 4)
-        if (points.distinct().size == 1) return map.easeCamera(CameraUpdateFactory.newLatLngZoom(LatLng(points[0].first, points[0].second), 11.0))
+        if (points.distinct().size == 1) return map.easeCamera(CameraUpdateFactory.newLatLngZoom(LatLng(points[0].first, points[0].second), if (scene.driving) 16.0 else 11.0))
         val box = LatLngBounds.Builder().apply { points.forEach { include(LatLng(it.first, it.second)) } }.build()
         map.easeCamera(CameraUpdateFactory.newLatLngBounds(box, 0.0, 0.0, sides.left + room, sides.top + room, sides.right + room, sides.bottom + room))
     }
@@ -430,12 +433,9 @@ class LibreMap(private val context: Context, private val density: Float, private
         val car = drawn?.let { LatLon(it.first, it.second) } ?: return
         if (!scene.driving || near.size < 2 || now - nearDrawnAt < 80) return
         nearDrawnAt = now
-        val line = near.map { LatLon(it.first, it.second) }
-        val spot = line.nearest(car)
-        if (spot.distanceM > 80) return
-        val (a, b) = line[spot.index] to line[minOf(spot.index + 1, line.lastIndex)]
-        near = listOf(a.lat + (b.lat - a.lat) * spot.part to a.lon + (b.lon - a.lon) * spot.part) + near.drop(spot.index + 1)
+        near = near.from(car) ?: return
         source("near")?.setGeoJson(lines(listOf(if (scene.estimate) emptyList() else near)))
+        if (scene.turn.size > 1) source("turn")?.setGeoJson(lines(listOf(scene.turn.from(car) ?: scene.turn)))
     }
 
     private fun glide(to: Double): Double {
@@ -511,6 +511,20 @@ internal fun List<Pair<Double, Double>>.splitAt(metres: Double): Pair<List<Pair<
     var passed = 0.0
     val end = (1 until size).firstOrNull { i -> passed += distanceM(LatLon(this[i - 1].first, this[i - 1].second), LatLon(this[i].first, this[i].second)); passed > metres } ?: return this to emptyList()
     return take(end + 1) to drop(end)
+}
+
+/**
+ * The road from the [car] on. The same road can come twice, in and out of a charger, so the first pass next to the car counts and not the
+ * nearest one. Null when the car is beside the road.
+ */
+internal fun List<Pair<Double, Double>>.from(car: LatLon): List<Pair<Double, Double>>? {
+    val line = map { LatLon(it.first, it.second) }
+    val at = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+    fun spot(within: Double) = line.nearest(car, 0, at.indexOfFirst { it > within }.let { if (it < 1) line.lastIndex else it })
+    // 60 m are more than a step of the car. Further on only when it is not there, for example after a tunnel.
+    val spot = listOf(60.0, 300.0, Double.MAX_VALUE).map(::spot).firstOrNull { it.distanceM < 30 } ?: spot(Double.MAX_VALUE).takeIf { it.distanceM < 80 } ?: return null
+    val (a, b) = line[spot.index] to line[minOf(spot.index + 1, line.lastIndex)]
+    return listOf(a.lat + (b.lat - a.lat) * spot.part to a.lon + (b.lon - a.lon) * spot.part) + drop(spot.index + 1)
 }
 
 /** So much of the road ahead is drawn again with every step of the car. */

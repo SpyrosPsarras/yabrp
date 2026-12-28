@@ -51,7 +51,7 @@ import kotlin.math.roundToInt
 fun driveTitle(state: DriveState) = when {
     state.aboard != null -> "Ferry"
     state.arrived -> "Arrived"
-    state.atCharger -> "At the charger"
+    state.atCharger -> "Arrived"
     else -> "On the way"
 }
 
@@ -94,15 +94,17 @@ fun GoalCard(goal: Goal, missed: Boolean) = CardText {
     Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(if (missed) c.bad else c.accent).semantics(mergeDescendants = true) { contentDescription = (if (missed) "You passed the charger, turn back. " else "Charge here. ") + "${goal.stop.name}, ${goal.where()}" }) {
         val ink = if (missed) c.badInk else c.onAccent
         Row(Modifier.padding(12.dp, 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            val arrow = if (missed) Turn(0.0, "", "turn", "uturn") else Turn(0.0, "", "straight")
-            Image(remember(missed, ink) { turnBitmap(arrow, 280, ink.toArgb()).asImageBitmap() }, null, Modifier.size(96.dp).rotate(if (missed) 0f else goal.turnDeg?.toFloat() ?: 0f))
+            if (missed) Image(remember(ink) { turnBitmap(Turn(0.0, "", "turn", "uturn"), 280, ink.toArgb()).asImageBitmap() }, null, Modifier.size(96.dp))
+            else Icon(painterResource(R.drawable.ic_zap), null, Modifier.size(96.dp).padding(8.dp), ink)
             Column(Modifier.weight(1f)) {
                 Text(glance(goal.metres), color = ink, style = Type.title.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.Bold), maxLines = 1)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Sign(R.drawable.ic_zap, ink, 26.dp)
+                    if (missed) Sign(R.drawable.ic_zap, ink, 26.dp)
                     Text(chargerName(goal.stop), color = ink, style = SIGN, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            // Where it is, when it is not straight ahead.
+            goal.turnDeg?.takeIf { !missed && it in 25.0..335.0 }?.let { Icon(painterResource(R.drawable.ic_arrow_up), null, Modifier.size(44.dp).rotate(it.toFloat()), ink) }
         }
     }
 }
@@ -125,8 +127,8 @@ fun Shield(number: String, high: Int = 30) = Text(
     Color.White, style = Type.title.copy(fontSize = (high * 0.8f).sp, lineHeight = high.sp, fontWeight = FontWeight.Bold), maxLines = 1,
 )
 
-/** "73 km", "1.1 km", "240 m". */
-fun glance(metres: Double) = if (metres >= 9_950) "${(metres / 1000).roundToInt()} km" else if (metres >= 950) "%.1f km".format(java.util.Locale.ROOT, metres / 1000) else "${(metres / 10).toInt() * 10} m"
+/** "73 km", "1.1 km", "240 m", "Now". */
+fun glance(metres: Double) = if (metres >= 9_950) "${(metres / 1000).roundToInt()} km" else if (metres >= 950) "%.1f km".format(java.util.Locale.ROOT, metres / 1000) else if (metres < 10) "Now" else "${(metres / 10).toInt() * 10} m"
 
 /** What stands on the sign: the place, or the name of a road without a number. */
 fun sign(turn: Turn): String? = turn.toward ?: turn.street ?: if (turn.road != null) null else turn.text.substringBefore(" toward the charger ").substringAfter(" toward ", "").ifEmpty { turn.text.substringBefore(" toward the charger ").substringAfter(" onto ", "") }.substringBefore(". ").ifEmpty { null }

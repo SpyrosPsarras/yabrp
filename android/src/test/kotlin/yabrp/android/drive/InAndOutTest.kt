@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import yabrp.android.cuts
 import yabrp.android.frame
+import yabrp.android.from
 import yabrp.android.scene
 import yabrp.android.splitAt
 import yabrp.shared.api.PlanResponse
@@ -41,7 +42,7 @@ fun inAndOut(): PlanResponse {
 class InAndOutTest {
     private val plan = inAndOut().plan
     private val line = decodePolyline(plan.polyline)
-    private val cut = cuts(line, plan.stops)[1]
+    private val cut = cuts(line, plan.stops, plan.turns)[1]
     private val at = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
     private fun place(metres: Double): LatLon {
         val i = at.indexOfLast { it <= metres }.coerceIn(0, line.lastIndex - 1)
@@ -93,18 +94,19 @@ class InAndOutTest {
     }
 
     @Test
-    fun `during a drive only the way to the next stop is bright, and what comes after is under it`() {
+    fun `during a drive there is only the way to the next stop, and then the next one`() {
         val drive = LiveDrive(kotlinx.coroutines.CoroutineScope(yabrp.android.MainThread()), { yabrp.android.YabrpClient("http://127.0.0.1:1", "") }, { null }, {})
         drive.start(PlanResponse("p", plan), demo = true)
         for (i in 0..3) place(cut - 900 + i * 25).let { drive.add(yabrp.shared.api.LiveSample(2_000.0 + i, 50.0, speed = 60.0, lat = it.lat, lon = it.lon)) }
         val scene = driveScene(drive.state.value)
         assertTrue(distanceM(scene.road.last().let { LatLon(it.first, it.second) }, place(cut)) < 5)
-        assertTrue(distanceM(scene.later.first().let { LatLon(it.first, it.second) }, place(cut)) < 5)
+        assertTrue("a ring where the road ends", distanceM(scene.end!!.let { LatLon(it.first, it.second) }, place(cut)) < 5)
+        assertTrue("it ends at the charger, so there is nothing to walk", scene.walk.isEmpty())
         assertTrue(scene.parts.isEmpty())
         val goal = drive.state.value.goal()!!
         assertTrue(goal.where(), goal.metres < 1_000)
         assertTrue(scene.pins.first().big)
-        assertEquals("Charge here", scene.pins.first().text)
+        assertEquals("no minutes and no words on the map", listOf(""), scene.pins.map { it.text })
         assertNotNull(scene.goal)
         // "Go on": the next part begins.
         drive.goOn(2)
@@ -113,8 +115,54 @@ class InAndOutTest {
         assertNull(drive.state.value.status!!.chargeStop)
         val next = driveScene(drive.state.value)
         assertNull(drive.state.value.goal())
-        assertTrue(next.later.isEmpty())
         assertTrue(distanceM(next.road.last().let { LatLon(it.first, it.second) }, line.last()) < 5)
+    }
+
+    @Test
+    fun `the way out may pass the charger again, and the cut stays at the arrival`() {
+        // Out of the charger, around a block, and past it again on the other side of the road.
+        val points = listOf(at(0.0), at(5.0), at(5.0, 0.2), at(5.1, 0.2), at(5.1, 0.0), at(5.0, 0.0), at(4.9, 0.0), at(20.0, 0.1))
+        val metres = points.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+        val base = roadPlan(chargerKm = 5, endKm = 20).plan
+        val stops = base.stops.mapIndexed { i, it -> if (i == 1) it.copy(lat = at(5.0).lat, lon = at(5.0, 0.01).lon, distanceM = metres[1]) else if (i == 2) it.copy(distanceM = metres.last() - metres[1]) else it }
+        val turns = listOf(Turn(metres[1], "Arrive at A", "arrive"), Turn(metres.last(), "Arrive at End", "arrive"))
+        assertEquals(metres[1], cuts(points, stops, turns)[1], 1.0)
+        assertEquals("also from an old server without turns", metres[1], cuts(points, stops, emptyList())[1], 60.0)
+    }
+
+    @Test
+    fun `a charger beside the road has a dotted way to it`() {
+        val beside = plan.copy(stops = plan.stops.mapIndexed { i, it -> if (i == 1) it.copy(lon = it.lon + 0.0015) else it })
+        val drive = LiveDrive(kotlinx.coroutines.CoroutineScope(yabrp.android.MainThread()), { yabrp.android.YabrpClient("http://127.0.0.1:1", "") }, { null }, {})
+        drive.start(PlanResponse("p", beside), demo = true)
+        for (i in 0..3) place(cut - 900 + i * 25).let { drive.add(yabrp.shared.api.LiveSample(2_000.0 + i, 50.0, speed = 60.0, lat = it.lat, lon = it.lon)) }
+        val scene = driveScene(drive.state.value)
+        assertEquals(scene.end, scene.walk.first())
+        assertEquals(scene.pins.single().let { it.lat to it.lon }, scene.walk.last())
+    }
+
+    /** The case of the second real charge stop: the charger in 280 m, and a ramp of the next part in 430 m. */
+    @Test
+    fun `the ramp behind the charger is not on the card, not in the voice and not a second turn`() {
+        val points = (0..40).map { at(it * 0.1) }
+        val metres = points.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+        val stopM = metres[20]
+        val stops = roadPlan(chargerKm = 2, endKm = 4).plan.stops.mapIndexed { i, it -> if (i == 0) it else points[i * 20].let { place -> it.copy(lat = place.lat, lon = place.lon, distanceM = 2_000.0) } }
+        val lanes = listOf(yabrp.shared.plan.TurnLane(listOf("straight"), false), yabrp.shared.plan.TurnLane(listOf("slight right"), true))
+        val ramp = Turn(stopM + 150, "Take the ramp on the right", "on ramp", "slight right", lanes = lanes)
+        val plan = roadPlan().plan.copy(stops = stops, polyline = encodePolyline(points), turns = listOf(Turn(stopM, "Arrive at Charger A", "arrive"), Turn(stopM, "Drive", "depart"), ramp, Turn(metres.last(), "Arrive at End", "arrive")))
+        val guide = TurnGuide(plan)
+        for (left in 1_000 downTo 0 step 20) {
+            val (next, words) = guide.at(at((2_000.0 - left) / 1_000), 5_000.0 - left, stop = 1)
+            assertEquals("$left", "arrive", next.turn!!.type)
+            assertEquals(left.toDouble(), next.metres, 25.0)
+            assertTrue(next.turn.lanes.isEmpty() && next.then?.type.let { it == null || it == "arrive" })
+            assertFalse("ramp" in words.orEmpty())
+        }
+        val state = roadPlan().let { DriveState(it.copy(plan = plan)) }
+        val near = guide.at(at(1.72), 9_000.0, stop = 1).first
+        assertTrue(ongoingText(state, null, near).first, "ramp" !in ongoingText(state, null, near).first && ongoingText(state, null, near).first.startsWith("2"))
+        assertEquals("Charger A", "Charger A", plan.stops[1].name)
     }
 
     @Test
@@ -153,6 +201,18 @@ class InAndOutTest {
         assertEquals("a short road is near as a whole", road.take(3) to emptyList<Any>(), road.take(3).splitAt(3_000.0))
         val (first, rest) = road.splitAt(3_500.0)
         assertEquals(road.take(5) to road.drop(4), first to rest)
+    }
+
+    @Test
+    fun `the line starts at the car, also where the road goes over itself`() {
+        fun pair(place: LatLon) = place.lat to place.lon
+        // 200 m into a dead end, back, and on.
+        val road = listOf(at(0.0), at(0.1), at(0.2), at(0.1), at(0.0), at(0.0, 1.0)).map(::pair)
+        assertEquals("on the way in", 6, road.from(at(0.05))!!.size)
+        val turned = road.from(at(0.05))!!.from(at(0.1))!!.from(at(0.15))!!.from(at(0.2))!!
+        assertEquals("on the way back", 4, turned.from(at(0.15))!!.size)
+        assertEquals("after a gap", 2, road.from(at(0.0, 0.7))!!.size)
+        assertEquals(null, road.from(at(0.0, 2.0)))
     }
 
     @Test

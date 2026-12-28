@@ -356,7 +356,7 @@ class ScreensTest {
         text("OK").performClick()
         until { it.atCharger }
         // The demo is silent here, like a real car, so nobody knows whether it charges.
-        text("At the charger").assertIsDisplayed()
+        text("Arrived").assertIsDisplayed()
         app.runOnUiThread { app.activity.driving.live.type(95) }
         text("Charging").assertIsDisplayed()
         picture("33-charging")

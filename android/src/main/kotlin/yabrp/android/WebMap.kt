@@ -207,7 +207,6 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
                     }
                 }
                 scene.others.forEach { line(it, hex(c.muted), 4) }
-                if (scene.later.isNotEmpty()) addJsonObject { points(scene.later); putJsonArray("strokes") { addJsonObject { put("color", hex(c.muted)); put("width", 3) } } }
                 if (scene.rest.isNotEmpty()) line(scene.rest, hex(c.muted), 6)
                 if (scene.parts.isNotEmpty()) for (odd in listOf(1, 0)) scene.parts.filterIndexed { i, _ -> i % 2 == odd }.forEach { line(it, hex(if (odd == 1) c.routeNext else c.route), if (odd == 1) 8 else 4) }
                 else if (scene.road.isNotEmpty()) line(scene.road, hex(c.route), 6, if (scene.estimate) 11 else 0)

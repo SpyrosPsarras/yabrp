@@ -192,10 +192,11 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     val road = state.road?.takeIf { it.asked == state.roadWish }
     val roads by app.driving.roads.collectAsState()
     val turn by app.driving.turn.collectAsState()
+    var overview by rememberSaveable { mutableStateOf(false) }
     val turning = turn?.takeIf { it.metres < 1_500 }?.turn?.lineM
-    val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, state.road, if (drives) Triple(live.sceneKey(), roads, turning) else null) {
+    val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, state.road, if (drives) listOf(live.sceneKey(), roads, turning, overview) else null) {
         when {
-            drives -> driveScene(live, roads = roads, next = turn)
+            drives -> driveScene(live, roads = roads, next = turn, whole = overview)
             state.screen == Screen.CHARGERS -> Scene(finderPins(state), state.finder?.line?.takeIf { it.size > 1 }.orEmpty())
             state.screen == Screen.SPOT -> Scene(listOfNotNull(state.spot?.let { Pin(it.lat!!, it.lon!!, R.drawable.ic_map_pin, "", it.label, chosen = true) }))
             planned -> scene(state.plan?.plan, state.alternative, state.chosenStop.takeIf { state.screen == Screen.STOP }, others = state.screen != Screen.STOP)
@@ -204,7 +205,6 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
             else -> Scene(places(state.stops) + road?.others.orEmpty().mapIndexed { i, other -> roadPin(other, road!!.minutes, i) }, others = listOfNotNull(road?.line) + road?.others.orEmpty().map { decodePolyline(it.polyline) })
         }
     }
-    var overview by rememberSaveable { mutableStateOf(false) }
     // The map keeps the car and the charger out from under the card at the top.
     var cardPx by remember { mutableIntStateOf(0) }
     val follow = drives && !overview && !live.asks && !live.atCharger

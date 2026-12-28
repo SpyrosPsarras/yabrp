@@ -23,7 +23,6 @@ fun GoogleMap.show(context: Context, scene: Scene, density: Float, dark: Boolean
     fun line(points: List<Pair<Double, Double>>, color: Int, width: Float, z: Float) =
         PolylineOptions().addAll(points.map { LatLng(it.first, it.second) }).color(color).width(width * density).zIndex(z)
     scene.others.forEach { addPolyline(line(it, c.muted.toArgb(), 5f, 0f)) }
-    if (scene.later.isNotEmpty()) addPolyline(line(scene.later, (c.route.toArgb() and 0xFFFFFF) or (0x80 shl 24), 4f, 0.5f))
     if (scene.rest.isNotEmpty()) {
         addPolyline(line(scene.rest, c.routeEdge.toArgb(), 10f, 1f))
         addPolyline(line(scene.rest, c.muted.toArgb(), 6f, 2f))
