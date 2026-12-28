@@ -350,6 +350,20 @@ class DrivingTest {
     }
 
     @Test
+    fun `a charger without a battery value is a question and not a charge`() {
+        demoUntil(DemoKind.LOST_DONGLE, roadPlan(chargerKm = 60, endKm = 160)) { driving.chargeQuestion.value != null }
+        driving.paused.value = true
+        val question = driving.chargeQuestion.value!!
+        val low = state.status!!.batteryPercent
+        assertTrue("$low, planned ${question.plannedPercent}", low < question.plannedPercent - 5 && question.batteryPercent <= state.plan!!.plan.stops[1].arrivalPercent!! + 1)
+        driving.charged(question.suggestion)
+        assertNull(driving.chargeQuestion.value)
+        // The road since the charger is taken off.
+        assertTrue("${state.status!!.batteryPercent}", state.status!!.batteryPercent in question.plannedPercent - 5..question.plannedPercent)
+        assertNull(state.unseenCharge)
+    }
+
+    @Test
     fun `the car asks whether it charged, with one tap for the plan and a page for another number`() {
         demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 5_000 }
         driving.paused.value = true
@@ -398,7 +412,7 @@ class DrivingTest {
 
     @Test
     fun `at the charger the charging comes first, and an open question under it`() {
-        demoUntil(DemoKind.NORMAL, roadPlan()) { it.atCharger && it.status!!.batteryPercent > 50 }
+        demoUntil(DemoKind.NORMAL, roadPlan()) { it.atCharger }
         assertTrue(carText(state).title, carText(state).title.startsWith("Charging, "))
         val offer = Offer(roadPlan(chargerKm = 60, endKm = 120).copy(id = "p2"), emptyList(), emptyList(), -12.0, untilM = 1e9, fromM = 0.0, sinceUtc = 0.0, null)
         val asked = carText(state.copy(offer = offer))

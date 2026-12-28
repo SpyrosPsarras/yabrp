@@ -33,6 +33,7 @@ import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.atan2
 
 private const val NO_GPS_S = 60
@@ -107,6 +108,8 @@ data class DriveState(
     val arrived: Boolean = false,
     /** The last battery value came from the driver, not from the car. */
     val typed: Boolean = false,
+    /** The charge stop that the car has left without a battery value since. Only the driver knows whether it charged. */
+    val unseenCharge: Int? = null,
     /** Only with a low battery. */
     val urgency: Urgency? = null,
 ) {
@@ -251,6 +254,7 @@ class LiveDrive(
                 // The dongle is silent at a charger, because yabrp does not ask a car that charges, and on a ferry the car is off.
                 liveLost = (status.batteryAgeS ?: 0) > LIVE_LOST_S && it.copy(status = status).run { !atCharger && !atPort && !typed },
                 arrived = arrivedAt != null,
+                unseenCharge = tracker?.unseenCharge,
             )
         }
         leave(status)
@@ -398,6 +402,9 @@ class LiveDrive(
         val state = state.value
         add(LiveSample(if (state.demo) time else now(), percent.toDouble(), lat = state.position?.lat, lon = state.position?.lon, source = "manual"))
     }
+
+    /** The car left the stop of [DriveState.unseenCharge] with this much, and has driven on since. */
+    fun charged(percent: Int) = type((tracker?.afterCharge(percent.toDouble()) ?: percent.toDouble()).roundToInt())
 
     fun clearMessage() = mutable.update { it.copy(message = null) }
 

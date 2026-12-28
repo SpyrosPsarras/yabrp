@@ -31,8 +31,12 @@ data class Habits(
     val extraHeatKw: Double = 0.0,
 )
 
-/** The road of a plan as a car sees it: where it is, how high, and how fast the traffic goes. */
-class SimulatedRoad(private val plan: Plan) {
+/** A terrain model is too rough for the slope of less road than this. */
+private const val HEIGHT_STEP_M = 100
+private const val SLOPE_STEP_M = 400
+
+/** The road of a plan as a car sees it: where it is and how fast the traffic goes. The [heights] are the real ones and not those of the plan, which can be wrong. */
+class SimulatedRoad(private val plan: Plan, heights: (List<LatLon>) -> List<Double>) {
     private val profile = plan.profile!!
     private val line = decodePolyline(plan.polyline)
     private val drawn = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
@@ -45,7 +49,9 @@ class SimulatedRoad(private val plan: Plan) {
 
     fun kmh(m: Double) = along.at(m).let { profile.distanceM[it] * 3.6 / max(1, profile.seconds[it]) }
 
-    fun slope(m: Double) = along.at(m).let { (profile.heightM[it + 1] - profile.heightM[it]).toDouble() / max(1, profile.distanceM[it]) }
+    private val high = heights(List((lengthM / HEIGHT_STEP_M).toInt() + 1) { place(it * HEIGHT_STEP_M.toDouble()) }).chunked(SLOPE_STEP_M / HEIGHT_STEP_M) { it.first() }
+
+    fun slope(m: Double) = (m / SLOPE_STEP_M).toInt().coerceIn(0, max(0, high.size - 2)).let { if (high.size < 2) 0.0 else (high[it + 1] - high[it]) / SLOPE_STEP_M }
 
     fun place(m: Double): LatLon {
         val piece = along.at(m)
@@ -112,14 +118,13 @@ class SimulatedCar(private val habits: Habits, private val real: Weather, privat
 }
 
 /** What the car tells: battery % in whole steps and late, a shaky position, lost samples, and nonsense now and then. */
-class SimulatedSensors(private val random: Random, private val step: Double = 1.0, private val power: Boolean = false) {
+class SimulatedSensors(private val random: Random, private val step: Double = 1.0, private val power: Boolean = false, private val lateS: Int = 30) {
     private val seen = ArrayDeque<Double>()
 
     /** Call it every 5 seconds. */
     fun sample(car: SimulatedCar, place: LatLon, charging: Boolean = false): LiveSample? {
         seen.addLast(car.percent)
-        // 30 seconds late.
-        val late = if (seen.size > 6) seen.removeFirst() else seen.first()
+        val late = if (seen.size > lateS / 5) seen.removeFirst() else seen.first()
         if (random.nextDouble() < 0.05) return null
         val soc = if (random.nextDouble() < 0.004) listOf(0.0, 100.0, late + 25, late - 25).random(random).coerceIn(0.0, 100.0) else round(late / step) * step
         fun shake() = (random.nextDouble() + random.nextDouble() - 1) * 15 / 111_195

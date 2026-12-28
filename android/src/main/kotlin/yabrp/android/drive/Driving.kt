@@ -36,7 +36,6 @@ import yabrp.shared.api.RoadRequest
 import yabrp.shared.geo.LatLon
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 val Context.driving get() = (applicationContext as App).driving
 
@@ -139,10 +138,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
      * left the charger. An answer can come much later, so what the car used since then goes off.
      */
     fun charged(percent: Int?) {
-        val question = chargeQuestion.value ?: return
+        if (chargeQuestion.value == null) return
         chargeQuestion.value = null
-        val now = live.state.value.status?.batteryPercent ?: return
-        if (percent != null) live.type((percent - (question.batteryPercent - now).coerceAtLeast(0.0)).roundToInt().coerceIn(0, 100))
+        if (percent != null) live.charged(percent)
     }
 
     /** Another navigation app took over: no turns, no voice and nothing for the car's own display. */
@@ -230,6 +228,14 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         scope.launch {
             live.state.map { it.news }.distinctUntilChanged { a, b -> a?.kind == b?.kind && a?.stopIndex == b?.stopIndex && a?.sinceUtc == b?.sinceUtc }.collect {
                 if (it != null && app.model.state.value.sound != Sound.OFF) voice.say(it.text.replace("%", " percent").removeSuffix(" Replan?"), warning = true)
+            }
+        }
+        scope.launch {
+            // A battery value or a new plan ends the question.
+            live.state.map { it.unseenCharge }.distinctUntilChanged().collect { index ->
+                val state = live.state.value
+                val stop = index?.let { state.plan?.plan?.stops?.getOrNull(it) }
+                chargeQuestion.value = stop?.let { ChargeQuestion(it.name, state.status?.batteryPercent ?: 0.0, it.departurePercent ?: 80.0) }
             }
         }
         scope.launch {

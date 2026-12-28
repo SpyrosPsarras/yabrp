@@ -108,7 +108,7 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 
 | Rule | Number |
 |---|---|
-| Compares the car with the model | every 700 m |
+| Compares the car with the model | every 700 m, the first time after 2.1 km |
 | Trust | a Kalman filter: a battery value is right to 1.4 points, one comparison to 2, a car to 15% of the model. So early evidence moves the arrival little |
 | Forgets old road | the consumption may drift 3% per 20 km |
 | Limits of the driving factor | 0.7 to 1.6 |
@@ -116,9 +116,14 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Nothing learned | while charging, after 2 minutes within 100 m, off the route, in a gap over 5 minutes that is much longer than the drive |
 | Wrong battery value | 5 points or more from the estimate. Three in a row that agree count as true |
 | Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan, or below the minimum itself. The arrival must be lower than that by its own doubt, which shrinks as the trip goes on. Ends 2 points above the limit |
+| Low on the way | the same for the lowest place before the stop, and it comes first: a good arrival after a pass says nothing about its top. Leaving the route does not end a low warning |
+| Doubt | below the minimum it delays a warning by 0.05 points per km that is left, at least 0.5. That is a third of what slowing down from 110 to 80 km/h still saves |
+| Late battery | the value of the car counts as 20 seconds old, and is moved to now with the measured power, or with the model when there is none. 20 seconds are an assumption, nobody has measured the e-Golf |
+| Climbs ahead | 5% more until the car has shown how it climbs, 0.7 points for 900 m. A third of it is left after about 300 m of climbing |
 | Surplus | also needs its doubt on top. Starts 8 points above the plan at the next charge stop, ends below 5. Or when the trip works without that charger with 5 points to spare |
 | Off the route | two positions more than 1 km away. Ends within 500 m |
 | Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
+| A charge stop without a battery value | no charge, until the driver or the car says so. The car may have waited for a free charger. The warnings use the lower value |
 | Typed value | counts like the best value of the car and teaches at once, also at a stop. More than 10 points off, it only sets the battery |
 | Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
 
@@ -144,8 +149,31 @@ The simulator is in the tests, `yabrp.server.simulator`. It drives plans with it
 ```sh
 mkdir -p server/build/sim-data
 cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db server/build/sim-data/
+python3 scripts/sim-tunnels.py
 ./gradlew :server:test --tests '*SimulatedDrives*' -i
 ```
+
+The simulated car has its own heights: the ground, with straight lines only through the real tunnels and bridges of OpenStreetMap. The planner has to guess them, because the public OSRM server sends no `classes`. `RoadHeights.kt` keeps every road that is less steep than 15% between two samples of 800 m, and smooths only from the first to the last cliff that is steeper. Climb in metres against the real tunnels, for eight positions of the samples:
+
+| Road | Real | Error | Lost at the top |
+|---|---|---|---|
+| Lysebotn | 1,473 | 0 to 3 | 23 |
+| Aurlandsfjellet | 1,424 | 0 to 7 | 5 |
+| Trollstigen | 808 | 0 | 0 |
+| Vikafjellet | 1,711 | -4 to 125 | 3 |
+| E16 Flåm to Lærdal, 24.5 km of tunnel | 56 | -7 to 91 | 8 |
+| E16 Voss to Bergen, 36 km of tunnel | 862 | 358 to 830 | |
+
+A tunnel under a gentle hill counts as a climb. That is too much energy and the careful side.
+
+### What a drive in the car must measure
+
+Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumptions, and the first real drives must replace them:
+
+| Assumption | Now | How to measure it |
+|---|---|---|
+| Age of the battery value, `LATE_S` | 20 seconds | with power in the samples: how long after the power rises at the foot of a climb the battery % falls faster |
+| Extra for a climb ahead, `CLIMB_CARE` | 5% | the battery used on a climb of at least 300 m against the plan, on a day without wind |
 
 ## A replan while the car drives
 
@@ -192,7 +220,7 @@ Without a Google key the button says Start drive, and the trip runs without turn
 YABRP_TEST_SERVER=http://127.0.0.1:8099 ./gradlew :android:testDebugUnitTest --tests '*RealServerTest*' --rerun -i
 ```
 
-yabrp does not ask a car that charges, so the dongle is silent at a charger. `TripTracker` then counts the charge at the speed of the plan. After charging, Continue asks the dongle again.
+yabrp does not ask a car that charges, so the dongle is silent at a charger. `TripTracker` then keeps the battery as it was. When the car has left the charger by 500 m and there is still no value, the app asks "Did you charge? To how much?" (`unseenCharge`), and takes off what the road since the charger needs. After charging, Continue asks the dongle again.
 
 ## Maps and turns without a Google key (prototype)
 

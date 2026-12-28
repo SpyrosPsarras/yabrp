@@ -51,7 +51,7 @@ class LearningDrivesTest {
             val plan = plans.create(PlanRequest(listOf(stop(0.0, "Start"), stop(day.km, "End")), 95.0, profile.id, car = settings.values()), vehicle).plan
             assertEquals(PlanStatus.OK, plan.status, plan.reason)
             val tracker = TripTracker(plan)
-            val road = SimulatedRoad(plan)
+            val road = SimulatedRoad(plan) { places -> places.map { 200 + 120 * sin(it.lat * 12) } }
             val random = Random(i + 1)
             val car = SimulatedCar(habits, day.real, random, 95.0).apply { utc = 1_798_000_000.0 + i * 86_400 }
             val sensors = SimulatedSensors(random, step = if (power) 0.4 else 1.0, power = power)
