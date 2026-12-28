@@ -64,6 +64,9 @@ val DriveState.atPort get() = status?.onFerry == true || ferries.firstOrNull()?.
 /** Near a charger of the plan and not on the move. */
 val DriveState.atCharger get() = ahead.firstOrNull()?.let { it.distanceM < AT_STOP_M && chargesAt(it) } == true && (speedKmh ?: 0.0) < STANDS_KMH
 
+/** At the charger, and the car or the driver says that it charges. */
+val DriveState.charging get() = atCharger && filling
+
 /** The minutes from here to each stop ahead: driving to it, and then charging and waiting there. */
 fun legs(plan: Plan, status: LiveStatus, passed: Int = 0): List<Pair<Double, Double>> {
     val extra = plan.totals?.let { all -> (all.totalMinutes - all.driveMinutes - all.chargeMinutes - plan.stops.sumOf { it.waitMinutes }) / plan.stops.count { it.charger != null }.coerceAtLeast(1) } ?: 0.0
@@ -81,7 +84,7 @@ fun minutesLeft(plan: Plan, status: LiveStatus) = legs(plan, status).sumOf { (dr
 /** To the next stop. */
 fun DriveState.minutesToNext() = legs(plan!!.plan, status!!, passed).first().first
 
-/** The rest of the charging. It goes as fast as the plan says. */
+/** The rest of the charging, or all of it as long as nobody knows that the car charges. It goes as fast as the plan says. */
 fun DriveState.chargeMinutesLeft(): Double {
     val stop = plan!!.plan.stops[ahead.first().index]
     val (from, to) = (stop.arrivalPercent ?: 0.0) to (stop.departurePercent ?: 0.0)

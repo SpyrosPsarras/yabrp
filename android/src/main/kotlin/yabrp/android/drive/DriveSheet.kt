@@ -321,7 +321,7 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             val c = LocalColours.current
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Sign(R.drawable.ic_zap, c.charge, 28.dp)
-                Text("Charging", Modifier.weight(1f).semantics { heading() }, c.text, style = Type.title.copy(fontSize = 28.sp, lineHeight = 34.sp))
+                Text(if (live.charging) "Charging" else driveTitle(live), Modifier.weight(1f).semantics { heading() }, c.text, style = Type.title.copy(fontSize = 28.sp, lineHeight = 34.sp))
                 if (live.demo) Badge("Demo")
             }
         },
@@ -331,7 +331,7 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             Trouble(live)
             Between {
                 Text(percent(status.batteryPercent), color = c.text, style = HEAD)
-                Text(if (left < 0.5) "Ready to go" else "about ${duration(left)} left", color = c.text, style = Type.large)
+                Text(if (left < 0.5) "Ready to go" else if (live.charging) "about ${duration(left)} left" else "${duration(left)} planned", color = c.text, style = Type.large)
             }
             ChargeBar(status.batteryPercent, target)
             Between {

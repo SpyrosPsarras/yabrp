@@ -361,6 +361,9 @@ class DrivingTest {
         // The road since the charger is taken off.
         assertTrue("${state.status!!.batteryPercent}", state.status!!.batteryPercent in question.plannedPercent - 5..question.plannedPercent)
         assertNull(state.unseenCharge)
+        val now = state.status!!.batteryPercent
+        driving.charged(20)
+        assertEquals("no question, so no answer", now, state.status!!.batteryPercent, 0.01)
     }
 
     @Test
@@ -388,19 +391,6 @@ class DrivingTest {
     }
 
     @Test
-    fun `a late answer about the charge counts from the charger, and not from here`() {
-        demoUntil(DemoKind.NORMAL, roadPlan()) { (it.status?.distanceM ?: 0.0) > 5_000 }
-        driving.paused.value = true
-        val now = state.status!!.batteryPercent
-        // At the charger yabrp counted with 10 points more than now, so the car used 10 since then.
-        driving.chargeQuestion.value = ChargeQuestion("Charger A", now + 10, 80.0)
-        driving.charged(80)
-        assertEquals(70.0, state.status!!.batteryPercent, 0.6)
-        driving.charged(50)
-        assertEquals("no question, so no answer", 70.0, state.status!!.batteryPercent, 0.6)
-    }
-
-    @Test
     fun `the answer about the charge also counts at the destination`() {
         demoUntil(DemoKind.NORMAL, roadPlan()) { it.arrived }
         wait(2.0)
@@ -411,13 +401,23 @@ class DrivingTest {
     }
 
     @Test
-    fun `at the charger the charging comes first, and an open question under it`() {
+    fun `at the charger that comes first, and it says charging only when somebody knows it`() {
         demoUntil(DemoKind.NORMAL, roadPlan()) { it.atCharger }
-        assertTrue(carText(state).title, carText(state).title.startsWith("Charging, "))
+        wait(2.0)
+        driving.paused.value = true
+        val target = yabrp.android.percent(state.plan!!.plan.stops[1].departurePercent!!)
+        assertEquals("At the charger, charge to $target", carText(state).title)
+        assertTrue(carText(state).text, "Battery" in carText(state).text)
         val offer = Offer(roadPlan(chargerKm = 60, endKm = 120).copy(id = "p2"), emptyList(), emptyList(), -12.0, untilM = 1e9, fromM = 0.0, sinceUtc = 0.0, null)
         val asked = carText(state.copy(offer = offer))
-        assertTrue(asked.title, asked.title.startsWith("Charging, "))
+        assertTrue(asked.title, asked.title.startsWith("At the charger, "))
         assertEquals("12 min longer. Charge longer at the same chargers", asked.text)
+        val now = state.status!!.batteryPercent.toInt()
+        driving.live.type(now)
+        assertFalse("the same value is no charge", state.charging)
+        driving.live.type(now + 5)
+        assertTrue(carText(state).title, carText(state).title.startsWith("Charging, "))
+        assertTrue(carText(state.copy(offer = offer)).title.startsWith("Charging, "))
     }
 
     @Test
