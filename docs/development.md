@@ -61,6 +61,17 @@ The free servers have limits. The road server takes one request a second and 100
 
 `GET /api/v1/plans/{id}/trace` tells why a plan came out as it did. The last 200 plans and traces are in the table `plan`, but not when Google gives the roads. What happened on the road is in memory only.
 
+### The page in a browser
+
+`webtest/` tests the page in Chromium, at a computer size and a phone size, against a server with `YABRP_SOURCES=fake`, a made-up access code and made-up chargers east of 9.6°. It needs Node 24 and a built server, and no network: Leaflet comes from `node_modules`, the map pictures are empty, and a request to anywhere else fails the test, as does an error in the console. CI runs it in the job `web`, and keeps the pictures of each test.
+
+```sh
+./gradlew :server:installDist
+cd webtest && npm ci && npx playwright install chromium && npx playwright test
+```
+
+`YABRP_SERVER_DIST` takes a server that is already built. The pictures are in `webtest/results`.
+
 ## The dongle
 
 `yabrp.android.obd` reads an e-Golf 2019 through a Vgate vLinker MC+. `DongleReader` holds the safety rules of design 11.7. Nothing else may send a request to the car.
