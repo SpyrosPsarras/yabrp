@@ -50,6 +50,18 @@ class DatabaseTest {
     }
 
     @Test
+    fun `a copy is whole, also when somebody writes, and replaces the one before`() {
+        database.migrate(listOf(cars))
+        database.execute("INSERT INTO car (name) VALUES ('Golf')")
+        val copy = dir.resolve("backup.db")
+        repeat(2) { database.transaction { db -> db.createStatement().use { it.executeUpdate("INSERT INTO car (name) VALUES ('Half')") }; database.copyTo(copy) } }
+
+        val restored = Database(copy).transaction { db -> db.createStatement().use { it.executeQuery("SELECT count(*) FROM car").use { row -> row.next(); row.getInt(1) } } }
+        assertEquals(2, restored) // Golf and the first Half. The second one was not done yet.
+        assertEquals(listOf("backup.db", "test.db"), dir.listDirectoryEntries().map { it.name }.filter { "journal" !in it }.sorted())
+    }
+
+    @Test
     fun `migrate refuses a database from a newer server`() {
         database.migrate(listOf(cars, trips))
 

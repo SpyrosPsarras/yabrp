@@ -60,6 +60,17 @@ class OpenMeteoTest {
     }
 
     @Test
+    fun `it stops before the daily limit of the free service`() {
+        val source = source()
+        val line = List(20) { LatLon(59.0 + it, 10.7) }
+        // Each place counts as a call.
+        repeat(450) { runBlocking { source.weather(line, line.map { start }) } }
+        val error = assertFailsWith<SourceException> { runBlocking { source.weather(line, line.map { start }) } }
+        assertEquals("WEATHER_UNAVAILABLE", error.code)
+        assertEquals(450, requests.size)
+    }
+
+    @Test
     fun `every failure is WEATHER_UNAVAILABLE`() {
         val replies = listOf(
             400 to """{"error":true,"reason":"Parameter 'start_hour' is out of allowed range"}""",

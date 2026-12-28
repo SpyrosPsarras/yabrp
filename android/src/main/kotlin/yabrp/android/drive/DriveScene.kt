@@ -11,14 +11,17 @@ import yabrp.android.kilometres
 import yabrp.android.latLon
 import yabrp.android.part
 import yabrp.android.percent
+import yabrp.android.roadPin
 import yabrp.android.scene
 import yabrp.shared.api.NoticeKind
+import yabrp.shared.api.OtherRoad
 import yabrp.shared.geo.distanceM
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.Stop
 
 /** What the map shows during a drive. A question shows its change, and a charging car shows how far the battery reaches. */
-fun driveScene(state: DriveState, numbers: Boolean = false): Scene {
+fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhead> = emptyList()): Scene {
     val plan = state.plan?.plan ?: return Scene()
     val status = state.status
     val whole = scene(plan, numbers = numbers)
@@ -54,7 +57,9 @@ fun driveScene(state: DriveState, numbers: Boolean = false): Scene {
     val room = Room(listOfNotNull(state.position?.let { it.lat to it.lon }) + ahead.map { it.lat to it.lon })
     val others = if (numbers) emptyList() else state.others().withIndex().filter { room.take(it.value.stop.lat to it.value.stop.lon) }
         .map { (i, way) -> Pin(way.stop.lat, way.stop.lon, R.drawable.ic_split, difference(way.minutes), "Another way", other = i) }
-    return whole.copy(pins = ahead + others, road = left, failed = if (low == null) emptyList() else listOf(left))
+    val choices = roads.withIndex().filter { (_, road) -> !numbers && state.low == null && room.take(road.other.via.lat to road.other.via.lon) }
+    val forks = choices.map { (i, road) -> roadPin(road.other, road.minutes, OTHER_ROADS + i) }
+    return whole.copy(pins = ahead + others + forks, others = choices.map { decodePolyline(it.value.other.polyline) }, road = left, failed = if (low == null) emptyList() else listOf(left))
 }
 
 private fun PlanStop.pin(icon: Int, text: String, good: Boolean) = Pin(lat, lon, icon, text, name, charge = good, failed = !good)
@@ -67,6 +72,14 @@ private class RoadLine(plan: Plan) {
 
     fun part(fromM: Double, toM: Double) = line.part(fromM * scale, if (toM >= lengthM) Double.MAX_VALUE else toM * scale)
 }
+
+/** Another road to the next stop. [minutes] is what the road of the plan takes from where both were asked for. */
+data class RoadAhead(val other: OtherRoad, val minutes: Double, /** Metres of the plan. After it the car is past the fork. */ val untilM: Double)
+
+/** Labels of roads count from here, so that they do not mix with those of chargers. */
+const val OTHER_ROADS = 100
+
+fun RoadAhead.asStop() = Stop(other.via.lat, other.via.lon, "Via another road")
 
 /** Another plan from before the drive that still works from here: it charges somewhere else first. [minutes] is what it costs more. */
 data class OtherWay(val stop: PlanStop, val minutes: Double)

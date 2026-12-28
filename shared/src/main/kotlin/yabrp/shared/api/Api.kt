@@ -25,7 +25,10 @@ data class Position(val lat: Double, val lon: Double) {
 
 /** Asks for the plain road through these places, to show it before there is a plan. */
 @Serializable
-data class RoadRequest(val places: List<Position>, val avoidTolls: Boolean = false, val avoidHighways: Boolean = false, val avoidFerries: Boolean = false) {
+data class RoadRequest(val places: List<Position>, val avoidTolls: Boolean = false, val avoidHighways: Boolean = false, val avoidFerries: Boolean = false,
+    /** Also the other good roads. Only between two places. */
+    val others: Boolean = false,
+) {
     init {
         require(places.size in 2..PlanRequest.MAX_USER_STOPS + 2) { "A road needs 2 to ${PlanRequest.MAX_USER_STOPS + 2} places" }
     }
@@ -33,7 +36,15 @@ data class RoadRequest(val places: List<Position>, val avoidTolls: Boolean = fal
 
 /** [minutes] is without charging. */
 @Serializable
-data class RoadReply(val polyline: String, val distanceM: Double, val minutes: Double)
+data class RoadReply(val polyline: String, val distanceM: Double, val minutes: Double, val others: List<OtherRoad> = emptyList())
+
+/** Another good road to the same place. A stop at [via] leads the trip over it. */
+@Serializable
+data class OtherRoad(
+    val polyline: String, val distanceM: Double, val minutes: Double, val via: Position,
+    /** How far along the first road the two part. */
+    val forkM: Double,
+)
 
 /** Asks for the chargers near a road, or near a single point. */
 @Serializable
@@ -104,10 +115,10 @@ data class ApiError(val code: String, val message: String)
 @Serializable
 data class Status(
     val version: String,
-    /** "google", "dev", "fake" or "missing". */
+    /** "open" for the free services, "google", or "dev" and "fake" for tests. */
     val sources: String,
     val chargers: Int,
-    /** Seconds since the last good charger import. Null when there was none. */
+    /** The age in seconds of the oldest country, since its source last answered. Null when there are no chargers. */
     val chargerAgeS: Long? = null,
     /** The key for the map and navigation in the app. Null when the server has none. */
     val androidKey: String? = null,

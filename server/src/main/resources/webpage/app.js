@@ -15,7 +15,7 @@ function keep() {
   try { localStorage.yabrp = JSON.stringify({ ...kept, settings: undefined }) } catch { /* works without storage too */ }
 }
 
-let token = sessionStorage.token, cars = [], server = null, problem = null
+let token = localStorage.yabrpCode, cars = [], server = null, problem = null
 let view = 'home', target = 1, chosenStop = 0
 let leaveAt = ''
 let result = null // { plans, plan, asked, start }, where plans[0] is the plan itself and the others are its alternatives
@@ -92,11 +92,11 @@ async function api(path, body, signal, method = body ? 'POST' : 'GET') {
 function askToken(wrong) {
   return new Promise((resolve, reject) => {
     let given = false
-    const input = h('input', { class: 'box', type: 'password', autocomplete: 'current-password', 'aria-label': 'Access token', required: true, autofocus: true })
-    const form = h('form', { onsubmit: event => { event.preventDefault(); token = sessionStorage.token = input.value.trim(); given = true; closeDialog() } },
-      h('p', { class: 'note', style: 'margin: 0 0 12px' }, wrong ? 'The server did not accept that token. Try again.' : 'This server asks for its access token. Whoever runs the server has it.'),
+    const input = h('input', { class: 'box', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': 'Access code', required: true, autofocus: true })
+    const form = h('form', { onsubmit: event => { event.preventDefault(); token = localStorage.yabrpCode = input.value.trim(); given = true; closeDialog() } },
+      h('p', { class: 'note', style: 'margin: 0 0 12px' }, wrong ? 'The server does not take this code: it has a new one, or there is a typing error. Capitals and lines do not matter. The command "yabrp code" on the server shows it.' : 'Type the access code of your server. It was in the log at the first start, and the command "yabrp code" on the server shows it.'),
       input, h('p', { style: 'height: 12px' }), h('button', { class: 'primary' }, 'Continue'))
-    openDialog(() => ({ title: 'Access token', content: [form], closed: () => given ? resolve() : reject(new Error('The server needs its access token.')) }))
+    openDialog(() => ({ title: 'Access code', content: [form], closed: () => given ? resolve() : reject(new Error('The server needs its access code.')) }))
   })
 }
 
@@ -125,7 +125,14 @@ const loadedValues = () => {
   const values = carValues(), car = facts()
   return load() && car ? { ...values, referenceWhPerKm: Math.min((values.referenceWhPerKm ?? car.referenceWhPerKm) * (1 + load().extra / 100), car.referenceWhPerKm * 1.7) } : values
 }
-const loadedSettings = () => load()?.most ? { ...kept.settings, maxSpeedKmh: Math.min(kept.settings.maxSpeedKmh ?? load().most, load().most) } : kept.settings
+/** A maximum speed for the way to one destination only. */
+let tripSpeed = null // { goal, kmh }
+const goal = () => { const last = kept.trip.at(-1); return last && `${last.lat} ${last.lon}` }
+const tripKmh = () => tripSpeed && tripSpeed.goal === goal() ? tripSpeed.kmh : null
+const loadedSettings = () => {
+  const most = Math.min(...[load()?.most, tripKmh()].filter(Boolean))
+  return Number.isFinite(most) ? { ...kept.settings, maxSpeedKmh: Math.min(kept.settings.maxSpeedKmh ?? most, most) } : kept.settings
+}
 function loadCards() {
   if (!facts()) return []
   const on = load(), chip = (name, text) => { const one = button('chip', `load ${text}`, () => { kept.loaded = name; keep(); drawDialog() }, text); one.setAttribute('aria-pressed', kept.loaded === name); return one }
@@ -392,12 +399,12 @@ const lookPage = () => ({
 })
 const aboutPage = () => ({
   title: 'About and data', side: true, content: [
-    card(h('p', {}, 'yabrp plans trips for electric cars on your own server. This is its test page.'),
+    card(h('p', {}, 'yabrp plans trips for electric cars on your own server.'),
       h('p', { class: 'note' }, server ? `Version ${server.version}. Sources: ${server.sources}. ${server.chargers} usable charging stations.` : 'The server does not answer.')),
     card(h('p', { class: 'small' }, 'Place search: Photon by Komoot, © OpenStreetMap contributors. Map: © OpenStreetMap contributors. Icons: Lucide, ISC License.')),
-    h('p', { class: 'note' }, 'Your trip, places and settings stay in this browser.'),
+    h('p', { class: 'note' }, 'Your trip, places, settings and access code stay in this browser.'),
     h('p', { style: 'height: 12px' }),
-    button('secondary', 'forget', () => { localStorage.removeItem('yabrp'); location.reload() }, icon('trash-2'), 'Forget them'),
+    button('secondary', 'forget', () => { localStorage.removeItem('yabrp'); localStorage.removeItem('yabrpCode'); location.reload() }, icon('trash-2'), 'Forget them'),
   ],
 })
 const networksPage = () => {
@@ -515,19 +522,28 @@ function encode(points) {
 }
 /** A list of chargers near [line]. [take] gets the chosen one. */
 function openChargers(title, line, withinM, take, minKw = 50, not = null) {
-  let found = null, failed = null, asking = 0
+  let all = null, found = null, failed = null, asking = 0, minPlugs = 1
+  const networks = new Set()
+  const filter = () => { found = all && all.filter(one => (!networks.size || networks.has(one.charger.network)) && (one.charger.plugs ?? 1) >= minPlugs) }
   const near = decode(line).length === 1
   const look = async () => {
     const mine = ++asking
-    found = failed = null
+    all = found = failed = null
     drawDialog()
-    try { const all = await api('/chargers', { vehicleId: kept.car, line, withinM, minKw }); if (mine !== asking) return; found = all.filter(one => one.charger.id !== not) } catch (error) { if (mine !== asking) return; failed = error.message }
+    try { const got = await api('/chargers', { vehicleId: kept.car, line, withinM, minKw }); if (mine !== asking) return; all = got.filter(one => one.charger.id !== not); filter() } catch (error) { if (mine !== asking) return; failed = error.message }
     if (pages.at(-1) === page) drawDialog()
+  }
+  const choices = () => {
+    const names = {}
+    for (const { charger } of all ?? []) if (charger.network) names[charger.network] = (names[charger.network] ?? 0) + 1
+    const chip = (text, on, change) => { const one = button('chip', `filter ${text}`, () => { change(); filter(); drawDialog() }, text); one.setAttribute('aria-pressed', on); return one }
+    return Object.keys(names).length > 1 && h('div', { class: 'chips', style: 'margin-top: 12px' }, [2, 6].map(n => chip(`${n} plugs or more`, minPlugs === n, () => { minPlugs = minPlugs === n ? 1 : n })),
+      Object.entries(names).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([name]) => chip(name, networks.has(name), () => networks.has(name) ? networks.delete(name) : networks.add(name))))
   }
   const page = () => ({
     title, side: true, content: [
-      segments('Charger power', [[0, 'Any'], [50, '50 kW'], [150, '150 kW'], [250, '250 kW']], minKw, kw => { minKw = kw; look() }), h('p', { style: 'height: 12px' }),
-      failed ? message({ title: 'The list failed', text: failed, again: look }) : !found ? h('p', { class: 'note' }, 'Looking for chargers') : !found.length ? h('p', { class: 'note' }, `No charger like this within ${km(withinM)}.`)
+      segments('Charger power', [[0, 'Any'], [50, '50 kW'], [150, '150 kW'], [250, '250 kW']], minKw, kw => { minKw = kw; look() }), choices(), h('p', { style: 'height: 12px' }),
+      failed ? message({ title: 'The list failed', text: failed, again: look }) : !found ? h('p', { class: 'note' }, 'Looking for chargers') : !found.length ? h('p', { class: 'note' }, all.length ? `None of the ${all.length} chargers passes your filters.` : `No charger like this within ${km(withinM)}.`)
         : found.slice(0, 80).map(one => card(h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, one.charger.network ?? one.charger.name),
           one.charger.network && one.charger.network !== one.charger.name && h('div', { class: 'muted small' }, one.charger.name),
           h('div', { class: 'small' }, h('span', { class: 'power' }, `${Math.round(one.charger.powerKw)} kW`), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`))),
@@ -655,7 +671,7 @@ const views = {
       h('span', { class: 'grow' }, shortName(place.label), h('span', { class: 'muted small', style: 'display: block' }, place.label.split(', ').slice(1).join(', ')))))))
     const recent = () => kept.recent.length ? show(kept.recent, 'history') : list.replaceChildren(h('p', { class: 'note', style: 'text-align: center; padding: 16px' }, 'Your last places appear here.'))
     let timer, shown = '', found = []
-    // Waits until the typing stops, because the search server of the test sources is a free one.
+    // Waits until the typing stops, because the search server is often a free one.
     const look = async () => {
       clearTimeout(timer)
       const text = input.value.trim()
@@ -740,6 +756,10 @@ const views = {
           round('chevron-left', 'Previous plan', () => select((picked + plans.length - 1) % plans.length), 'round'),
           h('div', { class: 'dots', 'aria-hidden': 'true' }, plans.map((_, i) => h('i', { class: i === picked ? 'on' : '' }))),
           round('chevron-right', 'Next plan', () => select((picked + 1) % plans.length), 'round')),
+        !changed() && !picked && plan.slower && h('div', { class: 'list', style: 'margin-top: 12px' }, button('item', 'slower', () => { tripSpeed = { goal: goal(), kmh: plan.slower.maxSpeedKmh }; planAgain() }, icon('turtle'),
+          h('span', { class: 'grow' }, `At most ${plan.slower.maxSpeedKmh} km/h is ${minutes(plan.slower.savedMinutes)} faster`, h('span', { class: 'muted small', style: 'display: block' }, `${minutes(plan.slower.totalMinutes)}, ${count(plan.slower.chargeStops, 'charge stop')}. Plans this trip so`)), icon('chevron-right'))),
+        !changed() && tripKmh() && h('div', { class: 'list', style: 'margin-top: 12px' }, button('item', 'no limit', () => { tripSpeed = null; planAgain() }, icon('turtle'),
+          h('span', { class: 'grow' }, `This trip with at most ${tripKmh()} km/h`), icon('x'))),
         h('div', { class: 'chips', style: 'margin-top: 12px' }, button('chip', 'chargers along', openAlong, 'Chargers on the way'), button('chip', 'share', () => openDialog(sharePage), 'Share')),
         plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
         note && message({ info: true, text: note + '.' }),
@@ -965,7 +985,7 @@ function drag(event, from) {
 const map = L.map('map', { zoomControl: false }).setView([62, 10], 5)
 map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>')
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, <a href="https://www.openstreetmap.org/fixthemap">report a mistake</a>',
 }).addTo(map)
 const layer = L.layerGroup().addTo(map)
 // Leaflet makes this from the right button and from a long press.

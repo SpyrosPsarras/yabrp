@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
@@ -382,6 +383,16 @@ fun BatteryPill(live: DriveState) {
         Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.charge, 24.dp)
         Text(percent(status.batteryPercent), color = c.text, style = Type.title)
         Box(Modifier.padding(start = 2.dp).background(if (status.batteryLive && !live.typed) c.charge else c.muted, CircleShape).padding(4.dp))
+    }
+}
+
+/** No internet. The phone goes on by itself, only a new plan has to wait. */
+@Composable
+fun OfflinePill() {
+    val c = LocalColours.current
+    Pill(Modifier.semantics(mergeDescendants = true) { }) {
+        Box(Modifier.size(10.dp).background(c.bad, CircleShape))
+        Text("Offline", color = c.text, style = Type.strong)
     }
 }
 

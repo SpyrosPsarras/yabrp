@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -16,20 +18,25 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
 import yabrp.android.App
 import yabrp.android.CarBattery
 import yabrp.android.Guidance
 import yabrp.android.googleGuides
+import yabrp.android.ServerException
 import yabrp.android.Sound
 import yabrp.android.obd.Dongle
 import yabrp.android.obd.DongleState
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.Position
+import yabrp.shared.api.RoadRequest
 import yabrp.shared.geo.LatLon
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 val Context.driving get() = (applicationContext as App).driving
 
@@ -61,6 +68,48 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** The car asked for a test drive, so the next drive is a simulated one (Google's rule NF-7). */
     var autoDrive = false
 
+    /** Other roads to the next stop, as long as the fork is ahead. */
+    val roads = MutableStateFlow<List<RoadAhead>>(emptyList())
+    private var roadsAskedM = 0.0
+    private var roadsFor: Pair<String, Int>? = null
+
+    /** Asks once for each next stop, and again every 30 km. The free road server allows no more, and Google's costs money. */
+    private fun lookForRoads(state: DriveState) {
+        val status = state.status ?: return
+        val here = state.position ?: return
+        val plan = state.plan ?: return
+        val next = state.ahead.firstOrNull() ?: return
+        roads.update { all -> all.filter { status.distanceM < it.untilM } }
+        val key = plan.id to next.index
+        if (roadsFor == key && status.distanceM < roadsAskedM + 30_000 || next.distanceM < 15_000 || status.offRoute || state.atPort) return
+        if (app.model.state.value.status?.sources.let { it == null || it == "google" }) return
+        roadsFor = key
+        roadsAskedM = status.distanceM
+        roads.value = emptyList()
+        val stop = plan.plan.stops[next.index]
+        scope.launch {
+            val reply = try {
+                app.model.client().road(RoadRequest(listOf(Position(here.lat, here.lon), Position(stop.lat, stop.lon)), avoidFerries = app.model.state.value.wishes.avoidFerries, others = true))
+            } catch (_: ServerException) {
+                return@launch
+            }
+            // The driver needs a moment to choose, and the answer took one too.
+            if (roadsFor == key) roads.value = reply.others.map { RoadAhead(it, reply.minutes, status.distanceM + it.forkM - 2_000) }.filter { it.untilM > status.distanceM + 1_000 }
+        }
+    }
+
+    /** The phone has no internet. */
+    val offline = MutableStateFlow(false)
+
+    private fun watchNetwork() {
+        val network = app.getSystemService(ConnectivityManager::class.java) ?: return
+        offline.value = network.activeNetwork == null
+        network.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(it: Network) { offline.value = false }
+            override fun onLost(it: Network) { offline.value = true }
+        })
+    }
+
     /** Somebody else drives, and the one with the phone says so. It counts until the drive ends. */
     val passenger = MutableStateFlow(false)
 
@@ -85,10 +134,18 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** Set it when the car stood at a charger of the plan and nobody told the battery since. The screens ask until [charged]. */
     val chargeQuestion = MutableStateFlow<ChargeQuestion?>(null)
 
-    /** The answer of the driver. Null: the car did not charge, so the battery stays as it is. */
+    /**
+     * The answer of the driver. Null: the car did not charge, so the battery stays as it is. The number is what the car had when it
+     * left the charger. An answer can come much later, so what the car used since then goes off.
+     */
     fun charged(percent: Int?) {
+        val question = chargeQuestion.value ?: return
         chargeQuestion.value = null
-        if (percent != null) live.charged(percent)
+        if (percent == null) return
+        // The tracker knows the road since the charger, also when the battery shown has been at 0% for a while.
+        if (live.state.value.unseenCharge != null) return live.charged(percent)
+        val now = live.state.value.status?.batteryPercent ?: return
+        live.type((percent - (question.batteryPercent - now).coerceAtLeast(0.0)).roundToInt().coerceIn(0, 100))
     }
 
     /** Another navigation app took over: no turns, no voice and nothing for the car's own display. */
@@ -151,6 +208,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     val canDemo = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     init {
+        watchNetwork()
         dongle.movement = { gps.moving }
         scope.launch {
             dongle.sample.filterNotNull().collect { sample ->
@@ -162,6 +220,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             live.state.collect { state ->
                 notifier.show(state, visible > 0)
                 recorder.add(state)
+                lookForRoads(state)
                 val status = state.status
                 if (status != null && !status.batteryLive && !state.demo) app.model.carBattery(CarBattery(status.batteryPercent, live = false, atMs = System.currentTimeMillis()))
             }
@@ -206,12 +265,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         val busy = combine(trip, reading) { running, reads -> running to reads }.distinctUntilChanged()
         scope.launch {
             busy.collectLatest { (running, reads) ->
-                val types = (if (reads && dongle.mayConnect) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0) or
-                    (if (running && app.mayLocate) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
-                // Without the service Android could stop the reading at any time, with a request on its way.
-                val alive = LiveService.run(app, types)
-                if (!alive && reads) dongle.stop()
-                trouble.value = if (alive || !running) null else "Android may stop this drive when yabrp is not on the screen. Open yabrp on the phone once, when you are parked."
+                keepAlive(running, reads)
                 while (running || reads) {
                     delay(30_000)
                     live.flush()
@@ -229,11 +283,23 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         }
     }
 
+    /** Android starts the service only while a yabrp screen shows on the phone, or from the car. Without it a drive stops when the phone sleeps. */
+    private fun keepAlive(running: Boolean, reads: Boolean) {
+        val types = (if (reads && dongle.mayConnect) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0) or
+            (if (running && app.mayLocate) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+        val alive = LiveService.run(app, types)
+        // Without the service Android could stop the reading at any time, with a request on its way.
+        if (!alive && reads) dongle.stop()
+        trouble.value = if (alive || !running) null else "Android may stop this drive when yabrp is not on the screen. Open yabrp on the phone once, when you are parked."
+    }
+
     /** A yabrp screen shows. On the phone that also checks the dongle (design 11.7, rule 1). */
     fun screenShows(phone: Boolean) {
         visible++
         notifier.show(live.state.value, true)
         if (phone) dongle.open()
+        // The drive began in the car with the phone locked, and now Android allows the service.
+        if (phone && trouble.value != null) keepAlive(live.state.value.running, dongle.state.value == DongleState.Reading)
     }
 
     fun screenHides() {
@@ -329,6 +395,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         passenger.value = false
         turnedAway.value = false
         chargeQuestion.value = null
+        roads.value = emptyList()
+        roadsFor = null
         turn.value = null
         beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)
         beforeDemo = null

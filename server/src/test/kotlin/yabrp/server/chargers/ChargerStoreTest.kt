@@ -1,5 +1,8 @@
 package yabrp.server.chargers
 
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.io.TempDir
 import yabrp.server.db.Database
@@ -153,6 +156,40 @@ class ChargerStoreTest {
 
         println("near: ${near(line, 5_000.0).size} of 50,000 chargers along 500 km, 25,000 points: $times")
         assertTrue(times.min().inWholeMilliseconds < 300, "$times")
+    }
+
+    @Test
+    fun `a search goes on while someone else writes`() {
+        store.replace("NO", listOf(charger("a", 60.5, 10.0)))
+
+        val took = Database(dir.resolve("test.db")).transaction { measureTime { assertEquals(listOf("a"), ids(north, 1_000.0)) } }
+
+        assertTrue(took.inWholeMilliseconds < 2_000, "$took")
+    }
+
+    @Test
+    fun `a search stops soon after nobody waits for it`() = runBlocking {
+        store.replace("NO", List(20_000) { charger("$it", 60.0, 10.0 + it * 1e-8) })
+        // Every station is in the box around the line but 2.1 km away, so it is compared with the whole line, which would take many seconds.
+        val line = List(200_000) { LatLon(60.0135 + it % 2 * 1e-5, 10.027) }
+        val search = launch { store.near(line, 2_000.0) }
+        delay(300)
+        assertTrue(search.isActive)
+
+        val took = measureTime { search.cancelAndJoin() }
+
+        assertTrue(took.inWholeMilliseconds < 1_000, "$took")
+    }
+
+    @Test
+    fun `the age is that of the oldest country, by the time of its source`() {
+        val (old, new) = Instant.parse("2026-01-02T03:04:05Z") to Instant.parse("2026-12-01T00:00:00Z")
+        store.replace("NO", listOf(charger("1", 60.0, 10.0)), old)
+        store.replace("DE", listOf(charger("2", 50.0, 10.0)), new)
+
+        assertEquals(2 to old, runBlocking { store.summary() })
+        // The refresh goes by the last check, or it would ask an old source at every start.
+        assertTrue(runBlocking { store.countries() }.values.all { it > Instant.now().minusSeconds(60) })
     }
 
     private fun near(line: List<LatLon>, distanceM: Double) = runBlocking { store.near(line, distanceM) }

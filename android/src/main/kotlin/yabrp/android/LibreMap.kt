@@ -70,6 +70,12 @@ import kotlin.math.min
 class LibreMap(private val context: Context, private val density: Float, private val info: Boolean = true) : KeylessMap {
     override var onNote: (String?) -> Unit = {}
     override var onMove: () -> Unit = {}
+    override var northUp = false
+        set(value) {
+            if (field == value) return
+            field = value
+            drawCar()
+        }
     override var onDrag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null
 
     /** The place on the road that the finger holds. */
@@ -330,11 +336,13 @@ class LibreMap(private val context: Context, private val density: Float, private
         // The driver moved the map. It stays there for a while.
         if (!following || shown.height == 0 || userAt > 0 && SystemClock.uptimeMillis() - userAt < 8_000) return false
         mark.translationX = (sides.left + shown.width - sides.right - mark.width) / 2f
-        mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) * CAR_AT.toFloat() - mark.height / 2f
-        val top = sides.top + (shown.height - sides.top - sides.bottom) * (2 * CAR_AT - 1)
+        mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) * (if (northUp) 0.5f else CAR_AT.toFloat()) - mark.height / 2f
+        // The arrow points up when the map turns with the car.
+        mark.rotation = if (northUp) drawnHeading.toFloat() else 0f
+        val top = sides.top + if (northUp) 0.0 else (shown.height - sides.top - sides.bottom) * (2 * CAR_AT - 1)
         map.moveCamera(
             CameraUpdateFactory.newCameraPosition(
-                CameraPosition.Builder().target(LatLng(lat, lon)).zoom(FOLLOW_ZOOM).tilt(50.0).bearing(drawnHeading).padding(sides.left.toDouble(), top, sides.right.toDouble(), sides.bottom.toDouble()).build(),
+                CameraPosition.Builder().target(LatLng(lat, lon)).zoom(FOLLOW_ZOOM).tilt(if (northUp) 0.0 else 50.0).bearing(if (northUp) 0.0 else drawnHeading).padding(sides.left.toDouble(), top, sides.right.toDouble(), sides.bottom.toDouble()).build(),
             ),
         )
         return true

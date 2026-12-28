@@ -10,8 +10,10 @@ import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import yabrp.server.devsources.Pace
 import yabrp.server.google.orFail
 import yabrp.server.planner.LatLon
+import yabrp.server.planner.SourceException
 import yabrp.server.planner.Weather
 import yabrp.server.planner.WeatherSource
 import java.time.Instant
@@ -19,9 +21,11 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit.HOURS
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.days
 
 /** Design 8.4 step 3. Open-Meteo counts each point as a call, against 600 a minute and 10,000 a day. */
 private const val MAX_POINTS = 20
+private const val MAX_A_DAY = 9_000
 
 /**
  * Forecasts give the wind at 10 m. Over open land the wind grows with the logarithm of the height above 3 cm (the roughness of
@@ -33,6 +37,7 @@ private val hourFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm").withZ
 
 /** The free Open-Meteo forecast, without a key. For non-commercial use, data under CC BY 4.0. */
 class OpenMeteoWeather(private val http: HttpClient) : WeatherSource {
+    private val budget = Pace(MAX_A_DAY, 1.days)
     override val credit = "Weather: Open-Meteo.com, CC BY 4.0"
 
     override suspend fun weather(points: List<LatLon>, times: List<Instant>): List<Weather> {
@@ -43,6 +48,7 @@ class OpenMeteoWeather(private val http: HttpClient) : WeatherSource {
         val step = if (asked == 1) 1.0 else (points.size - 1.0) / (asked - 1)
         val sample = List(asked) { points[(it * step).roundToInt()] }
 
+        if (budget.take(asked) != null) throw SourceException("WEATHER_UNAVAILABLE", "Open-Meteo is free for 10,000 places a day, and they are used up")
         return orFail("Open-Meteo", "WEATHER_UNAVAILABLE") {
             val reply = Json.parseToJsonElement(
                 http.get("https://api.open-meteo.com/v1/forecast") {

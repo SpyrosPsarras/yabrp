@@ -27,7 +27,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,8 +47,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import java.time.Instant
@@ -370,15 +367,14 @@ private fun FirstPage(title: String, back: (() -> Unit)?, content: @Composable C
 @Composable
 fun SetupScreen(state: AppState, model: Model) {
     var server by rememberSaveable { mutableStateOf(state.server) }
-    var token by rememberSaveable { mutableStateOf("") }
-    var visible by rememberSaveable { mutableStateOf(false) }
+    var code by rememberSaveable { mutableStateOf(model.code) }
     val focus = LocalFocusManager.current
     val connect = {
         focus.clearFocus()
-        model.connect(server, token)
+        model.connect(server, code)
     }
     FirstPage(if (state.connected) "Server" else "Welcome to yabrp", if (state.connected) ({ model.back() }) else null) {
-        Text("yabrp plans trips on your own yabrp server. Type its address, and its token if it has one.", color = LocalColours.current.text, style = Type.text)
+        Text("yabrp plans trips on your own yabrp server. Type its address and its access code. You need them only once.", color = LocalColours.current.text, style = Type.text)
         state.error?.let { Message(it, bad = true) }
         state.notice?.let { Message(it) }
         OutlinedTextField(
@@ -386,16 +382,35 @@ fun SetupScreen(state: AppState, model: Model) {
             placeholder = { Text("192.168.1.10:8080") }, supportingText = { Text("Outside your home network it must start with https://") },
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
         )
-        OutlinedTextField(
-            token, { token = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Token") },
-            supportingText = { Text("The YABRP_TOKEN of your server. Leave it empty if the server has none.") },
-            visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = { TextButton({ visible = !visible }) { Text(if (visible) "Hide" else "Show") } },
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions { connect() },
-        )
+        CodeField(code, { code = it }) { connect() }
         if (state.busy != null) WideButton("${state.busy}. Cancel", icon = R.drawable.ic_close, tap = model::cancel)
         else WideButton("Connect", main = true, enabled = server.isNotBlank(), tap = connect)
+    }
+}
+
+/** It is no secret from its owner, who reads it from another screen, so it shows what one types. */
+@Composable
+private fun CodeField(code: String, change: (String) -> Unit, done: () -> Unit) = OutlinedTextField(
+    code, change, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Access code") }, placeholder = { Text("abcd-efgh-jkmn") }, supportingText = { Text(FIND_CODE) },
+    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { done() },
+)
+
+/** On every page as long as the server refuses the code. The trip and the plan stay. */
+@Composable
+fun NewCode(state: AppState, model: Model) {
+    if (!state.codeRefused) return
+    var code by rememberSaveable { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    var tried by rememberSaveable { mutableStateOf(false) }
+    val send = { focus.clearFocus(); tried = true; model.newCode(code) }
+    CardBox {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Your server has a new access code", color = LocalColours.current.text, style = Type.strong)
+            Note("It does not take the old one any more. Type the new one, and everything goes on.")
+            CodeField(code, { code = it }, send)
+            if (tried) state.error?.let { Message(it, bad = true) }
+            WideButton(if (state.busy != null) "${state.busy}" else "Use this code", main = true, enabled = code.isNotBlank() && state.busy == null, tap = send)
+        }
     }
 }
 

@@ -38,7 +38,7 @@ fun serverUrl(text: String): String {
     val host = uri.host.lowercase()
     if (scheme != "http" && scheme != "https") throw wrong
     if (scheme == "http" && !isPrivate(host)) {
-        throw BadAddress("http:// sends your token unprotected, so it works only for a private address such as 192.168.1.10. Use https:// for this server.")
+        throw BadAddress("http:// sends your access code unprotected, so it works only for a private address such as 192.168.1.10. Use https:// for this server.")
     }
     return "$scheme://$host${if (uri.port == -1) "" else ":${uri.port}"}${uri.path.orEmpty().trimEnd('/')}"
 }

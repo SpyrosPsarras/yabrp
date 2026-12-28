@@ -13,7 +13,11 @@ mkdir -p "$YABRP_DATA_DIR"
 pid="$YABRP_DATA_DIR/server.pid" log="$YABRP_DATA_DIR/server.log"
 
 if [ -f "$pid" ]; then
-    kill "$(cat "$pid")" 2>/dev/null && echo "Stopped the old server" && sleep 2
+    old=$(cat "$pid")
+    # The number can belong to another program by now, or to the server of another folder.
+    if grep -aqs yabrp.server.ApplicationKt "/proc/$old/cmdline" && grep -aqszFx "YABRP_DATA_DIR=$YABRP_DATA_DIR" "/proc/$old/environ"; then
+        kill "$old" && echo "Stopped the old server" && sleep 2
+    fi
     rm -f "$pid"
 fi
 [ "${1:-}" != stop ] || exit 0

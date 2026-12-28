@@ -63,6 +63,8 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
     override val view: View get() = this
     override var onNote: (String?) -> Unit = {}
     override var onMove: () -> Unit = {}
+    // Google's website has north at the top in any case.
+    override var northUp = false
     override var onDrag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null
     override var onTap: ((Int) -> Unit)? = null
 

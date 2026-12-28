@@ -17,6 +17,7 @@ import yabrp.server.planner.LatLon
 import yabrp.server.planner.Plug
 import java.io.IOException
 import java.nio.file.Path
+import java.time.Instant
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -76,6 +77,17 @@ class SharedImporterTest {
     }
 
     @Test
+    fun `the age is that of the data on the server, also when the file did not change`() {
+        import()
+        assertEquals(Instant.parse("2026-12-26T00:00:00Z"), runBlocking { store.summary() }.second)
+
+        entry = entry.copy(imported = "2026-12-27T00:00:00Z")
+        import()
+
+        assertEquals(Instant.parse("2026-12-27T00:00:00Z"), runBlocking { store.summary() }.second)
+    }
+
+    @Test
     fun `a broken file in the cache is fetched again`() {
         import()
         dir.resolve("charger-cache/shared-NO.json.gz").writeText("broken")
@@ -104,6 +116,8 @@ class SharedImporterTest {
         refused("checksum") { entry = entry.copy(sha256 = "0".repeat(64)) }
         refused("too large") { entry = entry.copy(size = Int.MAX_VALUE) }
         refused("stations") { entry = entry.copy(stations = 5) }
+        refused("time") { entry = entry.copy(imported = "yesterday") }
+        refused("time") { entry = entry.copy(imported = "2999-01-01T00:00:00Z") }
         refused("format") { publish(ByteArray(100)) }
 
         down = false

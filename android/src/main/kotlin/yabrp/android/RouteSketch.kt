@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.withClip
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
+import yabrp.shared.api.OtherRoad
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanStop
@@ -72,6 +73,9 @@ fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numb
     val labels = if (!others) emptyList() else otherPlans(plan, other, pins)
     return Scene(pins + labels.mapNotNull { it.first }, road, if (other != null) emptyList() else failedParts(road, stops), other != null && other.polyline == null, crossings, others = labels.mapNotNull { it.second })
 }
+
+/** The pale label of another road, "+12 min", at a place that only it has. */
+fun roadPin(road: OtherRoad, minutes: Double, i: Int) = Pin(road.via.lat, road.via.lon, R.drawable.ic_split, difference(road.minutes - minutes), "Another road", other = i)
 
 /** Where a label still fits on a map that shows all these places. */
 class Room(places: List<Pair<Double, Double>>) {
