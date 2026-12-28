@@ -9,11 +9,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
 import yabrp.server.Metrics
+import yabrp.server.chargers.RoadChargers
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.SOURCE_UNAVAILABLE
+import yabrp.server.google.withoutMessage
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.Drive
 import yabrp.server.planner.ElevationSource
+import yabrp.server.planner.Landing
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Planned
 import yabrp.server.planner.Planner
@@ -46,8 +49,10 @@ import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
+import kotlin.time.toJavaInstant
 import kotlin.time.toKotlinInstant
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
@@ -60,6 +65,10 @@ private const val MAX_STEPS = 5_000
 private val WEATHER_EVERY = Duration.ofMinutes(30)
 private val WEATHER_LIMIT = 10.seconds
 private const val AT_STOP_M = 200.0
+private val LATER = Duration.ofHours(1)
+
+/** Nobody has to ask more often than this whether a country is there. */
+private const val SOON_S = 10L
 
 internal fun Instant.seconds() = toEpochMilli() / 1000.0
 
@@ -154,6 +163,9 @@ class Plans(
 
     suspend fun trace(id: String) = saved(id)?.let { it.trace.copy(live = it.trip?.steps?.toList().orEmpty()) }
 
+    /** A plan and when it starts. */
+    suspend fun shareable(id: String): Pair<Plan, Instant>? = saved(id)?.let { it.response.plan to (it.trace.request.departure?.toJavaInstant() ?: it.created) }
+
     /** Null when the plan does not exist. */
     suspend fun live(id: String, request: LiveRequest): LiveReply? {
         val trip = trip(saved(id) ?: return null)
@@ -231,10 +243,31 @@ class Plans(
 
     @OptIn(ExperimentalUuidApi::class)
     suspend fun create(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, replanOf: String? = null): PlanResponse {
+        val landing = if (replan?.onShip == true) null else landing(request, replan?.headingDeg)
+        if (landing == null) return make(request, vehicle, replan, replanOf)
+        // The car can only go on from the port. The road of the plan before says nothing about it.
+        val port = Stop(landing.port.lat, landing.port.lon, "Ferry port")
+        val there = request.copy(stops = listOf(port) + request.stops.drop(1), departure = clock().plusSeconds(landing.seconds.toLong()).toKotlinInstant())
+        val note = "You are on the ferry ${landing.ferry}. The plan starts at the port, in about ${(landing.seconds / 60).roundToInt()} minutes"
+        return make(there, vehicle, Replan(replan?.correction ?: Correction.NONE, null, onShip = true), replanOf, note)
+    }
+
+    /** Where a car on board gets off. A trip for later does not start on a ship. */
+    private suspend fun landing(request: PlanRequest, headingDeg: Double?): Landing? {
+        if (request.departure?.let { it.toJavaInstant() > clock() + LATER } == true) return null
+        val (here, next) = request.stops.map { LatLon(it.lat, it.lon) }
+        return try {
+            sources.routes.landing(here, headingDeg, next)
+        } catch (_: SourceException) {
+            null
+        }
+    }
+
+    private suspend fun make(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, replanOf: String?, note: String? = null): PlanResponse {
         dropOldTrips()
         val id = Uuid.generateV7().toString()
         val created = clock()
-        val calls = Calls(id)
+        val calls = Calls(id, patient = replan == null)
         val planner = Planner(calls.Routes(), calls.Elevation(), calls.Weather(), calls.Chargers())
         val bestSoFar = AtomicReference<Planned>()
         val planned = try {
@@ -244,10 +277,10 @@ class Plans(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            log.error("plan {} failed", id, e)
+            log.error("plan {} failed", id, e.withoutMessage())
             throw e
         }
-        val plan = planned.plan.copy(startsOnShip = replan?.onShip == true)
+        val plan = planned.plan.run { copy(startsOnShip = replan?.onShip == true, note = listOfNotNull(note, this.note).joinToString(". ").ifEmpty { null }) }
         val durationMs = calls.passedMs()
         val trace = PlanTrace(id, created.toString(), request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction)
         // The reason can name a place, so it is only in the trace.
@@ -256,7 +289,7 @@ class Plans(
         metrics.add("yabrp_plans_total", "status", plan.status.name.lowercase())
         metrics.add("yabrp_plan_seconds_sum", amount = durationMs / 1000.0)
         metrics.add("yabrp_plan_seconds_count")
-        val response = PlanResponse(id, plan)
+        val response = PlanResponse(id, plan, calls.retryAfterS)
         saved[id] = Saved(response, trace, vehicle, created, trip)
         try {
             store?.let { withContext(Dispatchers.IO) { it.save(StoredPlan(response, trace, vehicle, created.toEpochMilli(), trip != null)) } }
@@ -267,9 +300,13 @@ class Plans(
     }
 
     /** Passes everything on to the sources and writes down how each call went, without places. */
-    private inner class Calls(private val id: String) {
+    private inner class Calls(private val id: String, private val patient: Boolean) {
         private val start = TimeSource.Monotonic.markNow()
         val done = CopyOnWriteArrayList<TracedCall>()
+
+        /** Set when the plan has to do without a country that is still loading. */
+        @Volatile
+        var retryAfterS: Int? = null
 
         fun passedMs() = start.elapsedNow().inWholeMilliseconds
 
@@ -309,8 +346,16 @@ class Plans(
         }
 
         inner class Chargers : ChargerSource by chargers {
-            override suspend fun near(line: List<LatLon>, distanceM: Double) =
-                call("chargers", { chargers.near(line, distanceM) }) { "${it.size} stations" }
+            override suspend fun near(line: List<LatLon>, distanceM: Double) = call("chargers", {
+                // A driver on the road does not wait for a new country.
+                if (patient && chargers is RoadChargers) chargers.wait(line, chargers.planPatience)
+                chargers.near(line, distanceM)
+            }) { "${it.size} stations" }
+
+            override suspend fun missing(line: List<LatLon>) = chargers.missing(line)?.also {
+                val loading = (chargers as? RoadChargers)?.loading().orEmpty()
+                retryAfterS = loading.maxOfOrNull { (it.aboutS - it.sinceS).coerceAtLeast(SOON_S).toInt() }
+            }
         }
     }
 }

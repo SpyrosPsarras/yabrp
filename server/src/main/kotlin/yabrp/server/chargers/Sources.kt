@@ -40,15 +40,18 @@ val sources = listOf(
     Source("irve", null, setOf("FR"), "Licence Ouverte", "https://www.etalab.gouv.fr/licence-ouverte-open-licence", IRVE_CREDIT) { access, _ ->
         IrveImporter(access.client)
     },
+    Source("fintraffic", null, setOf("FI"), "CC BY 4.0", CC_BY, FINTRAFFIC_CREDIT) { access, _ -> FinlandImporter(access.client) },
+    Source("vialietuva", null, setOf("LT"), "CC BY 4.0", CC_BY, VIALIETUVA_CREDIT) { access, _ -> LithuaniaImporter(access.client) },
     Source("ocm", "YABRP_OCM_KEY", null, "CC BY 4.0, or the licence named at the station", CC_BY, "Open Charge Map") { access, key ->
         OcmImporter(access.client, key, access.forSharing)
     },
     Source("osm", null, null, "ODbL 1.0", "https://opendatacommons.org/licenses/odbl/1-0/", OSM_CREDIT) { access, _ ->
-        // Its terms allow use by apps without a key. It has Europe only.
-        val url = access.env.setting("YABRP_OVERPASS_URL") ?: "https://ovp.dresel.systems/api/interpreter"
-        OsmImporter(access.client, url, access.dataDir.resolve("charger-cache"))
+        OsmImporter(access.client, overpassUrl(access.env), access.dataDir.resolve("charger-cache"))
     },
 )
+
+/** Its terms allow use by apps without a key. It has Europe only. */
+internal fun overpassUrl(env: Map<String, String>) = env.setting("YABRP_OVERPASS_URL") ?: "https://ovp.dresel.systems/api/interpreter"
 
 /** The best source with a key for [country]. Null when there is none. */
 fun keyedSource(country: String, env: Map<String, String>): Source? = sources.find {

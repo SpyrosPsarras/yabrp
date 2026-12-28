@@ -1,5 +1,6 @@
 package yabrp.android
 
+import yabrp.shared.api.LoadingCountry
 import yabrp.shared.api.Status
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
@@ -27,6 +28,14 @@ import kotlin.math.sin
 
 /** One stop as text, for the phone and the car. */
 data class StopLine(val marker: String, val name: String, val battery: String, val drive: String?, val charger: String?, val failed: Boolean)
+
+/** What the server loads for the first time. Null when nothing. The page has the same in app.js. */
+fun loadingText(loading: List<LoadingCountry>): String? {
+    if (loading.isEmpty()) return null
+    val left = loading.maxOf { it.aboutS - it.sinceS }
+    val time = if (left <= 15) "almost done" else "about ${if (left < 90) "${(left / 10.0).roundToInt() * 10} seconds" else duration(left / 60.0)} more"
+    return "Loading the chargers of ${loading.joinToString(" and ") { it.name }}, $time. This happens once for each country, and the plan goes on by itself."
+}
 
 fun duration(minutes: Double): String {
     val all = minutes.roundToInt()

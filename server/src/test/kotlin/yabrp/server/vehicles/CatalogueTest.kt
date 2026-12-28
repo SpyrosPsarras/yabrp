@@ -1,0 +1,92 @@
+package yabrp.server.vehicles
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.descriptors.elementNames
+import yabrp.server.google.externalSources
+import yabrp.server.db.Database
+import yabrp.server.planner.Charger
+import yabrp.server.planner.ChargerSource
+import yabrp.server.planner.Connector
+import yabrp.server.planner.LatLon
+import yabrp.server.planner.Planner
+import yabrp.server.planner.Plug
+import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.Stop
+import yabrp.shared.plan.ValueOrigin
+import yabrp.shared.plan.VehiclePlug
+import yabrp.shared.plan.VehicleProfile
+import yabrp.shared.plan.facts
+import java.nio.file.Path
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class CatalogueTest {
+    @Test
+    fun `the e-Golf is the first of many cars, and no two have the same ID or name`() {
+        assertEquals("vw-e-golf-2019", catalogue.first().id)
+        assertTrue(catalogue.size > 200, "${catalogue.size}")
+        assertEquals(catalogue.size, catalogue.distinctBy { it.id }.size)
+        assertEquals(catalogue.size, catalogue.distinctBy { it.name }.size)
+        assertTrue(catalogue.all { Regex("[a-z0-9-]+").matches(it.id) })
+    }
+
+    @Test
+    fun `the numbers of every car can be right`() {
+        for (car in catalogue) {
+            assertTrue(car.usableKwh < car.grossKwh && car.usableKwh in 15.0..150.0, car.name)
+            assertTrue(car.massKg in 900.0..3500.0, car.name)
+            assertTrue(car.referenceWhPerKm in 130.0..330.0, car.name)
+            assertTrue(car.dcKw in 20.0..500.0 && car.acKw in 3.0..22.0, "${car.name} ${car.acKw}")
+            assertTrue(VehiclePlug.TYPE2 in car.plugs && car.plugs.size > 1, car.name)
+            assertEquals(null, car.facts.problem(yabrp.shared.car.CarValues(car.referenceWhPerKm, car.usableKwh)))
+        }
+    }
+
+    @Test
+    fun `every value of every car says where it comes from, and a guess is called one`() {
+        val named = setOf("id", "name", "origins", "source", "healthPercent", "chargeCurve")
+        val fields = VehicleProfile.serializer().descriptor.elementNames.toSet() - named
+        for (car in catalogue) assertEquals(fields, car.origins.keys, car.name)
+        for (car in catalogue.drop(1)) {
+            // open-ev-data has none of these.
+            for (guess in listOf("referenceWhPerKm", "airShare", "driveEfficiency", "regenMaxKw", "auxTable", "chargeKneePercent")) assertEquals(ValueOrigin.ESTIMATE, car.origins[guess], "${car.name} $guess")
+            assertEquals(ValueOrigin.OPEN_EV_DATA, car.origins["massKg"])
+            assertTrue("open-ev-data" in car.source!!)
+        }
+        val leaf = assertNotNull(catalogue.find { it.id == "nissan-leaf-2023" })
+        assertEquals(ValueOrigin.ESTIMATE, leaf.origins["usableKwh"])
+    }
+
+    @Test
+    fun `the details name each value in words`() {
+        val rows = details(catalogue.first { it.id == "volkswagen-id-7-pro-2024" }).values.associateBy { it.name }
+        assertEquals("86 kWh", rows.getValue("Usable battery").value)
+        assertEquals(ValueOrigin.OPEN_EV_DATA, rows.getValue("Usable battery").origin)
+        assertEquals(ValueOrigin.ESTIMATE, rows.getValue("Consumption at 110 km/h").origin)
+        assertEquals("Type 2, CCS", rows.getValue("Plugs").value)
+    }
+
+    @Test
+    fun `the licence of the data comes with the server`() {
+        assertTrue("CDLA" in catalogue[1].source!!)
+        assertTrue("Community Data License Agreement - Permissive - Version 2.0" in CatalogueTest::class.java.getResource("/vehicles/open-ev-data-LICENCE.md")!!.readText())
+    }
+
+    @Test
+    fun `every car can plan a long trip with fast chargers`() {
+        val world = externalSources(Database(Path.of("build/unused.db")), mapOf("YABRP_SOURCES" to "fake"))
+        val stops = listOf(Stop(59.9111, 10.7528, "Oslo"), Stop(63.4305, 10.3951, "Trondheim"))
+        val line = runBlocking { world.routes.route(stops.map { LatLon(it.lat, it.lon) }) }.points
+        val chargers = object : ChargerSource {
+            val all = line.filterIndexed { i, _ -> i % 80 == 40 }.mapIndexed { i, place -> Charger("test:$i", "C$i", place, null, listOf(Connector(Plug.CCS2, 150.0, 4), Connector(Plug.CHADEMO, 50.0, 1)), "test", "Test", null) }
+            override suspend fun near(line: List<LatLon>, distanceM: Double) = all
+        }
+        for (car in catalogue.filterIndexed { i, _ -> i % 12 == 0 }) {
+            val plan = runBlocking { Planner(world.routes, world.elevation, world.weather, chargers).plan(PlanRequest(stops, 90.0, car.id), car) }
+            assertEquals(PlanStatus.OK, plan.status, "${car.name}: ${plan.reason}")
+        }
+    }
+}

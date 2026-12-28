@@ -94,6 +94,37 @@ class PlannerTest {
         assertEquals("D", first(FakeChargers(charger("B", 150.0, 100.0, network = "Bad"), near), testLimits.copy(avoidedNetworks = setOf("Bad"))))
     }
 
+    /** B at 100 kW is best, and D is almost as good. */
+    private fun chosen(now: yabrp.shared.plan.PlugsNow?, departure: java.time.Instant? = null): yabrp.shared.plan.PlanStop {
+        val live = b.copy(connectors = b.connectors.map { it.copy(now = now) })
+        return plan(start, end, chargers = FakeChargers(live, charger("D", 140.0, 90.0)), departure = departure).stops[1]
+    }
+
+    private fun plugs(free: Int, broken: Int = 0, minutesOld: Long = 2) = yabrp.shared.plan.PlugsNow(free, 2, broken, System.currentTimeMillis() - minutesOld * 60_000)
+
+    @Test
+    fun `a charger without a free plug loses against one that is almost as good, but only while that is news`() {
+        assertEquals("B", chosen(null).name)
+        // The car is there in 82 minutes. Who charges now is gone by then, but a broken charger stays broken.
+        assertEquals("B", chosen(plugs(free = 0)).name)
+        assertEquals("D", chosen(plugs(free = 0, broken = 2)).name)
+        assertEquals("B", chosen(plugs(free = 0, broken = 2, minutesOld = 20)).name)
+        assertEquals("B", chosen(plugs(free = 0, broken = 2), departure = java.time.Instant.now().plusSeconds(86_400)).name)
+        assertEquals(1, chosen(plugs(free = 1)).charger!!.now!!.free)
+    }
+
+    @Test
+    fun `soon after the start a full charger counts as a wait`() {
+        // Both are 25 km away, and the car needs one of them now.
+        val near = charger("Near", 25.0, 100.0)
+        fun first(free: Int) = plan(
+            start, stop(120.0, "End"), start = 40.0,
+            chargers = FakeChargers(near.copy(connectors = near.connectors.map { it.copy(now = plugs(free)) }), charger("Next", 28.0, 90.0)),
+        ).names[1]
+        assertEquals("Near", first(free = 1))
+        assertEquals("Next", first(free = 0))
+    }
+
     @Test
     fun `alternatives are ranked by the user's preferences, not by minutes alone`() {
         // 330 km needs one stop at km 120 and one at km 230, and 90 points in all: 35 to 50 at the first, the rest at the second.

@@ -40,7 +40,7 @@ fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhea
         val added = offer?.added.orEmpty().map { it.pin(R.drawable.ic_circle_plus, duration(it.chargeMinutes), good = true) }
         return Scene(
             listOfNotNull(ahead.lastOrNull()).filter { end -> warned.none { it.lat == end.lat && it.lon == end.lon } } + warned + removed + added,
-            offer?.response?.plan?.polyline?.let(::decodePolyline)?.ifEmpty { null } ?: left, if (low == null) emptyList() else listOf(left),
+            offer?.response?.plan?.polyline?.let(::decodePolyline)?.ifEmpty { null } ?: left, if (low == null || state.guess) emptyList() else listOf(left), offer?.response?.plan?.estimated ?: state.guess,
         )
     }
     if (state.atCharger) {
@@ -51,7 +51,7 @@ fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhea
         val destination = pins.last().copy(text = if ((status.endPercent ?: 0.0) < 0) "Not yet" else now)
         val far = road.part(status.distanceM, status.distanceM + reach)
         val end = far.lastOrNull()?.takeIf { reach < total - 1_000 }?.let { Pin(it.first, it.second, R.drawable.ic_battery_medium, kilometres(reach), "The battery lasts to here", charge = true) }
-        return Scene(listOfNotNull(here, end, destination), far, rest = road.part(status.distanceM + reach, Double.MAX_VALUE))
+        return Scene(listOfNotNull(here, end, destination), far, estimate = state.guess, rest = if (state.guess) emptyList() else road.part(status.distanceM + reach, Double.MAX_VALUE))
     }
     // In the car a label takes no tap, so there it would only be in the way.
     val room = Room(listOfNotNull(state.position?.let { it.lat to it.lon }) + ahead.map { it.lat to it.lon })
@@ -59,7 +59,7 @@ fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhea
         .map { (i, way) -> Pin(way.stop.lat, way.stop.lon, R.drawable.ic_split, difference(way.minutes), "Another way", other = i) }
     val choices = roads.withIndex().filter { (_, road) -> !numbers && state.low == null && room.take(road.other.via.lat to road.other.via.lon) }
     val forks = choices.map { (i, road) -> roadPin(road.other, road.minutes, OTHER_ROADS + i) }
-    return whole.copy(pins = ahead + others + forks, others = choices.map { decodePolyline(it.value.other.polyline) }, road = left, failed = if (low == null) emptyList() else listOf(left))
+    return whole.copy(pins = ahead + others + forks, others = choices.map { decodePolyline(it.value.other.polyline) }, road = left, failed = if (low == null || state.guess) emptyList() else listOf(left))
 }
 
 private fun PlanStop.pin(icon: Int, text: String, good: Boolean) = Pin(lat, lon, icon, text, name, charge = good, failed = !good)

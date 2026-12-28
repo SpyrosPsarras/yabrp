@@ -452,10 +452,15 @@ class Planner(
          * Every leg end is a sample, because a charger can sit on a hill beside the road.
          */
         private suspend fun heights(track: Track, known: Drive?): Heights {
+            val tunnels = elevations.tunnels(track.points, track.along.asList())
+            // The ground above a tunnel or below a bridge says nothing. The road is straight between the last places outside.
+            val inside = BooleanArray(track.points.size) { i -> tunnels != null && tunnels.stretches.any { track.along[i] > it.start && track.along[i] < it.endInclusive } }
             val samples = mutableListOf(0)
-            for (i in track.points.indices) {
+            for (i in 1..track.points.lastIndex) {
+                val portal = !inside[i] && (inside[i - 1] || i < inside.lastIndex && inside[i + 1])
+                if (inside[i] && i !in track.legEnds && i != track.points.lastIndex) continue
                 // Half a metre, because the distances are sums of fractions.
-                if (track.along[i] - track.along[samples.last()] >= HEIGHT_EVERY_M - 0.5 || i in track.legEnds && i != samples.last()) samples += i
+                if (portal || track.along[i] - track.along[samples.last()] >= HEIGHT_EVERY_M - 0.5 || i in track.legEnds && i != samples.last()) samples += i
             }
             val terrain = arrayOfNulls<Double>(samples.size)
             if (known != null) {
@@ -479,7 +484,8 @@ class Planner(
             val sure = samples.indices.filter { terrain[it] != null }
             if (sure.isEmpty()) return Heights(DoubleArray(track.points.size), guessed, carefulClimb)
             val along = sure.map { track.along[samples[it]] }
-            val road = roadHeights(along, sure.map { terrain[it]!! })
+            val ground = sure.map { terrain[it]!! }
+            val road = if (tunnels?.complete == true) ground else roadHeights(along, ground)
             val all = along.indices.toList()
             return Heights(DoubleArray(track.points.size) { i -> interpolate(all, track.along[i], { along[it] }, { road[it] }) }, guessed, carefulClimb)
         }
@@ -571,7 +577,10 @@ class Planner(
             // Nobody knows the direction yet, so no wind.
             val wh = consumption.segmentWh(distance, seconds, 0.0, 0.0, weatherAt(charger.position).copy(windMs = 0.0))
             val index = if (spot.part >= 0.5) spot.index + 1 else spot.index
-            return Node(StopKind.CHARGER, charger.name, charger.position, index, plugged, Detour(distance, seconds, wh))
+            val now = System.currentTimeMillis()
+            // Without the charging before it, so a charger further on counts as busy for a bit longer.
+            val there = (start.toEpochMilli() - now) / 1000.0 + base.seconds[index]
+            return Node(StopKind.CHARGER, charger.name, charger.position, index, plugged, Detour(distance, seconds, wh), busySeconds = plugged.now?.wait(there, now) ?: 0.0)
         }
 
         private fun leg(from: Node, to: Node) = verified[from to to]
