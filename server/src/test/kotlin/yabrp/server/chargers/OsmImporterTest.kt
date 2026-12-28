@@ -109,6 +109,19 @@ class OsmImporterTest {
     }
 
     @Test
+    fun `a fast plug without a power stays, marked as unknown`() {
+        assertEquals(listOf(Connector(Plug.CCS2, 50.0, 4, powerKnown = false), Connector(Plug.CHADEMO, 50.0, 2, powerKnown = false)), connectors(""""socket:type2_combo":"4","socket:chademo":"2""""))
+        assertEquals(emptyList(), connectors(""""socket:type2_combo":"no""""))
+    }
+
+    @Test
+    fun `the power of the station counts for CCS, and a list can have commas`() {
+        assertEquals(listOf(Connector(Plug.CCS2, 150.0, 2), Connector(Plug.CHADEMO, 50.0, 1, powerKnown = false)), connectors(""""socket:type2_combo":"2","socket:chademo":"1","charging_station:output":"150 kW""""))
+        assertEquals(listOf(300.0, 400.0), connectors(""""socket:type2_combo":"4","socket:type2_combo:output":"300 kW, 400 kW"""").map { it.powerKw })
+        assertEquals(listOf(62.5), connectors(""""socket:chademo":"1","socket:chademo:output":"62,5 kW"""").map { it.powerKw })
+    }
+
+    @Test
     fun `an area sits at its center and is named after its operator`() {
         reply = overpass(
             """{"type":"way","id":8,"center":{"lat":61.5,"lon":11.5},"nodes":[1,2],"tags":{"amenity":"charging_station",
@@ -167,8 +180,8 @@ class OsmImporterTest {
     }
 
     @Test
-    fun `a plug without a power is left out and the station stays`() {
-        assertEquals(listOf(), connectors(""""socket:type2_combo":"2""""))
+    fun `a slow plug without a power is left out and the station stays`() {
+        assertEquals(listOf(), connectors(""""socket:type2":"2""""))
     }
 
     @Test

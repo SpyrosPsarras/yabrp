@@ -550,7 +550,7 @@ class Planner(
                 val here = if (!stop.chargeHere) null else near
                     .filter { distanceM(it.position, stops[number]) <= SAME_PLACE_M }
                     .sortedBy { distanceM(it.position, stops[number]) }
-                    .firstNotNullOfOrNull { vehicle.plug(it, 0.0, emptySet()) }
+                    .firstNotNullOfOrNull { vehicle.plug(it, 0.0, emptySet(), unknown = true) }
                 nodes += Node(
                     kind, stop.label, stops[number], to, here, minArrival = stop.minArrivalPercent, chargeTo = stop.chargeToPercent, staySeconds = (stop.stayMinutes ?: 0.0) * 60,
                     leaveSeconds = stop.leaveAt?.let { Duration.between(start, it.toJavaInstant()).toMillis() / 1000.0 } ?: 0.0,

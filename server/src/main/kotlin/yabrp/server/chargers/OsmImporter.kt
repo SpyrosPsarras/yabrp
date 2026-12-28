@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import yabrp.server.planner.ASSUMED_KW
 import yabrp.server.planner.Charger
 import yabrp.server.planner.Connector
 import yabrp.server.planner.LatLon
@@ -32,6 +33,7 @@ private val plugs = mapOf(
     "tesla_supercharger_ccs" to Plug.CCS2,
     "chademo" to Plug.CHADEMO,
 )
+private val fast = setOf(Plug.CCS2, Plug.CHADEMO)
 private val socket = Regex("socket:([a-z0-9_]+)")
 private val power = Regex("""(\d+(?:[.,]\d+)?)\s*(kw|w)?""", RegexOption.IGNORE_CASE)
 private val publicAccess = setOf(null, "yes", "permissive", "public", "customers")
@@ -108,10 +110,17 @@ class OsmImporter(private val client: HttpClient, private val url: String, priva
         val name = socket.matchEntire(tag)?.groupValues?.get(1) ?: return emptyList()
         val counts = tags.text(tag).orEmpty().split(';').map { it.trim() }
         if (counts == listOf("no") || counts == listOf("0")) return emptyList()
-        val powers = tags.text("$tag:output").orEmpty().split(';').map { kilowatts(it.trim()) }
+        // "62,5 kW" is one power, and "300 kW, 400 kW" are two.
+        val powers = tags.text("$tag:output").orEmpty().split(";", ", ").map { kilowatts(it.trim()) }
+        val plug = plugs[name] ?: Plug.OTHER
+        if (powers.all { it == null } && plug in fast) {
+            val count = counts.singleOrNull()?.toIntOrNull()
+            val station = tags.text("charging_station:output")?.let(::kilowatts).takeIf { plug == Plug.CCS2 }
+            return listOf(Connector(plug, station ?: ASSUMED_KW, count, powerKnown = station != null))
+        }
         return powers.mapIndexedNotNull { index, power ->
             val count = if (counts.size == powers.size) counts[index].toIntOrNull() else null
-            power?.let { Connector(plugs[name] ?: Plug.OTHER, it, count) }
+            power?.let { Connector(plug, it, count) }
         }
     }
 

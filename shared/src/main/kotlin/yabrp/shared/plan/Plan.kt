@@ -132,6 +132,8 @@ data class PlanCharger(
     val now: PlugsNow? = null,
     /** When somebody last changed the entry of the station at the source. An old one can have the wrong place. Null when the source does not say. */
     val changedMs: Long? = null,
+    /** False when nobody knows the power. Then [powerKw] is a guess for the arrival times. Show "?" and not the number. yabrp never picks such a charger. */
+    val powerKnown: Boolean = true,
 )
 
 /** What the source knew at [atMs] about [known] plugs. Those that are neither free nor broken are in use. */

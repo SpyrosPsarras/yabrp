@@ -199,4 +199,14 @@ class ChargerStoreTest {
     private fun charger(id: String, lat: Double, lon: Double) = Charger(
         id, "Station $id", LatLon(lat, lon), null, listOf(Connector(Plug.CCS2, 150.0, 2)), "osm", "credit", null,
     )
+
+    @Test
+    fun `a plug without a known power comes back as one, and does not count as a station for plans`() {
+        val unknown = charger("unknown", 60.5, 10.0).copy(connectors = listOf(Connector(Plug.CCS2, 50.0, 4, powerKnown = false)))
+        assertFailsWith<IllegalArgumentException> { store.replace("NO", listOf(unknown)) }
+        store.replace("NO", listOf(unknown, charger("known", 60.5, 10.0)))
+
+        assertEquals(unknown.connectors, runBlocking { store.near(north, 1_000.0) }.single { it.id == "unknown" }.connectors)
+        assertEquals(1, runBlocking { store.summary() }.first)
+    }
 }
