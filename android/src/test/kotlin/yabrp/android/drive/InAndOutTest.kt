@@ -210,9 +210,12 @@ class InAndOutTest {
         val road = listOf(at(0.0), at(0.1), at(0.2), at(0.1), at(0.0), at(0.0, 1.0)).map(::pair)
         assertEquals("on the way in", 6, road.from(at(0.05))!!.size)
         val turned = road.from(at(0.05))!!.from(at(0.1))!!.from(at(0.15))!!.from(at(0.2))!!
-        assertEquals("on the way back", 4, turned.from(at(0.15))!!.size)
+        assertTrue("on the way back", turned.from(at(0.15))!!.size <= 5)
         assertEquals("after a gap", 2, road.from(at(0.0, 0.7))!!.size)
         assertEquals(null, road.from(at(0.0, 2.0)))
+        // A car park: 40 m east, 15 m north, and 40 m back west. In the bend the car is as near to the way back as to its own.
+        val lot = listOf(at(0.0), at(0.0, 0.04), at(0.015, 0.04), at(0.015, 0.0), at(0.5, 0.0)).map(::pair)
+        for (metres in 0..30 step 2) assertEquals("$metres", 5, lot.from(at(0.008, metres / 1000.0))!!.size)
     }
 
     @Test

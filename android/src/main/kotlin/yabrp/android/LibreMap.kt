@@ -57,12 +57,14 @@ import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.layers.PropertyFactory.symbolSortKey
 import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.Spot
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.nearest
 import yabrp.shared.geo.eastM
@@ -206,7 +208,9 @@ class LibreMap(private val context: Context, private val density: Float, private
             val arrow = arrow(c)
             style.addImage("arrow", arrow)
             mark.setImageBitmap(arrow)
-            for (name in listOf("others", "walk", "end", "rest", "road", "near", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name))
+            // These move with the car many times a second. Drawn in the background, a new one throws away the half-made pieces of the last.
+            val moving = setOf("near", "turn", "car")
+            for (name in listOf("others", "walk", "end", "rest", "road", "near", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in moving)))
             // Below the first label, so that the line never cuts a road sign.
             val labels = style.layers.firstOrNull { it is SymbolLayer }?.id
             fun add(layer: Layer) = if (labels != null) style.addLayerBelow(layer, labels) else style.addLayer(layer)
@@ -522,9 +526,10 @@ internal fun List<Pair<Double, Double>>.splitAt(metres: Double): Pair<List<Pair<
 internal fun List<Pair<Double, Double>>.from(car: LatLon): List<Pair<Double, Double>>? {
     val line = map { LatLon(it.first, it.second) }
     val at = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
-    fun spot(within: Double) = line.nearest(car, 0, at.indexOfFirst { it > within }.let { if (it < 1) line.lastIndex else it })
-    // 60 m are more than a step of the car. Further on only when it is not there, for example after a tunnel.
-    val spot = listOf(60.0, 300.0, Double.MAX_VALUE).map(::spot).firstOrNull { it.distanceM < 30 } ?: spot(Double.MAX_VALUE).takeIf { it.distanceM < 80 } ?: return null
+    // Far along the road counts like far beside it, because the car glides straight over a bend and can come close to a later piece there.
+    fun first(within: Double) = (0 until line.lastIndex).takeWhile { at[it] <= within }.map { i -> line.nearest(car, i, i + 1).let { Spot(i, it.part, it.distanceM) } }
+        .filter { it.distanceM < 30 }.minByOrNull { it.distanceM + 0.25 * (at[it.index] + it.part * (at[it.index + 1] - at[it.index])) }
+    val spot = first(60.0) ?: first(300.0) ?: line.nearest(car).takeIf { it.distanceM < 80 } ?: return null
     val (a, b) = line[spot.index] to line[minOf(spot.index + 1, line.lastIndex)]
     return listOf(a.lat + (b.lat - a.lat) * spot.part to a.lon + (b.lon - a.lon) * spot.part) + drop(spot.index + 1)
 }
