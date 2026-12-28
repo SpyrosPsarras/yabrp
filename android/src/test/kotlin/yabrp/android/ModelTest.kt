@@ -38,13 +38,16 @@ class ModelTest {
     private var links = { url: String -> listOf(url) }
 
     private var good = "good"
+
+    /** The first answers to a plan. */
+    private val answers = java.util.concurrent.ConcurrentLinkedDeque<String>()
     private val server = TinyServer { asked ->
         when {
             asked.headers["authorization"] != "Bearer $good" -> 401 to """{"code":"UNAUTHORIZED","message":"x"}"""
             "/status" in asked.line -> 200 to status
             "/vehicles" in asked.line -> 200 to """[{"id":"e-golf","name":"e-Golf"}]"""
             "/search" in asked.line -> 200 to found
-            else -> 200 to Json.encodeToString(PlanResponse("p1", plan))
+            else -> 200 to (answers.poll() ?: Json.encodeToString(PlanResponse("p1", plan)))
         }
     }
 
@@ -276,6 +279,32 @@ class ModelTest {
         model.useAlternative(0)
         assertTrue("without the ferry" in model.waitFor().error!!)
         assertFalse(request().preferences.avoidFerries)
+    }
+
+    @Test
+    fun `the first plan in a country waits for its chargers, says so and goes on by itself`() {
+        val model = ready()
+        val none = Plan(PlanStatus.NOTFOUND, stops = emptyList())
+        answers += Json.encodeToString(PlanResponse("p0", none, retryAfterS = 4))
+        status = status.dropLast(1) + ""","loading":[{"name":"Norway","sinceS":60,"aboutS":180}]}"""
+        model.plan()
+        val waits = model.waitFor { it.waitHint?.startsWith("Loading the chargers of Norway, about 2 min more.") == true }
+        assertEquals("Planning your trip", waits.busy)
+        assertNull(waits.error)
+        assertEquals("p1", model.waitFor { it.busy == null }.plan!!.id)
+        assertEquals(2, server.asked.count { "/plans" in it.line })
+    }
+
+    @Test
+    fun `cancel also ends the waiting for the chargers`() {
+        val model = ready()
+        answers += Json.encodeToString(PlanResponse("p0", Plan(PlanStatus.NOTFOUND, stops = emptyList()), retryAfterS = 1))
+        model.plan()
+        runBlocking { withTimeout(5_000) { while (server.asked.none { "/plans" in it.line }) kotlinx.coroutines.delay(10) } }
+        model.cancel()
+        Thread.sleep(1_500)
+        assertEquals(1, server.asked.count { "/plans" in it.line })
+        assertNull(model.state.value.plan)
     }
 
     @Test
