@@ -150,13 +150,25 @@ The file of the tunnels also has the ferries that take cars, so that yabrp knows
 
 Measured on 28 December 2026: the file of Norway has 407 ferries. They are 374 different connections with both ports in Norway, and some to other countries or drawn twice. 113 of the 374 have their time from the map, and 99 have no name. The file grew from 60 to 82 kB.
 
-## Toilets, food, hotels and speed cameras
+## Toilets, food, shops, playgrounds, hotels and speed cameras
 
-With `YABRP_DATA_PLACES=1` the data server makes one more file for each country, from OpenStreetMap (ODbL 1.0): public toilets, places to eat, hotels and fixed speed cameras. Overpass would need too long for that, so it loads the map of the country from [Geofabrik](https://download.geofabrik.de/), reads it in two passes, and deletes it. It does not start when the disk would have less than 1 GB left. After a failure it waits a day.
+With `YABRP_DATA_PLACES=1` the data server makes one more file for each country, from OpenStreetMap (ODbL 1.0): public toilets, places to eat, food shops, playgrounds, hotels and fixed speed cameras. Overpass would need too long for that, so it loads the map of the country from [Geofabrik](https://download.geofabrik.de/), reads it in two passes, and deletes it. It does not start when the disk would have less than 1 GB left. After a failure it waits a day.
 
-Measured for Norway on 28 December 2026: 1,382 MB in 803 seconds, and 69 seconds to read it with 512 MB of memory. That gave 5,483 toilets, 3,643 restaurants, 2,557 cafés, 1,697 places with fast food, 1,173 hotels and 406 speed cameras. Only 21 of the cameras have a direction. Hotels that are a relation of several buildings are missing.
+Measured for Norway on 28 December 2026: 1,382 MB in 803 seconds, and 69 seconds to read it with 512 MB of memory. That gave 5,483 toilets, 3,643 restaurants, 2,557 cafés, 1,697 places with fast food, 1,173 hotels and 406 speed cameras. Only 21 of the cameras have a direction. Hotels that are a relation of several buildings are missing. Shops and playgrounds came later: Norway has 6,382 food shops and 11,733 playgrounds, and the file is 345 kB. Sweden: 8,600 toilets, 11,492 restaurants, 4,281 cafés, 4,034 places with fast food, 7,631 food shops, 20,788 playgrounds, 1,727 hotels and 2,483 speed cameras, 639 kB.
 
-A yabrp server takes these files for each country that it has chargers for. Without a data server it loads nothing by itself. Its owner can run `yabrp import-places NO`.
+A yabrp server with `YABRP_AMENITIES=1` takes these files for each country that it has chargers for, and without a data server makes them itself from Geofabrik. Without the setting it loads nothing by itself. Its owner can run `yabrp import-places NO`.
+
+## How exact the places of chargers are
+
+OpenStreetMap and NOBIL, matched by NOBIL's station number (`ref:nobil`), on 28 December 2026. The copy of NOBIL is the one in the [export of Open Charge Map](https://github.com/openchargemap/ocm-export), mostly from 2023 and 2024.
+
+| | Stations in both | Half within | 90% within | More than 100 m apart | More than 300 m |
+|---|---|---|---|---|---|
+| Norway | 592 | 11 m | 75 m | 6.6% | 1.0% |
+| Sweden | 1,077 | 0 m | 46 m | 3.4% | 0.5% |
+
+- In Sweden 73% are within 2 m: an import from NOBIL that nobody moved. So the two are not independent, and nobody knows which one is right where they differ.
+- Old entries are not further apart than new ones. In Sweden 1.9% of those last edited in 2023 are more than 100 m apart, and 5.7% of those of 2026. So yabrp shows no warning for an old entry.
 
 ## Add a source
 

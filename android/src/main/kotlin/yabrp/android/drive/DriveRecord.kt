@@ -27,7 +27,7 @@ data class DriveRecord(
 data class ChargeRecord(val name: String, val fromPercent: Double, val toPercent: Double, val startMs: Long, val endMs: Long)
 
 @Serializable
-data class DrivePoint(val ms: Long, val metres: Double, val percent: Double, val kmh: Double? = null)
+data class DrivePoint(val ms: Long, val metres: Double, val percent: Double, val kmh: Double? = null, /** What the plan in use expected there. */ val expected: Double? = null)
 
 /** So many points more, away from a charger, are the charge before. */
 private const val SILENT_CHARGE = 5.0
@@ -37,6 +37,7 @@ class DriveRecorder(private val now: () -> Long) {
     private var record: DriveRecord? = null
     private var plan: String? = null
     private var planM = 0.0
+    private var expected: Double? = null
 
     fun add(state: DriveState) {
         val status = state.status ?: return
@@ -44,6 +45,7 @@ class DriveRecorder(private val now: () -> Long) {
         // A demo is no drive of this car.
         if (state.demo) return
         val percent = status.batteryPercent
+        expected = status.expectedPercent
         val old = record ?: DriveRecord(
             now(), now(), plan.plan.stops.first().name, plan.plan.stops.last().name, 0.0, percent, percent, batteryKwh = (plan.plan.profile?.batteryWh ?: return) / 1000, live = false,
         )
@@ -61,7 +63,7 @@ class DriveRecorder(private val now: () -> Long) {
             if (last != null) old.charges.dropLast(1) + last.copy(toPercent = max(last.toPercent, percent), endMs = now()) else old.charges + ChargeRecord(name, percent, percent, now(), now())
         }
         val last = old.points.lastOrNull()
-        val point = if (last == null || metres - last.metres >= stepM || percent - last.percent >= 5) listOf(DrivePoint(now(), metres, percent, state.speedKmh)) else emptyList()
+        val point = if (last == null || metres - last.metres >= stepM || percent - last.percent >= 5) listOf(DrivePoint(now(), metres, percent, state.speedKmh, status.expectedPercent)) else emptyList()
         record = old.copy(endMs = now(), to = plan.plan.stops.last().name, metres = metres, endPercent = percent, charges = charges, live = old.live || status.batteryLive, points = thin(old.points + point))
     }
 
@@ -81,7 +83,9 @@ class DriveRecorder(private val now: () -> Long) {
         plan = null
         planM = 0.0
         stepM = 500.0
-        return done?.run { copy(charges = charges.filter { it.toPercent - it.fromPercent >= 1 }, points = (points + DrivePoint(endMs, metres, endPercent)).distinctBy { it.metres to it.percent }) }
+        val endExpected = expected
+        expected = null
+        return done?.run { copy(charges = charges.filter { it.toPercent - it.fromPercent >= 1 }, points = (points + DrivePoint(endMs, metres, endPercent, expected = endExpected)).distinctBy { it.metres to it.percent }) }
     }
 
     private companion object {

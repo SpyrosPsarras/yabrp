@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class Plan(
     val status: PlanStatus,
-    /** The error code of design 8.6. Only for [PlanStatus.ERROR]. */
+    /** The name of a [yabrp.shared.api.ErrorCode]. Only for [PlanStatus.ERROR]. */
     val code: String? = null,
     /** Why the plan is not ok, for the user. */
     val reason: String? = null,
@@ -146,7 +146,20 @@ data class PlanCharger(
     val plugs: Int? = null,
     /** Which of them are free. Null when nobody knows, or when it is too old. */
     val now: PlugsNow? = null,
+    /** When somebody last changed the entry of the station at the source. An old one can have the wrong place. Null when the source does not say. */
+    val changedMs: Long? = null,
+    /** False when nobody knows the power. Then [powerKw] is a guess for the arrival times. Show "?" and not the number. yabrp never picks such a charger. */
+    val powerKnown: Boolean = true,
+    /** What is a short walk away, the nearest first. Empty when the server has no places for this country. */
+    val near: List<Amenity> = emptyList(),
 )
+
+/**
+ * The nearest place of one [kind] within a short walk, [metres] in a straight line. The kinds are "food", "toilets", "shop" and
+ * "playground". A newer server can have more, so a text and not an enum.
+ */
+@Serializable
+data class Amenity(val kind: String, val metres: Int)
 
 /** What the source knew at [atMs] about [known] plugs. Those that are neither free nor broken are in use. */
 @Serializable

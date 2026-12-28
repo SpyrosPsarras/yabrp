@@ -6,6 +6,7 @@ import yabrp.shared.plan.Plan
 import yabrp.shared.plan.ValueOrigin
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.VehiclePlug
 
 /**
  * A saved plan. The ID also finds its trace. [retryAfterS] is there when the server still loads the chargers of a country on the road:
@@ -22,7 +23,11 @@ data class LoadingCountry(val name: String, val sinceS: Long, val aboutS: Long)
 data class SearchRequest(val text: String)
 
 @Serializable
-data class SearchResult(val label: String, val lat: Double, val lon: Double, val placeId: String? = null)
+data class SearchResult(
+    val label: String, val lat: Double, val lon: Double, val placeId: String? = null,
+    /** What sort of place, in plain words, such as city or restaurant. Null when the search does not say. */
+    val kind: String? = null,
+)
 
 @Serializable
 data class Position(val lat: Double, val lon: Double) {
@@ -62,6 +67,8 @@ data class ChargerSearch(
     val line: String,
     val withinM: Double = 2_000.0,
     val minKw: Double = 0.0,
+    /** Also those whose power nobody knows. Ask for them only when you show [PlanCharger.powerKnown]. */
+    val unknownPower: Boolean = false,
 ) {
     init {
         require(withinM in 0.0..50_000.0) { "Search within 50 km at most" }
@@ -89,6 +96,25 @@ data class VehicleSummary(
     val name: String,
     /** The numbers of the profile, for the settings of the car. Null from an old server. */
     val facts: CarFacts? = null,
+    /** The start of an own car. Null from an old server. */
+    val numbers: CarNumbers? = null,
+    /** The user made it, and can change and delete it. */
+    val own: Boolean = false,
+)
+
+/** What the user gives for an own car. The rest comes from the car [from] of the catalogue, or is guessed. */
+@Serializable
+data class CarNumbers(
+    val name: String,
+    val usableKwh: Double,
+    val grossKwh: Double,
+    /** At a steady 110 km/h, flat, 20 °C, no wind. */
+    val referenceWhPerKm: Double,
+    val massKg: Double,
+    val acKw: Double,
+    val dcKw: Double,
+    val plugs: Set<VehiclePlug>,
+    val from: String? = null,
 )
 
 /** Everything that yabrp knows about a car. [source] is the dataset, null when somebody made the profile by hand. */
@@ -123,7 +149,7 @@ data class ShownReply(
     val text: String,
 )
 
-/** Every request that fails answers with this. [code] is one of design 8.6, or BAD_REQUEST, NOT_FOUND, UNAUTHORIZED. */
+/** Every request that fails answers with this. [code] is the name of an [ErrorCode]. */
 @Serializable
 data class ApiError(val code: String, val message: String)
 

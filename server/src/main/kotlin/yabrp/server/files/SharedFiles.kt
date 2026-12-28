@@ -14,7 +14,9 @@ import java.time.Instant
 private const val MAX_LIST_BYTES = 1_000_000
 
 /** A yabrp data server: the shared one or your own. It is asked for whole countries, so it never learns a position. */
-class SharedFiles(private val client: HttpClient, address: String) {
+class SharedFiles(client: HttpClient, address: String) {
+    /** It has no reason to send anybody elsewhere, and elsewhere could be inside of the home network. */
+    private val client = client.config { followRedirects = false }
     private val url = address.trimEnd('/')
 
     /** The file of [country]. Gives back the [known] one when the server has the same. Trusts nothing that comes. */

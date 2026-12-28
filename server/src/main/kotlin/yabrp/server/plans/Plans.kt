@@ -13,6 +13,7 @@ import yabrp.server.chargers.RoadChargers
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.google.withoutMessage
+import yabrp.server.places.Amenities
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.Drive
 import yabrp.server.planner.ElevationSource
@@ -29,6 +30,7 @@ import yabrp.server.planner.WeatherSource
 import yabrp.shared.api.LiveReply
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
+import yabrp.shared.api.LiveStatus
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.geo.distanceM
@@ -115,6 +117,9 @@ class Plans(
     /** Null when plans may not be written to disk. */
     private val store: PlanStore? = null,
     private val metrics: Metrics = Metrics(),
+    /** Null keeps no drives. */
+    private val history: History? = null,
+    private val amenities: Amenities? = null,
 ) {
     private class Saved(val response: PlanResponse, val trace: PlanTrace, val vehicle: VehicleProfile, val created: Instant, @Volatile var trip: Trip?)
 
@@ -166,6 +171,9 @@ class Plans(
 
     suspend fun find(id: String) = saved(id)?.response
 
+    /** The car of the newest plan. */
+    fun lastVehicle(): String? = synchronized(saved) { saved.values.lastOrNull()?.vehicle?.id }
+
     suspend fun trace(id: String) = saved(id)?.let { it.trace.copy(live = it.trip?.steps?.toList().orEmpty()) }
 
     /** A plan and when it starts. */
@@ -173,16 +181,29 @@ class Plans(
 
     /** Null when the plan does not exist. */
     suspend fun live(id: String, request: LiveRequest): LiveReply? {
-        val trip = trip(saved(id) ?: return null)
+        val plan = saved(id) ?: return null
+        val trip = trip(plan)
         return trip.lock.withLock {
             val now = clock()
             val dropped = request.samples.count { it.isAhead(now) || !trip.tracker.add(it.copy(utc = it.utc ?: now.seconds())) }
             if (Duration.between(trip.weatherAt, now) >= WEATHER_EVERY && !trip.tracker.isOffRoute) trip.newWeather()
             val version = trip.profiles.lastIndex
+            val status = trip.tracker.status()
+            if (request.samples.isNotEmpty()) remember(id, plan, status)
             LiveReply(
-                id, trip.tracker.status(), trip.tracker.takeEnded(), dropped, version,
+                id, status, trip.tracker.takeEnded(), dropped, version,
                 if (request.profileVersion == version) null else trip.profiles.last(),
             )
+        }
+    }
+
+    /** For the history of drives. */
+    private suspend fun remember(id: String, plan: Saved, status: LiveStatus) {
+        val stops = plan.response.plan.stops
+        try {
+            history?.let { withContext(Dispatchers.IO) { it.point(id, plan.trace.replanOf, stops.firstOrNull()?.name ?: "Start", stops.lastOrNull()?.name ?: "Destination", status) } }
+        } catch (e: SQLException) { // A full disk. The drive goes on.
+            log.error("trip {} point is not stored", id, e)
         }
     }
 
@@ -286,6 +307,7 @@ class Plans(
             throw e
         }
         val plan = planned.plan.run { copy(startsOnShip = replan?.onShip == true, note = listOfNotNull(note, this.note).joinToString(". ").ifEmpty { null }) }
+            .let { amenities?.addTo(it) ?: it }
         val durationMs = calls.passedMs()
         val trace = PlanTrace(id, created.toString(), request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction)
         // The reason can name a place, so it is only in the trace.

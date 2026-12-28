@@ -61,6 +61,17 @@ The free servers have limits. The road server takes one request a second and 100
 
 `GET /api/v1/plans/{id}/trace` tells why a plan came out as it did. The last 200 plans and traces are in the table `plan`, but not when Google gives the roads. What happened on the road is in memory only.
 
+### The page in a browser
+
+`webtest/` tests the page in Chromium, at a computer size and a phone size, against a server with `YABRP_SOURCES=fake`, a made-up access code and made-up chargers east of 9.6°. It needs Node 24 and a built server, and no network: Leaflet comes from `node_modules`, the map pictures are empty, and a request to anywhere else fails the test, as does an error in the console. CI runs it in the job `web`, and keeps the pictures of each test.
+
+```sh
+./gradlew :server:installDist
+cd webtest && npm ci && npx playwright install chromium && npx playwright test
+```
+
+`YABRP_SERVER_DIST` takes a server that is already built. The pictures are in `webtest/results`.
+
 ## The dongle
 
 `yabrp.android.obd` reads an e-Golf 2019 through a Vgate vLinker MC+. `DongleReader` holds the safety rules of design 11.7. Nothing else may send a request to the car.
@@ -91,6 +102,31 @@ After a real drive the app compares the whole drive with its plan, at the real s
 
 `POST /api/v1/vehicles/{id}/shown` works out the number from the average on the display. A slow average has stops and short cold trips in it, which the model does not know, so it is unsure. The answer suggests a change only when it is 1.5 doubts away, and then a number between the two. 155 Wh/km without a speed gives 203 with a doubt of 37, so the 190 stays.
 
+## Drives and charges on the server
+
+`History.kt` in `yabrp.server.plans` keeps what the car told, without any position. It is in the database, so also in `yabrp backup`.
+
+| Table | Holds | Kept |
+|---|---|---|
+| `sample` | Every live sample of `/telemetry`, `/abrp` and `/plans/{id}/live`: battery, power, speed, charging, battery temperature. One a minute, and each change of the charging or of a battery point | 30 days, at most 50,000 |
+| `drive`, `drive_point` | Each drive of a plan and its replans: where on the road, the battery, what the plan in use expected there. A point each 500 m, battery point or 10 minutes | a year, at most 500 drives of 2,000 points |
+
+`GET /api/v1/drives` lists them, `GET /api/v1/drives/{id}` gives the points, `DELETE /api/v1/drives/{id}` forgets one with its samples, `DELETE /api/v1/drives` forgets all drives and samples. The web page shows them under Settings, Your drives. The app keeps its own drives, and since this version also what the plan expected (`DrivePoint.expected`).
+
+**The charge curve.** When a charge ends, `chargeSeen` compares the measured power with the curve of the profile, and `CarSettings.learnCharge` moves one factor on the power of the whole curve. The car tells power out of its battery, so the curve counts with its losses (0.92 for the e-Golf).
+
+| Rule | Number |
+|---|---|
+| A charge counts | DC, at least 5 minutes and 3 battery points below 80%, at least 5 kW, no gap over 3 minutes, battery 15 °C or warmer when the car tells it |
+| One charge | 10% doubt, for chargers that share their power. Kalman filter as for the consumption, never surer than 3% |
+| Slower | at most 5% a charge |
+| Faster | at most 2% a charge, and only when the charge before was faster too. One wrong value never makes the curve faster |
+| Limits | 50 to 110% of the profile |
+
+It learns for the car of the newest plan. The e-Golf over the dongle tells nothing while it charges (11.7), so for now only a car that sends power through `/telemetry` or `/abrp` teaches it. A real charge gave 3.18 kWh in the first 5 minutes from about 17%, at a 50 kW charger. Taken as energy into the battery, that is 1.04 times the e-Golf curve, so alone it changes nothing (`ChargeLessonsTest`).
+
+**Replan by itself.** Settings, Routing, Replan while driving. Off by default. `LiveDrive.autoReplan` tells it, and the replan logic asks it.
+
 ## Cars
 
 `yabrp.server.vehicles.catalogue` has the e-Golf, made by hand, and the cars of `vehicles/open-ev-data.json`. `tools/cars/build.py` makes that file from a release of [open-ev-data](https://github.com/open-ev-data/open-ev-data-dataset) (CDLA-Permissive-2.0) and prints what it left out. The dataset has cars from 2023 on, only what a maker publishes, and mistakes. So the script keeps the cars that are sold in Europe, gives them the European plugs, and leaves out cars without a WLTP range, a weight or fast charging, and those with an impossible range.
@@ -102,6 +138,10 @@ After a real drive the app compares the whole drive with its plan, at the real s
 3. The result stays between 1.30 and 1.45 times the WLTP consumption. The e-Golf has 1.37. Without the lower limit a streamlined car comes out too good.
 
 The method knows one car only, the e-Golf. Every car that somebody has measured makes it better.
+
+### Own cars
+
+The user can make an own car, from a car of the catalogue or empty, in the vehicle settings of the app and the page. `POST /api/v1/vehicles` makes one from `CarNumbers`, `PUT` and `DELETE /api/v1/vehicles/{id}` change and delete it. They are in the table `own_car`, so the backup has them, and the catalogue lists them first with `own`. A number that differs from the start has the origin `own`. The rest comes from the start car, or is guessed as for the cars of open-ev-data. A saved plan keeps a copy of its car, so it still opens and replans after its car is deleted. Deleting a car also deletes its settings.
 
 ## Speed
 
@@ -229,7 +269,7 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 | `LiveService.kt` | The foreground service and the notifications |
 | `DrivePanel.kt`, `DriveParts.kt` | The phone |
 | `CarDrive.kt` | The car |
-| `Permissions.kt` | Asks for the location and the notifications, each with its reason |
+| `Permissions.kt` | Asks for the user's yes to the location (design 10.3), then for Android's permissions for the location and the notifications, each with its reason. Without the yes yabrp reads no position and sends no values of the dongle outside a drive |
 | `DongleTest.kt` | The page Dongle test in the settings of test builds |
 
 Without a Google key the button says Start drive, and the trip runs without turns. With a key it says Navigate, and trip and guidance start and end together.

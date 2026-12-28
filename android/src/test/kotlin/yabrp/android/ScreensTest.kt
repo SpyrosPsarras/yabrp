@@ -2,7 +2,12 @@ package yabrp.android
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -33,10 +38,12 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import yabrp.android.drive.DemoKind
 import yabrp.android.drive.DriveState
+import yabrp.android.drive.LOCATION_ASK
 import yabrp.android.drive.atCharger
 import yabrp.android.drive.driving
 import yabrp.android.drive.roadPlan
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.plan.Amenity
 import yabrp.shared.plan.BatteryPoint
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.Plan
@@ -54,7 +61,7 @@ import kotlin.math.sin
 private fun charger(name: String, network: String, kw: Double) = PlanCharger(name, name, network, VehiclePlug.CCS2, kw, "© OpenStreetMap contributors, ODbL 1.0")
 private val NORTH = listOf(
     PlanStop(StopKind.ORIGIN, "Oslo", 59.91, 10.74, 0.0, 0.0, null, 90.0),
-    PlanStop(StopKind.CHARGER, "Stange", 60.63, 11.27, 105_000.0, 68.0, 35.0, 75.0, 21.0, charger = charger("Stange", "Mer", 150.0)),
+    PlanStop(StopKind.CHARGER, "Stange", 60.63, 11.27, 105_000.0, 68.0, 35.0, 75.0, 21.0, charger = charger("Stange", "Mer", 150.0).copy(near = listOf(Amenity("food", 40), Amenity("toilets", 120), Amenity("shop", 260), Amenity("playground", 380)))),
     PlanStop(StopKind.CHARGER, "Åkrestrømmen", 61.69, 11.21, 139_000.0, 109.0, 13.0, 75.0, 33.0, charger = charger("Åkrestrømmen", "Kople", 75.0)),
     PlanStop(StopKind.CHARGER, "Kvikne", 62.57, 10.32, 123_000.0, 104.0, 15.0, 60.0, 24.0, charger = charger("Kvikne", "Recharge", 50.0)),
     PlanStop(StopKind.DESTINATION, "Trondheim", 63.43, 10.39, 122_000.0, 101.0, 12.0, null),
@@ -162,11 +169,13 @@ class ScreensTest {
         text(result)
     }
 
-    private fun toPlan(look: Look) {
+    private fun toPlan(look: Look, location: Boolean = true) {
         app.runOnUiThread { model.setLook(look) }
         picture("01-setup")
         app.onAllNodesWithText("Server address")[0].performTextInput(server.url)
         text("Connect").performClick()
+        text(LOCATION_ASK).assertIsDisplayed()
+        text(if (location) "Allow" else "No").performClick()
         text("Volkswagen e-Golf 2019").assertIsDisplayed()
         picture("02-car")
         text("Volkswagen e-Golf 2019").performClick()
@@ -203,7 +212,7 @@ class ScreensTest {
         button("Previous plan").performClick()
         text("7 h 55 min").assertIsDisplayed()
         tap("Alternatives")
-        text("~ is an estimate. yabrp checks the road when you use that plan.").performScrollTo()
+        text("~ Estimate").performScrollTo()
         picture("11b-alternatives")
         button("Back to the plan").performClick()
         text("150 kW").performScrollTo().assertIsDisplayed()
@@ -211,6 +220,13 @@ class ScreensTest {
         picture("11-plan-end")
         tap("Mer")
         text("From the start").assertIsDisplayed()
+        // Icons with metres, each one whole on one line also with large text on a narrow phone. A screen reader hears the kind too.
+        for ((kind, metres) in listOf("Food" to "40 m", "Toilets" to "120 m", "Shop" to "260 m", "Playground" to "380 m")) {
+            button(kind).assertIsDisplayed()
+            val shown = app.onAllNodesWithText(metres, useUnmergedTree = true)[0].fetchSemanticsNode()
+            val layout = ArrayList<androidx.compose.ui.text.TextLayoutResult>().apply { shown.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!(this) }
+            assertEquals("$metres on one line", 1, layout.single().lineCount)
+        }
         picture("12-stop")
         tap("Avoid")
         text("Plan again").assertIsDisplayed()
@@ -284,6 +300,45 @@ class ScreensTest {
         text("150 kW").performScrollTo().assertIsDisplayed()
         picture("08-plan-stops")
     }
+
+    /** Each text under the battery slider stays on one line, whole and beside the others, for a typed value, the car and an estimate. */
+    private fun batteryRow() {
+        app.runOnUiThread { model.setLook(Look.DARK) }
+        app.onAllNodesWithText("Server address")[0].performTextInput(server.url)
+        tap("Connect")
+        tap("Allow")
+        tap("Volkswagen e-Golf 2019")
+        val old = System.currentTimeMillis() - 6 * 60_000
+        val cases = listOf(
+            { model.setBattery(72); model.carBattery(CarBattery(16.0, live = false, atMs = old)) },
+            { model.useCarBattery(); model.carBattery(CarBattery(64.0, live = true, atMs = old)) },
+            { model.setBattery(40) },
+        )
+        cases.forEachIndexed { i, case ->
+            app.runOnUiThread(case)
+            app.waitForIdle()
+            picture("60-battery-$i")
+            val texts = app.onAllNodes(hasAnyAncestor(hasTestTag("start battery")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+            assertEquals("a word and a chip", if (i == 1) 1 else 2, texts.size)
+            texts.forEach { node ->
+                val layouts = mutableListOf<TextLayoutResult>()
+                node.config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+                val layout = layouts.single()
+                val words = layout.layoutInput.text.text
+                assertEquals("\"$words\" on one line", 1, layout.lineCount)
+                assertFalse("\"$words\" is cut", layout.isLineEllipsized(0))
+                assertTrue("\"$words\" is wider than its place", layout.size.width <= node.boundsInRoot.width + 1)
+            }
+            val boxes = texts.map { it.boundsInRoot }
+            boxes.forEachIndexed { n, a -> boxes.drop(n + 1).forEach { b -> assertFalse("texts lie over each other", a.overlaps(b)) } }
+        }
+    }
+
+    @Test @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun `the battery row on a narrow phone`() { name = "320"; batteryRow() }
+
+    @Test @Config(qualifiers = "w320dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `the battery row on a narrow phone with the largest text`() { name = "320-largest"; batteryRow() }
 
     @Test
     fun `a finger on the list opens the sheet first`() {
@@ -365,6 +420,22 @@ class ScreensTest {
         text("Start drive").assertIsDisplayed()
         assertFalse("and not without a drive", staysOn())
         assertEquals("the plan of the user is back after a demo that made another one", mine, model.state.value.plan)
+    }
+
+    @Test
+    fun `no to the location still plans, and the settings change it`() {
+        name = "390-dark"
+        toPlan(Look.DARK, location = false)
+        assertEquals(false, model.state.value.location)
+        text("Start drive").performClick()
+        text(LOCATION_ASK).assertIsDisplayed()
+        picture("50-location")
+        text("No").performClick()
+        assertFalse(app.activity.driving.live.state.value.running)
+        button("Settings").performClick()
+        tap("Allow")
+        assertEquals(true, model.state.value.location)
+        picture("51-location-settings")
     }
 
     @Test fun `a drive, dark`() { name = "390-dark"; drive(Look.DARK) }
@@ -507,10 +578,10 @@ class ScreensTest {
         plan = GOOD.copy(slower = yabrp.shared.plan.SpeedTip(120, 11.0, 464.0, 8))
         toPlan(Look.DARK)
         while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
-        text("At most 120 km/h is 11 min faster").assertIsDisplayed()
+        text("Max 120 km/h, 11 min faster").assertIsDisplayed()
         picture("49-speed-tip")
         plan = GOOD
-        text("At most 120 km/h is 11 min faster").performClick()
+        text("Max 120 km/h, 11 min faster").performClick()
         text("This trip with at most 120 km/h").assertIsDisplayed()
         fun asked() = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body).preferences.maxSpeedKmh
         assertEquals(120.0, asked())

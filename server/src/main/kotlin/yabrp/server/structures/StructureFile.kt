@@ -17,7 +17,12 @@ import java.util.zip.GZIPOutputStream
 /** Raise it when an old yabrp server can no longer read the file, and serve the new one under /v2 next to /v1. */
 const val STRUCTURES_FORMAT = 2
 const val MAX_STRUCTURES_BYTES = 8_000_000
-private const val MAX_UNPACKED_BYTES = 32_000_000
+private const val MAX_UNPACKED_BYTES = 16_000_000
+
+/** Far more than any country has: Norway has 3,273 lines. */
+private const val MAX_LINES = 200_000
+private const val MAX_POINTS = 1_000_000
+private const val MAX_LINE_POINTS = 10_000
 private const val LICENCE = "ODbL 1.0"
 private const val LICENCE_URL = "https://opendatacommons.org/licenses/odbl/1-0/"
 private const val CHANGES = "yabrp kept only tunnels and bridges of 100 m or more on motorway to tertiary roads, and the ferries that take cars, and drew them with fewer points. It worked out the crossing times that are marked as estimated."
@@ -57,6 +62,9 @@ private fun lineOf(polyline: String): List<LatLon> = try {
     emptyList()
 }
 
+/** Without making the list. The last character of each number is below 0x20, and a point has two numbers. */
+private fun points(polyline: String) = polyline.count { it.code - 63 < 0x20 } / 2
+
 private fun possible(line: List<LatLon>) = line.size > 1 && line.all { it.lat in -90.0..90.0 && it.lon in -180.0..180.0 }
 
 internal fun readCountry(gzip: ByteArray, country: String): CountryRoads {
@@ -71,6 +79,9 @@ internal fun readCountry(gzip: ByteArray, country: String): CountryRoads {
         throw IllegalStateException("The tunnels of $country have an unexpected format", e)
     }
     check(file.format == STRUCTURES_FORMAT && file.country == country) { "The file with the tunnels of $country is of another country or version" }
+    // A small file can unpack into more points than fit in the memory.
+    val points = (file.tunnels + file.bridges).map { points(it.substringAfter(' ')) } + file.ferries.map { points(it.line) }
+    check(points.size <= MAX_LINES && points.all { it <= MAX_LINE_POINTS } && points.sumOf { it.toLong() } <= MAX_POINTS) { "The file with the tunnels of $country has too many points" }
     fun read(texts: List<String>, kind: StructureKind) = texts.map { text ->
         val layer = text.substringBefore(' ').toIntOrNull()
         fun line() = lineOf(text.substringAfter(' '))

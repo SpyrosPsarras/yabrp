@@ -28,6 +28,11 @@ class CarSettingsStore(private val database: Database) {
         }
     }
 
+    /** The car whose settings changed last. */
+    suspend fun newestVehicle(): String? = withContext(Dispatchers.IO) {
+        database.read { db -> db.prepareStatement("SELECT vehicle_id FROM car_settings ORDER BY changed_ms DESC LIMIT 1").use { it.executeQuery().use { row -> if (row.next()) row.getString(1) else null } } }
+    }
+
     private fun read(db: Connection, vehicleId: String): CarSettings? = db.prepareStatement("SELECT settings FROM car_settings WHERE vehicle_id = ?").use {
         it.setString(1, vehicleId)
         it.executeQuery().use { row -> if (row.next()) json.decodeFromString<CarSettings>(row.getString(1)) else null }

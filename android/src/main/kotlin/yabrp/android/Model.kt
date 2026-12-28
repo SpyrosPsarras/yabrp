@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import yabrp.android.drive.DriveRecord
+import yabrp.shared.api.CarNumbers
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.Network
@@ -105,9 +106,11 @@ data class Finder(
     /** Empty means every network. */
     val networks: Set<String> = emptySet(),
     val minPlugs: Int = 1,
+    /** Only chargers with something to eat a short walk away. */
+    val food: Boolean = false,
 ) {
     /** The chargers that pass the filters. One with an unknown number of plugs counts as 1. */
-    val shown get() = found?.filter { (networks.isEmpty() || it.charger.network in networks) && (it.charger.plugs ?: 1) >= minPlugs }
+    val shown get() = found?.filter { (networks.isEmpty() || it.charger.network in networks) && (it.charger.plugs ?: 1) >= minPlugs && (!food || it.charger.near.any { near -> near.kind == "food" }) }
 
     /** The networks to choose from, those with the most chargers here first. */
     val choices get() = found.orEmpty().mapNotNull { it.charger.network }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
@@ -193,7 +196,11 @@ data class AppState(
     val spotFrom: Screen = Screen.HOME,
     val searchFrom: Screen = Screen.FORM,
     val sound: Sound = Sound.ON,
+    /** The user lets yabrp read and send the location (design 10.3). Null means never asked. */
+    val location: Boolean? = null,
     val northUp: Boolean = false,
+    /** A drive replans without asking the driver. Off by default. */
+    val autoReplan: Boolean = false,
     /** The server does not take the access code any more. */
     val codeRefused: Boolean = false,
     /** Home, Work and bookmarks by their names. */
@@ -297,7 +304,7 @@ class Model(
     private val expand: (String) -> List<String>,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK, map = MapKind.entries.find { it.name == store["map"] } ?: MapKind.OSM, sound = Sound.entries.find { it.name == store["sound"] } ?: Sound.ON))
+    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK, map = MapKind.entries.find { it.name == store["map"] } ?: MapKind.OSM, sound = Sound.entries.find { it.name == store["sound"] } ?: Sound.ON, location = store["location"]?.toBooleanStrictOrNull()))
     val state: StateFlow<AppState> = mutable
     private var job: Job? = null
     private var waitingShare: String? = null
@@ -397,7 +404,7 @@ class Model(
             screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle),
             preferences = read<Preferences>("preferences") ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
             places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
-            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
+            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, autoReplan = store["auto replan"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
         return if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }
     }
@@ -566,6 +573,25 @@ class Model(
         waitingShare?.let { waitingShare = null; share(it) }
     }
 
+    /** Makes an own car, or changes the one with [vehicleId], and chooses it. */
+    fun saveCar(vehicleId: String?, numbers: CarNumbers, done: () -> Unit) = work("Saving the car") {
+        val car = if (vehicleId == null) client().addCar(numbers) else client().changeCar(vehicleId, numbers)
+        val vehicles = client().vehicles()
+        set { copy(vehicles = vehicles) }
+        chooseCar(car)
+        done()
+    }
+
+    /** Old plans keep a copy of the car on the server. */
+    fun deleteCar(vehicleId: String, done: () -> Unit) = work("Deleting the car") {
+        client().deleteCar(vehicleId)
+        val vehicles = client().vehicles()
+        store["car $vehicleId"] = null
+        if (state.value.vehicle?.id == vehicleId) store["vehicle"] = null
+        set { if (vehicle?.id == vehicleId) copy(vehicles = vehicles, vehicle = null, car = CarSettings()) else copy(vehicles = vehicles) }
+        done()
+    }
+
     fun openForm() = set { copy(screen = Screen.FORM, error = null, notice = null) }
 
     fun openSearch(index: Int) = set { copy(screen = Screen.SEARCH, searchFrom = screen, searchFor = index, searchText = "", results = null, error = null, notice = null) }
@@ -642,6 +668,12 @@ class Model(
     fun setBattery(percent: Int) = set { copy(battery = percent.coerceIn(0, 100), batteryTyped = true) }
 
     fun carBattery(value: CarBattery) = set { copy(carBattery = value, battery = if (batteryTyped) battery else value.percent.roundToInt()) }
+
+    /** The estimate of a running drive, or null when it cannot be true any more: at a charge stop, or after the drive. A value read from the car stays. */
+    fun carEstimate(percent: Double?) {
+        if (percent != null) return carBattery(CarBattery(percent, live = false, atMs = now()))
+        if (state.value.carBattery?.live == false) set { copy(carBattery = null) }
+    }
 
     fun useCarBattery() = set { copy(batteryTyped = false, battery = carBattery?.percent?.roundToInt() ?: battery) }
 
@@ -959,6 +991,11 @@ class Model(
         if (state.value.known.isEmpty()) scope.launch { runCatching { client().networks() }.onSuccess { set { copy(known = it) } } }
     }
 
+    fun setAutoReplan(on: Boolean) {
+        store["auto replan"] = "yes".takeIf { on }
+        set { copy(autoReplan = on) }
+    }
+
     fun setNorthUp(on: Boolean) {
         store["north up"] = "yes".takeIf { on }
         set { copy(northUp = on) }
@@ -969,6 +1006,12 @@ class Model(
     fun setSound(sound: Sound) {
         store["sound"] = sound.name
         set { copy(sound = sound) }
+    }
+
+    /** A running drive goes on until its end. Only new plans and drives ask. */
+    fun setLocation(allowed: Boolean) {
+        store["location"] = allowed.toString()
+        set { copy(location = allowed) }
     }
 
     fun openNavigation() = set { copy(screen = Screen.NAVIGATION) }

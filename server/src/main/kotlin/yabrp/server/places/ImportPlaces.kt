@@ -81,6 +81,13 @@ fun sharedPlaceKeeper(env: Map<String, String>, client: HttpClient, files: FileS
     return FileKeeper(files, PLACE_FILES, EVERY, RETRY) { shared.file(PLACE_FILES, it, files.find(PLACE_FILES.name, it)?.bytes) }
 }
 
+/**
+ * For a yabrp server with `YABRP_AMENITIES=1`: from the data server, or without one from the map of the country itself. Null without the
+ * setting, and then only the command import-places loads them.
+ */
+fun amenityKeeper(env: Map<String, String>, client: HttpClient, files: FileStore, dataDir: Path): FileKeeper? =
+    if (env.setting("YABRP_AMENITIES") != "1") null else sharedPlaceKeeper(env, client, files) ?: placeKeeper(client, files, dataDir)
+
 /** Loads the map of a country from Geofabrik, keeps the places that yabrp shows, and deletes the map. */
 suspend fun geofabrikPlaces(country: String, client: HttpClient, dataDir: Path, say: (String) -> Unit): ByteArray {
     val url = checkNotNull(mapFile(client.get(FILES).run { check(status.isSuccess()) { "Geofabrik answered with HTTP status ${status.value}" }; bodyAsText() }, country)) { "Geofabrik has no map of $country" }
@@ -142,6 +149,9 @@ internal fun places(map: Path): List<OsmPlace> {
 
 private val CLOSED = setOf("private", "no")
 
+/** Shops where a driver buys something to eat or drink. */
+private val FOOD_SHOPS = setOf("supermarket", "convenience", "kiosk", "bakery", "general", "department_store", "mall")
+
 /** A restaurant with toilets for everybody counts as both. */
 internal fun kinds(tags: Map<String, String>): List<PlaceKind> {
     if (tags["access"] in CLOSED) return emptyList()
@@ -153,6 +163,8 @@ internal fun kinds(tags: Map<String, String>): List<PlaceKind> {
         else -> when {
             tags["tourism"] == "hotel" || tags["tourism"] == "motel" -> PlaceKind.HOTEL
             tags["highway"] == "speed_camera" -> PlaceKind.SPEED_CAMERA
+            tags["shop"] in FOOD_SHOPS -> PlaceKind.SHOP
+            tags["leisure"] == "playground" -> PlaceKind.PLAYGROUND
             else -> null
         }
     }

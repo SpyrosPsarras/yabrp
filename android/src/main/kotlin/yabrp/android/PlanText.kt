@@ -1,6 +1,8 @@
 package yabrp.android
 
+import yabrp.shared.api.ErrorCode
 import yabrp.shared.api.LoadingCountry
+import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
@@ -34,7 +36,7 @@ fun loadingText(loading: List<LoadingCountry>): String? {
     if (loading.isEmpty()) return null
     val left = loading.maxOf { it.aboutS - it.sinceS }
     val time = if (left <= 15) "almost done" else "about ${if (left < 90) "${(left / 10.0).roundToInt() * 10} seconds" else duration(left / 60.0)} more"
-    return "Loading the chargers of ${loading.joinToString(" and ") { it.name }}, $time. This happens once for each country, and the plan goes on by itself."
+    return "Loading the chargers of ${loading.joinToString(" and ") { it.name }}, $time."
 }
 
 fun duration(minutes: Double): String {
@@ -110,6 +112,10 @@ fun carLines(stop: PlanStop): List<String> {
     )
 }
 
+/** The second line of a search result: what it is, where, and how far. */
+fun details(result: SearchResult, away: String?) =
+    listOfNotNull(result.kind?.replaceFirstChar { it.uppercase() }, result.label.substringAfter(", ", "").ifEmpty { null }, away).joinToString(" · ").ifEmpty { null }
+
 fun title(plan: Plan): String? = if (plan.stops.isEmpty()) null else stopLines(plan.stops).let { "${it.first().name} to ${it.last().name}" }
 
 /** Headline and reason when the plan cannot be driven. */
@@ -122,29 +128,36 @@ fun problem(plan: Plan): Pair<String, String>? = when (plan.status) {
 
 /** The cause and what to do about it. */
 fun explain(code: String, detail: String?): String {
-    val advice = when (code) {
-        "GOOGLE_KEY_REJECTED" -> "Google refused the server's key. Check the key in the server settings."
-        "GOOGLE_API_DISABLED" -> "A Google API is switched off for the server's key. Switch it on in the Google Cloud console."
-        "GOOGLE_GUARD_LIMIT" -> "The server reached its own limit for Google calls. Try again tomorrow, or raise the limit."
-        "GOOGLE_NO_ROUTE" -> "There is no road between these places. Check each place."
-        "CHARGER_DATA_EMPTY" -> "The server has no charger data for this area. Import the chargers on the server."
-        "SOURCE_UNAVAILABLE", "WEATHER_UNAVAILABLE" -> "A service that the server needs did not answer. Try again in a minute."
-        "INTERNAL" -> "Something went wrong inside your server. Its log says what."
-        "BAD_REQUEST" -> "The server did not accept the trip."
-        else -> "The server reported $code."
-    }
+    val advice = ErrorCode.of(code)?.let(::advice) ?: "The server reported $code."
     return if (detail.isNullOrBlank()) advice else "$advice\nDetails: $detail"
+}
+
+/** One short line each. The server's own words are behind the info tap. A new code does not build without its words here. */
+private fun advice(code: ErrorCode) = when (code) {
+    ErrorCode.GOOGLE_KEY_REJECTED -> "Google refused the server key."
+    ErrorCode.GOOGLE_API_DISABLED -> "A Google API is off for the server key."
+    ErrorCode.GOOGLE_GUARD_LIMIT -> "The server's Google limit is reached. Try tomorrow."
+    ErrorCode.GOOGLE_NO_ROUTE -> "No road between these places."
+    ErrorCode.WEATHER_UNAVAILABLE -> "No weather. Try later, or set your own in Routing."
+    ErrorCode.SOURCE_UNAVAILABLE -> "A service did not answer. Try again."
+    ErrorCode.BAD_REQUEST -> "The server refused this. Update the app and the server."
+    ErrorCode.NOT_FOUND -> "The server lost this. Plan again."
+    ErrorCode.UNAUTHORIZED -> "Wrong access code. Type it in the settings."
+    ErrorCode.TOO_MANY_TRIES -> "Too many wrong codes. Type the right one."
+    ErrorCode.NO_LIVE -> "The server lost this drive. Plan again."
+    ErrorCode.NO_LINK -> "This link has ended."
+    ErrorCode.INTERNAL -> "Server error. Its log says why."
 }
 
 fun warnings(status: Status): List<String> = buildList {
     when (status.sources) {
-        "missing" -> add("Your server has no Google key yet, so it cannot plan.")
-        "dev" -> add("Test server: roads come from free services, without traffic.")
-        "fake" -> add("Test server: roads and heights are made-up. Do not drive by these plans.")
+        "missing" -> add("No Google key on the server.\nYour server cannot plan without it.")
+        "dev" -> add("Test server.\nRoads come from free services, without traffic.")
+        "fake" -> add("Test server, made-up roads.\nRoads and heights are made-up. Do not drive by these plans.")
     }
     val days = (status.chargerAgeS ?: 0) / 86_400
-    if (status.chargers == 0) add("Your server has no charger data yet, so it can only plan trips without a charge stop. Import the chargers on the server.")
-    else if (days > 30) add("The charger data is $days days old. Import it again on the server.")
+    if (status.chargers == 0) add("No charger data on the server.\nIt can only plan trips without a charge stop. Import the chargers on the server.")
+    else if (days > 30) add("Charger data $days days old.\nImport it again on the server.")
 }
 
 /** Estimated from the plan: the battery falls in a straight line from the stop before to stop [next]. */
@@ -289,7 +302,7 @@ fun plugs(count: Int?): String? = count?.let { if (it == 1) "1 plug" else "$it p
 fun mapNote(key: MapKey): String? = when (key) {
     MapKey.READY -> null
     MapKey.NONE -> "Route sketch. The road map needs a Google key."
-    MapKey.RESTART -> "The Google key of your server changed. Close yabrp and open it again to use it."
+    MapKey.RESTART -> "New Google key. Restart yabrp."
 }
 
 /** Why Navigate is off, or null when it works. */

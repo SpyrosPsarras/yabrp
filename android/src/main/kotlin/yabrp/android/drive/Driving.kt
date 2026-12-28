@@ -55,7 +55,7 @@ private fun utc() = System.currentTimeMillis() / 1000.0
 /** Joins the parts of a drive: GPS, dongle, trip, guidance, service and notifications. For the phone and the car. Main thread only. */
 class Driving(private val app: App, private val scope: CoroutineScope) {
     val dongle = Dongle.of(app)
-    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { wishes to carValues } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) })
+    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { wishes to carValues } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) }, { app.model.state.value.autoReplan })
     private val gps = Gps(app) { sample, accuracyM ->
         add(sample)
         if (oneMoreTry.now(dongle.state.value, sample, accuracyM)) dongle.retry()
@@ -274,7 +274,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         }
         scope.launch {
             dongle.sample.filterNotNull().collect { sample ->
-                live.add(sample)
+                // Outside a drive the values only go to the server, and that needs the user's yes.
+                if (live.state.value.running || app.model.state.value.location == true) live.add(sample)
                 sample.soc?.let { app.model.carBattery(CarBattery(it, live = true, atMs = System.currentTimeMillis())) }
             }
         }
@@ -284,7 +285,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                 recorder.add(state)
                 lookForRoads(state)
                 val status = state.status
-                if (status != null && !status.batteryLive && !state.demo) app.model.carBattery(CarBattery(status.batteryPercent, live = false, atMs = System.currentTimeMillis()))
+                if (status?.batteryLive != true && !state.demo) app.model.carEstimate(status?.batteryPercent?.takeIf { state.running && !state.atCharger })
             }
         }
         scope.launch {

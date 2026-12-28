@@ -163,6 +163,8 @@ class LiveDrive(
     private val wishes: () -> Pair<Preferences, CarValues> = { Preferences() to CarValues() },
     /** What a real drive taught about the car, with the consumption and the battery in kWh that its plans had. */
     private val onLesson: (Lesson, Double, Double) -> Unit = { _, _, _ -> },
+    /** The driver lets yabrp replan without asking (setting, off by default). Ask it where a replan would be offered. */
+    val autoReplan: () -> Boolean = { false },
     private val now: () -> Double = { System.currentTimeMillis() / 1000.0 },
 ) {
     private val mutable = MutableStateFlow(DriveState())

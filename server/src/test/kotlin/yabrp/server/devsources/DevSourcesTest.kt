@@ -211,16 +211,16 @@ class DevSourcesTest {
     @Test
     fun `a place search gives readable addresses`() {
         val reply = """{"features":[
-            {"properties":{"name":"Nidaros Cathedral","street":"Made-up street","housenumber":"1","postcode":"7013","city":"Trondheim","country":"Norway"},
+            {"properties":{"osm_key":"amenity","osm_value":"place_of_worship","name":"Nidaros Cathedral","street":"Made-up street","housenumber":"1","postcode":"7013","city":"Trondheim","country":"Norway"},
              "geometry":{"coordinates":[10.3969,63.4269]}},
-            {"properties":{"name":"Trondheim","city":"Trondheim","country":"Norway"},"geometry":{"coordinates":[10.3951,63.4305]}}]}"""
+            {"properties":{"osm_key":"place","osm_value":"city","name":"Trondheim","city":"Trondheim","country":"Norway"},"geometry":{"coordinates":[10.3951,63.4305]}}]}"""
 
         val places = runBlocking { PhotonSearch(http(reply)).search("Nidaros & more") }
 
         assertEquals(
             listOf(
-                Place("Nidaros Cathedral, Made-up street 1, 7013 Trondheim, Norway", LatLon(63.4269, 10.3969), null),
-                Place("Trondheim, Norway", trondheim, null),
+                Place("Nidaros Cathedral, Made-up street 1, 7013 Trondheim, Norway", LatLon(63.4269, 10.3969), null, "place of worship"),
+                Place("Trondheim, Norway", trondheim, null, "city"),
             ),
             places,
         )

@@ -1,5 +1,6 @@
 package yabrp.server.api
 
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -32,11 +33,14 @@ import yabrp.server.planner.Weather
 import yabrp.server.planner.WeatherSource
 import yabrp.server.plans.PlanTrace
 import yabrp.shared.api.ApiError
+import yabrp.shared.api.DriveDetails
+import yabrp.shared.api.DriveSummary
 import yabrp.shared.api.LatestSample
 import yabrp.shared.api.LiveReply
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.TelemetryReply
+import yabrp.shared.car.CarSettings
 import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.distanceM
 import yabrp.shared.live.StepKind
@@ -304,7 +308,7 @@ class LiveApiTest {
 
     @Test
     fun `telemetry keeps the newest battery value`() = server {
-        assertEquals(404, client.get("/api/v1/telemetry/latest").status.value)
+        assertEquals(204, client.get("/api/v1/telemetry/latest").status.value)
         val t = now.epochSecond
         val reply = post("/telemetry", """[{"utc":$t,"soc":61.5,"lat":60.0,"lon":10.0,"note":"x"},{"utc":${t - 60},"soc":70},{"soc":130},{"utc":${t - 5},"power":3}]""").read<TelemetryReply>()
         assertEquals(TelemetryReply(accepted = 3, dropped = 1), reply)
@@ -325,6 +329,44 @@ class LiveApiTest {
         // A clock that is far ahead must not block the real values.
         post("/telemetry", """[{"utc":${t + 999_999},"soc":10}]""")
         assertEquals(59.0, client.get("/api/v1/telemetry/latest").read<LatestSample>().sample.soc)
+    }
+
+    @Test
+    fun `the server keeps each drive with what the plan expected, and forgets it on request`() = server {
+        assertEquals("[]", client.get("/api/v1/drives").bodyAsText())
+        val made = plan()
+        val line = decodePolyline(made.plan.polyline)
+        live(made.id, sample(line.first(), 90))
+        now = now.plusSeconds(600)
+        val there = live(made.id, sample(line[line.size / 3], 80)).read<LiveReply>().status
+
+        val drive = client.get("/api/v1/drives").read<List<DriveSummary>>().single()
+        assertEquals(made.id, drive.id)
+        assertEquals("Oslo" to "Lillehammer", drive.from to drive.to)
+        assertEquals(90.0 to there.batteryPercent, drive.startPercent to drive.endPercent)
+        assertEquals(there.expectedPercent, drive.endExpectedPercent)
+        val points = client.get("/api/v1/drives/${made.id}").read<DriveDetails>().points
+        assertEquals(2, points.size)
+        assertTrue(points.last().metres > 10_000, "${points.last()}")
+
+        assertEquals(204, client.delete("/api/v1/drives/${made.id}").status.value)
+        assertEquals(404, client.get("/api/v1/drives/${made.id}").status.value)
+        assertEquals(404, client.delete("/api/v1/drives/${made.id}").status.value)
+        assertEquals(204, client.delete("/api/v1/drives").status.value)
+    }
+
+    @Test
+    fun `a slow fast charge of a car that tells its power makes the curve slower`() = server {
+        plan()
+        val t = now.epochSecond - 600
+        // 19 kW from 20%, half of what the curve of the e-Golf gives.
+        val charge = (0..12).joinToString { """{"utc":${t + it * 30},"soc":${20 + it * 0.5},"power":-19,"is_charging":1,"is_dcfc":1}""" }
+        post("/telemetry", "[$charge]")
+        assertNull(client.get("/api/v1/vehicles/vw-e-golf-2019/settings").read<CarSettings>().charge)
+        post("/telemetry", """[{"utc":${t + 420},"soc":26,"is_charging":0}]""")
+        val learned = client.get("/api/v1/vehicles/vw-e-golf-2019/settings").read<CarSettings>()
+        assertEquals(0.95, learned.charge!!.factor, 1e-9)
+        assertEquals(0.95, learned.values().chargeFactor!!, 1e-9)
     }
 
     @Test

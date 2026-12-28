@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Follows docs/self-hosting.md with the published image, for .github/workflows/guide.yml. The commands come from the page itself.
+# usage: scripts/guide-check compose|run
+# Only for a clean machine: it needs port 8080, and it deletes the container yabrp and its data.
+set -euo pipefail
+way=$1
+guide=$PWD/docs/self-hosting.md
+server=http://$(hostname -I | awk '{print $1}'):8080
+work=$(mktemp -d)
+cd "$work"
+
+fail() { echo "FAILED: $*" >&2; exit 1; }
+passed() { echo "passed: $*"; }
+
+# The first block of commands on the page that holds this text.
+block() {
+    awk -v text="$1" '/^```sh$/ { inside = 1; all = ""; next } /^```$/ { if (inside && index(all, text)) { printf "%s", all; exit } inside = 0 } inside { all = all $0 "\n" }' "$guide"
+}
+
+# Runs it in this shell, because the page says "cd yabrp". Its output can hold the access code, so nobody sees it.
+follow() {
+    local commands
+    commands=$(block "$1")
+    [ -n "$commands" ] || fail "the page has no commands with: $1"
+    commands=$(sed "${2:-}" <<< "$commands")
+    sed 's/^/  $ /' <<< "$commands"
+    eval "$commands" > "$work/output" 2>&1 || { sed 's/Access code .*/Access code (hidden)/' "$work/output" >&2; fail "these commands"; }
+}
+
+if [ "$way" = compose ]; then
+    in_server() { docker compose exec -T yabrp "$@"; }
+    logs() { docker compose logs --no-log-prefix yabrp; }
+    restart() { docker compose restart yabrp 2> /dev/null; }
+else
+    in_server() { docker exec yabrp "$@"; }
+    logs() { docker logs yabrp 2>&1; }
+    restart() { docker restart yabrp > /dev/null; }
+fi
+
+up() {
+    for _ in $(seq 60); do
+        if curl -fs -m 5 -o /dev/null "$server/healthz"; then return; fi
+        sleep 2
+    done
+    logs | sed 's/Access code .*/Access code (hidden)/' >&2
+    fail "the server does not answer on $server"
+}
+
+read_code() {
+    code=$(in_server yabrp code)
+    [ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$code"
+}
+
+api() {
+    curl -s -m 175 -K - -H 'Content-Type: application/json' "$server/api/v1/$1" "${@:2}" <<< "oauth2-bearer = \"$code\""
+}
+
+chargers() {
+    for _ in $(seq 50); do
+        if [ "$(api status | jq .chargers)" -gt 0 ]; then return; fi
+        sleep 5
+    done
+    return 1
+}
+
+echo "== Start, $way, $(uname -m)"
+# One small country, loaded once. It is the only setting.
+if [ "$way" = compose ]; then
+    follow 'mkdir yabrp'
+else
+    echo YABRP_CHARGER_COUNTRIES=LU > .env
+    follow 'docker run -d --name yabrp' 's/docker run -d/docker run -d --env-file .env/'
+fi
+up
+read_code
+docker image inspect ghcr.io/spyrospsarras/yabrp:latest --format '{{.Architecture}}, version {{index .Config.Labels "org.opencontainers.image.version"}}, {{index .RepoDigests 0}}'
+logs > "$work/log"
+grep -q 'Address      http://ADDRESS-OF-THIS-COMPUTER:8080' "$work/log" || fail "the log has no address"
+grep -Eq 'Access code  [a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}' "$work/log" || fail "the log has no code"
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$server/api/v1/status")" = 401 ] || fail "it works without the code"
+passed "address and code"
+if [ "$way" = compose ]; then
+    echo YABRP_CHARGER_COUNTRIES=LU > .env
+    docker compose up -d 2> /dev/null
+    up
+fi
+
+echo "== A plan"
+# The free server of the chargers can be busy. A restart asks it once more.
+chargers || { restart; up; chargers; } || fail "no chargers came"
+trip='{"stops":[{"lat":49.6117,"lon":6.1319,"label":"Luxembourg"},{"lat":49.8475,"lon":6.1044,"label":"Ettelbruck"}],"startBatteryPercent":80,"vehicleId":"vw-e-golf-2019"}'
+reply=$(api plans -d "$trip")
+[ "$(jq -r .plan.status <<< "$reply")" = ok ] || fail "the plan: $(jq -c '[.code, .message, .plan.status, .plan.reason]' <<< "$reply")"
+id=$(jq -r .id <<< "$reply")
+plan() { api "plans/$id" | jq -S .; }
+before=$(plan)
+[ "$(jq -r .plan.status <<< "$before")" = ok ] || fail "the server did not keep the plan"
+passed "Luxembourg to Ettelbruck"
+
+echo "== Restart"
+old=$code
+restart
+up
+read_code
+[ "$code" = "$old" ] || fail "another code after a restart"
+[ "$(plan)" = "$before" ] || fail "another plan after a restart"
+passed "same code and same plan"
+
+echo "== Backup"
+if [ "$way" = compose ]; then follow 'docker compose exec yabrp yabrp backup' 's/exec yabrp/exec -T yabrp/'; else follow 'docker exec yabrp yabrp backup'; fi
+[ -s backup.db ] || fail "there is no backup.db"
+passed "$(stat -c %s backup.db) bytes"
+
+echo "== Restore into an empty volume"
+rm .env
+if [ "$way" = compose ]; then
+    docker compose down -v 2> /dev/null
+    docker compose up -d 2> /dev/null
+else
+    docker rm -f yabrp > /dev/null
+    docker volume rm yabrp_data > /dev/null
+    follow 'docker run -d --name yabrp'
+fi
+up
+read_code
+[ "$code" != "$old" ] || fail "the volume was not new"
+[ "$(api "plans/$id" -o /dev/null -w '%{http_code}')" = 404 ] || fail "the plan is there before the restore"
+if [ "$way" = compose ]; then follow 'docker compose stop yabrp'; else follow 'docker stop yabrp'; fi
+up
+read_code
+[ "$(plan)" = "$before" ] || fail "another plan after the restore"
+passed "the plan is back"
+
+if [ "$way" = compose ]; then docker compose down -v 2> /dev/null; else docker rm -f yabrp > /dev/null; docker volume rm yabrp_data > /dev/null; fi
+echo "== All passed: $way, $(uname -m)"

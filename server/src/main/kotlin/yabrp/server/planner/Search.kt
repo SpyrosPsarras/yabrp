@@ -43,7 +43,7 @@ internal fun plugRisk(plugs: Int?) = PLUG_TROUBLE.pow((plugs ?: 2).coerceAtLeast
 internal fun lowArrival(plugs: Int?, arrivalPercent: Double) = if (plugs == 1 && arrivalPercent < FEW_PERCENT) 1 + (FEW_PERCENT - arrivalPercent) / 10 else 1.0
 
 /** How the car charges at a charger. */
-internal class Plugged(val charger: Charger, val plug: VehiclePlug, val powerKw: Double, val charging: Charging) {
+internal class Plugged(val charger: Charger, val plug: VehiclePlug, val powerKw: Double, val charging: Charging, val powerKnown: Boolean = true) {
     val slow get() = plug == VehiclePlug.TYPE2
 
     /** Null when the source does not say. */

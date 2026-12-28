@@ -20,7 +20,9 @@ import kotlin.io.path.setLastModifiedTime
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 
 /** The replies are made up, in the format of Overpass and the tags of the OpenStreetMap wiki. */
 class OsmImporterTest {
@@ -58,6 +60,65 @@ class OsmImporterTest {
             ),
             import(),
         )
+    }
+
+    @Test
+    fun `without a name a short description says where to look`() {
+        fun name(tags: String): String {
+            reply = overpass(node(1, """$tags,"socket:type2":"1","socket:type2:output":"22 kW""""))
+            dir.resolve("cache").toFile().deleteRecursively()
+            return import().single().name
+        }
+        assertEquals("Recharge McDonald's Munkedal", name(""""brand":"Recharge","description":"Recharge McDonald's Munkedal""""))
+        assertEquals("InCharge", name(""""description":"InCharge""""))
+        assertEquals("Real name", name(""""name":"Real name","description":"Something""""))
+        // These say nothing about the place.
+        for (no in listOf("22 kW", "Maxeffekt 22kW/uttag", "8x 22kWh, Clever", "Type-2 car charger", "See https://example.org", "First line\\nsecond line", "Long ".repeat(13))) {
+            assertEquals("Test brand", name(""""brand":"Test brand","description":"$no""""), no)
+        }
+    }
+
+    @Test
+    fun `the date of the last edit comes along, and the names of the mappers never reach the disk`() {
+        val element = """
+            {
+              "type": "node",
+              "id": 5,
+              "lat": 60.5,
+              "lon": 10.5,
+              "timestamp": "2024-02-01T16:31:20Z",
+              "version": 4,
+              "changeset": 1,
+              "user": "some, \"mapper",
+              "uid": 77,
+              "tags": {
+                "amenity": "charging_station",
+                "socket:type2": "1",
+                "socket:type2:output": "22 kW",
+                "user": "kept"
+              }
+            }
+        """.trimIndent()
+        reply = "{\n  \"elements\": [\n\n$element\n\n  ]\n}\n"
+
+        repeat(2) { assertEquals(java.time.Instant.parse("2024-02-01T16:31:20Z"), import().single().updated) }
+
+        val kept = dir.resolve("cache").toFile().walk().filter { it.isFile }.single().readText()
+        assertFalse("mapper" in kept || "77" in kept, kept)
+        assertTrue("kept" in kept)
+    }
+
+    @Test
+    fun `a fast plug without a power stays, marked as unknown`() {
+        assertEquals(listOf(Connector(Plug.CCS2, 50.0, 4, powerKnown = false), Connector(Plug.CHADEMO, 50.0, 2, powerKnown = false)), connectors(""""socket:type2_combo":"4","socket:chademo":"2""""))
+        assertEquals(emptyList(), connectors(""""socket:type2_combo":"no""""))
+    }
+
+    @Test
+    fun `the power of the station counts for CCS, and a list can have commas`() {
+        assertEquals(listOf(Connector(Plug.CCS2, 150.0, 2), Connector(Plug.CHADEMO, 50.0, 1, powerKnown = false)), connectors(""""socket:type2_combo":"2","socket:chademo":"1","charging_station:output":"150 kW""""))
+        assertEquals(listOf(300.0, 400.0), connectors(""""socket:type2_combo":"4","socket:type2_combo:output":"300 kW, 400 kW"""").map { it.powerKw })
+        assertEquals(listOf(62.5), connectors(""""socket:chademo":"1","socket:chademo:output":"62,5 kW"""").map { it.powerKw })
     }
 
     @Test
@@ -119,8 +180,8 @@ class OsmImporterTest {
     }
 
     @Test
-    fun `a plug without a power is left out and the station stays`() {
-        assertEquals(listOf(), connectors(""""socket:type2_combo":"2""""))
+    fun `a slow plug without a power is left out and the station stays`() {
+        assertEquals(listOf(), connectors(""""socket:type2":"2""""))
     }
 
     @Test

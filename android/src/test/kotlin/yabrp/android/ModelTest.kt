@@ -93,6 +93,30 @@ class ModelTest {
     private fun request() = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body)
 
     @Test
+    fun `an estimate goes when it cannot be true, a value of the car stays`() {
+        val model = model()
+        model.carEstimate(16.0)
+        assertEquals(16, model.state.value.battery)
+        model.carEstimate(null)
+        assertNull(model.state.value.carBattery)
+        model.carBattery(CarBattery(72.0, live = true, atMs = 0))
+        model.carEstimate(null)
+        assertEquals(72.0, model.state.value.carBattery!!.percent, 0.0)
+    }
+
+    @Test
+    fun `the location is asked once, also after an update, and never over a drive`() {
+        val model = connected()
+        assertTrue("a new user, and one whose old version did not ask", asksLocation(model.state.value, driving = false))
+        assertFalse("a running drive goes on without the question", asksLocation(model.state.value, driving = true))
+        model.setLocation(false)
+        assertFalse("no is an answer", asksLocation(model.state.value, driving = false))
+        assertEquals("the answer stays after a restart", false, model().state.value.location)
+        model.setLocation(true)
+        assertEquals(true, model().state.value.location)
+    }
+
+    @Test
     fun `first run asks for the server, then the car, then the trip`() {
         val model = model()
         assertEquals(Screen.SETUP, model.state.value.screen)
@@ -102,6 +126,16 @@ class ModelTest {
         assertEquals(Screen.HOME, model.state.value.screen)
         assertEquals("a restart skips the first run", Screen.HOME, model().state.value.screen)
         assertEquals("e-Golf", model().state.value.vehicle!!.name)
+    }
+
+    @Test
+    fun `replanning by itself is off until the driver turns it on, also after a restart`() {
+        val model = ready()
+        assertFalse(model.state.value.autoReplan)
+        model.setAutoReplan(true)
+        assertTrue(model().state.value.autoReplan)
+        model.setAutoReplan(false)
+        assertFalse(model().state.value.autoReplan)
     }
 
     @Test
@@ -641,7 +675,7 @@ class ModelTest {
     }
 
     @Test
-    fun `the list of chargers has filters for network and plugs`() {
+    fun `the list of chargers has filters for network, plugs and food`() {
         fun one(id: String, network: String?, plugs: Int?) = yabrp.shared.api.FoundCharger(yabrp.shared.plan.PlanCharger(id, id, network, yabrp.shared.plan.VehiclePlug.CCS2, 150.0, "", plugs), 60.0, 10.0, 0.0, 0.0)
         val all = Finder("x", emptyList(), 1.0, found = listOf(one("a", "Mer", 4), one("b", "Kople", 2), one("c", "Mer", null), one("d", null, 8)))
         assertEquals(listOf("Mer", "Kople"), all.choices)
@@ -649,6 +683,8 @@ class ModelTest {
         assertEquals(listOf("a", "c"), all.copy(networks = setOf("Mer")).shown!!.map { it.charger.id })
         assertEquals(listOf("a"), all.copy(networks = setOf("Mer"), minPlugs = 2).shown!!.map { it.charger.id })
         assertEquals("the server is still looking", null, all.copy(found = null, minPlugs = 2).shown)
+        val eat = all.copy(found = all.found!!.mapIndexed { i, it -> if (i == 1) it.copy(charger = it.charger.copy(near = listOf(yabrp.shared.plan.Amenity("toilets", 50), yabrp.shared.plan.Amenity("food", 120)))) else it })
+        assertEquals(listOf("b"), eat.copy(food = true).shown!!.map { it.charger.id })
     }
 
     @Test

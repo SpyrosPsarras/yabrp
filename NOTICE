@@ -59,11 +59,12 @@ Colorado, USA, https://psl.noaa.gov, in server/src/main/resources/climate.txt, r
 5. The Android app contains MapLibre Native, https://github.com/maplibre/maplibre-native, BSD 2-Clause licence. Its maps come
 from OpenFreeMap, https://openfreemap.org, with data © OpenStreetMap contributors (ODbL) in the schema of OpenMapTiles.
 
+6. Car data from open-ev-data v1.24.0, https://github.com/open-ev-data/open-ev-data-dataset,
+in server/src/main/resources/vehicles/open-ev-data.json, made by tools/cars/build.py.
+Community Data License Agreement - Permissive - Version 2.0. Its text is in
+server/src/main/resources/vehicles/open-ev-data-LICENCE.md, and in the server image
+in /app/open-ev-data-LICENCE.md.
+
 Add the copyright notice and licence of any copied code, table or data set here,
 in the same commit that adds it. Section 16 of the design lists which sources
 may be copied and which may not.
-
-3. Car data from open-ev-data v1.24.0, https://github.com/open-ev-data/open-ev-data-dataset,
-in server/src/main/resources/vehicles/open-ev-data.json, made by tools/cars/build.py.
-Community Data License Agreement - Permissive - Version 2.0. Its text is in
-server/src/main/resources/vehicles/open-ev-data-LICENCE.md.

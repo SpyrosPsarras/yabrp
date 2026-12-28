@@ -15,17 +15,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import kotlin.math.roundToInt
 
 // The parts that every screen is made of. Sizes and names are those of docs/ui.md.
@@ -121,10 +127,34 @@ fun Item(@DrawableRes icon: Int?, text: String, modifier: Modifier = Modifier, v
 }
 
 @Composable
-fun Heading(text: String) = Text(text, Modifier.padding(top = 8.dp).semantics { heading() }, LocalColours.current.text, style = Type.strong)
+fun Heading(text: String, info: String? = null) = Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Text(text, Modifier.weight(1f).semantics { heading() }, LocalColours.current.text, style = Type.strong)
+    info?.let { Info(it) }
+}
+
+/** An explanation behind an info tap. A screen reader gets the whole text on the button. */
+@Composable
+fun Info(text: String) {
+    var open by remember { mutableStateOf(false) }
+    RoundButton(R.drawable.ic_info, text, color = Color.Transparent) { open = true }
+    if (open) Dialog({ open = false }) {
+        val c = LocalColours.current
+        Column(Modifier.fillMaxWidth().clip(CARD).background(c.panel).verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(12.dp)) {
+            Text(text, color = c.text, style = Type.text)
+            WideButton("OK") { open = false }
+        }
+    }
+}
 
 @Composable
 fun Note(text: String) = Text(text, color = LocalColours.current.muted, style = Type.small)
+
+/** A few words, and the explanation behind an info tap. */
+@Composable
+fun Note(text: String, more: String) = Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Text(text, Modifier.weight(1f), LocalColours.current.muted, style = Type.small)
+    Info(more)
+}
 
 @Composable
 fun Badge(text: String, modifier: Modifier = Modifier, bad: Boolean = false) {
@@ -132,10 +162,11 @@ fun Badge(text: String, modifier: Modifier = Modifier, bad: Boolean = false) {
     Text(text, modifier.background(if (bad) c.badSoft else c.accentSoft, RoundedCornerShape(12.dp)).padding(10.dp, 3.dp), if (bad) c.bad else c.onAccentSoft, style = Type.small)
 }
 
-/** A message in the panel. Red only when something is wrong. */
+/** A message in the panel. Red only when something is wrong. The first line shows, the rest is behind an info tap. */
 @Composable
 fun Message(text: String, bad: Boolean = false, title: String? = null, action: (@Composable () -> Unit)? = null) {
     val c = LocalColours.current
+    val more = text.substringAfter('\n', "").trim()
     Row(
         Modifier.fillMaxWidth().clip(CARD).background(if (bad) c.badSoft else c.card).padding(14.dp).semantics { liveRegion = if (bad) LiveRegionMode.Assertive else LiveRegionMode.Polite },
         Arrangement.spacedBy(10.dp),
@@ -143,9 +174,10 @@ fun Message(text: String, bad: Boolean = false, title: String? = null, action: (
         Sign(if (bad) R.drawable.ic_triangle_alert else R.drawable.ic_info, if (bad) c.bad else c.muted)
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             title?.let { Text(it, color = c.text, style = Type.strong) }
-            Text(text, color = c.text, style = Type.text)
+            Text(text.substringBefore('\n'), color = c.text, style = Type.text)
             action?.let { Box(Modifier.padding(top = 8.dp)) { it() } }
         }
+        if (more.isNotEmpty()) Info(more)
     }
 }
 
