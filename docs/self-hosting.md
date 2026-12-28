@@ -82,7 +82,22 @@ docker compose run --rm -T --entrypoint sh yabrp -c "rm -f /data/yabrp.db-*; cat
 docker compose up -d
 ```
 
-The copy does not hold the access code, so a new machine has a new one. With `docker run`, copy it out with `docker cp yabrp:/data/backup.db .`.
+With `docker run`, this makes the copy:
+
+```sh
+docker exec yabrp yabrp backup
+docker cp yabrp:/data/backup.db .
+```
+
+And this puts it back, also on a new machine after the long command from above:
+
+```sh
+docker stop yabrp
+docker run --rm -i -v yabrp_data:/data --entrypoint sh ghcr.io/spyrospsarras/yabrp -c "rm -f /data/yabrp.db-*; cat > /data/yabrp.db" < backup.db
+docker start yabrp
+```
+
+The copy does not hold the access code, so a new machine has a new one.
 
 ## Use it away from home
 
