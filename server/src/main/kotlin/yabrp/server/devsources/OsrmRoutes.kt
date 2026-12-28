@@ -110,8 +110,11 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null, own: String? = null) : R
             fun table(name: String) = reply.getValue(name).jsonArray.map { row -> row.jsonArray.map { it.jsonPrimitive.doubleOrNull ?: 1e9 } }
             val (seconds, metres) = table("durations") to table("distances")
             fun List<List<Double>>.trip() = (1..waypoints.lastIndex).sumOf { this[it - 1][it] }
-            ferries.mapIndexed { index, ferry ->
+            val offMap = reply["destinations"]?.jsonArray.orEmpty().map { metres(it.jsonObject) > MAX_SNAP_M }
+            ferries.mapIndexedNotNull { index, ferry ->
                 val port = waypoints.size + 2 * index
+                // An own server may have a smaller map.
+                if (offMap.getOrElse(port) { false } || offMap.getOrElse(port + 1) { false }) return@mapIndexedNotNull null
                 val (leg, from, to) = (1..waypoints.lastIndex).flatMap { listOf(Triple(it, port, port + 1), Triple(it, port + 1, port)) }
                     .minBy { (leg, from, to) -> seconds[leg - 1][from] + seconds[to][leg] - seconds[leg - 1][leg] }
                 fun List<List<Double>>.with() = trip() + this[leg - 1][from] + this[to][leg] - this[leg - 1][leg]

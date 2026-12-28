@@ -31,28 +31,15 @@ services:
     restart: unless-stopped
 
   # Optional: your own road server. Needs COMPOSE_PROFILES=roads and YABRP_OSRM_URL=http://roads:5000 in .env.
-  roads-map:
-    profiles: [roads]
-    image: ghcr.io/spyrospsarras/yabrp:latest
-    user: "0:0"
-    entrypoint: ["sh", "-c"]
-    command: ['[ -f /roads/map.osm.pbf ] || { wget -O /roads/part "$$MAP" && mv /roads/part /roads/map.osm.pbf; }']
-    environment:
-      MAP: "${YABRP_ROADS_MAP:-https://download.geofabrik.de/europe/norway-latest.osm.pbf}"
-    healthcheck:
-      disable: true
-    volumes:
-      - roads:/roads
   roads:
     profiles: [roads]
     image: ghcr.io/project-osrm/osrm-backend:v26.4.0
-    depends_on:
-      roads-map:
-        condition: service_completed_successfully
     working_dir: /roads
-    # The first start works out the map. That takes long and needs the most memory.
+    # The first start loads the map and works it out. That takes long and needs the most memory.
     entrypoint: ["sh", "-c"]
-    command: ["[ -f ready ] || { osrm-extract -p /opt/car.lua map.osm.pbf && osrm-partition map.osrm && osrm-customize map.osrm && touch ready; } && exec osrm-routed --algorithm mld map.osrm"]
+    command: ['[ -f ready ] || { wget -qO map.osm.pbf "$$MAP" && osrm-extract -p /opt/car.lua map.osm.pbf && osrm-partition map.osrm && osrm-customize map.osrm && touch ready; } && exec osrm-routed --algorithm mld map.osrm']
+    environment:
+      MAP: "${YABRP_ROADS_MAP:-https://download.geofabrik.de/europe/norway-latest.osm.pbf}"
     volumes:
       - roads:/roads
     restart: unless-stopped

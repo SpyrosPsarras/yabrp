@@ -168,7 +168,7 @@ A trip that leaves the region finds no road, so take Europe if you drive abroad.
 
 These are calculated, not measured. The road server's are [OSRM's figures for the whole world](https://github.com/Project-OSRM/osrm-backend/wiki/Disk-and-Memory-Requirements), by the size of the map. The place search's are [Photon's](https://github.com/komoot/photon#requirements), by the size of the download, and the 2 GB for Norway is a guess. Europe is too much for a machine at home. For most people that means the free road server, or one country of their own.
 
-To get a newer map, delete the old one: `docker compose rm -sf roads roads-map`, `docker volume rm yabrp_roads`, `docker compose up -d`.
+To get a newer map, delete the old one: `docker compose rm -sf roads`, `docker volume rm yabrp_roads`, `docker compose up -d`.
 
 ## When something is wrong
 

@@ -236,6 +236,21 @@ class DevSourcesTest {
     }
 
     @Test
+    fun `a ferry to a port that is not on the map of an own road server is left out`() {
+        // A map of Norway: ports south of 58.1 or east of 11 degrees are moved to a road far away.
+        val http = HttpClient(MockEngine { request ->
+            val places = request.url.toString().substringAfter("driving/").substringBefore("?").split(";").map { it.split(",").map(String::toDouble) }
+            val moved = places.map { (lon, lat) -> if (lat < 58.1 || lon > 11) 90_000 else 20 }
+            val row = "[" + places.joinToString(",") { "60" } + "]"
+            respond("""{"code":"Ok","durations":[${places.joinToString(",") { row }}],"distances":[${places.joinToString(",") { row }}],"destinations":[${moved.joinToString(",") { """{"distance":$it}""" }}]}""")
+        })
+
+        val ferries = runBlocking { OsrmRoutes(http, own = "http://roads:5000").ferries(listOf(oslo, middle)) }
+
+        assertEquals(listOf("Moss - Horten"), ferries.map { it.name })
+    }
+
+    @Test
     fun `without ferries the road goes around those that OSRM takes by itself`() {
         val (rodby, puttgarden) = listOf(LatLon(54.65, 11.35), LatLon(54.50, 11.23))
         val http = HttpClient(MockEngine { request ->
