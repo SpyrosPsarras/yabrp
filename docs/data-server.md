@@ -158,6 +158,18 @@ Measured for Norway on 28 December 2026: 1,382 MB in 803 seconds, and 69 seconds
 
 A yabrp server takes these files for each country that it has chargers for. Without a data server it loads nothing by itself. Its owner can run `yabrp import-places NO`.
 
+## How exact the places of chargers are
+
+OpenStreetMap and NOBIL, matched by NOBIL's station number (`ref:nobil`), on 28 December 2026. The copy of NOBIL is the one in the [export of Open Charge Map](https://github.com/openchargemap/ocm-export), mostly from 2023 and 2024.
+
+| | Stations in both | Half within | 90% within | More than 100 m apart | More than 300 m |
+|---|---|---|---|---|---|
+| Norway | 592 | 11 m | 75 m | 6.6% | 1.0% |
+| Sweden | 1,077 | 0 m | 46 m | 3.4% | 0.5% |
+
+- In Sweden 73% are within 2 m: an import from NOBIL that nobody moved. So the two are not independent, and nobody knows which one is right where they differ.
+- Old entries are not further apart than new ones. In Sweden 1.9% of those last edited in 2023 are more than 100 m apart, and 5.7% of those of 2026. So yabrp shows no warning for an old entry.
+
 ## Add a source
 
 Write a `ChargerImporter` in `yabrp.server.chargers` and add it to the list in `Sources.kt`, with its key setting, countries, licence and credit. The yabrp server and the data server both read that list. If only some of its records may be passed on, leave the others out when `Access.forSharing` is set, as `OcmImporter` does. Add the source to section 9.2 of the design.
