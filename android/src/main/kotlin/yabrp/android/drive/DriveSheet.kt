@@ -60,6 +60,8 @@ import yabrp.android.Sound
 import yabrp.android.Stand
 import yabrp.android.Type
 import yabrp.android.WideButton
+import yabrp.android.asStop
+import yabrp.android.chargesNear
 import yabrp.android.clock
 import yabrp.android.difference
 import yabrp.android.duration
@@ -117,7 +119,7 @@ private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
     Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
         // The card has the name when the charger is near. Then its plugs are here.
-        Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = HEAD, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = HEAD, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
         Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW)
     }
@@ -193,7 +195,7 @@ private fun ColumnScope.Rest(live: DriveState, sound: Sound, model: Model) {
 }
 
 /** The way to it is worked out when the driver taps, and comes as a question. */
-fun OtherWay.asStop() = Stop(stop.lat, stop.lon, stop.name, chargeHere = true)
+fun OtherWay.asStop() = stop.asStop()
 
 @Composable
 private fun StopsAhead(live: DriveState, model: Model) {

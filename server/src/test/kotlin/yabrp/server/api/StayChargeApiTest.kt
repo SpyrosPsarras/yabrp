@@ -105,6 +105,13 @@ class StayChargeApiTest {
         assertEquals(PlanStatus.OK, charging.plan.status, charging.plan.reason)
         assertEquals(charger.id, charging.plan.stops.single { it.name == "Lunch" }.charger?.id)
 
+        // Back to it after driving past. The app knows only where the charger is, and the walk to the lunch stays.
+        val back = post(
+            "/plans/${made.id}/replan",
+            """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":60,"via":{"lat":${charger.position.lat},"lon":${charger.position.lon},"label":"Lunch","chargeNear":{"chargerId":"${charger.id}"}}}""",
+        ).read<PlanResponse>()
+        assertEquals(metres to 65.0, back.plan.stops.single { it.name == "Lunch" }.run { walkM to stayMinutes })
+
         // Another charger, said the driver. The lunch stays.
         val other = post("/plans/${made.id}/replan", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":60,"without":["${charger.id}"]}""").read<PlanResponse>()
         assertEquals(null, other.plan.stops.single { it.name == "Lunch" }.walkM)

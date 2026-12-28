@@ -6,12 +6,14 @@ import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
+import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.PlanTotals
+import yabrp.shared.plan.Stop
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehiclePlug
 import java.time.Instant
@@ -62,6 +64,9 @@ val PlanStop.roadM get() = distanceM - ferries.sumOf { it.distanceM }
 
 /** The car charges a short walk from a place of the user, during the stay. Then the stop is that place, with [PlanStop.charger]. */
 val PlanStop.chargesNear get() = walkM != null
+
+/** To go to this charger. Near a place of the user the stay goes on, and the server knows where the place is. */
+fun PlanStop.asStop() = if (chargesNear) Stop(lat, lon, name, stayMinutes = stayMinutes, chargeNear = ChargeNear(charger!!.id, charger!!.plug)) else Stop(lat, lon, name, chargeHere = true)
 
 /** When the car arrives at each stop and leaves it. The extra time of a charge stop is what the total has more than driving and charging. */
 fun schedule(stops: List<PlanStop>, totals: PlanTotals, start: Long): List<Pair<Long, Long>> {

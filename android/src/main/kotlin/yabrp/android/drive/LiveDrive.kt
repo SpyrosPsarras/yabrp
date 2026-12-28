@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import yabrp.android.ServerException
 import yabrp.android.YabrpClient
+import yabrp.android.asStop
+import yabrp.android.chargesNear
 import yabrp.android.problem
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.LiveSample
@@ -436,7 +438,7 @@ class LiveDrive(
     private fun nearCharger(plan: PlanResponse, status: LiveStatus) =
         status.chargeStop?.takeIf { (status.chargeStopM ?: Double.MAX_VALUE) < NEAR_CHARGER_M }?.let { charger(plan, it) }
 
-    private fun charger(plan: PlanResponse, index: Int) = plan.plan.stops[index].run { Stop(lat, lon, name, chargeHere = true) }
+    private fun charger(plan: PlanResponse, index: Int) = plan.plan.stops[index].asStop()
 
     /** The driver leaves stop number [index] without a charge, or has charged there. Only that one: another plan can have come meanwhile. */
     fun goOn(index: Int) {
@@ -615,12 +617,14 @@ class LiveDrive(
             // The server keeps plans in memory, so it forgets them when it restarts.
             val vehicle = vehicleId()
             if (e.code !in FORGOTTEN || vehicle == null) throw e
-            val rest = old.plan.stops.withIndex().filter { (i, stop) -> stop.charger == null && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
+            val rest = old.plan.stops.withIndex().filter { (i, stop) -> (stop.charger == null || stop.chargesNear) && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
+                // The driver goes there first already.
+                .filter { (_, stop) -> !stop.chargesNear || asked.via?.chargeNear?.chargerId != stop.charger!!.id }
             val (preferences, car) = wishes()
             // What the driver just chose is in the new plan too: the place to go to first, and the chargers to leave out.
             return client().plan(
                 PlanRequest(
-                    listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(asked.via) + rest.map { (_, stop) -> Stop(stop.lat, stop.lon, stop.name) }, status.batteryPercent, vehicle,
+                    listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(asked.via) + rest.map { (_, stop) -> if (stop.chargesNear && stop.charger!!.id !in asked.without) stop.asStop() else Stop(stop.lat, stop.lon, stop.name, stayMinutes = stop.stayMinutes) }, status.batteryPercent, vehicle,
                     preferences = preferences.copy(excludedChargers = preferences.excludedChargers + asked.without), car = car,
                 ),
             )

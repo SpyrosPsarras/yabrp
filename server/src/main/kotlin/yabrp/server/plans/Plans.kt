@@ -226,7 +226,8 @@ class Plans(
             val landing = trip.drive?.landing(driven)
             val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
             val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
-            Triple(listOf(here) + listOfNotNull(request.via) + stopsAhead(old, driven, request).filterNot { stop -> request.via?.let { distanceM(LatLon(it.lat, it.lon), LatLon(stop.lat, stop.lon)) < SAME_PLACE_M } == true } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
+            val via = request.via?.let { place(old, it) }
+            Triple(listOf(here) + listOfNotNull(via) + stopsAhead(old, driven, request).filterNot { stop -> via?.let { distanceM(LatLon(it.lat, it.lon), LatLon(stop.lat, stop.lon)) < SAME_PLACE_M } == true } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
         }
         val wishes = old.trace.request.preferences
         val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + request.without))
@@ -241,6 +242,14 @@ class Plans(
             )
         }
         return response
+    }
+
+    /** The app knows the charger near a stop and not the user's place, so [via] gets the place back. */
+    private fun place(old: Saved, via: Stop): Stop {
+        val near = via.chargeNear?.chargerId ?: return via
+        val stops = old.trace.request.stops
+        val planned = old.response.plan.stops.filter { it.kind == StopKind.STOP }
+        return stops.subList(1, stops.lastIndex).zip(planned).firstOrNull { (_, visit) -> visit.walkM != null && visit.charger?.id == near }?.first?.copy(chargeNear = via.chargeNear) ?: via
     }
 
     /** The user's stops between here and the destination. A charger near a stop that the plan chose stays, so the stop does not jump. */

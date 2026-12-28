@@ -40,9 +40,11 @@ import yabrp.android.Badge
 import yabrp.android.CardBox
 import yabrp.android.Info
 import yabrp.android.LocalColours
+import yabrp.android.NearCharge
 import yabrp.android.R
 import yabrp.android.Sign
 import yabrp.android.Type
+import yabrp.android.chargesNear
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Turn
@@ -83,7 +85,7 @@ fun DriveFacts(state: DriveState) = CardBox {
 }
 
 /** The name once, the longer one: "Recharge McDonald's" of Recharge is "McDonald's". */
-fun chargerName(stop: PlanStop) = stop.name.substringBefore(',').trim().let { name -> stop.charger?.network?.let { name.removePrefix(it).trim(' ', '-', ':').ifEmpty { it } } ?: name }
+fun chargerName(stop: PlanStop) = if (stop.chargesNear) stop.name.substringBefore(',') else stop.name.substringBefore(',').trim().let { name -> stop.charger?.network?.let { name.removePrefix(it).trim(' ', '-', ':').ifEmpty { it } } ?: name }
 
 /** "6 × 300 kW". */
 fun plugsAndPower(charger: PlanCharger) = listOfNotNull(charger.plugs?.let { "$it ×" }, "${charger.powerKw.roundToInt()} kW").joinToString(" ")
@@ -92,7 +94,7 @@ fun plugsAndPower(charger: PlanCharger) = listOfNotNull(charger.plugs?.let { "$i
 @Composable
 fun GoalCard(goal: Goal, missed: Boolean) = CardText {
     val c = LocalColours.current
-    Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(if (missed) c.bad else c.accent).semantics(mergeDescendants = true) { contentDescription = (if (missed) "You passed the charger, turn back. " else "Charge here. ") + "${goal.stop.name}, ${goal.where()}" }) {
+    Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(if (missed) c.bad else c.accent).semantics(mergeDescendants = true) { contentDescription = (if (missed) "You passed the charger, turn back. " else "Charge here. ") + "${goal.stop.name}, ${goal.where()}" + goal.stop.walkM?.let { ". Then walk $it m" }.orEmpty() }) {
         val ink = if (missed) c.badInk else c.onAccent
         Row(Modifier.padding(12.dp, 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             if (missed) Image(remember(ink) { turnBitmap(Turn(0.0, "", "turn", "uturn"), 280, ink.toArgb()).asImageBitmap() }, null, Modifier.size(96.dp))
@@ -103,6 +105,7 @@ fun GoalCard(goal: Goal, missed: Boolean) = CardText {
                     if (missed) Sign(R.drawable.ic_zap, ink, 26.dp)
                     Text(chargerName(goal.stop), color = ink, style = SIGN, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                goal.stop.walkM?.let { NearCharge(goal.stop.charger!!, it, ink, ink) }
             }
             // Where it is, when it is not straight ahead.
             goal.turnDeg?.takeIf { !missed && it in 25.0..335.0 }?.let { Icon(painterResource(R.drawable.ic_arrow_up), null, Modifier.size(44.dp).rotate(it.toFloat()), ink) }

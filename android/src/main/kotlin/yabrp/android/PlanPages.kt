@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -196,13 +197,12 @@ const val NEAR_INFO = "While you stay 20 minutes or more, yabrp can charge the c
 
 /** A charger near a place: power and walk, as icons with numbers. */
 @Composable
-fun NearCharge(charger: PlanCharger, metres: Int) = Row(Modifier.semantics(mergeDescendants = true) { }, Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-    val c = LocalColours.current
-    Sign(R.drawable.ic_zap, c.charge, 18.dp)
-    Text("${charger.powerKw.roundToInt()} kW", color = c.charge, style = Type.strong, maxLines = 1)
-    Text("·", Modifier.padding(horizontal = 2.dp), c.muted, style = Type.text)
-    Sign(R.drawable.ic_footprints, c.muted, 18.dp, "Walk")
-    Text("$metres m", color = c.muted, style = Type.text, maxLines = 1)
+fun NearCharge(charger: PlanCharger, metres: Int, power: Color = LocalColours.current.charge, walk: Color = LocalColours.current.muted) = Row(Modifier.semantics(mergeDescendants = true) { }, Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+    Sign(R.drawable.ic_zap, power, 18.dp)
+    Text("${charger.powerKw.roundToInt()} kW", color = power, style = Type.strong, maxLines = 1)
+    Text("·", Modifier.padding(horizontal = 2.dp), walk, style = Type.text)
+    Sign(R.drawable.ic_footprints, walk, 18.dp, "Walk")
+    Text("$metres m", color = walk, style = Type.text, maxLines = 1)
 }
 
 /** As planned, no charge, or one of the chargers near a stop of the user. A charger needs a stay, so it gets one. */

@@ -523,6 +523,21 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `a server that forgot the plan still charges near the place where the driver stays`() {
+        replan = { 409 to """{"code":"NO_LIVE","message":"older than 24 hours"}""" }
+        val plan = nearPlan()
+        demo(plan, DemoKind.NORMAL, 50.0)
+        drive.replan()
+        waitFor { it.plan?.id == "p3" }
+        val stop = json.decodeFromString<PlanRequest>(server.asked.last().body).stops[1]
+        val charger = plan.plan.stops[1].charger!!
+        assertEquals("Mall, Town", stop.label)
+        assertEquals(yabrp.shared.plan.ChargeNear(charger.id, charger.plug), stop.chargeNear)
+        assertEquals(65.0, stop.stayMinutes!!, 0.0)
+        assertFalse("else the stay and the walk are lost", stop.chargeHere)
+    }
+
+    @Test
     fun `without a position there is no replan`() {
         drive.start(roadPlan())
         drive.replan()

@@ -2,6 +2,7 @@ package yabrp.android.drive
 
 import androidx.annotation.DrawableRes
 import yabrp.android.R
+import yabrp.android.chargesNear
 import yabrp.android.duration
 import yabrp.android.kilometres
 import yabrp.android.percent
@@ -120,13 +121,13 @@ fun chargerFacts(stop: PlanStop) = stop.charger?.run { listOfNotNull(network?.ta
 
 /** The minutes from here to each stop ahead: driving to it, and then charging and waiting there. */
 fun legs(plan: Plan, status: LiveStatus, passed: Int = 0): List<Pair<Double, Double>> {
-    val extra = plan.totals?.let { all -> (all.totalMinutes - all.driveMinutes - all.chargeMinutes - plan.stops.sumOf { it.waitMinutes }) / plan.stops.count { it.charger != null }.coerceAtLeast(1) } ?: 0.0
+    val extra = plan.totals?.let { all -> (all.totalMinutes - all.driveMinutes - all.chargeMinutes - plan.stops.sumOf { it.waitMinutes }) / plan.stops.count { it.charger != null && !it.chargesNear }.coerceAtLeast(1) } ?: 0.0
     var before = 0.0
     return status.stops.filter { it.index > passed }.map { ahead ->
         val stop = plan.stops[ahead.index]
         val share = if (stop.distanceM > 0) ((ahead.distanceM - before) / stop.distanceM).coerceIn(0.0, 1.0) else 0.0
         before = ahead.distanceM
-        stop.driveMinutes * share / status.correction.speed to stop.chargeMinutes + stop.waitMinutes + if (stop.charger != null) extra else 0.0
+        stop.driveMinutes * share / status.correction.speed to stop.chargeMinutes + stop.waitMinutes + if (stop.charger != null && !stop.chargesNear) extra else 0.0
     }
 }
 

@@ -200,6 +200,15 @@ class DriveTextTest {
     }
 
     @Test
+    fun `charging near a place takes no time beside the stay, and has the name of the place`() {
+        fun left(plan: yabrp.shared.plan.Plan) = legs(plan, state(DemoKind.NORMAL, 52.0).status!!).sumOf { it.second }
+        fun yabrp.shared.plan.Plan.with5Minutes() = copy(totals = yabrp.shared.plan.PlanTotals(180_000.0, stops.sumOf { it.driveMinutes }, stops.sumOf { it.chargeMinutes }, stops.sumOf { it.driveMinutes + it.chargeMinutes + it.waitMinutes } + 5))
+        assertEquals("30 of charging and 5 to plug in", 35.0, left(roadPlan().plan.with5Minutes()), 0.01)
+        assertEquals("30 of charging and 40 more of the stay", 70.0, left(nearPlan().plan.with5Minutes()), 0.01)
+        assertEquals("Mall", chargerName(nearPlan().plan.stops[1]))
+    }
+
+    @Test
     fun `off the route it says how to get back`() {
         val plan = roadPlan()
         val tracker = yabrp.shared.live.TripTracker(plan.plan)
