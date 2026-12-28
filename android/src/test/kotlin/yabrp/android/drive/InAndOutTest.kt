@@ -11,6 +11,7 @@ import yabrp.android.frame
 import yabrp.android.from
 import yabrp.android.scene
 import yabrp.android.splitAt
+import yabrp.android.under
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.decodePolyline
@@ -91,6 +92,19 @@ class InAndOutTest {
         assertEquals("arrive", before.last().second.turn!!.type)
         val after = drive(cut + 40, cut + 700, stop = null)
         assertTrue(after.any { "Turn right" in it.second.turn!!.text })
+    }
+
+    @Test
+    fun `while the car glides to its new place, the line stays whole and starts under it`() {
+        // Around a car park, in metres to the north and to the east of the newest place.
+        fun spot(north: Int, east: Int) = at(north / 1000.0, east / 1000.0)
+        val road = listOf(spot(0, 0), spot(2, 12), spot(1, 19), spot(-12, 33), spot(-36, 20), spot(-48, 40)).map { it.lat to it.lon }
+        val late = spot(-47, -24)
+        assertTrue("the last corner is nearer than the start of the line", distanceM(late, spot(-36, 20)) < distanceM(late, spot(0, 0)))
+        assertEquals(listOf(late.lat to late.lon) + road, road.under(late, spot(0, 0)))
+        assertEquals("there it is the road itself", road, road.under(spot(0, 0), spot(0, 0)))
+        assertEquals("beside the road no line leads to the car", road, road.under(spot(-20, 0), spot(-20, 0)))
+        assertEquals("further on it is shorter", road.size - 1, road.under(spot(2, 14), spot(2, 14)).size)
     }
 
     @Test

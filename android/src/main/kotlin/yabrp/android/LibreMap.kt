@@ -57,7 +57,6 @@ import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.layers.PropertyFactory.symbolSortKey
 import org.maplibre.android.style.layers.SymbolLayer
-import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
@@ -208,9 +207,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             val arrow = arrow(c)
             style.addImage("arrow", arrow)
             mark.setImageBitmap(arrow)
-            // These move with the car many times a second. Drawn in the background, a new one throws away the half-made pieces of the last.
-            val moving = setOf("near", "turn", "car")
-            for (name in listOf("others", "walk", "end", "rest", "road", "near", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in moving)))
+            for (name in listOf("others", "walk", "end", "rest", "road", "near", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name))
             // Below the first label, so that the line never cuts a road sign.
             val labels = style.layers.firstOrNull { it is SymbolLayer }?.id
             fun add(layer: Layer) = if (labels != null) style.addLayerBelow(layer, labels) else style.addLayer(layer)
@@ -427,7 +424,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).tilt(tilt).bearing(bearing).padding(sides.left.toDouble(), top, sides.right.toDouble(), sides.bottom.toDouble()).build()),
     )
 
-    /** The first part of the road, which gets shorter with every step of the car. The rest is drawn once. */
+    /** The first part of the road. It is drawn from the car on, again with every step. The rest is drawn once. */
     private var near = emptyList<Pair<Double, Double>>()
     private var nearDrawnAt = 0L
 
@@ -436,12 +433,11 @@ class LibreMap(private val context: Context, private val density: Float, private
     /** The line starts at the car and never behind it. */
     private fun drawNear() {
         val now = SystemClock.uptimeMillis()
-        val car = drawn?.let { LatLon(it.first, it.second) } ?: return
+        val at = drawn?.let { LatLon(it.first, it.second) } ?: return
         if (!scene.driving || near.size < 2 || now - nearDrawnAt < 80) return
         nearDrawnAt = now
-        near = near.from(car) ?: return
-        source("near")?.setGeoJson(lines(listOf(if (scene.estimate) emptyList() else near)))
-        if (scene.turn.size > 1) source("turn")?.setGeoJson(lines(listOf(scene.turn.from(car) ?: scene.turn)))
+        source("near")?.setGeoJson(lines(listOf(if (scene.estimate) emptyList() else near.under(at, car?.let { LatLon(it.first, it.second) } ?: at))))
+        if (scene.turn.size > 1) source("turn")?.setGeoJson(lines(listOf(scene.turn.from(at, anywhere = false) ?: scene.turn)))
     }
 
     private fun glide(to: Double): Double {
@@ -521,17 +517,26 @@ internal fun List<Pair<Double, Double>>.splitAt(metres: Double): Pair<List<Pair<
 
 /**
  * The road from the [car] on. The same road can come twice, in and out of a charger, so the first pass next to the car counts and not the
- * nearest one. Null when the car is beside the road.
+ * nearest one. Null when the car is beside the road. With [anywhere] the car can also be further along than the counted metres say.
  */
-internal fun List<Pair<Double, Double>>.from(car: LatLon): List<Pair<Double, Double>>? {
+internal fun List<Pair<Double, Double>>.from(car: LatLon, anywhere: Boolean = true): List<Pair<Double, Double>>? {
     val line = map { LatLon(it.first, it.second) }
     val at = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
     // Far along the road counts like far beside it, because the car glides straight over a bend and can come close to a later piece there.
     fun first(within: Double) = (0 until line.lastIndex).takeWhile { at[it] <= within }.map { i -> line.nearest(car, i, i + 1).let { Spot(i, it.part, it.distanceM) } }
         .filter { it.distanceM < 30 }.minByOrNull { it.distanceM + 0.25 * (at[it.index] + it.part * (at[it.index + 1] - at[it.index])) }
-    val spot = first(60.0) ?: first(300.0) ?: line.nearest(car).takeIf { it.distanceM < 80 } ?: return null
+    val spot = first(60.0) ?: first(300.0) ?: line.nearest(car).takeIf { anywhere && it.distanceM < 80 } ?: return null
     val (a, b) = line[spot.index] to line[minOf(spot.index + 1, line.lastIndex)]
     return listOf(a.lat + (b.lat - a.lat) * spot.part to a.lon + (b.lon - a.lon) * spot.part) + drop(spot.index + 1)
+}
+
+/**
+ * The road under the [drawn] car. It glides to its [newest] place, where this road begins, so until then it is behind the first point.
+ * The nearest piece can then be a much later one, around the corner of a car park.
+ */
+internal fun List<Pair<Double, Double>>.under(drawn: LatLon, newest: LatLon): List<Pair<Double, Double>> {
+    val rest = from(drawn, anywhere = false) ?: this
+    return if (rest.first() == first() && distanceM(drawn, newest) > 1) listOf(drawn.lat to drawn.lon) + rest else rest
 }
 
 /** So much of the road ahead is drawn again with every step of the car. */
