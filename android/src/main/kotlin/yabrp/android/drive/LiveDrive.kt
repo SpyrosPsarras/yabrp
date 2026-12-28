@@ -37,6 +37,9 @@ import kotlin.math.roundToInt
 import kotlin.math.atan2
 
 private const val NO_GPS_S = 60
+
+/** So many points more at a charger are a charge, and not a rounded value. */
+private const val FILLS_POINTS = 2.0
 private const val LIVE_LOST_S = 600
 private const val ARRIVED_M = 200.0
 private const val END_AFTER_ARRIVAL_S = 1_800
@@ -108,6 +111,8 @@ data class DriveState(
     val arrived: Boolean = false,
     /** The last battery value came from the driver, not from the car. */
     val typed: Boolean = false,
+    /** The car or the driver said at this charger that the battery fills. Standing there is not enough. */
+    val filling: Boolean = false,
     /** The charge stop that the car has left without a battery value since. Only the driver knows whether it charged. */
     val unseenCharge: Int? = null,
     /** Only with a low battery. */
@@ -148,6 +153,9 @@ class LiveDrive(
     val state: StateFlow<DriveState> = mutable
 
     private val outbox = Outbox()
+
+    /** The lowest battery value at this charger, and on the road the last one. */
+    private var lowestSoc = 100.0
     private var tracker: TripTracker? = null
     private var profile: EnergyProfile? = null
     private var profileVersion = 0
@@ -228,6 +236,10 @@ class LiveDrive(
         time = sample.utc ?: time
         sample.speed?.let { speed -> mutable.update { it.copy(speedKmh = speed) } }
         if (sample.soc != null) mutable.update { it.copy(typed = sample.source == "manual") }
+        val lowest = min(sample.soc ?: 100.0, if (state.atCharger) lowestSoc else 100.0)
+        if (sample.soc != null) lowestSoc = lowest
+        val rose = state.atCharger && sample.soc.let { it != null && it >= lowest + FILLS_POINTS }
+        mutable.update { it.copy(filling = state.atCharger && sample.isCharging != 0 && (it.filling || rose || sample.isCharging == 1)) }
         val (lat, lon) = sample.lat to sample.lon
         if (lat != null && lon != null) {
             fixTime = time

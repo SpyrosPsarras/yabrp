@@ -175,7 +175,7 @@ fun questionText(state: DriveState): String {
     ).joinToString(". ").ifEmpty { "Charge longer at the same chargers" }
 }
 
-/** How far the battery lasts while the car charges. */
+/** How far the battery lasts, at a charger. */
 private fun reachText(state: DriveState) = state.status?.reachM?.let { "Lasts for ${kilometres(it)} now" }
 
 class CarText(val title: String, val text: String, val next: String)
@@ -192,7 +192,7 @@ fun carText(state: DriveState): CarText {
     val battery = (if (state.demo) "Demo. " else "") + "Battery ${facts.battery}, $source"
     val arrival = if (state.aboard != null) facts.then.orEmpty() else listOf(facts.arrival, facts.planned).filter { it != "" }.joinToString(", ")
     val reason = state.reason?.takeIf { !facts.atCharger && state.aboard == null }?.replaceFirstChar(Char::uppercase)
-    val charging = state.atCharger && state.status != null
+    val atCharger = state.atCharger && state.status != null
     // Before anything else the driver has to know why there are no turns.
     if (state.status == null) return CarText("Waiting for GPS", "Drive on. The turns start when the phone knows where it is", facts.next)
     if (state.arrived) return CarText("You have arrived", "${facts.next}, battery ${facts.battery}", facts.next)
@@ -203,11 +203,12 @@ fun carText(state: DriveState): CarText {
         return if (state.aboard != null) CarText("On the ferry $name".trim(), "The battery stays at ${facts.battery}. ${facts.then.orEmpty()}", facts.next)
         else CarText("Wait for the ferry $name".trim(), "Check when it leaves. The battery stays at ${facts.battery} on board", facts.next)
     }
-    val left = "Charging, ${facts.battery}, about ${duration(state.chargeMinutesLeft().takeIf { charging } ?: 0.0)} left"
-    // The car stands and charges, so that comes first, and the question is about what comes after.
-    if (charging && state.asks) return CarText(left, "${questionTitle(state)}. ${questionText(state)}", facts.next)
-    val title = if (state.asks) questionTitle(state) else if (charging) left else state.low?.let(::headline) ?: battery
+    // Nobody may read that the car charges as long as only the plan says so.
+    val left = if (state.charging) "Charging, ${facts.battery}, about ${duration(state.chargeMinutesLeft())} left" else "At the charger, ${facts.arrival.replaceFirstChar(Char::lowercase).removeSuffix(" here")}"
+    // The car stands at the charger, so that comes first, and the question is about what comes after.
+    if (atCharger && state.asks) return CarText(left, "${questionTitle(state)}. ${questionText(state)}", facts.next)
+    val title = if (state.asks) questionTitle(state) else if (atCharger) left else state.low?.let(::headline) ?: battery
     val ferry = facts.then?.takeIf { it.startsWith(FERRY_FIRST) }
-    val text = listOfNotNull(if (state.asks) questionText(state) else null, if (state.news == null) arrival else battery, state.slowerText()?.takeIf { state.low != null }, ferry ?: reason.takeIf { state.low == null }, charging.takeIf { it }?.let { reachText(state) }).filter { it != "" }.joinToString(". ")
+    val text = listOfNotNull(if (state.asks) questionText(state) else null, if (state.news == null && !(atCharger && !state.charging)) arrival else battery, state.slowerText()?.takeIf { state.low != null }, ferry ?: reason.takeIf { state.low == null }, atCharger.takeIf { it }?.let { reachText(state) }).filter { it != "" }.joinToString(". ")
     return CarText(title, text, facts.next)
 }
