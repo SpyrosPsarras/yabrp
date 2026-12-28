@@ -67,10 +67,15 @@ class ChargerStore(private val database: Database) : ChargerSource {
     }
 
     /** The countries that have chargers, each with the time when yabrp last asked its source. */
-    suspend fun countries(): Map<String, Instant> = withContext(Dispatchers.IO) {
+    suspend fun countries(): Map<String, Instant> = times("checked")
+
+    /** The countries, each with the time when its source gave the data. */
+    suspend fun ages(): Map<String, Instant> = times("imported")
+
+    private suspend fun times(column: String) = withContext(Dispatchers.IO) {
         database.read { db ->
             db.createStatement().use { query ->
-                query.executeQuery("SELECT country, checked FROM charger_import").use {
+                query.executeQuery("SELECT country, $column FROM charger_import").use {
                     buildMap { while (it.next()) put(it.getString(1), Instant.ofEpochSecond(it.getLong(2))) }
                 }
             }

@@ -3,6 +3,8 @@ package yabrp.server.db
 import org.sqlite.SQLiteConfig
 import java.nio.file.Path
 import java.sql.Connection
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.moveTo
 
 /** The main SQLite file. Queries are plain SQL, in the package of the feature that owns the table. */
 class Database(file: Path) {
@@ -23,6 +25,18 @@ class Database(file: Path) {
 
     /** For queries only. Takes no write lock, so many can run next to each other. Blocks the thread too. */
     fun <T> read(block: (Connection) -> T): T = run(reading, block)
+
+    /** A whole copy in one file, also while the server writes. */
+    fun copyTo(file: Path) {
+        val part = file.resolveSibling("${file.fileName}.part").apply { deleteIfExists() }
+        reading.createConnection(url).use { connection ->
+            connection.prepareStatement("VACUUM INTO ?").use {
+                it.setString(1, "$part")
+                it.executeUpdate()
+            }
+        }
+        part.moveTo(file, overwrite = true)
+    }
 
     private fun <T> run(config: SQLiteConfig, block: (Connection) -> T): T =
         config.createConnection(url).use { connection ->

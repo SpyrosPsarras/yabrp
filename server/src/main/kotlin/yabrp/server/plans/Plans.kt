@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
+import yabrp.server.Metrics
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.planner.ChargerSource
@@ -38,6 +39,7 @@ import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehicleProfile
+import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
 import java.util.Collections
@@ -50,7 +52,7 @@ import kotlin.time.toKotlinInstant
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
-private const val KEPT_PLANS = 200
+internal const val KEPT_PLANS = 200
 private val KEPT_TRIPS = Duration.ofHours(24)
 
 /** A trip of 1,000 km has 500 corrections. */
@@ -88,19 +90,22 @@ data class TracedCall(val source: String, val startMs: Long, val durationMs: Lon
 /** Live samples came for a plan that cannot be followed. */
 class NoLiveTrip(message: String) : Exception(message)
 
-/** Makes plans and keeps the last ones with their traces. */
-// shortcut: in memory, so a restart forgets them. Move them to the database when plans get owners (I8).
+/** Makes plans and keeps the last ones with their traces, in memory and in the [store]. */
+// shortcut: what happened on the road (LiveStep) and the learned correction are in memory only. The phone has the correction too.
 class Plans(
     private val sources: ExternalSources,
     private val sourcesName: String,
     private val chargers: ChargerSource,
     private val timeLimit: kotlin.time.Duration,
     private val clock: () -> Instant = Instant::now,
+    /** Null when plans may not be written to disk. */
+    private val store: PlanStore? = null,
+    private val metrics: Metrics = Metrics(),
 ) {
     private class Saved(val response: PlanResponse, val trace: PlanTrace, val vehicle: VehicleProfile, val created: Instant, @Volatile var trip: Trip?)
 
-    /** A plan the car drives. Use it under its [lock]. */
-    private inner class Trip(private val id: String, plan: Plan, val drive: Drive, var weatherAt: Instant) {
+    /** A plan the car drives. Use it under its [lock]. After a restart it has no [drive], so a replan asks for the road again. */
+    private inner class Trip(private val id: String, plan: Plan, val drive: Drive?, var weatherAt: Instant) {
         val lock = Mutex()
         val steps = CopyOnWriteArrayList<LiveStep>()
         val tracker = TripTracker(plan) { note(it) }
@@ -120,6 +125,7 @@ class Plans(
         }
 
         suspend fun newWeather() {
+            if (drive == null) return
             weatherAt = clock()
             val result = try {
                 withTimeoutOrNull(WEATHER_LIMIT) { drive.refresh(sources.weather, profiles.last(), tracker.distanceM, weatherAt) }
@@ -138,13 +144,19 @@ class Plans(
         override fun removeEldestEntry(eldest: Map.Entry<String, Saved>) = size > KEPT_PLANS
     })
 
-    fun find(id: String) = saved[id]?.response
+    private suspend fun saved(id: String): Saved? = saved[id] ?: store?.let { withContext(Dispatchers.IO) { it.find(id) } }?.let {
+        val created = Instant.ofEpochMilli(it.createdMs)
+        val back = Saved(it.response, it.trace, it.vehicle, created, if (it.followed) Trip(id, it.response.plan, null, created) else null)
+        saved.putIfAbsent(id, back) ?: back
+    }
 
-    fun trace(id: String) = saved[id]?.let { it.trace.copy(live = it.trip?.steps?.toList().orEmpty()) }
+    suspend fun find(id: String) = saved(id)?.response
+
+    suspend fun trace(id: String) = saved(id)?.let { it.trace.copy(live = it.trip?.steps?.toList().orEmpty()) }
 
     /** Null when the plan does not exist. */
     suspend fun live(id: String, request: LiveRequest): LiveReply? {
-        val trip = trip(saved[id] ?: return null)
+        val trip = trip(saved(id) ?: return null)
         return trip.lock.withLock {
             val now = clock()
             val dropped = request.samples.count { it.isAhead(now) || !trip.tracker.add(it.copy(utc = it.utc ?: now.seconds())) }
@@ -159,7 +171,7 @@ class Plans(
 
     /** Plans the rest of the trip from here. Null when the plan does not exist. */
     suspend fun replan(id: String, request: ReplanRequest): PlanResponse? {
-        val old = saved[id] ?: return null
+        val old = saved(id) ?: return null
         val trip = trip(old)
         val now = clock()
         val (rest, replan, start) = trip.lock.withLock {
@@ -172,7 +184,7 @@ class Plans(
                 trip.profiles.getOrNull(request.profileVersion)?.let { given.after(it, trip.profiles.last(), driven) } ?: given
             } ?: tracker.correction
             // On board, the car can only go on from the other port.
-            val landing = trip.drive.landing(driven)
+            val landing = trip.drive?.landing(driven)
             val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
             val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
             Triple(listOf(here) + listOfNotNull(request.via) + stopsAhead(old, driven, request) + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg), start)
@@ -241,7 +253,17 @@ class Plans(
         // The reason can name a place, so it is only in the trace.
         log.info("plan {} {} {} stops={} calls={} ms={}", id, plan.status.name.lowercase(), plan.code ?: "-", plan.stops.size, trace.calls.size, durationMs)
         val trip = planned.drive?.let { Trip(id, plan, it, created) }
-        return PlanResponse(id, plan).also { saved[id] = Saved(it, trace, vehicle, created, trip) }
+        metrics.add("yabrp_plans_total", "status", plan.status.name.lowercase())
+        metrics.add("yabrp_plan_seconds_sum", amount = durationMs / 1000.0)
+        metrics.add("yabrp_plan_seconds_count")
+        val response = PlanResponse(id, plan)
+        saved[id] = Saved(response, trace, vehicle, created, trip)
+        try {
+            store?.let { withContext(Dispatchers.IO) { it.save(StoredPlan(response, trace, vehicle, created.toEpochMilli(), trip != null)) } }
+        } catch (e: SQLException) { // A full disk. The user still gets the plan.
+            log.error("plan {} is not stored", id, e)
+        }
+        return response
     }
 
     /** Passes everything on to the sources and writes down how each call went, without places. */
@@ -264,6 +286,7 @@ class Plans(
             } finally {
                 val call = TracedCall(source, startMs, passedMs() - startMs, result)
                 done += call
+                metrics.add("yabrp_source_calls_total", "source", source, "result", result.substringBefore(','))
                 log.info("plan {} {} {} ms={}", id, source, result, call.durationMs)
             }
         }

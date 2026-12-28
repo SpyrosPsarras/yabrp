@@ -15,23 +15,25 @@ import yabrp.server.google.orFail
 import yabrp.server.planner.LatLon
 import kotlin.time.Duration.Companion.milliseconds
 
-private const val NAME = "The public Photon place search"
+private const val NAME = "The place search"
+private const val PUBLIC = "https://photon.komoot.io"
 
 /**
- * Place search by Komoot. Data © OpenStreetMap contributors, ODbL.
- * Its terms: "You can use the API for your project, but please be fair - extensive usage will be throttled."
+ * Place search with Photon, an [own] server or the one of Komoot. Data © OpenStreetMap contributors, ODbL.
+ * The terms of Komoot: "You can use the API for your project, but please be fair - extensive usage will be throttled."
  * https://photon.komoot.io/
  */
-class PhotonSearch(http: HttpClient) : PlaceSearch {
-    private val server = PublicServer(NAME, http, Pace(limit = 1, window = 1_100.milliseconds))
+class PhotonSearch(http: HttpClient, own: String? = null) : PlaceSearch {
+    private val url = own?.trimEnd('/') ?: PUBLIC
+    private val server = PublicServer(NAME, http, if (own == null) Pace(limit = 1, window = 1_100.milliseconds) else null)
 
     override suspend fun search(text: String): List<Place> {
-        val reply = server.get("https://photon.komoot.io/api?q=${text.encodeURLParameter()}&limit=$MAX_PLACES")
+        val reply = server.get("$url/api?q=${text.encodeURLParameter()}&limit=$MAX_PLACES")
         return orFail(NAME) { reply.getValue("features").jsonArray.map { place(it.jsonObject) } }
     }
 
     override suspend fun at(position: LatLon): Place? {
-        val reply = server.get("https://photon.komoot.io/reverse?lat=${position.lat}&lon=${position.lon}")
+        val reply = server.get("$url/reverse?lat=${position.lat}&lon=${position.lon}")
         return orFail(NAME) { reply.getValue("features").jsonArray.firstOrNull()?.let { place(it.jsonObject) } }?.takeIf { it.address.isNotEmpty() }
     }
 

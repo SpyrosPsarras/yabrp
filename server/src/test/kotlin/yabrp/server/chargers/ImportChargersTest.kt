@@ -29,12 +29,15 @@ class ImportChargersTest {
     private var status = HttpStatusCode.OK
     private val client = HttpClient(MockEngine { respond(reply, status) })
     private val store by lazy { ChargerStore(Database(dir.resolve("test.db")).apply { migrate() }) }
+    private val data = mapOf("YABRP_DATA_URL" to "https://data.example")
     private val osm = mapOf("YABRP_CHARGER_SOURCE" to "osm")
 
     @Test
-    fun `without a key every country comes from the shared server`() {
-        assertIs<SharedImporter>(importer("NO", mapOf()))
-        assertIs<SharedImporter>(importer("NO", mapOf("YABRP_NOBIL_KEY" to " ", "YABRP_OCM_KEY" to "")))
+    fun `without a key every country comes from the data server that is set, and until there is one from the open sources`() {
+        assertIs<SharedImporter>(importer("NO", data))
+        assertIs<SharedImporter>(importer("NO", data + mapOf("YABRP_NOBIL_KEY" to " ", "YABRP_OCM_KEY" to "")))
+        assertIs<OsmImporter>(importer("NO", mapOf()))
+        assertIs<BundesnetzagenturImporter>(importer("DE", mapOf()))
     }
 
     @Test
@@ -44,14 +47,16 @@ class ImportChargersTest {
         assertIs<NobilImporter>(importer("NO", nobil))
         assertIs<NobilImporter>(importer("SE", nobil + ("YABRP_OCM_KEY" to "b")))
         assertIs<OcmImporter>(importer("GR", nobil + ("YABRP_OCM_KEY" to "b")))
-        assertIs<SharedImporter>(importer("GR", nobil))
+        assertIs<SharedImporter>(importer("GR", nobil + data))
+        assertIs<OsmImporter>(importer("GR", nobil))
     }
 
     @Test
     fun `the setting names the source`() {
         val key = mapOf("YABRP_NOBIL_KEY" to "a")
 
-        assertIs<SharedImporter>(importer("NO", key + ("YABRP_CHARGER_SOURCE" to "shared")))
+        assertIs<SharedImporter>(importer("NO", key + data + ("YABRP_CHARGER_SOURCE" to "shared")))
+        assertFailsWith<IllegalStateException> { importer("NO", key + ("YABRP_CHARGER_SOURCE" to "shared")) }
         assertIs<OsmImporter>(importer("NO", key + osm))
         assertIs<NobilImporter>(importer("NO", key + ("YABRP_CHARGER_SOURCE" to "own")))
         assertIs<BundesnetzagenturImporter>(importer("DE", key + ("YABRP_CHARGER_SOURCE" to "open")))

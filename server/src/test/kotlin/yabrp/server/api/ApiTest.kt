@@ -24,7 +24,7 @@ import yabrp.server.google.ExternalSources
 import yabrp.server.google.Place
 import yabrp.server.google.PlaceSearch
 import yabrp.server.google.externalSources
-import yabrp.server.listenAddress
+import yabrp.server.connectors
 import yabrp.server.listenPort
 import yabrp.server.module
 import yabrp.server.planner.Charger
@@ -341,7 +341,7 @@ class ApiTest {
     fun `status without any setting or charger`() = server(emptyMap(), chargers = false) {
         val status = client.get("/api/v1/status").read<Status>()
 
-        assertEquals("missing", status.sources)
+        assertEquals("open", status.sources)
         assertEquals(0, status.chargers)
         assertNull(status.chargerAgeS)
         assertNull(status.androidKey)
@@ -388,10 +388,88 @@ class ApiTest {
     }
 
     @Test
-    fun `without a token only this machine can connect`() {
-        assertEquals("127.0.0.1", listenAddress(emptyMap()))
-        assertEquals("127.0.0.1", listenAddress(mapOf("YABRP_TOKEN" to " ")))
-        assertEquals("0.0.0.0", listenAddress(mapOf("YABRP_TOKEN" to "made-up-token")))
+    fun `after ten wrong codes even the right one has to wait`() = server(fake + ("YABRP_TOKEN" to "made-up-token")) {
+        suspend fun status(code: String) = client.get("/api/v1/status") { header("Authorization", "Bearer $code") }
+        // The page asks without a code first. That is no guess.
+        repeat(20) { assertEquals(401, client.get("/api/v1/status").status.value) }
+        repeat(10) { assertEquals(401, status("guess $it").status.value) }
+        val reply = status("made-up-token")
+        assertEquals(429, reply.status.value)
+        assertEquals("TOO_MANY_TRIES", reply.read<ApiError>().code)
+        assertEquals(200, client.get("/healthz").status.value)
+    }
+
+    @Test
+    fun `behind a proxy each visitor has an own count`() = server(fake + mapOf("YABRP_TOKEN" to "made-up-token", "YABRP_BEHIND_PROXY" to "1")) {
+        suspend fun status(code: String, from: String) = client.get("/api/v1/status") { header("Authorization", "Bearer $code"); header("X-Forwarded-For", from) }.status.value
+        repeat(11) { status("guess $it", "1.2.3.4, 203.0.113.5") }
+        assertEquals(429, status("made-up-token", "203.0.113.5"))
+        assertEquals(200, status("made-up-token", "203.0.113.6"))
+    }
+
+    @Test
+    fun `plans are still there after a restart, and the drive goes on`() {
+        var before: PlanResponse? = null
+        server { before = post("/plans", trip()).read() }
+        val made = before!!
+
+        server {
+            assertEquals(made, client.get("/api/v1/plans/${made.id}").read())
+            assertEquals("Lillehammer", client.get("/api/v1/plans/${made.id}/trace").read<PlanTrace>().request.stops.last().label)
+            val here = yabrp.shared.geo.decodePolyline(made.plan.polyline)[20]
+            val live = post("/plans/${made.id}/live", """{"samples":[{"utc":${System.currentTimeMillis() / 1000},"lat":${here.lat},"lon":${here.lon},"soc":85}]}""")
+            assertEquals(200, live.status.value, live.bodyAsText())
+            val rest = post("/plans/${made.id}/replan", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":85}""").read<PlanResponse>()
+            assertEquals(PlanStatus.OK, rest.plan.status, rest.plan.reason)
+        }
+    }
+
+    @Test
+    fun `with Google no plan is written to disk`() {
+        // The key only names the sources here. The world is made up.
+        val google = mapOf("YABRP_GOOGLE_SERVER_KEY" to "made-up-server-key")
+        val world = externalSources(database, fake)
+        var id = ""
+        server(google, world) { id = post("/plans", trip()).read<PlanResponse>().id }
+        server(google, world) { assertEquals(404, client.get("/api/v1/plans/$id").status.value) }
+        assertEquals(0, database.read { db -> db.createStatement().use { it.executeQuery("SELECT count(*) FROM plan").use { row -> row.next(); row.getInt(1) } } })
+    }
+
+    @Test
+    fun `only the last 200 plans are kept`() {
+        val store = yabrp.server.plans.PlanStore(database)
+        var made: PlanResponse? = null
+        var trace: PlanTrace? = null
+        server { made = post("/plans", trip()).read(); trace = client.get("/api/v1/plans/${made!!.id}/trace").read() }
+        val car = yabrp.server.api.catalogue.first()
+        repeat(200) { store.save(yabrp.server.plans.StoredPlan(made!!.copy(id = "z%03d".format(it)), trace!!, car, 0, false)) }
+        assertNull(store.find(made!!.id))
+        assertEquals("z000", store.find("z000")!!.response.id)
+    }
+
+    @Test
+    fun `the metrics are on their own port only, and hold no place`() {
+        val ports = List(2) { java.net.ServerSocket(0).use { it.localPort } }
+        val env = fake + mapOf("YABRP_TOKEN" to "made-up-token", "YABRP_METRICS_PORT" to "${ports[1]}")
+        ChargerStore(database).replace("NO", listOf(Charger("test:1", "Hamar", LatLon(60.79, 11.07), null, listOf(Connector(Plug.CCS2, 50.0, 2)), "test", "Test chargers", null)))
+        val running = embeddedServer(Netty, configure = { connectors(ports[0], env) }) { module(database, env, externalSources(database, env)) }.start()
+        try {
+            val http = java.net.http.HttpClient.newHttpClient()
+            fun ask(port: Int, path: String, body: String? = null) = java.net.http.HttpRequest.newBuilder(java.net.URI("http://127.0.0.1:$port$path"))
+                .header("Authorization", "Bearer made-up-token").header("Content-Type", "application/json")
+                .run { if (body == null) GET() else POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)) }.build()
+                .let { http.send(it, java.net.http.HttpResponse.BodyHandlers.ofString()) }
+            assertEquals(200, ask(ports[0], "/api/v1/plans", trip()).statusCode())
+
+            val text = ask(ports[1], "/metrics").body()
+
+            for (line in listOf("yabrp_plans_total{status=\"ok\"} 1", "yabrp_source_calls_total{source=\"chargers\",result=\"ok\"}", "yabrp_chargers 1", "yabrp_charger_data_age_seconds{country=\"NO\"}", "yabrp_plan_seconds_count 1"))
+                assertContains(text, line)
+            for (place in listOf("Oslo", "Lillehammer", "Hamar", "59.9")) assertFalse(place in text, text)
+            assertEquals(404, ask(ports[0], "/metrics").statusCode())
+        } finally {
+            running.stop(0, 0)
+        }
     }
 
     @Test
@@ -402,7 +480,7 @@ class ApiTest {
     }
 
     @Test
-    fun `a plan takes every setting of the test page`() = server {
+    fun `a plan takes every setting of the web page`() = server {
         val settings = """"departure":"2027-01-04T08:00:00.000Z","preferences":{"minArrivalChargerPercent":12,"minArrivalDestinationPercent":20,
             "maxChargePercent":85,"chargeStops":"fewer","minChargerKw":50,"preferredNetworks":["Test"],"avoidedNetworks":["Other"],
             "stopOverheadMinutes":7,"speedPercent":95,"maxSpeedKmh":100}"""
@@ -418,16 +496,16 @@ class ApiTest {
     }
 
     @Test
-    fun `the test page is there for test sources only`() {
+    fun `the web page is there in every mode, and only it is open without the code`() {
         val files = listOf("/" to ContentType.Text.Html, "/app.js" to ContentType.Text.JavaScript, "/style.css" to ContentType.Text.CSS)
-        server {
+        server(mapOf("YABRP_TOKEN" to "made-up-token")) {
             for ((path, type) in files) {
                 val reply = client.get(path)
                 assertEquals(200, reply.status.value, path)
                 assertTrue(reply.contentType()!!.match(type), "$path is ${reply.contentType()}")
             }
+            assertEquals(401, client.get("/api/v1/status").status.value)
         }
-        server(emptyMap()) { for ((path) in files) assertEquals(404, client.get(path).status.value, path) }
     }
 
     @Test

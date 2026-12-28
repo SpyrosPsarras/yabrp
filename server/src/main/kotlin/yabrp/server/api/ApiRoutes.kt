@@ -30,6 +30,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import org.slf4j.LoggerFactory
+import yabrp.server.AccessCode
+import yabrp.server.Guesses
+import yabrp.server.Metrics
 import yabrp.server.VERSION
 import yabrp.server.chargers.ChargerStore
 import yabrp.server.google.MAX_PLACES
@@ -46,6 +49,7 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.NoLiveTrip
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
+import yabrp.server.visitor
 import yabrp.shared.api.ApiError
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.LiveRequest
@@ -68,7 +72,6 @@ import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.VehicleProfile
 import yabrp.shared.plan.facts
 import yabrp.shared.plan.with
-import java.security.MessageDigest
 import java.time.Instant
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -92,7 +95,7 @@ private fun badRequest(message: String) = RequestException(HttpStatusCode.BadReq
 private fun notFound(what: String) = RequestException(HttpStatusCode.NotFound, ApiError("NOT_FOUND", "$what does not exist"))
 
 /** The cars that come with the server. */
-private val catalogue = listOf("vw-e-golf-2019").map { id ->
+internal val catalogue = listOf("vw-e-golf-2019").map { id ->
     val file = checkNotNull(VehicleProfile::class.java.classLoader.getResource("vehicles/$id.json")) { "The car $id is missing" }
     Json.decodeFromString<VehicleProfile>(file.readText())
 }
@@ -120,15 +123,23 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, token: String?, timeLimit: Duration) =
+fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration) =
     route("/api/v1") {
-        if (token != null) {
-            val wanted = "Bearer $token".toByteArray()
-            install(createRouteScopedPlugin("Token") {
+        if (code != null) {
+            val guesses = Guesses()
+            install(createRouteScopedPlugin("Code") {
                 onCall { call ->
-                    val given = call.request.headers["Authorization"].orEmpty().toByteArray()
-                    if (!MessageDigest.isEqual(wanted, given)) {
-                        throw RequestException(HttpStatusCode.Unauthorized, ApiError("UNAUTHORIZED", "The server needs its access token"))
+                    val visitor = call.visitor(behindProxy)
+                    if (guesses.tooMany(visitor)) {
+                        throw RequestException(HttpStatusCode.TooManyRequests, ApiError("TOO_MANY_TRIES", "Too many wrong access codes. Try again in 10 minutes"))
+                    }
+                    val given = call.request.headers["Authorization"].orEmpty()
+                    if (!given.startsWith("Bearer ") || !code.matches(given.removePrefix("Bearer "))) {
+                        if (given.isNotEmpty()) {
+                            guesses.wrong(visitor, given)
+                            metrics.add("yabrp_wrong_codes_total")
+                        }
+                        throw RequestException(HttpStatusCode.Unauthorized, ApiError("UNAUTHORIZED", "The server needs its access code"))
                     }
                 }
             })

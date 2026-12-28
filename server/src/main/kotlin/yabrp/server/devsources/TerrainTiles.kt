@@ -21,11 +21,7 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.FileTime
 import javax.imageio.ImageIO
 import kotlin.io.path.createDirectories
-import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
-import kotlin.io.path.fileSize
-import kotlin.io.path.getLastModifiedTime
-import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.readBytes
 import kotlin.io.path.writeBytes
 import kotlin.math.PI
@@ -89,7 +85,7 @@ class TerrainTiles(private val http: HttpClient, private val folder: Path? = nul
                 async(Dispatchers.IO) { permits.withPermit { image(tile).let { image -> pixels.map { it to height(image, it) } } } }
             }.awaitAll()
         }.flatten().toMap()
-        if (folder != null && folder.exists()) withContext(Dispatchers.IO) { trim(folder) }
+        if (folder != null && folder.exists()) withContext(Dispatchers.IO) { synchronized(this@TerrainTiles) { trim(folder, folderBytes) } }
         places.map { place ->
             val (a, b, c, d) = corners(place).map(heights::getValue)
             val east = place.first - floor(place.first)
@@ -140,17 +136,5 @@ class TerrainTiles(private val http: HttpClient, private val folder: Path? = nul
         val part = file.resolveSibling("${file.fileName}.part")
         part.writeBytes(bytes)
         Files.move(part, file, REPLACE_EXISTING)
-    }
-
-    @Synchronized
-    private fun trim(folder: Path) {
-        val files = folder.listDirectoryEntries()
-        var total = files.sumOf { it.fileSize() }
-        if (total <= folderBytes) return
-        for (old in files.sortedBy { it.getLastModifiedTime() }) {
-            if (total <= folderBytes) break
-            total -= old.fileSize()
-            old.deleteIfExists()
-        }
     }
 }
