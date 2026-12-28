@@ -1,7 +1,6 @@
 package yabrp.android.drive
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -26,6 +25,8 @@ import yabrp.shared.plan.Stop
 import java.util.Locale
 import java.util.concurrent.Executors
 
+import kotlin.coroutines.ContinuationInterceptor
+
 /** The phone's drive against a real yabrp server. docs/development.md says how to run it. */
 class RealServerTest {
     @Test
@@ -38,7 +39,7 @@ class RealServerTest {
         assertEquals("${first.plan.reason}", PlanStatus.OK, first.plan.status)
         println("plan: " + first.plan.stops.joinToString { "${it.name} ${it.distanceM.toInt() / 1000} km ${it.arrivalPercent?.toInt()}%" })
 
-        val drive = LiveDrive(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), { client }, { "vw-e-golf-2019" }, {})
+        val drive = LiveDrive(CoroutineScope(SupervisorJob() + coroutineContext[ContinuationInterceptor]!!), { client }, { "vw-e-golf-2019" }, {})
         drive.start(first)
         // The server refuses samples from the future, so the car started some hours ago.
         val car = DemoDrive(first.plan, DemoKind.MORE_USE, System.currentTimeMillis() / 1000.0 - 6 * 3600)

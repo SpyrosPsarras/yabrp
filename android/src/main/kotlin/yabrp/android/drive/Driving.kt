@@ -34,10 +34,14 @@ import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.Position
 import yabrp.shared.api.RoadRequest
 import yabrp.shared.geo.LatLon
+import kotlin.math.roundToInt
 import kotlin.math.max
 import kotlin.math.min
 
 val Context.driving get() = (applicationContext as App).driving
+
+/** So long the screen stays on when the car stands. */
+private const val SCREEN_MS = 10 * 60_000L
 
 private fun utc() = System.currentTimeMillis() / 1000.0
 
@@ -138,9 +142,13 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
      * left the charger. An answer can come much later, so what the car used since then goes off.
      */
     fun charged(percent: Int?) {
-        if (chargeQuestion.value == null) return
+        val question = chargeQuestion.value ?: return
         chargeQuestion.value = null
-        if (percent != null) live.charged(percent)
+        if (percent == null) return
+        // The tracker knows the road since the charger, also when the battery shown has been at 0% for a while.
+        if (live.state.value.unseenCharge != null) return live.charged(percent)
+        val now = live.state.value.status?.batteryPercent ?: return
+        live.type((percent - (question.batteryPercent - now).coerceAtLeast(0.0)).roundToInt().coerceIn(0, 100))
     }
 
     /** Another navigation app took over: no turns, no voice and nothing for the car's own display. */
@@ -189,6 +197,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** Only a tap stops the demo. */
     val paused = MutableStateFlow(false)
 
+    /** The screen of the phone stays on during a drive, and may go dark when the car stands for long. */
+    val screenOn = MutableStateFlow(false)
+
     /** The plan of the user. A replan in a demo replaces it only until the demo ends. */
     private var beforeDemo: PlanResponse? = null
 
@@ -205,6 +216,15 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     init {
         watchNetwork()
         dongle.movement = { gps.moving }
+        scope.launch {
+            // Null without a drive.
+            combine(live.state, paused) { state, paused -> if (state.running) !paused && (state.speedKmh ?: 0.0) >= STANDS_KMH else null }.distinctUntilChanged().collectLatest { moves ->
+                screenOn.value = moves != null
+                if (moves != false) return@collectLatest
+                delay(SCREEN_MS)
+                screenOn.value = false
+            }
+        }
         scope.launch {
             dongle.sample.filterNotNull().collect { sample ->
                 live.add(sample)

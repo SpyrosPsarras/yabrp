@@ -65,9 +65,16 @@ fun DriveFacts(state: DriveState) = CardBox {
     facts.then?.let { Text(it, Modifier.padding(top = 6.dp), c.muted, style = Type.text) }
 }
 
+/** In the place of the turns, so that nobody wonders where they are. */
+@Composable
+fun GuessCard() = Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(LocalColours.current.card).padding(16.dp, 14.dp)) {
+    Text(NO_TURNS, color = LocalColours.current.text, style = Type.title)
+    Text(GUESSED, color = LocalColours.current.text, style = Type.text)
+}
+
 /** The next turn, at the top of the map. Bright when it is close. */
 @Composable
-fun TurnCard(next: NextTurn, rerouting: Boolean, modifier: Modifier) {
+fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier) {
     val c = LocalColours.current
     val turn = next.turn
     val close = turn != null && next.metres < CLOSE_M
@@ -76,8 +83,12 @@ fun TurnCard(next: NextTurn, rerouting: Boolean, modifier: Modifier) {
     val ink = color.toArgb()
     Column(modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(ground)) {
         if (turn == null) return@Column Row(Modifier.padding(16.dp, 14.dp).heightIn(56.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-            if (rerouting) CircularProgressIndicator(Modifier.size(32.dp), color)
-            Text(if (rerouting) "Looking for a new road" else "Off the road of the plan", color = color, style = Type.title)
+            if (live.looksForRoad) CircularProgressIndicator(Modifier.size(32.dp), color)
+            Column {
+                Text(if (live.toRoad) TO_ROAD else if (live.foundNoRoad) NO_ROAD else if (live.looksForRoad) "Looking for a new road" else "Off the road of the plan", color = color, style = Type.title)
+                if (live.toRoad) Text("It is ${spoken(next.metres)} from here, and the turns start there.", color = color, style = Type.text)
+                else if (live.foundNoRoad) Text(ON_WATER, color = color, style = Type.text)
+            }
         }
         Row(Modifier.padding(16.dp, 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
             Image(remember(turn, ink) { turnBitmap(turn, 160, ink).asImageBitmap() }, null, Modifier.size(56.dp))

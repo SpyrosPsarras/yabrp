@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import yabrp.server.abrp.abrpRoutes
 import yabrp.server.api.apiRoutes
 import yabrp.server.api.installErrorReplies
 import yabrp.server.chargers.ChargerStore
@@ -31,6 +32,7 @@ import yabrp.server.chargers.refreshChargers
 import yabrp.server.chargers.setting
 import yabrp.server.db.Database
 import yabrp.server.db.migrate
+import yabrp.server.files.FileStore
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.externalSources
 import yabrp.server.planner.ChargerSource
@@ -38,9 +40,14 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.PlanStore
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
+import yabrp.server.plugs.freePlugs
+import yabrp.server.share.LinkStore
+import yabrp.server.places.PLACE_FILES
+import yabrp.server.places.sharedPlaceKeeper
+import yabrp.server.structures.STRUCTURE_FILES
+import yabrp.server.structures.structureKeeper
 import yabrp.server.structures.KnownTunnels
 import yabrp.server.structures.RoadStructures
-import yabrp.server.structures.structureSource
 import yabrp.shared.Health
 import java.nio.file.Path
 import java.time.Instant
@@ -49,14 +56,18 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import yabrp.server.chargers.main as importChargers
 import yabrp.server.dataserver.main as dataServer
+import yabrp.server.places.main as importPlaces
 
 const val VERSION = "0.1"
 
 private const val COMMANDS = """Without a command, yabrp starts the server. The commands:
   code                    shows the access code
   new-code                makes a new access code. The old one stops at once
+  send-token              shows a token for tools that may only send live data
+  new-send-token          makes a new one. The old one stops at once
   backup                  writes a copy of the database to backup.db in the data folder
   import-chargers NO SE   loads the chargers of these countries now
+  import-places NO        loads toilets, food, hotels and speed cameras of these countries from OpenStreetMap. Norway is a download of 1.4 GB
   data-server             starts the shared charger data server"""
 
 fun main(args: Array<String>) {
@@ -67,8 +78,11 @@ fun main(args: Array<String>) {
             null -> serve(env, dataDir)
             "code" -> println(checkNotNull(AccessCode.of(env, dataDir)) { "This server has no code, because YABRP_SOURCES is set" }.current())
             "new-code" -> println(checkNotNull(AccessCode.of(env, dataDir)) { "This server has no code, because YABRP_SOURCES is set" }.replace())
+            "send-token" -> println(AccessCode.toSend(dataDir).current())
+            "new-send-token" -> println(AccessCode.toSend(dataDir).replace())
             "backup" -> dataDir.resolve("backup.db").let { Database(dataDir.resolve("yabrp.db")).copyTo(it); println("The copy is in $it") }
             "import-chargers" -> importChargers(args.drop(1).toTypedArray())
+            "import-places" -> importPlaces(args.drop(1).toTypedArray())
             "data-server" -> dataServer()
             else -> {
                 System.err.println(COMMANDS)
@@ -89,15 +103,16 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     val client = importClient()
     val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     background.launch { refreshChargers(env, dataDir, store, client) }
-    val chargers = RoadChargers(store, background) { loadCountry(it, env, client, dataDir, store) }
+    val chargers = RoadChargers(store, background, plugs = freePlugs(env, client, background) { store.countries().keys }) { loadCountry(it, env, client, dataDir, store) }
     // After the chargers of a country, its tunnels and bridges.
-    val structures = RoadStructures(dataDir.resolve("structures"), structureSource(env, client))
-    background.launch { structures.keepFresh { store.countries().keys } }
+    val files = FileStore(dataDir.resolve("files"), listOf(STRUCTURE_FILES, PLACE_FILES))
+    background.launch { structureKeeper(env, client, files).keep { store.countries().keys } }
+    sharedPlaceKeeper(env, client, files)?.let { places -> background.launch { places.keep { store.countries().keys } } }
     // A road of Google is drawn a bit beside that of OpenStreetMap.
     val withinM = if (env.setting("YABRP_SOURCES") == null && env.setting("YABRP_GOOGLE_SERVER_KEY") != null || env.setting("YABRP_SOURCES") == "google") 20.0 else 8.0
-    val sources = externalSources(database, env).run { ExternalSources(routes, KnownTunnels(elevation, structures, withinM), weather, places) }
+    val sources = externalSources(database, env).run { ExternalSources(routes, KnownTunnels(elevation, RoadStructures(files), withinM), weather, places) }
     val port = listenPort(env)
-    val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, sources, chargers = chargers, code = code) }
+    val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, sources, chargers = chargers, code = code, sending = AccessCode.toSend(dataDir)) }
     server.monitor.subscribe(ServerReady) { println(welcome(port, code)) }
     server.start(wait = true)
 }
@@ -143,6 +158,7 @@ fun Application.module(
     clock: () -> Instant = Instant::now,
     chargers: ChargerSource = ChargerStore(database),
     code: AccessCode? = if (env.setting("YABRP_TOKEN") == null) null else AccessCode.of(env, Path.of("")),
+    sending: AccessCode? = null,
 ) {
     // With the defaults, so that a reader other than the app sees every field.
     install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
@@ -152,6 +168,7 @@ fun Application.module(
 
     val sourcesName = env.setting("YABRP_SOURCES") ?: if (env.setting("YABRP_GOOGLE_SERVER_KEY") == null) "open" else "google"
     val metrics = Metrics()
+    val behindProxy = env.setting("YABRP_BEHIND_PROXY") == "1"
     // Google's times and distances may never be on a disk (design 9.1).
     val plans = Plans(sources, sourcesName, chargers, timeLimit, clock, if (sourcesName == "google") null else PlanStore(database), metrics)
     val telemetry = Telemetry(clock)
@@ -159,8 +176,9 @@ fun Application.module(
         get("/healthz") { call.respond(Health("ok")) }
         apiRoutes(
             plans, CarSettingsStore(database), telemetry, sources.places, ChargerStore(database), chargers, sources.routes, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"),
-            code, env.setting("YABRP_BEHIND_PROXY") == "1", metrics, timeLimit,
+            code, behindProxy, metrics, timeLimit, if (sourcesName == "google") null else LinkStore(database), clock,
         )
+        abrpRoutes(telemetry, { token -> code == null || code.matches(token) || sending?.matches(token) == true }, behindProxy, metrics)
         metricsPort(env)?.let { localPort(it) { get("/metrics") { call.respondText(metrics.text(ChargerStore(database))) } } }
 
         // Only the page itself. All it shows comes through the API, with the code.

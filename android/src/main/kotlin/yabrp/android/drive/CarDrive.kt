@@ -196,7 +196,7 @@ fun carText(state: DriveState): CarText {
     // Before anything else the driver has to know why there are no turns.
     if (state.status == null) return CarText("Waiting for GPS", "Drive on. The turns start when the phone knows where it is", facts.next)
     if (state.arrived) return CarText("You have arrived", "${facts.next}, battery ${facts.battery}", facts.next)
-    if (state.status.offRoute && !state.asks) return CarText("Off the road of the plan", if (state.rerouting) "Looking for a new road" else "Drive back to it, or tap Replan. $battery", facts.next)
+    if (state.status.offRoute && !state.asks) return if (state.toRoad) CarText(TO_ROAD, "The turns start there. $battery", facts.next) else if (state.foundNoRoad) CarText(NO_ROAD, "$ON_WATER $battery", facts.next) else CarText("Off the road of the plan", if (state.looksForRoad) "Looking for a new road" else "Drive back to it, or tap Replan. $battery", facts.next)
     if (state.noGps && !state.asks) return CarText("No GPS signal", "The numbers wait for the next position. $battery", facts.next)
     if (state.atPort && !state.asks) {
         val name = listOf(state.ferries.firstOrNull()?.first, state.aboard).firstNotNullOfOrNull { it?.name }.orEmpty()
@@ -209,6 +209,6 @@ fun carText(state: DriveState): CarText {
     if (atCharger && state.asks) return CarText(left, "${questionTitle(state)}. ${questionText(state)}", facts.next)
     val title = if (state.asks) questionTitle(state) else if (atCharger) left else state.low?.let(::headline) ?: battery
     val ferry = facts.then?.takeIf { it.startsWith(FERRY_FIRST) }
-    val text = listOfNotNull(if (state.asks) questionText(state) else null, if (state.news == null && !(atCharger && !state.charging)) arrival else battery, state.slowerText()?.takeIf { state.low != null }, ferry ?: reason.takeIf { state.low == null }, atCharger.takeIf { it }?.let { reachText(state) }).filter { it != "" }.joinToString(". ")
+    val text = listOfNotNull(if (state.asks) questionText(state) else null, if (state.guess && !state.asks && !state.atCharger) "No turns yet, the road is a guess" else if (state.toRoad && !state.asks) TO_ROAD else null, if (state.news == null && !(atCharger && !state.charging)) arrival else battery, state.slowerText()?.takeIf { state.low != null }, ferry ?: reason.takeIf { state.low == null }, atCharger.takeIf { it }?.let { reachText(state) }).filter { it != "" }.joinToString(". ")
     return CarText(title, text, facts.next)
 }

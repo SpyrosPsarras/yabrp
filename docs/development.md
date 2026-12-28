@@ -13,7 +13,8 @@ Each issue works in its own package, with tests in the same package under `src/t
 | I16 live correction, I14 telemetry | `yabrp.server.plans` | `yabrp.shared.live`, `yabrp.shared.api` (`Live.kt`) | none |
 | I8 access code | `yabrp.server` (`AccessCode.kt`) | none | none, `0001_accounts.sql` stays empty |
 | I9 vehicles | `yabrp.server.vehicles` | `yabrp.shared.vehicles` | `0002_vehicles.sql` |
-| I30 shared data server | `yabrp.server.dataserver`, and the download in `yabrp.server.chargers` and `yabrp.server.structures` | none | none |
+| I30 shared data server | `yabrp.server.dataserver` and `yabrp.server.files`, and the download in `yabrp.server.chargers` and `yabrp.server.structures` | none | none |
+| I21 free plugs | `yabrp.server.plugs` | `yabrp.shared.plan` (`PlugsNow`) | `0010_plug_ids.sql` |
 
 Files that several issues touch:
 
@@ -34,6 +35,10 @@ Migrations are SQL files in `server/src/main/resources/migrations`. `Migrations.
 A script can hold several statements. It runs inside a transaction, so do not write `BEGIN` or `COMMIT`.
 
 The Google cache (`google-cache.db`, design 9.1) does not use these migrations. I6 drops and recreates it.
+
+## Tests of the app
+
+GitHub's machines are slower than most, so no test of the app may wait for a time. `MainThread.kt` has what a test needs instead: `Calls` knows how many answers of a server are on their way, and `MainThread` is the one queue that the app has too. With Robolectric, `wait()` of `DrivingTest.kt` lets every answer arrive before it moves the clock of the test. Where the order matters, the small server of the test holds its answer until the test lets it go.
 
 ## Run a server for tests
 
@@ -83,6 +88,18 @@ After a real drive the app compares the whole drive with its plan, at the real s
 | Manual | the number of the user stays. A trip still corrects itself |
 
 `POST /api/v1/vehicles/{id}/shown` works out the number from the average on the display. A slow average has stops and short cold trips in it, which the model does not know, so it is unsure. The answer suggests a change only when it is 1.5 doubts away, and then a number between the two. 155 Wh/km without a speed gives 203 with a doubt of 37, so the 190 stays.
+
+## Cars
+
+`yabrp.server.vehicles.catalogue` has the e-Golf, made by hand, and the cars of `vehicles/open-ev-data.json`. `tools/cars/build.py` makes that file from a release of [open-ev-data](https://github.com/open-ev-data/open-ev-data-dataset) (CDLA-Permissive-2.0) and prints what it left out. The dataset has cars from 2023 on, only what a maker publishes, and mistakes. So the script keeps the cars that are sold in Europe, gives them the European plugs, and leaves out cars without a WLTP range, a weight or fast charging, and those with an impossible range.
+
+`GET /api/v1/vehicles/{id}` lists every value with its origin: `specification`, `open-ev-data` (nobody has checked it) or `estimate`. The consumption at 110 km/h is always an estimate:
+
+1. The force in the WLTP test follows from the usable battery and the WLTP range.
+2. Rolling follows from the weight. The rest is air, and at 110 km/h there is 2.03 times as much of it as in the test. Both numbers are set so that the e-Golf gets its 190 Wh/km.
+3. The result stays between 1.30 and 1.45 times the WLTP consumption. The e-Golf has 1.37. Without the lower limit a streamlined car comes out too good.
+
+The method knows one car only, the e-Golf. Every car that somebody has measured makes it better.
 
 ## Speed
 
@@ -238,6 +255,26 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
 
+## Free plugs
+
+`yabrp.server.plugs`. A charger of a plan has `now`: how many of its plugs are free, broken and known, and when the source said so (`PlugsNow`). `GET /api/v1/plans/{id}/plugs` gives the newest for all chargers of a plan, by their ID. [data-server.md](data-server.md#free-plugs) has the sources.
+
+| Rule | Number |
+|---|---|
+| Changes a plan | only news of the last 15 minutes. Up to 30 minutes it is shown |
+| All plugs in use | counts as 15 minutes of waiting for a car that is there now, and nothing for one that comes in an hour |
+| All plugs broken | counts as 30 minutes for a car that is there within 6 hours |
+
+The numbers are estimates. They decide only between chargers that are almost as good, and the times of the plan do not have them. `wait` in `Search.kt` holds them.
+
+## Links and live data for others
+
+**A link to a plan.** `POST /api/v1/plans/{id}/links` with `{"days":7,"exactStart":false}` gives `path`, which goes behind the address of the server. `GET /api/v1/links` lists the links, `DELETE /api/v1/links/{id}` takes one back. The page `shared.html` asks `/shared/plan` with the secret, which is behind the `#` and so in no log of a proxy. The database has only its SHA-256 and a copy of the plan (`SharedPlan`), made when the link is made. With Google there are no links, because its roads may not be stored.
+
+A hidden start is a square of a fixed grid. Everything inside it is left out, and the metres count only the road that is shown. A circle around the home would give its middle away after a few links, and the true length of the first leg would lead back to the door.
+
+**ABRP's format.** `GET` and `POST /abrp/1/tlm/send` and `/abrp/1/tlm/bulk` take what ABRP's [telemetry API](https://abetterrouteplanner.com/resources/api/telemetry) takes: parameters in the address, a form or JSON, also mixed. The token is the access code or the send token. Tried on 28 December 2026 with [teslamate-abrp](https://github.com/fetzu/teslamate-abrp), with a made-up car on an MQTT broker and only the address changed in its code. It has no setting for the address.
+
 ## Tunnels and bridges
 
 `yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner takes a height at both ends and draws a straight line between (`KnownTunnels`). The 15% rule of `RoadHeights.kt` is only for a road through a country without data yet.
@@ -251,15 +288,23 @@ structures.credit
 
 It never waits for a network. `withinM` is 8 for a road that comes from OpenStreetMap and 20 for one of Google. `along` can be left out. Then the metres are those of the line itself.
 
-Checked on 28 December 2026 against the surveyed road heights of the Norwegian road authority (NVDB), a height every 200 m. Climb in metres:
+Checked on 28 December 2026 against the surveyed road heights of the Norwegian road authority, a height every 200 m. Climb in metres, and in brackets how far the worst 5% of the heights are off:
 
 | Road | Surveyed | Terrain | `roadHeights` | Straight through tunnels and bridges | The same, following the terrain only beyond ±5 m |
 |---|---|---|---|---|---|
-| Voss to Bergen, 100 km | 761 | 5,274 | 1,411 | 1,375 | 799 |
-| E6 Vinstra to Sjoa past Kvam, 18 km | 298 | 1,032 | 330 | 326 | 255 |
-| Lysebotn to Sirdal, 35 km | 1,222 | 1,546 | 1,183 | 1,305 | 1,150 |
+| Voss to Bergen, 100 km | 774 | 5,301 (233) | 1,570 (68) | 1,406 (24) | 808 (22) |
+| E6 Vinstra to Sjoa past Kvam, 18 km | 298 | 1,037 (642) | 336 (7) | 326 (11) | 255 (16) |
+| Lysebotn to Sirdal, 35 km | 1,222 | 1,547 (18) | 1,270 (17) | 1,306 (17) | 1,150 (20) |
 
-So real tunnels fix the wrong heights: the worst 5% are off by 25 m or more between Voss and Bergen, and by 68 m with `roadHeights`. On the Lysebotn road `roadHeights` is off by 133 m there and the real tunnel by 17 m. The climb that is left over is noise of the terrain on a road cut into a mountainside, and not tunnels.
+To repeat it, with a folder that keeps what it downloads. The first run takes some minutes:
+
+```sh
+YABRP_SURVEY=$HOME/yabrp-survey ./gradlew :server:test --tests '*SurveyedRoads*' --rerun -i
+```
+
+The surveyed heights are from Statens vegvesen, Nasjonal vegdatabank (NVDB), under the [Norwegian Licence for Open Government Data](https://www.nvdb.no/en/how-to-use-nvdb/terms-of-use-of-data-in-nvdb/). The repository has none of them.
+
+The real tunnels matter where many short ones follow each other, as between Voss and Bergen. There `roadHeights` alone is off by up to 68 m. On the other two roads it is as good. The climb that is left over is mostly noise of the terrain beside a road cut into a mountainside, and not tunnels.
 
 That noise belongs to the height every 200 m of this check. The planner takes one every 800 m, and there the tunnels are enough. A dead band alone is not, and on top of the tunnels it hides real climbs. Climb in metres, the mean of four positions of the samples. "Hidden" is the most energy that the plan misses between any two places, in battery points of the e-Golf, for the worst position:
 

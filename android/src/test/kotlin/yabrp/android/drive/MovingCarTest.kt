@@ -2,10 +2,7 @@ package yabrp.android.drive
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -13,6 +10,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import yabrp.android.MainThread
 import yabrp.android.TinyServer
 import yabrp.android.YabrpClient
 import yabrp.shared.api.FoundCharger
@@ -24,14 +22,14 @@ import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.Turn
 import yabrp.shared.plan.VehiclePlug
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 /** The server thinks, and the car goes on. */
 class MovingCarTest {
     private val json = Json { ignoreUnknownKeys = true }
-    private val requests = mutableListOf<ReplanRequest>()
+    private val requests = CopyOnWriteArrayList<ReplanRequest>()
+    private val main = MainThread()
 
     /** The answer number n waits until the test lets it go. */
     private var gates = List(4) { CountDownLatch(1) }
@@ -44,11 +42,12 @@ class MovingCarTest {
                 val request = json.decodeFromString<ReplanRequest>(asked.body)
                 val gate = gates[requests.size]
                 requests += request
-                gate.await(20, TimeUnit.SECONDS)
+                main.wake()
+                gate.await()
                 200 to json.encodeToString(branching(request))
             }
             "/chargers" in asked.line -> {
-                chargerGate.await(20, TimeUnit.SECONDS)
+                chargerGate.await()
                 val from = kmOf(decodePolyline(json.decodeFromString<yabrp.shared.api.ChargerSearch>(asked.body).line).first().lat)
                 200 to json.encodeToString(chargersAt.map { FoundCharger(PlanCharger("c$it", "Fast $it", "Net", VehiclePlug.CCS2, 150.0, ""), at(it).lat, at(it).lon, (it - from) * 1000, 100.0) })
             }
@@ -65,15 +64,14 @@ class MovingCarTest {
         return PlanResponse("n${requests.size}", plan.copy(polyline = encodePolyline(line), turns = listOf(Turn(request.aheadM, "Turn right", "turn", "right"))))
     }
 
-    private val one = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-    private val drive = LiveDrive(CoroutineScope(SupervisorJob() + one), { YabrpClient(server.url, "") }, { "e-golf" }, {}) { 5_000.0 }
+    private val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(server.url, "") }, { "e-golf" }, {}) { 5_000.0 }
     private val state get() = drive.state.value
 
     @After
     fun close() {
         gates.forEach { it.countDown() }
+        chargerGate.countDown()
         server.close()
-        one.close()
     }
 
     private lateinit var car: DemoDrive
@@ -83,10 +81,16 @@ class MovingCarTest {
         car = DemoDrive(plan.plan, kind, 1_000.0, stepS = 1.0)
     }
 
-    private fun go(seconds: Int) = repeat(seconds) { car.next()?.let { sample -> runBlocking(one) { drive.add(sample) } } }
+    private fun go(seconds: Int) = repeat(seconds) { car.next()?.let { sample -> drive.add(sample) } }
     private fun goTo(km: Double, each: () -> Unit = {}) { while (kmOf((state.position ?: at(0.0)).lat) < km) { go(1); each() } }
-    private fun waitFor(what: (DriveState) -> Boolean) = runBlocking { withTimeout(15_000) { drive.state.first(what) } }
-    private fun asked(count: Int) { repeat(500) { if (requests.size < count) Thread.sleep(10) }; assertEquals(count, requests.size) }
+    private fun waitFor(what: (DriveState) -> Boolean): DriveState {
+        main.until({ what(state) }) { state.copy(plan = null) }
+        return state
+    }
+    private fun asked(count: Int) {
+        main.until({ requests.size >= count }) { requests }
+        assertEquals(count, requests.size)
+    }
 
     @Test
     fun `it plans from ahead, and the old plan runs until the answer fits`() {
@@ -152,7 +156,7 @@ class MovingCarTest {
         asked(1)
         go(5)
         val now = state
-        runBlocking(one) { drive.add(yabrp.shared.api.LiveSample(now.status!!.utc + 1, now.status!!.batteryPercent - 12, lat = now.position!!.lat, lon = now.position!!.lon, source = "manual")) }
+        drive.add(yabrp.shared.api.LiveSample(now.status!!.utc + 1, now.status!!.batteryPercent - 12, lat = now.position!!.lat, lon = now.position!!.lon, source = "manual"))
         gates[0].countDown()
         asked(2)
         assertEquals(requests[0].batteryPercent - 12, requests[1].batteryPercent, 1.5)
@@ -163,7 +167,7 @@ class MovingCarTest {
         start(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE)
         gates[0].countDown()
         gates[1].countDown()
-        while (state.offer == null && kmOf(state.position?.lat ?: 60.0) < 100) go(1).also { Thread.sleep(1) }
+        while (state.offer == null && kmOf(state.position?.lat ?: 60.0) < 100) go(1).also { main.idle() }
         val first = state.offer!!
         val before = requests.size
         // The driver has at least 30 seconds to think.
@@ -182,7 +186,7 @@ class MovingCarTest {
         start()
         goTo(20.0)
         val here = state
-        runBlocking(one) { drive.add(yabrp.shared.api.LiveSample(here.status!!.utc + 5, lat = here.position!!.lat, lon = here.position!!.lon, speed = 0.0)) }
+        drive.add(yabrp.shared.api.LiveSample(here.status!!.utc + 5, lat = here.position!!.lat, lon = here.position!!.lon, speed = 0.0))
         gates[0].countDown()
         drive.replan()
         waitFor { it.plan!!.id == "n1" }
@@ -208,7 +212,7 @@ class MovingCarTest {
         val heard = mutableListOf<Pair<Double, Urgency>>()
         goTo(159.0) {
             // The answer of the server for the chargers takes no time here.
-            if (state.low != null && state.urgency?.text?.contains("Net") != true) Thread.sleep(3)
+            main.idle()
             state.urgency?.takeIf { it.level > (heard.lastOrNull()?.second?.level ?: 0) }?.let {
                 heard += kmOf(state.position!!.lat) to it
                 assertTrue("the question is back", state.news != null)
@@ -237,8 +241,9 @@ class MovingCarTest {
             if (lowAt.let { it != null && km > it + 2 } && chargerGate.count > 0) {
                 assertTrue("${state.urgency}", (state.urgency?.level ?: 0) < 3)
                 chargerGate.countDown()
-                repeat(300) { if ("Net" !in state.urgency?.text.orEmpty()) { Thread.sleep(5); if (it % 20 == 0) go(1) } }
             }
+            // As long as the server holds the list there is nothing to wait for.
+            if (chargerGate.count == 0L) main.idle() else main.run()
             if (state.news != null) questions += km to state.urgency!!.level
             drive.ignore()
         }

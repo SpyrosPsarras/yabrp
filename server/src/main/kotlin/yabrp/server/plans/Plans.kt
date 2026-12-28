@@ -12,6 +12,7 @@ import yabrp.server.Metrics
 import yabrp.server.chargers.RoadChargers
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.SOURCE_UNAVAILABLE
+import yabrp.server.google.withoutMessage
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.Drive
 import yabrp.server.planner.ElevationSource
@@ -162,6 +163,9 @@ class Plans(
 
     suspend fun trace(id: String) = saved(id)?.let { it.trace.copy(live = it.trip?.steps?.toList().orEmpty()) }
 
+    /** A plan and when it starts. */
+    suspend fun shareable(id: String): Pair<Plan, Instant>? = saved(id)?.let { it.response.plan to (it.trace.request.departure?.toJavaInstant() ?: it.created) }
+
     /** Null when the plan does not exist. */
     suspend fun live(id: String, request: LiveRequest): LiveReply? {
         val trip = trip(saved(id) ?: return null)
@@ -273,7 +277,7 @@ class Plans(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            log.error("plan {} failed", id, e)
+            log.error("plan {} failed", id, e.withoutMessage())
             throw e
         }
         val plan = planned.plan.run { copy(startsOnShip = replan?.onShip == true, note = listOfNotNull(note, this.note).joinToString(". ").ifEmpty { null }) }

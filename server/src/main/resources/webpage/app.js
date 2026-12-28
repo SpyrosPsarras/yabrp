@@ -8,7 +8,19 @@ const usual = {
 }
 const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
+// Google's places may stay 29 days (design 9.1).
+const KEEP_GOOGLE_MS = 29 * 86400000
+const mayStay = place => !place?.googleMs || Date.now() - place.googleMs < KEEP_GOOGLE_MS
+kept.trip = kept.trip.map(place => mayStay(place) ? place : null)
+kept.recent = kept.recent.filter(mayStay)
 kept.settings = { ...usual, ...kept.changed }
+// A position from Google may stay for 29 days only. Google's places have an ID, and those from before had no date.
+const tooOld = place => (place?.placeId || place?.googleMs) && !(Date.now() - place.googleMs < 29 * 864e5)
+if (kept.trip.some(tooOld) || kept.recent.some(tooOld)) {
+  kept.trip = kept.trip.map(place => tooOld(place) ? null : place)
+  kept.recent = kept.recent.filter(place => !tooOld(place))
+  keep()
+}
 /** Keeps only the settings that differ from the defaults, so that a new default reaches everybody who never chose one. */
 function keep() {
   kept.changed = Object.fromEntries(Object.entries(kept.settings).filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(usual[name])))
@@ -76,12 +88,12 @@ async function api(path, body, signal, method = body ? 'POST' : 'GET') {
   const used = token
   try {
     reply = await fetch('/api/v1' + path, { method, headers, body: body && JSON.stringify(body), signal })
-    json = await reply.json()
+    json = reply.status === 204 ? null : await reply.json()
   } catch (error) {
     if (error.name === 'AbortError') throw error
     throw new Error('The yabrp server does not answer. Check that it runs and that this device can reach it.')
   }
-  if (reply.status === 401 || json.code === 'TOO_MANY_TRIES') {
+  if (reply.status === 401 || json?.code === 'TOO_MANY_TRIES') {
     if (used === token) await (asking ??= askToken(!!used).finally(() => { asking = null }))
     return api(path, body, signal, method)
   }
@@ -104,8 +116,8 @@ async function connect() {
   problem = null
   try {
     [server, cars] = await Promise.all([api('/status'), api('/vehicles/catalogue')])
-    if (!cars.some(car => car.id === kept.car)) kept.car = cars[0]?.id
-    await loadNumbers()
+    if (!cars.some(car => car.id === kept.car)) kept.car = cars.length === 1 ? cars[0].id : null
+    await Promise.all([loadNumbers(), askCar()])
   } catch (error) { problem = { title: 'No connection', text: error.message, again: connect } }
   render()
 }
@@ -331,14 +343,46 @@ const settingsPage = () => ({
     h('div', { class: 'list' }, item('info', 'About and data', '', () => openDialog(aboutPage))),
   ],
 })
+const carName = () => cars.find(car => car.id === kept.car)?.name
+/** The choice of the car. The list follows the typing, and the input stays. [then] goes on after the choice. */
+function carPage(then) {
+  const input = h('input', { class: 'box', type: 'search', placeholder: 'Search, for example ID.4', 'aria-label': 'Search a car', autocomplete: 'off' })
+  const list = h('div', { class: 'list' }), found = h('p', { class: 'note', role: 'status' })
+  const choose = async car => {
+    if (car.id !== kept.car) { kept.car = car.id; keep(); numbers = { automatic: true, changedMs: 0 }; await loadNumbers() }
+    pages.pop()
+    if (then) { closeDialog(); then() } else if (pages.length) drawDialog(); else closeDialog()
+  }
+  const show = () => {
+    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean), fits = cars.filter(car => words.every(word => car.name.toLowerCase().includes(word)))
+    found.textContent = fits.length ? `${count(fits.length, 'car')}. Not there? Take the closest one, and set its battery and consumption in the vehicle settings.` : 'No such car. Take the closest one, and set its battery and consumption in the vehicle settings.'
+    list.replaceChildren(...fits.map(car => {
+      const row = button('item', car.id, () => choose(car), icon('car'), h('span', { class: 'grow' }, car.name), car.id === kept.car && icon('check'))
+      row.setAttribute('aria-pressed', car.id === kept.car)
+      return row
+    }))
+  }
+  input.addEventListener('input', show)
+  show()
+  return () => ({ title: 'Choose your car', side: true, content: [input, found, list] })
+}
+const origins = { estimate: 'Estimate', specification: 'From the maker', 'open-ev-data': 'open-ev-data' }
+async function openKnown() {
+  const car = await api(`/vehicles/${kept.car}`).catch(error => ({ name: carName(), values: [], failed: error.message }))
+  openDialog(() => ({
+    title: car.name, side: true, content: [
+      car.failed ? message({ title: 'The values are missing', text: car.failed }) : h('p', { class: 'note' }, 'Estimates can be wrong. The consumption gets better with the drives of the app, or set your own number.'),
+      h('dl', { class: 'grid' }, car.values.map(({ name, value, origin }) => h('div', {}, h('dt', {}, name), h('dd', {}, value, h('span', { class: 'muted small', style: 'display: block' }, origins[origin] ?? origin))))),
+      car.source && h('p', { class: 'note' }, `Data: ${car.source}. Nobody has checked it for yabrp.`),
+    ],
+  }))
+}
 const vehiclePage = () => ({
   title: 'Vehicle', side: true, content: [
     h('h2', {}, 'Your car'),
-    h('div', { class: 'list' }, cars.map(car => {
-      const row = button('item', car.id, async () => { kept.car = car.id; keep(); numbers = { automatic: true, changedMs: 0 }; await loadNumbers(); drawDialog() }, icon('car'), h('span', { class: 'grow' }, car.name), car.id === kept.car && icon('check'))
-      row.setAttribute('aria-pressed', car.id === kept.car)
-      return row
-    })),
+    h('div', { class: 'list' },
+      item('car', carName() ?? 'Choose your car', '', () => openDialog(carPage())),
+      kept.car && item('info', 'What yabrp knows about it', '', openKnown)),
     ...loadCards(),
     ...numbersCards(),
     h('h2', {}, 'How you drive'),
@@ -530,7 +574,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
     const mine = ++asking
     all = found = failed = null
     drawDialog()
-    try { const got = await api('/chargers', { vehicleId: kept.car, line, withinM, minKw }); if (mine !== asking) return; all = got.filter(one => one.charger.id !== not); filter() } catch (error) { if (mine !== asking) return; failed = error.message }
+    try { const got = await api('/chargers', { vehicleId: kept.car ?? cars[0]?.id, line, withinM, minKw }); if (mine !== asking) return; all = got.filter(one => one.charger.id !== not); filter() } catch (error) { if (mine !== asking) return; failed = error.message }
     if (pages.at(-1) === page) drawDialog()
   }
   const choices = () => {
@@ -602,13 +646,29 @@ function tag(one) {
   return one.name ?? (stops(one) < stops(best) ? 'Fewer stops' : one.totals.energyWh > 0 && one.totals.energyWh < best.totals.energyWh * .97 ? 'Saves energy'
     : one.totals.chargeMinutes < best.totals.chargeMinutes - 5 ? 'Less charging' : one.totals.distanceM < best.totals.distanceM * .98 ? 'Shorter' : null)
 }
-const plugsOf = charger => charger.plugs ? count(charger.plugs, 'plug') : null
+const plugsOf = charger => freeOf(charger.now) ?? (charger.plugs ? count(charger.plugs, 'plug') : null)
+/** "2 of 4 free, 3 min ago". Null when nobody knows, or when it is too old to help. */
+function freeOf(now) {
+  const age = now && (Date.now() - now.atMs) / 60000
+  if (!now || age > 30) return null
+  const what = now.broken === now.known ? 'Out of order' : `${now.free} of ${now.known} free`
+  return `${what}${now.wholeStation ? ', all plugs of the station' : ''}, ${age < 1 ? 'just now' : `${minutes(age)} ago`}`
+}
+/** Asks for news about the plugs of the plan that is open. */
+async function askPlugs() {
+  if (view !== 'plan' && view !== 'stop' || !result || document.hidden) return
+  const mine = result, news = await api(`/plans/${mine.id}/plugs`).catch(() => null)
+  if (!news || mine !== result) return
+  for (const stop of mine.plans.flatMap(one => one.stops)) if (stop.charger && news[stop.charger.id] && news[stop.charger.id].known) stop.charger.now = news[stop.charger.id]
+  if (!$('dialog').open) render(true)
+}
+setInterval(askPlugs, 5 * 60000)
 
 // ---- A trip inside a link. The part after # never reaches a server. The app has the same in TripLink.kt.
 
 function tripAddress() {
   const trip = {
-    stops: kept.trip.map(({ label, lat, lon, charger, wish }) => ({ label, lat, lon, charger: charger?.id, arrive: wish?.arrive, chargeTo: wish?.chargeTo, stay: wish?.stay, leaveAt: wish?.leaveAt ? Date.parse(wish.leaveAt) : undefined })),
+    stops: kept.trip.map(({ label, lat, lon, charger, wish, googleMs }) => ({ label, lat, lon, googleMs, charger: charger?.id, arrive: wish?.arrive, chargeTo: wish?.chargeTo, stay: wish?.stay, leaveAt: wish?.leaveAt ? Date.parse(wish.leaveAt) : undefined })),
     battery: kept.battery, leaveAt: leaveAt ? Date.parse(leaveAt) : undefined,
   }
   const bytes = new TextEncoder().encode(JSON.stringify(trip))
@@ -624,7 +684,7 @@ function readTrip(hash) {
       if (!(Math.abs(stop.lat) <= 90 && Math.abs(stop.lon) <= 180)) throw new Error()
       const inside = i > 0 && i < length - 1, time = number(stop.leaveAt, 0, 4e12)
       const wish = Object.fromEntries(Object.entries({ arrive: number(stop.arrive, 0, 100), chargeTo: number(stop.chargeTo, 0, 100), stay: number(stop.stay, 0, 20160), leaveAt: time && local(time) }).filter(([, value]) => value != null))
-      return { label: String(stop.label || 'Place').slice(0, 200), lat: +stop.lat, lon: +stop.lon, ...(inside && { wish, ...(stop.charger && { charger: { id: String(stop.charger).slice(0, 200) }, chosen: true }) }) }
+      return { label: String(stop.label || 'Place').slice(0, 200), lat: +stop.lat, lon: +stop.lon, googleMs: number(stop.googleMs, 0, Date.now()), ...(inside && { wish, ...(stop.charger && { charger: { id: String(stop.charger).slice(0, 200) }, chosen: true }) }) }
     })
     return stops.length > 1 && stops.length <= 27 ? { stops, battery: number(trip.battery, 0, 100), leaveAt: number(trip.leaveAt, 0, 4e12) } : null
   } catch { return null }
@@ -638,8 +698,33 @@ const sharePage = () => {
     title: 'Share this trip', content: [
       link, h('p', { style: 'height: 12px' }), button('primary', 'copy the link', copy, 'Copy the link'), h('p', { style: 'height: 8px' }),
       /Android/.test(navigator.userAgent) && h('a', { class: 'secondary', href: `yabrp://trip/${new URL(link.value).hash}` }, 'Open in the app'), done,
+      result?.plan.status === 'ok' && [h('h2', {}, 'For somebody without your code'), button('secondary', 'links', openLinks, 'A link that only shows this plan')],
     ],
   }
+}
+/** Links that open one plan in a browser, read-only. The server tells the address of a link only once. */
+async function openLinks() {
+  const wish = { days: 7, exactStart: false }
+  let links = [], fresh = null, failed = null
+  const load = async () => { try { links = await api('/links'); failed = null } catch (error) { failed = error.message } }
+  const act = async work => { try { await work(); await load() } catch (error) { failed = error.message } drawDialog() }
+  await load()
+  openDialog(() => {
+    const field = fresh && h('input', { class: 'box', readonly: true, value: new URL(fresh.path, location).href, 'aria-label': 'The new link', onfocus: event => event.target.select() })
+    const copy = async () => { try { await navigator.clipboard.writeText(field.value) } catch { field.select(); document.execCommand('copy') } say('Copied') }
+    return {
+      title: 'Links to this plan', content: [
+        failed && message({ text: failed }),
+        fresh ? [field, h('p', { style: 'height: 12px' }), button('primary', 'copy', copy, 'Copy the link'), h('p', { class: 'note' }, 'Copy it now. The server does not keep it.')]
+          : [segments('How long', [[1, '1 day'], [7, '7 days'], [30, '30 days']], wish.days, days => { wish.days = days; drawDialog() }), h('p', { style: 'height: 12px' }),
+            segments('Your start', [[false, 'Hide my start'], [true, 'Show it']], wish.exactStart, exact => { wish.exactStart = exact; drawDialog() }),
+            h('p', { class: 'note' }, wish.exactStart ? 'Whoever has the link sees where you start, to the metre.' : 'The link shows only a square of about 5 by 5 km around your start, and no road inside of it. All other stops are exact.'),
+            h('p', { style: 'height: 12px' }), button('primary', 'make the link', () => act(async () => { fresh = await api(`/plans/${result.id}/links`, wish) }), 'Make the link')],
+        links.length > 0 && [h('h2', {}, 'Links that work now'), h('div', { class: 'list' }, links.map(one =>
+          item('trash-2', one.name, `until ${new Date(one.expiresMs).toLocaleDateString()}`, () => act(() => api(`/links/${one.id}`, undefined, undefined, 'DELETE'))))), h('p', { class: 'note' }, 'Tap one to take it back. It stops at once.')],
+      ],
+    }
+  })
 }
 
 // ---- The panel, one function per view
@@ -650,8 +735,15 @@ const message = ({ title, text, again, info }) => h('div', { class: info ? 'mess
 const optionsButton = () => round('sliders-horizontal', 'Plan options', () => openDialog(optionsPage))
 const heading = text => h('h1', { tabindex: -1 }, text)
 const vehicleCard = () => card(
-  h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, [cars.find(car => car.id === kept.car)?.name ?? 'No car yet', load()?.name.toLowerCase()].filter(Boolean).join(', ')), round('settings', 'Vehicle settings', () => openDialog(vehiclePage))),
-  batterySlider('Battery now'))
+  h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, [carName() ?? 'Choose your car', load()?.name.toLowerCase()].filter(Boolean).join(', ')), round('settings', 'Vehicle settings', () => openDialog(kept.car ? vehiclePage : carPage()))),
+  batterySlider('Battery now'),
+  fromCar && Math.round(fromCar.soc) !== kept.battery && button('secondary', 'battery from the car', () => { kept.battery = Math.round(fromCar.soc); keep(); render(true) }, icon('battery-charging'), `Use ${percent(fromCar.soc)}, what the car said ${fromCar.age < 90 ? 'just now' : `${minutes(fromCar.age / 60)} ago`}`))
+/** The battery that a phone or another tool has sent in the last hour. */
+let fromCar = null
+async function askCar() {
+  const last = await api('/telemetry/latest').catch(() => null)
+  fromCar = last?.sample.soc != null && last.ageS < 3600 ? { soc: last.sample.soc, age: last.ageS } : null
+}
 
 const views = {
   home: () => {
@@ -666,7 +758,7 @@ const views = {
   search: () => {
     const input = h('input', { value: '', maxlength: 200, placeholder: target === 0 ? 'Where do you start?' : 'Where to?', 'aria-label': target === 0 ? 'Search a start' : 'Search a place', enterkeyhint: 'search', autocomplete: 'off' })
     const list = h('div', {})
-    const pick = place => { kept.trip[target] = place; kept.recent = [place, ...kept.recent.filter(old => old.label !== place.label)].slice(0, 6); keep(); go('edit', 0, true) }
+    const pick = found => { const place = server?.sources === 'google' && !found.googleMs ? { ...found, googleMs: Date.now() } : found; kept.trip[target] = place; kept.recent = [place, ...kept.recent.filter(old => old.label !== place.label)].slice(0, 6); keep(); go('edit', 0, true) }
     const show = (places, name) => list.replaceChildren(h('div', { class: 'list' }, places.map(place => button('item', place.label, () => pick(place), icon(name),
       h('span', { class: 'grow' }, shortName(place.label), h('span', { class: 'muted small', style: 'display: block' }, place.label.split(', ').slice(1).join(', ')))))))
     const recent = () => kept.recent.length ? show(kept.recent, 'history') : list.replaceChildren(h('p', { class: 'note', style: 'text-align: center; padding: 16px' }, 'Your last places appear here.'))
@@ -681,7 +773,7 @@ const views = {
       found = []
       list.replaceChildren(h('p', { class: 'note', style: 'text-align: center; padding: 16px' }, 'Searching…'))
       try {
-        const places = (await api('/destinations/search', { text })).filter(place => place.label)
+        const places = (await api('/destinations/search', { text })).filter(place => place.label).map(place => place.placeId ? { ...place, googleMs: Date.now() } : place)
         if (shown !== text) return
         found = places
         if (found.length) show(found, 'map-pin')
@@ -1096,7 +1188,7 @@ function drawMap() {
     const { stops } = result.plans[picked], own = picked && result.plans[picked].polyline, points = decode(own || result.plan.polyline)
     const line = (track, color, options) => L.polyline(track, { color, weight: 6, interactive: false, ...options }).addTo(layer)
     line(points, colour('--panel'), { weight: 10, opacity: .8 })
-    line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : {})
+    line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : result.plan.estimated && !picked ? { dashArray: '1 9' } : {})
     let passed = 0
     stops.forEach((stop, i) => {
       for (const { name, fromLat, fromLon, toLat, toLon } of stop.ferries) {
@@ -1178,6 +1270,7 @@ function loadingText(loading) {
 async function plan() {
   const missing = kept.trip.findIndex(place => !place)
   if (missing >= 0) return go('search', missing)
+  if (!kept.car) return openDialog(carPage(plan))
   problem = null
   const mine = planning = new AbortController(), began = Date.now(), asked = request()
   render()
@@ -1195,15 +1288,17 @@ async function plan() {
       await pause(reply.retryAfterS, mine.signal)
       reply = await api('/plans', asked, mine.signal)
     }
-    const { plan } = reply
+    const { plan, id } = reply
     planning = null
     if (plan.stops.length) {
-      result = { plan, plans: [plan, ...plan.alternatives], asked: JSON.stringify(asked), start: asked.departure ? Date.parse(asked.departure) : Date.now() }
+      result = { id, plan, plans: [plan, ...plan.alternatives], asked: JSON.stringify(asked), start: asked.departure ? Date.parse(asked.departure) : Date.now() }
       for (const stop of result.plans.flatMap(one => one.stops)) if (stop.charger?.network && !kept.networks.includes(stop.charger.network)) kept.networks.push(stop.charger.network)
       kept.networks.sort((a, b) => a.localeCompare(b))
       keep()
       picked = 0
       go('plan')
+      // The first plan in a country can be faster than its news about free plugs.
+      setTimeout(askPlugs, 10000)
       say(plan.status === 'ok' ? `Plan ready. ${minutes(plan.totals.totalMinutes)}, ${count(plan.stops.filter(stop => stop.charger).length, 'charge stop')}.` : `This trip does not work. ${plan.reason}`)
       return
     }

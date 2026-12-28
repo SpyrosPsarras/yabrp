@@ -1,5 +1,6 @@
 package yabrp.server.dataserver
 
+import io.ktor.client.HttpClient
 import io.ktor.http.CacheControl
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -27,15 +28,30 @@ import io.ktor.server.routing.localPort
 import io.ktor.server.routing.routing
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
+import yabrp.server.chargers.Access
+import yabrp.server.chargers.CHARGER_FILES
+import yabrp.server.chargers.bestSource
 import yabrp.server.chargers.countries
 import yabrp.server.chargers.importClient
+import yabrp.server.chargers.open
+import yabrp.server.chargers.readCountryFile
 import yabrp.server.chargers.setting
-import yabrp.server.structures.RoadStructures
-import yabrp.server.structures.StructureList
-import yabrp.server.structures.overpassStructures
+import yabrp.server.chargers.writeCountryFile
+import yabrp.server.files.FileKeeper
+import yabrp.server.files.FileStore
+import yabrp.server.files.Made
+import yabrp.server.files.StoredFile
+import yabrp.server.files.sha256
+import yabrp.server.plugs.LiveFeed
+import yabrp.server.plugs.NobilStream
+import yabrp.server.plugs.PLUG_FILES
+import yabrp.server.plugs.openPlugFeeds
+import yabrp.server.plugs.writePlugs
+import yabrp.server.places.PLACE_FILES
+import yabrp.server.places.placeKeeper
+import yabrp.server.structures.STRUCTURE_FILES
+import yabrp.server.structures.overpassStructureKeeper
 import yabrp.server.visitor
 import java.nio.file.Path
 import java.time.Duration
@@ -43,7 +59,6 @@ import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 
 private const val PORT = 8090
@@ -62,18 +77,19 @@ fun main() {
         "Set YABRP_DATA_COUNTRIES to country codes, for example NO,SE"
     }
     val dataDir = Path.of(env.setting("YABRP_DATA_DIR") ?: "/data")
-    val files = CountryFiles(dataDir.resolve("shared"), countries)
+    val files = FileStore(dataDir.resolve("shared"), listOf(CHARGER_FILES, STRUCTURE_FILES, PLUG_FILES, PLACE_FILES), countries.toSet())
     val client = importClient()
-    val imports = Imports(files, env, client, dataDir)
-    val structures = RoadStructures(dataDir.resolve("structures"), overpassStructures(env, client))
-    CoroutineScope(Dispatchers.IO).launch { structures.keepFresh { countries.toSet() } }
-    CoroutineScope(Dispatchers.IO).launch {
-        while (true) {
-            imports.importDue()
-            // Not more often: a large country costs the free Overpass server minutes, also when it fails.
-            delay(6.hours)
-        }
-    }
+    // To add a kind of data, add it to the list above and its keeper here.
+    val keepers = listOfNotNull(
+        chargerKeeper(env, client, files, dataDir), overpassStructureKeeper(env, client, files),
+        // Not by itself, because it loads the whole map of each country.
+        if (env.setting("YABRP_DATA_PLACES") == "1") placeKeeper(client, files, dataDir) else null,
+    )
+    val background = CoroutineScope(Dispatchers.IO)
+    for (keeper in keepers) background.launch { keeper.keep { countries.toSet() } }
+    val nobil = env.setting("YABRP_NOBIL_LIVE_KEY")?.let { key -> NobilStream(client, key).also { background.launch { it.run() } } }
+    val plugs = plugKeeper(env, client, files, nobil)
+    background.launch { plugs.keep { plugCountries(files, countries.toSet(), nobil) } }
     val address = env.setting("YABRP_DATA_HOST") ?: "0.0.0.0"
     embeddedServer(
         Netty,
@@ -89,24 +105,47 @@ fun main() {
             responseWriteTimeoutSeconds = 60
         },
     ) {
-        dataServer(files, env.setting("YABRP_DATA_BEHIND_PROXY") == "1", Metrics(imports.failures), structures = structures)
+        dataServer(files, env.setting("YABRP_DATA_BEHIND_PROXY") == "1", Metrics { (keepers + plugs).sumOf { it.failures.get() } })
     }.start(wait = true)
+}
+
+/** The chargers from the best source for each country, once a day. After a failure not before 6 hours, because a large country costs the free Overpass server minutes. */
+fun chargerKeeper(env: Map<String, String>, client: HttpClient, files: FileStore, dataDir: Path) = FileKeeper(
+    files, CHARGER_FILES, every = Duration.ofDays(1), retry = Duration.ofHours(6), env, outdated = { it.entry.source != bestSource(it.entry.country, env).name },
+) { country ->
+    val source = bestSource(country, env)
+    val importer = source.open(Access(client, env, dataDir, forSharing = true))
+    Made(writeCountryFile(country, source, importer.chargers(country)), importer.asOf)
+}
+
+/** The countries that have a feed of free plugs for the chargers that are here. */
+fun plugCountries(files: FileStore, countries: Set<String>, nobil: LiveFeed?) = countries.filter { country ->
+    val source = files.find(CHARGER_FILES.name, country)?.entry?.source
+    if (nobil != null && source in nobil.sources) nobil.snapshot() != null else openPlugFeeds.any { country in it.countries && source in it.sources }
+}.toSet()
+
+/** Which plugs are free, every five minutes. Only of the chargers that this server hands out. */
+fun plugKeeper(env: Map<String, String>, client: HttpClient, files: FileStore, nobil: LiveFeed?) = FileKeeper(files, PLUG_FILES, every = Duration.ofMinutes(5), retry = Duration.ofMinutes(5), env) { country ->
+    val chargers = files.find(CHARGER_FILES.name, country)!!
+    val feed = openPlugFeeds.find { country in it.countries && chargers.entry.source in it.sources }
+    val snapshot = feed?.read(client) ?: checkNotNull(nobil?.snapshot()) { "NOBIL's stream has said nothing yet" }
+    val stations = readCountryFile(chargers.bytes, country).chargers
+    val has = if (snapshot.byStation) stations.map { it.id.substringAfter(':') } else stations.flatMap { it.connectors }.flatMap { it.ids }
+    Made(writePlugs(country, chargers.entry.source, snapshot, has.toSet()), snapshot.at)
 }
 
 /** Whole countries and nothing else. No request is logged. */
 fun Application.dataServer(
-    files: CountryFiles,
+    files: FileStore,
     behindProxy: Boolean = false,
     metrics: Metrics = Metrics(),
     kilobytesPerMinute: Int = 100_000,
-    structures: RoadStructures? = null,
 ) {
-    fun kilobytes(call: ApplicationCall): Int {
-        val path = call.request.path()
-        val name = path.substringAfterLast('/')
-        val bytes = if ("/structures/" in path) structures?.bytes(name.removeSuffix(".json.gz")) else files.file(name)?.bytes
-        return (bytes?.size ?: 0) / 1_000
+    fun file(call: ApplicationCall): StoredFile? {
+        val (kind, name) = call.request.path().removePrefix("/v1/").split('/').takeIf { it.size == 2 } ?: return null
+        return if (name.endsWith(".json.gz")) files.find(kind, name.removeSuffix(".json.gz")) else null
     }
+    fun kilobytes(call: ApplicationCall) = (file(call)?.bytes?.size ?: 0) / 1_000
 
     // Both limits count kilobytes. A yabrp server asks once a day for the list and for the countries that changed.
     // The addresses are in memory only, for some minutes.
@@ -129,15 +168,10 @@ fun Application.dataServer(
         // The address comes first, so that one visitor cannot use up the total.
         rateLimit(perAddress) {
             rateLimit(inTotal) {
-                get("/v1/countries.json") { call.send(files.list, ContentType.Application.Json) }
-                get("/v1/chargers/{file}") {
-                    val file = files.file(call.parameters["file"].orEmpty())
-                    if (file == null) call.respond(HttpStatusCode.NotFound) else call.send(file, ContentType.Application.GZip)
-                }
-                get("/v1/structures.json") { call.send(Published(Json.encodeToString(structures?.list ?: StructureList(emptyList())).toByteArray()), ContentType.Application.Json) }
-                get("/v1/structures/{file}") {
-                    val bytes = structures?.bytes(call.parameters["file"].orEmpty().removeSuffix(".json.gz"))
-                    if (bytes == null) call.respond(HttpStatusCode.NotFound) else call.send(Published(bytes), ContentType.Application.GZip)
+                get("/v1/files.json") { files.list().let { call.send(it, "\"${sha256(it)}\"", ContentType.Application.Json) } }
+                get("/v1/{kind}/{file}") {
+                    val file = file(call)
+                    if (file == null) call.respond(HttpStatusCode.NotFound) else call.send(file.bytes, file.etag, ContentType.Application.GZip)
                 }
             }
         }
@@ -145,15 +179,15 @@ fun Application.dataServer(
     }
 }
 
-private suspend fun ApplicationCall.send(file: Published, type: ContentType) {
-    response.header(HttpHeaders.ETag, file.etag)
+private suspend fun ApplicationCall.send(bytes: ByteArray, etag: String, type: ContentType) {
+    response.header(HttpHeaders.ETag, etag)
     response.cacheControl(CacheControl.MaxAge(3_600, visibility = CacheControl.Visibility.Public))
     val known = request.header(HttpHeaders.IfNoneMatch).orEmpty().split(',').map { it.trim().removePrefix("W/") }
-    if (file.etag in known) respond(HttpStatusCode.NotModified) else respondBytes(file.bytes, type)
+    if (etag in known) respond(HttpStatusCode.NotModified) else respondBytes(bytes, type)
 }
 
 /** Numbers without addresses, in the Prometheus text format. */
-class Metrics(private val importFailures: AtomicLong = AtomicLong()) {
+class Metrics(private val importFailures: () -> Long = { 0 }) {
     private val requests = ConcurrentHashMap<Int, AtomicLong>()
     private val sentBytes = AtomicLong()
 
@@ -164,14 +198,16 @@ class Metrics(private val importFailures: AtomicLong = AtomicLong()) {
         }
     }
 
-    fun text(files: CountryFiles) = buildString {
+    fun text(files: FileStore) = buildString {
         for ((status, count) in requests.toSortedMap()) appendLine("yabrp_data_requests_total{status=\"$status\"} $count")
         appendLine("yabrp_data_sent_bytes_total $sentBytes")
-        appendLine("yabrp_data_import_failures_total $importFailures")
-        for (entry in files.entries) {
-            val labels = "{country=\"${entry.country}\",source=\"${entry.source}\"}"
-            appendLine("yabrp_data_stations$labels ${entry.stations}")
-            appendLine("yabrp_data_age_seconds$labels ${Duration.between(Instant.parse(entry.imported), Instant.now()).seconds}")
+        appendLine("yabrp_data_import_failures_total ${importFailures()}")
+        for (file in files.all) {
+            val entry = file.entry
+            val labels = "{kind=\"${entry.kind}\",country=\"${entry.country}\",source=\"${entry.source}\"}"
+            appendLine("yabrp_data_count$labels ${entry.count}")
+            appendLine("yabrp_data_age_seconds$labels ${Duration.between(Instant.parse(entry.asOf), Instant.now()).seconds}")
+            appendLine("yabrp_data_check_age_seconds$labels ${Duration.between(file.checked, Instant.now()).seconds}")
         }
     }
 }

@@ -1,5 +1,6 @@
 package yabrp.android
 
+import android.view.WindowManager
 import android.graphics.Color.TRANSPARENT as Transparent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -86,6 +87,7 @@ import yabrp.android.drive.OTHER_ROADS
 import yabrp.android.drive.OfflinePill
 import yabrp.android.drive.SpeedPill
 import yabrp.android.drive.StartBattery
+import yabrp.android.drive.GuessCard
 import yabrp.android.drive.TurnCard
 import yabrp.android.drive.asStop
 import yabrp.android.drive.askThenDrive
@@ -123,6 +125,9 @@ fun YabrpApp(model: Model) {
         model.openNavigation()
         app.turnedAway.value = true
     }
+    val screenOn by app.screenOn.collectAsState()
+    // Android looks at it only while yabrp is in front.
+    LaunchedEffect(screenOn) { if (screenOn) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     // A drive runs on when the user looks at something else, so every other page says so.
     val strip = live.running && !locked && (state.screen != Screen.NAVIGATION || pages.open)
     // The icons of the status bar must stand out from the app, not from the device setting. The strip is light in the dark look, and the other way round.
@@ -226,7 +231,7 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
         Modifier.padding(start = side(covered.left) + 8.dp, top = side(covered.top) + 8.dp, end = side(covered.right) + 8.dp).width(minOf(wide - 16.dp, 480.dp)),
         Arrangement.spacedBy(8.dp),
     ) {
-        turn?.let { TurnCard(it, live.rerouting, Modifier) }
+        if (turn != null) TurnCard(turn, live, Modifier) else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
         // Google draws its own card at the top.
         if (!google) Between { BatteryPill(live); SpeedPill(live) }
         // The drive goes on, so it is a sign and not a warning.

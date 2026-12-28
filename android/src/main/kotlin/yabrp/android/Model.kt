@@ -1,8 +1,8 @@
 package yabrp.android
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -40,6 +40,7 @@ import yabrp.shared.share.Shared
 import yabrp.shared.share.SharedPlace
 import java.io.IOException
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 enum class Screen { SETUP, CAR, HOME, FORM, SEARCH, PLAN, ALTERNATIVES, STOP, CHARGERS, SPOT, NAVIGATION }
@@ -352,7 +353,7 @@ class Model(
 
     private suspend fun renew(place: Place): Place? {
         place.link?.let { link ->
-            val at = runCatching { withContext(Dispatchers.IO) { expand(link) }.reversed().map(ShareParser::parse).firstOrNull { it.kind == ShareKind.PLACE } }.getOrNull()?.places?.singleOrNull()
+            val at = runCatching { withContext(network) { expand(link) }.reversed().map(ShareParser::parse).firstOrNull { it.kind == ShareKind.PLACE } }.getOrNull()?.places?.singleOrNull()
             if (at?.lat != null && at.lon != null) return place.copy(lat = at.lat, lon = at.lon, googleMs = now())
         }
         if (place.label == PIN) return null
@@ -464,6 +465,32 @@ class Model(
             } catch (e: IOException) {
                 set { copy(busy = null, error = "Cannot open the shared link. Check the internet connection of this phone.") }
             }
+        }
+    }
+
+    /**
+     * The first plan in a country can come before its chargers. Then the server says when to ask again, and yabrp waits and does that.
+     * Meanwhile the screen says what the server loads.
+     */
+    private suspend fun planned(request: PlanRequest): PlanResponse {
+        // Not a child, so that a slow answer about the loading does not hold up the plan.
+        val telling = scope.launch {
+            while (true) {
+                delay(TELL_MS)
+                val text = try { loadingText(client().status().loading) } catch (_: ServerException) { null } ?: continue
+                set { if (busy == null) this else copy(waitHint = text) }
+            }
+        }
+        try {
+            var reply = client().plan(request)
+            var tries = 0
+            while (reply.plan.status != PlanStatus.OK && tries++ < 5) {
+                delay((reply.retryAfterS ?: break).coerceIn(1, 600).seconds)
+                reply = client().plan(request)
+            }
+            return reply
+        } finally {
+            telling.cancel()
         }
     }
 
@@ -657,7 +684,7 @@ class Model(
                     wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(),
                 )
             }
-            show(now, client().plan(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues)))
+            show(now, planned(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues)))
         }
     }
 
@@ -685,7 +712,7 @@ class Model(
                 stops.first().departurePercent ?: now.battery.toDouble(),
                 vehicle.id, departure(now), now.wishes.run { if (dry) copy(avoidFerries = true) else this }, now.carValues,
             )
-            val response = client().plan(request)
+            val response = planned(request)
             val problem = problem(response.plan)
             when {
                 problem != null -> set { copy(error = "This way does not work now. ${problem.second}") }
@@ -985,7 +1012,7 @@ class Model(
             return set {
                 copy(
                     screen = Screen.FORM, error = null, notice = "A trip from a link. Check the battery, then tap Plan.",
-                    stops = trip.stops.mapIndexed { i, stop -> stop.place(inside = i in 1 until trip.stops.lastIndex) },
+                    stops = trip.stops.mapIndexed { i, stop -> stop.place(inside = i in 1 until trip.stops.lastIndex, now()) },
                     battery = trip.battery ?: battery, batteryTyped = trip.battery != null || batteryTyped, leaveAt = trip.leaveAt,
                 )
             }
@@ -998,7 +1025,7 @@ class Model(
         }
         set { copy(screen = Screen.FORM) }
         work("Reading the shared link") {
-            val link = withContext(Dispatchers.IO) { expand(url) }.reversed().map(ShareParser::parse).firstOrNull { it.kind != ShareKind.UNKNOWN }
+            val link = withContext(network) { expand(url) }.reversed().map(ShareParser::parse).firstOrNull { it.kind != ShareKind.UNKNOWN }
             when (link?.kind) {
                 ShareKind.PLACE, ShareKind.DIRECTIONS -> fill(link, words, url)
                 ShareKind.LIST -> set { copy(error = "This link is a list of places. Share one place or directions instead.") }
@@ -1029,6 +1056,7 @@ class Model(
     }
 
     private companion object {
+        const val TELL_MS = 3_000L
         const val SLOW = "A new long trip can take a minute or two."
         const val KEEP_MS = 29 * 86_400_000L
         const val ALONG_M = 3_000.0

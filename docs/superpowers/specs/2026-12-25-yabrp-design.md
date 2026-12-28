@@ -679,7 +679,7 @@ The project runs one data server on the internet. It holds the keys, imports eac
 How it works:
 
 - It is the yabrp server program with the argument `data-server` (P76). It uses no database.
-- `/v1/countries.json` lists the countries with source, licence, credit, time of the last good import, number of stations, size and SHA-256. `/v1/chargers/NO.json.gz` is one country. Nothing else can be asked for (P77). So the server cannot learn where someone drives.
+- `/v1/files.json` lists the files with kind, country, source, licence, credit, age, number of entries, size and SHA-256. `/v1/chargers/NO.json.gz` is one of them. Nothing else can be asked for (P77). So the server cannot learn where someone drives.
 - A yabrp server reads the list once a day. It downloads a country only when its SHA-256 changed. Other clients can use the `ETag`.
 - The data is in yabrp's own format: ID, name, position, network, plugs, power, number of plugs, time of the last change and credit. Contact fields, comments, editor names and addresses are never read into it. A name or network text with an email address or 8 or more digits in a row, such as a phone number, is dropped (P78). A person's name in the owner field of a station cannot be recognised. Look for it in the first real NOBIL import (I30).
 - If an import fails, the last good file stays, also after a restart. An import with less than half of the stations of the day before counts as failed.
@@ -705,7 +705,7 @@ What a self-hoster notices when it goes wrong:
 
 A gap for I7: the yabrp server knows when it last asked, but does not store how old the data on the shared server is. The list has that time as `imported`. The status and admin page must show it, or a source that stopped stays hidden.
 
-Later: live charger status (I21), not in this version. The design would stay the same. The data server keeps one connection to NOBIL's real-time stream, which sends `nobilId`, `evseUId` and `status` for each change, and holds the latest status in memory. It serves one small file per country, for example `/v1/status/NO.json.gz`, made new every minute or so. The yabrp server asks for the whole country, never for the stations on a route. It must ask on a fixed schedule and not only during a trip, because otherwise the server learns when someone drives. That is far more traffic than one file a day, so it is a setting that is off by default. The charger file then needs the `evseUId` of each connector. Check the terms of the real-time product first. They are separate from F36.
+Live charger status (I21) is there since 28 December 2026, a bit different from what follows. [docs/data-server.md](../../data-server.md#free-plugs) has how it works. What was planned: The design would stay the same. The data server keeps one connection to NOBIL's real-time stream, which sends `nobilId`, `evseUId` and `status` for each change, and holds the latest status in memory. It serves one small file per country, for example `/v1/status/NO.json.gz`, made new every minute or so. The yabrp server asks for the whole country, never for the stations on a route. It must ask on a fixed schedule and not only during a trip, because otherwise the server learns when someone drives. That is far more traffic than one file a day, so it is a setting that is off by default. The charger file then needs the `evseUId` of each connector. Check the terms of the real-time product first. They are separate from F36.
 
 ## 7. Architecture
 

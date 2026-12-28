@@ -4,6 +4,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.UserAgent
+import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.client.plugins.websocket.pingInterval
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
@@ -21,6 +23,7 @@ import kotlinx.serialization.json.contentOrNull
 import org.slf4j.LoggerFactory
 import yabrp.server.db.Database
 import yabrp.server.db.migrate
+import yabrp.server.files.SharedFiles
 import yabrp.server.planner.Charger
 import java.nio.file.Path
 import java.time.Instant
@@ -32,6 +35,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
 private val log = LoggerFactory.getLogger("yabrp.chargers")
@@ -59,6 +63,8 @@ fun main(args: Array<String>) {
 fun importClient() = HttpClient(Java) {
     // The Overpass and NOBIL terms ask for a name and a way to reach the project.
     install(UserAgent) { agent = "yabrp/0.1 (+https://github.com/SpyrosPsarras/yabrp)" }
+    // For NOBIL's stream.
+    install(WebSockets) { pingInterval = 30.seconds }
     install(HttpTimeout) {
         connectTimeoutMillis = 30_000
         requestTimeoutMillis = 300_000
@@ -173,7 +179,7 @@ fun chargerImporter(country: String, env: Map<String, String>, client: HttpClien
         else -> error("YABRP_CHARGER_SOURCE can be shared, own, open or osm")
     }
     return source?.open(Access(client, env, dataDir, forSharing = false))
-        ?: SharedImporter(client, checkNotNull(shared) { "The shared data server has no address yet. Set YABRP_DATA_URL" }, dataDir.resolve("charger-cache"))
+        ?: SharedImporter(SharedFiles(client, checkNotNull(shared) { "The shared data server has no address yet. Set YABRP_DATA_URL" }), dataDir.resolve("charger-cache"))
 }
 
 internal suspend fun HttpResponse.textOrFail(source: String): String {

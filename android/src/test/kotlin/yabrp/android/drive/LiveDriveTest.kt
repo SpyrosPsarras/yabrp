@@ -2,10 +2,8 @@ package yabrp.android.drive
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -14,6 +12,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import yabrp.android.MainThread
 import yabrp.android.TinyServer
 import yabrp.android.YabrpClient
 import yabrp.shared.api.LiveReply
@@ -26,7 +25,6 @@ import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanTotals
-import java.util.concurrent.Executors
 
 class LiveDriveTest {
     private val json = Json { ignoreUnknownKeys = true }
@@ -50,15 +48,12 @@ class LiveDriveTest {
     private val shown = mutableListOf<PlanResponse>()
 
     /** Like the main thread of the app: an answer of the server never comes in the middle of a sample. */
-    private val one = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-    private val drive = LiveDrive(CoroutineScope(SupervisorJob() + one), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 5_000.0 }
+    private val main = MainThread()
+    private val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 5_000.0 }
     private val state get() = drive.state.value
 
     @After
-    fun close() {
-        server.close()
-        one.close()
-    }
+    fun close() = server.close()
 
     private fun demo(plan: PlanResponse, kind: DemoKind, toKm: Double, each: () -> Unit = {}): DemoDrive {
         drive.start(plan, demo = true)
@@ -68,12 +63,17 @@ class LiveDriveTest {
     private fun DemoDrive.driveTo(km: Double, each: () -> Unit = {}) {
         while ((state.status?.distanceM ?: 0.0) < km * 1000) {
             val sample = next() ?: return
-            runBlocking(one) { drive.add(sample) }
+            drive.add(sample)
+            // The answer of the server takes no time here. MovingCarTest has the slow ones.
+            main.idle()
             each()
         }
     }
 
-    private fun waitFor(what: (DriveState) -> Boolean) = runBlocking { withTimeout(10_000) { drive.state.first(what) } }
+    private fun waitFor(what: (DriveState) -> Boolean): DriveState {
+        main.until({ what(state) }) { state.copy(plan = null) }
+        return state
+    }
 
     // The plan and the car agree
 
@@ -226,10 +226,12 @@ class LiveDriveTest {
     @Test
     fun `off the road it follows a new one without a question`() {
         val beside = encodePolyline(List(40) { at(20.0 + it, eastKm = 3.0) })
-        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = beside) }) }
+        // Not faster than the first one, so more battery than planned is no question either.
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = beside, totals = PlanTotals(120_000.0, 500.0, 0.0, 500.0)) }) }
         demo(roadPlan(), DemoKind.NORMAL, 20.0)
         for (i in 0..2) drive.add(at(21.0 + i, eastKm = 3.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon) })
-        waitFor { it.plan?.id == "p2" }
+        main.idle()
+        assertEquals("p2", state.plan!!.id)
         assertFalse(state.asks)
         assertNull(state.message)
     }
@@ -237,9 +239,9 @@ class LiveDriveTest {
     /** On board for this many minutes, at 25 km/h and 3 km beside the road of the plan. A fix every 5 seconds. */
     private fun sail(minutes: Int, after: () -> Unit = {}) {
         for (i in 0 until minutes * 12) {
-            runBlocking(one) { drive.add(at(21.0 + i * 0.03, eastKm = 4.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon, speed = 25.0) }) }
+            drive.add(at(21.0 + i * 0.03, eastKm = 4.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon, speed = 25.0) })
             // The answer comes before the next fix.
-            waitFor { !it.rerouting }
+            main.idle()
             after()
         }
     }
@@ -262,6 +264,95 @@ class LiveDriveTest {
         assertEquals("p2", state.plan!!.id)
         assertEquals(1, server.asked.count { "/replan" in it.line })
         assertTrue(carText(state).title, carText(state).title.startsWith("On the ferry"))
+    }
+
+    @Test
+    fun `after two answers without a road the screen stays calm, until there is one`() {
+        demo(roadPlan(), DemoKind.NORMAL, 20.0)
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(status = PlanStatus.NOTFOUND, reason = "No road") }) }
+        val seen = mutableListOf<Pair<Boolean, Boolean>>()
+        var i = 0
+        // A ferry that the plan does not have, for ten minutes.
+        fun sail(until: Int) {
+            while (i < until) {
+                drive.add(at(21.0 + i * 0.05, eastKm = 3.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon) })
+                seen += state.looksForRoad to state.foundNoRoad
+                main.idle()
+                seen += state.looksForRoad to state.foundNoRoad
+                i++
+            }
+        }
+        sail(120)
+        assertTrue("it goes on trying", server.asked.count { "/replan" in it.line } > 3)
+        assertEquals("looks twice, and then only says so", listOf(false to false, true to false, false to false, true to false, false to true), seen.fold(emptyList<Pair<Boolean, Boolean>>()) { all, one -> if (all.lastOrNull() == one) all else all + one })
+        assertEquals("No new road yet", carText(state).title)
+        assertTrue(carText(state).text, "On the water? yabrp goes on when you land." in carText(state).text)
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = encodePolyline(List(40) { km -> at(20.0 + km, eastKm = 3.0) })) }) }
+        sail(200)
+        assertEquals("p2", state.plan!!.id)
+        assertFalse(state.foundNoRoad)
+    }
+
+    /** What the server gives when its road service does not answer: straight lines from the car, and no turns. */
+    private fun guessed(from: ReplanRequest) = newPlan(from) { it.copy(estimated = true, turns = emptyList(), polyline = encodePolyline(listOf(yabrp.shared.geo.LatLon(from.lat, from.lon), at(120.0)))) }
+
+    @Test
+    fun `a guess never takes the place of a real road by itself, wherever the car is`() {
+        demo(roadPlan(), DemoKind.NORMAL, 20.0)
+        replan = { 200 to json.encodeToString(guessed(it)) }
+        for (i in 0..60) {
+            drive.add(at(21.0 + i * 0.1, eastKm = 3.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon) })
+            main.idle()
+        }
+        assertTrue(server.asked.any { "/replan" in it.line })
+        assertEquals("p1", state.plan!!.id)
+        assertFalse(state.guess)
+    }
+
+    @Test
+    fun `with a guess it asks for the real road by itself, and says why there are no turns`() {
+        val guess = roadPlan().run { copy(id = "guess", plan = plan.copy(estimated = true, turns = emptyList())) }
+        replan = { 200 to json.encodeToString(guessed(it)) }
+        demo(guess, DemoKind.NORMAL, 10.0)
+        assertEquals("guess", state.plan!!.id)
+        assertTrue(carText(state).text, "No turns yet, the road is a guess" in carText(state).text)
+        assertFalse("no sign that comes and goes", state.looksForRoad)
+        val asked = server.asked.count { "/replan" in it.line }
+        // 10 km take 400 seconds.
+        assertTrue("$asked", asked in 2..8)
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(totals = PlanTotals(120_000.0, 500.0, 0.0, 500.0)) }) }
+        for (i in 0..40) {
+            drive.add(at(10.1 + i * 0.125).let { LiveSample(state.status!!.utc + 5, lat = it.lat, lon = it.lon, speed = 90.0) })
+            main.idle()
+        }
+        assertEquals("p2", state.plan!!.id)
+        assertFalse(state.guess)
+        assertFalse(state.asks)
+    }
+
+    @Test
+    fun `a real road takes the place of a guess, also when the car has to drive to it first`() {
+        val guess = roadPlan().run { copy(id = "guess", plan = plan.copy(estimated = true, turns = emptyList())) }
+        // The real road begins 300 m east of the car.
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = encodePolyline(List(80) { km -> at(kmOf(it.lat) + km, eastKm = 0.3) }), totals = PlanTotals(120_000.0, 500.0, 0.0, 500.0)) }) }
+        demo(guess, DemoKind.NORMAL, 3.0)
+        assertEquals("p2", state.plan!!.id)
+        assertTrue(state.toRoad)
+        assertTrue(carText(state).text, "Drive to the road" in carText(state).text)
+        assertFalse(state.looksForRoad || state.foundNoRoad)
+        val now = state.status!!.utc
+        drive.add(at(3.5, eastKm = 0.3).let { LiveSample(now + 20, lat = it.lat, lon = it.lon, speed = 50.0) })
+        assertFalse("it is there", state.toRoad)
+        assertFalse(carText(state).text, "Drive to the road" in carText(state).text)
+    }
+
+    @Test
+    fun `a guess is dashed on the map, and a real road is not`() {
+        val guess = roadPlan().run { copy(plan = plan.copy(estimated = true, turns = emptyList())) }
+        demo(roadPlan(), DemoKind.NORMAL, 3.0)
+        assertFalse(driveScene(state).estimate)
+        assertTrue(driveScene(state.copy(plan = guess)).estimate)
+        assertTrue(yabrp.android.scene(guess.plan).estimate)
     }
 
     @Test
@@ -377,7 +468,7 @@ class LiveDriveTest {
         for (i in 0..400) drive.add(at(i * 0.1).let { LiveSample(5_000.0 + i * 4, lat = it.lat, lon = it.lon) })
         assertEquals("estimate from the plan", facts(state).source)
         val before = state.status!!.stops.first().arrivalPercent
-        val typing = LiveDrive(CoroutineScope(SupervisorJob() + one), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 6_610.0 }
+        val typing = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add) { 6_610.0 }
         typing.start(roadPlan())
         for (i in 0..400) typing.add(at(i * 0.1).let { LiveSample(5_000.0 + i * 4, lat = it.lat, lon = it.lon) })
         typing.type(66)

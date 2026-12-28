@@ -252,7 +252,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
 
     init {
         lifecycleScope.launch {
-            model.state.map { listOf(it.plan, it.mapKey, it.map, it.busy, it.error, it.changed, it.battery) }.distinctUntilChanged().collect {
+            model.state.map { listOf(it.plan, it.mapKey, it.map, it.busy, it.waitHint, it.error, it.changed, it.battery) }.distinctUntilChanged().collect {
                 val state = model.state.value
                 if (start && state.busy == null && state.error == null && state.plan != null && !state.changed) {
                     start = false
@@ -287,7 +287,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         val goal = state.stops.lastOrNull()?.label?.substringBefore(',') ?: "your trip"
         val response = state.plan
         if (state.busy != null && (response == null || state.changed)) {
-            return MessageTemplate.Builder("Planning the way to $goal. A new long trip can take a minute or two.").setHeader(header(goal)).setLoading(true)
+            return MessageTemplate.Builder("Planning the way to $goal. ${state.waitHint.orEmpty()}".trim()).setHeader(header(goal)).setLoading(true)
                 .addAction(button("Cancel") { model.cancel(); finish() }).build()
         }
         val error = state.error

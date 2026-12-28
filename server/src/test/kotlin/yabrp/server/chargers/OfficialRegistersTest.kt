@@ -73,7 +73,7 @@ class OfficialRegistersTest {
         fun location(id: String, country: String, publish: Boolean, evses: String) =
             """{"id":"$id","name":"NL-123456","address":"Plein 1","city":"Utrecht","country":"$country","publish":$publish,"operator":{"name":"Test"},"coordinates":{"latitude":"52.1","longitude":"5.1"},"evses":[$evses],"extra":[1]}"""
         val evses = listOf(
-            """{"status":"AVAILABLE","connectors":[${plug("IEC_62196_T2_COMBO", "DC", "300000")},${plug("CHADEMO", "DC", "null")}]}""",
+            """{"evse_id":"NL*TST*E1","status":"AVAILABLE","connectors":[${plug("IEC_62196_T2_COMBO", "DC", "300000")},${plug("CHADEMO", "DC", "null")}]}""",
             """{"status":"CHARGING","connectors":[${plug("IEC_62196_T2", "AC_3_PHASE", "null")}]}""",
             """{"status":"REMOVED","connectors":[${plug("IEC_62196_T2", "AC_3_PHASE", "22000")}]}""",
         ).joinToString()
@@ -84,7 +84,7 @@ class OfficialRegistersTest {
         assertEquals("Plein 1, Utrecht", station.name)
         assertEquals(LatLon(52.1, 5.1), station.position)
         // Three phases of 230 V and 16 A. Volts and amperes of a DC plug say little about its power.
-        assertEquals(setOf(Connector(Plug.CCS2, 300.0, 1), Connector(Plug.TYPE2, 11.04, 1)), station.connectors.toSet())
+        assertEquals(setOf(Connector(Plug.CCS2, 300.0, 1, listOf("NLTSTE1")), Connector(Plug.TYPE2, 11.04, 1)), station.connectors.toSet())
     }
 
     @Test
@@ -102,7 +102,7 @@ class OfficialRegistersTest {
         assertEquals("irve:FRTSTP1", station.id)
         assertEquals("Aire, nord", station.name)
         assertEquals(LatLon(48.5, 2.5), station.position)
-        assertEquals(setOf(Connector(Plug.CCS2, 150.0, 2), Connector(Plug.TYPE2, 43.0, 1)), station.connectors.toSet())
+        assertEquals(setOf(Connector(Plug.CCS2, 150.0, 2, listOf("FRTSTE1", "FRTSTE2")), Connector(Plug.TYPE2, 43.0, 1)), station.connectors.toSet())
     }
 
     @Test
@@ -119,11 +119,12 @@ class OfficialRegistersTest {
     fun `without keys the registers come first and OpenStreetMap has the rest`() {
         fun source(country: String, vararg env: Pair<String, String>) = bestSource(country, mapOf(*env)).name
 
-        assertEquals(listOf("bnetza", "ndw", "irve", "osm", "osm"), listOf("DE", "NL", "FR", "NO", "DK").map { source(it) })
+        assertEquals(listOf("bnetza", "ndw", "irve", "fintraffic", "vialietuva", "osm", "osm"), listOf("DE", "NL", "FR", "FI", "LT", "NO", "DK").map { source(it) })
         assertEquals("nobil", source("NO", "YABRP_NOBIL_KEY" to "a"))
         assertEquals("bnetza", source("DE", "YABRP_OCM_KEY" to "a"))
         assertEquals("ocm", source("DK", "YABRP_OCM_KEY" to "a"))
     }
 
-    private fun gzip(text: String) = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(text.toByteArray()) } }.toByteArray()
 }
+
+internal fun gzip(text: String) = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(text.toByteArray()) } }.toByteArray()

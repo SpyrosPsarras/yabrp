@@ -1,6 +1,7 @@
 package yabrp.server.planner
 
 import yabrp.shared.plan.Turn
+import yabrp.shared.plan.PlugsNow
 import java.time.Instant
 
 typealias LatLon = yabrp.shared.geo.LatLon
@@ -63,7 +64,15 @@ data class Weather(
 
 enum class Plug { TYPE2, CCS2, CHADEMO, OTHER }
 
-data class Connector(val plug: Plug, val powerKw: Double, val count: Int?)
+data class Connector(
+    val plug: Plug,
+    val powerKw: Double,
+    val count: Int?,
+    /** The official IDs of these plugs, when they are fast and the source has them. */
+    val ids: List<String> = emptyList(),
+    /** Which of them are free. */
+    val now: PlugsNow? = null,
+)
 
 data class Charger(
     /** Source name and source ID, for example "nobil:NOR_01234". */
