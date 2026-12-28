@@ -44,6 +44,8 @@ data class Stop(
     val leaveAt: Instant? = null,
     /** At least this long, with the charging in it. */
     val stayMinutes: Double? = null,
+    /** Charging a short walk away while the user stays. Null lets the planner choose. */
+    val chargeNear: ChargeNear? = null,
 ) {
     init {
         require(lat in -90.0..90.0 && lon in -180.0..180.0) { "The stop has no valid position" }
@@ -55,6 +57,15 @@ data class Stop(
         const val MAX_STAY_MINUTES = 14 * 24 * 60.0
     }
 }
+
+/** What the user wants near a stop without [Stop.chargeHere]. Without a [chargerId] the car does not charge there. */
+@Serializable
+data class ChargeNear(
+    /** Charge here during the stay. */
+    val chargerId: String? = null,
+    /** Its plug, when the station has a fast and a slow one. Null is the fastest. */
+    val plug: VehiclePlug? = null,
+)
 
 /** The weather for the whole trip, as the user wants to try it. */
 @Serializable

@@ -97,7 +97,20 @@ data class PlanStop(
     val minimumPercent: Double? = null,
     /** On the drive to this stop. Its distance and time include them. */
     val ferries: List<PlanFerry> = emptyList(),
+    /**
+     * Metres in a straight line from the user's place to [charger], where the car charges during the stay. Then the stop is that
+     * charger, with the user's name, and [chargeMinutes] and [waitMinutes] are the stay and the walk both ways. Null at the place itself.
+     */
+    val walkM: Int? = null,
+    /** The time the user wants to spend at the place. Null without one. */
+    val stayMinutes: Double? = null,
+    /** Chargers a short walk from a stop of the user that the car could use during a stay, the best first. */
+    val chargersNear: List<NearbyCharger> = emptyList(),
 )
+
+/** A charger [metres] in a straight line from a stop of the user. */
+@Serializable
+data class NearbyCharger(val charger: PlanCharger, val metres: Int)
 
 /** A ferry or a car train. Nobody knows its timetable here, and the battery stays as it is on board. */
 @Serializable
