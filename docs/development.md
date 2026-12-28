@@ -259,13 +259,13 @@ Checked on 28 December 2026 against the surveyed road heights of the Norwegian r
 
 So real tunnels fix the wrong heights: the worst 5% are off by 25 m or more between Voss and Bergen, and by 68 m with `roadHeights`. On the Lysebotn road `roadHeights` is off by 133 m there and the real tunnel by 17 m. The climb that is left over is noise of the terrain on a road cut into a mountainside, and not tunnels.
 
-That noise belongs to the height every 200 m of this check. The planner takes one every 800 m, and there the tunnels are enough. A dead band would hide real climbs. Mean of four positions of the samples. "Hidden" is the most energy that the plan misses between any two places, in battery points of the e-Golf:
+That noise belongs to the height every 200 m of this check. The planner takes one every 800 m, and there the tunnels are enough. A dead band alone is not, and on top of the tunnels it hides real climbs. Climb in metres, the mean of four positions of the samples. "Hidden" is the most energy that the plan misses between any two places, in battery points of the e-Golf, for the worst position:
 
-| Road | Surveyed | 15% rule: climb, hidden | Tunnels: climb, hidden | Tunnels and ±5 m: climb, hidden |
-|---|---|---|---|---|
-| Voss to Bergen | 761 | 902, 2.1 | 741, 1.1 | 501, 1.8 |
-| E6 past Kvam | 298 | 271, 0.4 | 271, 0.3 | 233, 0.5 |
-| Lysebotn to Sirdal | 1,222 | 1,032, 2.6 | 1,111, 1.3 | 1,037, 1.6 |
+| Road | Surveyed | 15% rule: climb, hidden | 15% rule and ±5 m | Tunnels | Tunnels and ±5 m |
+|---|---|---|---|---|---|
+| Voss to Bergen | 761 | 1,335, 2.2 | 1,086, 2.4 | 741, 1.1 | 501, 1.8 |
+| E6 past Kvam | 298 | 303, 1.0 | 264, 1.1 | 271, 0.3 | 233, 0.5 |
+| Lysebotn to Sirdal | 1,222 | 1,097, 3.6 | 1,026, 3.6 | 1,111, 1.3 | 1,037, 1.6 |
 
 ## Where things are set
 
