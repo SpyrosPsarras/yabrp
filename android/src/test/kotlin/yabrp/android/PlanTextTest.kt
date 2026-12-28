@@ -146,7 +146,7 @@ class PlanTextTest {
         val plan = Plan(PlanStatus.OK, stops = TRIP)
         assertNull(navigateBlocked(MapKey.READY, plan))
         assertTrue("Google key" in navigateBlocked(MapKey.NONE, plan)!!)
-        assertTrue("again" in navigateBlocked(MapKey.RESTART, plan)!!)
+        assertTrue("Restart" in navigateBlocked(MapKey.RESTART, plan)!!)
         assertTrue("plan" in navigateBlocked(MapKey.READY, Plan(PlanStatus.NOTFOUND))!!)
     }
 

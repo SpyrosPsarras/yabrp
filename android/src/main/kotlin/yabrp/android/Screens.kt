@@ -387,9 +387,9 @@ private fun searchPage(state: AppState, model: Model, instead: (Place) -> Boolea
                     ListBox((listOf(HERE) + state.places.values + state.recent).distinctBy { it.label }.map { place ->
                         { Item(if (place == HERE) R.drawable.ic_my_location else if (place in state.places.values) R.drawable.ic_bookmark else R.drawable.ic_history, place.label, end = null) { if (!instead(place)) model.pick(place) } }
                     })
-                    Note("You can also find the place in Google Maps, tap Share there and choose yabrp.")
+                    Note("Google Maps: Share, yabrp", "You can also find the place in Google Maps, tap Share there and choose yabrp.")
                 }
-                results.isEmpty() -> Message("Nothing found for \"${state.searchText}\". Check the spelling, or add the city or country.")
+                results.isEmpty() -> Message("Nothing found for \"${state.searchText}\".\nCheck the spelling, or add the city or country.")
                 else -> ListBox(results.map { result ->
                     { Item(R.drawable.ic_map_pin, result.label.substringBefore(','), second = details(result, away(state, result)), end = R.drawable.ic_info, more = "More about ${result.label.substringBefore(',')}" to { model.openSpot(result) }) { if (!instead(Place(result.label.substringBefore(','), result.lat, result.lon))) model.pick(result) } }
                 })
@@ -427,7 +427,7 @@ private fun tripPage(state: AppState, model: Model, pages: PageStack) = SheetPag
     },
     body = {
         state.road?.takeIf { it.asked == state.roadWish }?.let { road ->
-            Note("${duration(road.minutes)} · ${kilometres(road.metres)}, without charging." + if (state.map == MapKind.OSM) " Hold the road on the map and pull it to go another way." else "")
+            Note("${duration(road.minutes)} · ${kilometres(road.metres)}", "Without charging." + if (state.map == MapKind.OSM) " Hold the road on the map and pull it to go another way." else "")
         }
         CarCard(state, model, pages)
         ServerWarnings(state)
@@ -518,8 +518,8 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
             if (!here) PlanActions(state, model)
             val other = state.alternative
             (if (other == null || other.estimated) plan.note else other.note)?.let { Message("$it.") }
-            if (other == null && plan.estimated) Message("An estimate. The road to the chargers was not checked.")
-            if (other?.estimated == true) Message("An estimate. The dotted line is the road of the best plan.")
+            if (other == null && plan.estimated) Message("~ Estimate\nThe road to the chargers was not checked.")
+            if (other?.estimated == true) Message("~ Estimate\nThe dotted line is the road of the best plan.")
             val totals = other?.totals ?: plan.totals
             val times = totals?.let { schedule(state.shownStops, it, state.planStart) }
             StopList(state.shownStops, times, state.planStart, { i -> state.placeOf(i)?.let { state.stops[it]?.wish?.empty == false } == true }, model::openStop)
@@ -547,7 +547,7 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
 private fun SpeedTips(state: AppState, plan: yabrp.shared.plan.Plan, model: Model) {
     val tip = plan.slower
     if (tip != null && state.alternative == null) ListBox(listOf({
-        Item(R.drawable.ic_turtle, "At most ${tip.maxSpeedKmh} km/h is ${duration(tip.savedMinutes)} faster", second = "${duration(tip.totalMinutes)}, ${if (tip.chargeStops == 1) "1 charge stop" else "${tip.chargeStops} charge stops"}. Tap to plan this trip so") { model.tripSpeed(tip.maxSpeedKmh) }
+        Item(R.drawable.ic_turtle, "Max ${tip.maxSpeedKmh} km/h, ${duration(tip.savedMinutes)} faster", second = "${duration(tip.totalMinutes)} · ${if (tip.chargeStops == 1) "1 charge stop" else "${tip.chargeStops} charge stops"}") { model.tripSpeed(tip.maxSpeedKmh) }
     }))
     state.tripKmh?.let { kmh -> ListBox(listOf({ Item(R.drawable.ic_turtle, "This trip with at most $kmh km/h", second = "Tap to take the limit away", end = R.drawable.ic_close) { model.tripSpeed(null) } })) }
 }
@@ -709,7 +709,7 @@ private fun NavigateButton(state: AppState, live: DriveState, model: Model) {
         WideButton(if (googleGuides(state.mapKey)) "Navigate" else "Start drive", Modifier.weight(1.4f), main = true, icon = R.drawable.ic_navigate, tap = ask)
         DemoButton(response, Modifier.weight(1f))
     }
-    if (!googleGuides(state.mapKey) && response.plan.turns.isEmpty()) Note("Without turns, because the roads of your server come without them.")
+    if (!googleGuides(state.mapKey) && response.plan.turns.isEmpty()) Note("No turns", "The roads of your server come without turns.")
 }
 
 // ---- One stop
@@ -733,7 +733,7 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                     Text(listOfNotNull(plugName(it.plug), plugs(it.plugs)).joinToString(" · "), Modifier.padding(start = 6.dp), c.muted, style = Type.text)
                 }
             }
-            if (!stop.validStep) Message("The battery does not reach this stop with enough left.", bad = true)
+            if (!stop.validStep) Message("Battery too low here.\nThe battery does not reach this stop with enough left.", bad = true)
             val facts = listOfNotNull(
                 stop.arrivalPercent?.let { "Arrive" to listOfNotNull(level(it), time?.first?.let { t -> clock(t, state.planStart) }).joinToString(", ") },
                 stop.departurePercent?.takeIf { state.chosenStop < stops.lastIndex }?.let { "Leave" to listOfNotNull(level(it), time?.second?.let { t -> clock(t, state.planStart) }).joinToString(", ") },

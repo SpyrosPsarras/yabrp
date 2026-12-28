@@ -68,7 +68,7 @@ fun CarNumbers(state: AppState, model: Model) {
     val c = LocalColours.current
     var asking by rememberSaveable { mutableStateOf(false) }
     val reference = settings.values().referenceWhPerKm ?: facts.referenceWhPerKm
-    Heading("Consumption")
+    Heading("Consumption", WHAT_IT_MEANS)
     CardBox {
         Segments("Consumption", listOf(true to "Automatic", false to "Manual"), settings.automatic) { automatic ->
             // The manual mode starts with the number that counted until now.
@@ -78,7 +78,6 @@ fun CarNumbers(state: AppState, model: Model) {
             Text(consumption(reference), Modifier.alignByBaseline(), c.text, style = Type.title)
             Text("${reference.roundToInt()} Wh/km", Modifier.alignByBaseline(), c.muted, style = Type.text)
         }
-        Note(WHAT_IT_MEANS)
         if (settings.automatic) {
             Text(learnedText(settings.learned, facts), Modifier.padding(top = 8.dp, bottom = 8.dp), c.text, style = Type.text)
             settings.learned?.let { learned ->
@@ -90,7 +89,7 @@ fun CarNumbers(state: AppState, model: Model) {
         } else {
             val limits = facts.references
             SlideRow("Your number", reference.roundToInt(), limits.start.roundToInt()..limits.endInclusive.toInt(), Modifier.padding(top = 10.dp), text = { consumption(it.toDouble()) }) { model.changeCar { copy(referenceWhPerKm = it.toDouble()) } }
-            Note("It stays until you change it. During a drive yabrp still corrects the rest of that trip.")
+            Note("Stays until you change it", "During a drive yabrp still corrects the rest of that trip.")
             if (abs(reference - facts.referenceWhPerKm) >= 0.5) WideButton("Back to ${consumption(facts.referenceWhPerKm)}", Modifier.padding(top = 8.dp)) { model.changeCar { copy(referenceWhPerKm = facts.referenceWhPerKm) } }
         }
         if (!asking) WideButton("What your car shows", Modifier.padding(top = 8.dp)) { asking = true }
@@ -101,7 +100,7 @@ fun CarNumbers(state: AppState, model: Model) {
         val limits = facts.batteries
         val size = settings.values().usableKwh ?: facts.usableKwh
         SlideRow("Usable", (size * 10).roundToInt(), (limits.start * 10).roundToInt()..(limits.endInclusive * 10).toInt(), text = { "${tenth(it / 10.0)} kWh" }) { model.changeCar { battery(it / 10.0, facts, changedMs) } }
-        Note("${batteryText(settings)} The profile says ${tenth(facts.usableKwh)} kWh.")
+        Note("Profile: ${tenth(facts.usableKwh)} kWh", batteryText(settings))
         if (settings.usableKwh != null) WideButton("Back to the default", Modifier.padding(top = 8.dp)) { model.changeCar { battery(null, facts, changedMs) } }
     }
 }
@@ -119,7 +118,7 @@ private fun ShownCard(state: AppState, model: Model, close: () -> Unit) {
     CardBox {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Between { Text("What your car shows", color = LocalColours.current.text, style = Type.strong); RoundButton(R.drawable.ic_close, "Close what your car shows", tap = close) }
-            Note("The long-term average on the display. It is over all your roads, so yabrp works out what it means at 110 km/h. You can leave out what you do not know.")
+            Note("The long-term average on the display", "It is over all your roads, so yabrp works out what it means at 110 km/h. You can leave out what you do not know.")
             Field("Average, for example 15.5 or 155", average, "kWh/100 km or Wh/km") { average = it; reply = null }
             Field("Average speed", speed, "km/h") { speed = it; reply = null }
             Field("Over how many km", distance, "km") { distance = it; reply = null }

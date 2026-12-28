@@ -38,7 +38,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import yabrp.android.drive.DemoKind
 import yabrp.android.drive.DriveState
-import yabrp.android.drive.LOCATION_CONSENT
+import yabrp.android.drive.LOCATION_ASK
 import yabrp.android.drive.atCharger
 import yabrp.android.drive.driving
 import yabrp.android.drive.roadPlan
@@ -173,7 +173,7 @@ class ScreensTest {
         picture("01-setup")
         app.onAllNodesWithText("Server address")[0].performTextInput(server.url)
         text("Connect").performClick()
-        text(LOCATION_CONSENT).assertIsDisplayed()
+        text(LOCATION_ASK).assertIsDisplayed()
         text(if (location) "Allow" else "No").performClick()
         text("Volkswagen e-Golf 2019").assertIsDisplayed()
         picture("02-car")
@@ -211,7 +211,7 @@ class ScreensTest {
         button("Previous plan").performClick()
         text("7 h 55 min").assertIsDisplayed()
         tap("Alternatives")
-        text("~ is an estimate. yabrp checks the road when you use that plan.").performScrollTo()
+        text("~ Estimate").performScrollTo()
         picture("11b-alternatives")
         button("Back to the plan").performClick()
         text("150 kW").performScrollTo().assertIsDisplayed()
@@ -420,7 +420,7 @@ class ScreensTest {
         toPlan(Look.DARK, location = false)
         assertEquals(false, model.state.value.location)
         text("Start drive").performClick()
-        text(LOCATION_CONSENT).assertIsDisplayed()
+        text(LOCATION_ASK).assertIsDisplayed()
         picture("50-location")
         text("No").performClick()
         assertFalse(app.activity.driving.live.state.value.running)
@@ -570,10 +570,10 @@ class ScreensTest {
         plan = GOOD.copy(slower = yabrp.shared.plan.SpeedTip(120, 11.0, 464.0, 8))
         toPlan(Look.DARK)
         while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
-        text("At most 120 km/h is 11 min faster").assertIsDisplayed()
+        text("Max 120 km/h, 11 min faster").assertIsDisplayed()
         picture("49-speed-tip")
         plan = GOOD
-        text("At most 120 km/h is 11 min faster").performClick()
+        text("Max 120 km/h, 11 min faster").performClick()
         text("This trip with at most 120 km/h").assertIsDisplayed()
         fun asked() = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body).preferences.maxSpeedKmh
         assertEquals(120.0, asked())

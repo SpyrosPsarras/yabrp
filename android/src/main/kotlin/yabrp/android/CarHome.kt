@@ -28,7 +28,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import yabrp.android.drive.LOCATION_CONSENT
+import yabrp.android.drive.LOCATION_ASK
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.geo.LatLon
@@ -78,7 +78,7 @@ class HomeScreen(carContext: CarContext, private val map: CarMap) : Screen(carCo
     override fun onGetTemplate(): Template {
         val state = model.state.value
         if (!state.connected || state.vehicle == null) {
-            val text = if (state.connected) "Choose your car in yabrp on your phone first." else "yabrp needs your yabrp server. Open yabrp on your phone and type its address."
+            val text = if (state.connected) "Choose your car in yabrp on your phone first." else "Connect your yabrp server on the phone first."
             return MessageTemplate.Builder("$text $LOOK_LATER").setHeader(Header.Builder().setTitle("Set up yabrp").setStartHeaderAction(Action.APP_ICON).build())
                 .addAction(button("Check again") { invalidate() }).build()
         }
@@ -205,7 +205,7 @@ class ChargersScreen(carContext: CarContext, private val map: CarMap) : Screen(c
         lifecycleScope.launch {
             try {
                 val model = carContext.model
-                val (lat, lon) = model.here() ?: throw ServerException("NO_POSITION", if (LocationManagerCompat.isLocationEnabled(carContext.getSystemService(LocationManager::class.java))) "No GPS signal yet, so yabrp does not know what is near. Try again under the open sky." else "Location is switched off on this phone. Switch it on, then try again. $LOOK_LATER")
+                val (lat, lon) = model.here() ?: throw ServerException("NO_POSITION", if (LocationManagerCompat.isLocationEnabled(carContext.getSystemService(LocationManager::class.java))) "No GPS signal yet. Try again under the open sky." else "Location is off on the phone. $LOOK_LATER")
                 val line = encodePolyline(listOf(LatLon(lat, lon)))
                 suspend fun near(kw: Double) = model.client().chargers(ChargerSearch(model.state.value.vehicle!!.id, line, NEAR_M, kw)).sortedBy { it.besideM }
                 found = near(FAST_KW).ifEmpty { near(0.0) }.take(carContext.rowLimit())
@@ -242,7 +242,7 @@ class NoteScreen(carContext: CarContext, private val text: String, private val t
 fun Screen.askLocation(then: () -> Unit): Template {
     val model = carContext.model
     val agreed = model.state.value.location == true
-    return MessageTemplate.Builder(if (agreed) "yabrp needs your precise location, to follow the road and the battery during a drive. Your phone will ask you. $LOOK_LATER" else "$LOCATION_CONSENT $LOOK_LATER")
+    return MessageTemplate.Builder(if (agreed) "Your phone asks for the precise location. $LOOK_LATER" else "$LOCATION_ASK $LOOK_LATER")
         .setHeader(Header.Builder().setTitle("Your location").setStartHeaderAction(Action.BACK).build())
         .apply { if (!agreed) addAction(button("No") { model.setLocation(false); finish() }) }
         .addAction(

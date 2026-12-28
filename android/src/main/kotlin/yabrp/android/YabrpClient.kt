@@ -72,13 +72,13 @@ class YabrpClient(private val server: String, private val code: String, private 
     private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000, method: String = "POST"): T {
         val (status, text) = withContext(network) { send(path, body, timeoutMs, method) }
         refused(status == 401)
-        if (status == 401) throw ServerException("UNAUTHORIZED", if (code.isEmpty()) "This server needs its access code. $FIND_CODE" else "This is not the access code of your server. Compare it letter by letter. Capitals and lines do not matter. $FIND_CODE")
-        if (status == 429 && "TOO_MANY_TRIES" in text) throw ServerException("TOO_MANY_TRIES", "This is not the access code of your server, and too many wrong ones came from this network. The right one works at once. $FIND_CODE")
+        if (status == 401) throw ServerException("UNAUTHORIZED", if (code.isEmpty()) "This server needs its access code.\n$FIND_CODE" else "This is not the access code of your server.\nCompare it letter by letter. Capitals and lines do not matter. $FIND_CODE")
+        if (status == 429 && "TOO_MANY_TRIES" in text) throw ServerException("TOO_MANY_TRIES", "Too many wrong codes from this network.\nThe right one works at once. $FIND_CODE")
         val answer = runCatching { json.decodeFromString<T>(text) }
         if (status == 200 && answer.isSuccess) return answer.getOrThrow()
         val error = runCatching { json.decodeFromString<ApiError>(text) }.getOrNull()
         if (status == 200 || error == null) {
-            throw ServerException("NOT_YABRP", "Something answers at ${name()}, but it is not a yabrp server that this app understands (HTTP $status).")
+            throw ServerException("NOT_YABRP", "This is not a yabrp server.\nSomething answers at ${name()}, but not a yabrp server that this app understands (HTTP $status).")
         }
         throw ServerException(error.code, explain(error.code, error.message))
     }
@@ -105,7 +105,7 @@ class YabrpClient(private val server: String, private val code: String, private 
             connection.disconnect()
         }
     } catch (_: IOException) {
-        throw ServerException("UNREACHABLE", "Cannot reach your server at ${name()}. Check that it runs and that this phone is on the right network.")
+        throw ServerException("UNREACHABLE", "Cannot reach your server.\nCheck that it runs at ${name()}, and that this phone is on the right network.")
     }
 
     private fun name() = server.substringAfter("://")

@@ -294,7 +294,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         // An old plan must not stand here as if it were the answer.
         if (error != null && (response == null || state.changed)) {
             if (HERE in state.stops && !(carContext.applicationContext as App).mayLocate) return askLocation { model.plan() }
-            val text = if (state.codeRefused) "Your server has a new access code. Type it in yabrp on your phone. $LOOK_LATER" else error
+            val text = if (state.codeRefused) "Your server has a new access code. Type it in yabrp on your phone. $LOOK_LATER" else error.substringBefore('\n')
             return MessageTemplate.Builder(text).setHeader(header("No plan to $goal")).addAction(button("Try again") { model.plan() }).addAction(button("Back") { finish() }).build()
         }
         if (response == null || response.plan.stops.isEmpty()) {
