@@ -355,9 +355,10 @@ function carPage(then) {
   }
   const show = () => {
     const words = input.value.toLowerCase().split(/\s+/).filter(Boolean), fits = cars.filter(car => words.every(word => car.name.toLowerCase().includes(word)))
-    found.textContent = fits.length ? `${count(fits.length, 'car')}. Not there? Take the closest one, and set its battery and consumption in the vehicle settings.` : 'No such car. Take the closest one, and set its battery and consumption in the vehicle settings.'
+    const tip = 'Make an own car in the vehicle settings.'
+    found.textContent = fits.length ? `${count(fits.length, 'car')}. Not there? ${tip}` : `No such car. ${tip}`
     list.replaceChildren(...fits.map(car => {
-      const row = button('item', car.id, () => choose(car), icon('car'), h('span', { class: 'grow' }, car.name), car.id === kept.car && icon('check'))
+      const row = button('item', car.id, () => choose(car), icon('car'), h('span', { class: 'grow' }, car.name), car.own && h('span', { class: 'muted' }, 'Own'), car.id === kept.car && icon('check'))
       row.setAttribute('aria-pressed', car.id === kept.car)
       return row
     }))
@@ -366,7 +367,58 @@ function carPage(then) {
   show()
   return () => ({ title: 'Choose your car', side: true, content: [input, found, list] })
 }
-const origins = { estimate: 'Estimate', specification: 'From the maker', 'open-ev-data': 'open-ev-data' }
+const origins = { estimate: 'Estimate', specification: 'From the maker', 'open-ev-data': 'open-ev-data', own: 'Yours' }
+const PLUGS = [['TYPE2', 'Type 2'], ['CCS2', 'CCS'], ['CHADEMO', 'CHAdeMO']]
+/** A new own car starts from the chosen car, or [empty]. [change] changes the chosen own car. */
+function ownCarPage(change, empty) {
+  const chosen = cars.find(car => car.id === kept.car), start = empty ? null : chosen?.numbers
+  // A few words on the screen, the whole name for a screen reader.
+  const same = v => v, field = (sign, label, unit, spoken, value) => h('input', { class: 'box', inputmode: 'decimal', placeholder: `${label}, ${unit}`, title: spoken, 'aria-label': spoken, required: true, value: value == null ? '' : +value.toFixed(1), 'data-icon': sign })
+  const name = h('input', { class: 'box', placeholder: 'Name', 'aria-label': 'Name', maxlength: 60, required: true, value: !start ? '' : change ? start.name : `My ${start.name}` })
+  const fields = [
+    ['usableKwh', field('battery-medium', 'Usable', 'kWh', 'Usable battery in kWh', start?.usableKwh), same],
+    ['grossKwh', field('battery-charging', 'Total', 'kWh', 'Whole battery in kWh', start?.grossKwh), same],
+    ['referenceWhPerKm', field('route', '110 km/h', 'kWh/100 km', 'Consumption at 110 km/h in kWh per 100 km', start && start.referenceWhPerKm / 10), readConsumption],
+    ['massKg', field('car', 'Weight', 'kg', 'Weight in kg', start?.massKg), same],
+    ['dcKw', field('zap', 'DC', 'kW', 'Fastest charging in kW', start?.dcKw), same],
+    ['acKw', field('plug-zap', 'AC', 'kW', 'Charging at home in kW', start?.acKw), same],
+  ]
+  const plugs = new Set(start?.plugs ?? ['TYPE2', 'CCS2']), answer = h('div', { role: 'status' })
+  const chips = h('div', { class: 'chips', style: 'flex-wrap: wrap' }, PLUGS.map(([plug, text]) => {
+    const chip = button('chip', `plug ${text}`, () => { plugs.has(plug) ? plugs.delete(plug) : plugs.add(plug); chip.setAttribute('aria-pressed', plugs.has(plug)) }, text)
+    chip.setAttribute('aria-pressed', plugs.has(plug))
+    return chip
+  }))
+  const after = async id => {
+    cars = await api('/vehicles/catalogue')
+    if (id !== kept.car) { kept.car = id; keep(); numbers = { automatic: true, changedMs: 0 }; await loadNumbers() }
+    pages.pop()
+    drawDialog()
+  }
+  const save = async event => {
+    event.preventDefault()
+    const body = { name: name.value.trim(), plugs: [...plugs], from: change || empty ? null : kept.car }
+    for (const [key, input, read] of fields) body[key] = read(parseFloat(input.value.replace(',', '.')))
+    if (fields.some(([key]) => !Number.isFinite(body[key]))) return answer.replaceChildren(message({ title: 'A number in every field' }))
+    try { await after((await api(change ? `/vehicles/${kept.car}` : '/vehicles', body, undefined, change ? 'PUT' : 'POST')).id) } catch (error) { answer.replaceChildren(message({ title: 'Not saved', text: error.message })) }
+  }
+  const remove = async () => {
+    try { await api(`/vehicles/${kept.car}`, undefined, undefined, 'DELETE'); await after(null) } catch (error) { answer.replaceChildren(message({ title: 'Not deleted', text: error.message })) }
+  }
+  // The explanation is behind the info button.
+  const about = h('p', { class: 'note', hidden: true }, `${change ? 'Old plans keep the numbers they were made with. ' : start ? `The numbers start as those of ${chosen.name}. ` : ''}yabrp guesses what is not here. Consumption: at a steady 110 km/h on a flat road on a mild day.`)
+  const info = round('info', 'About these numbers', () => { about.hidden = !about.hidden })
+  return () => ({
+    title: change ? 'Change car' : 'Own car', side: true, content: [
+      h('form', { onsubmit: save }, h('div', { class: 'row' }, h('span', { class: 'grow' }, name), info), about, h('p', { style: 'height: 8px' }),
+        fields.flatMap(([, input]) => [h('label', { class: 'row' }, icon(input.dataset.icon), input), h('p', { style: 'height: 8px' })]),
+        h('h2', {}, 'Plugs'), chips, answer, h('p', { style: 'height: 8px' }), h('button', { class: 'primary' }, icon('check'), 'Save')),
+      h('p', { style: 'height: 8px' }),
+      change ? button('secondary', 'delete the car', remove, icon('trash-2'), 'Delete')
+        : start && button('secondary', 'start empty', () => { pages[pages.length - 1] = ownCarPage(false, true); drawDialog() }, 'Start empty'),
+    ],
+  })
+}
 async function openKnown() {
   const car = await api(`/vehicles/${kept.car}`).catch(error => ({ name: carName(), values: [], failed: error.message }))
   openDialog(() => ({
@@ -382,7 +434,9 @@ const vehiclePage = () => ({
     h('h2', {}, 'Your car'),
     h('div', { class: 'list' },
       item('car', carName() ?? 'Choose your car', '', () => openDialog(carPage())),
-      kept.car && item('info', 'What yabrp knows about it', '', openKnown)),
+      kept.car && item('info', 'What yabrp knows about it', '', openKnown),
+      cars.find(car => car.id === kept.car)?.own && item('settings', 'Change car', '', () => openDialog(ownCarPage(true))),
+      cars.length > 0 && item('plus', 'New own car', '', () => openDialog(ownCarPage(false)))),
     ...loadCards(),
     ...numbersCards(),
     h('h2', {}, 'How you drive'),
