@@ -18,6 +18,7 @@ import androidx.core.graphics.withClip
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import yabrp.shared.api.OtherRoad
+import yabrp.shared.geo.nearest
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanStop
@@ -30,6 +31,8 @@ data class Pin(
     val charge: Boolean = false, val failed: Boolean = false, val chosen: Boolean = false,
     /** The number of the plan that this label chooses, when it is not a stop of this one. */
     val other: Int? = null,
+    /** The charger to stop at now. */
+    val big: Boolean = false,
 )
 
 /** A ferry, from port to port. */
@@ -43,10 +46,20 @@ data class Scene(
     val pins: List<Pin> = emptyList(), val road: List<Pair<Double, Double>> = emptyList(), val failed: List<List<Pair<Double, Double>>> = emptyList(), /** No road that anybody can drive: straight lines, or the road of another plan. Always dashed. */ val estimate: Boolean = false, val crossings: List<Crossing> = emptyList(),
     /** The part of the road that the battery does not reach yet, in grey. */
     val rest: List<Pair<Double, Double>> = emptyList(),
+    /** The road between two stops each, when there is more than one. Neighbours have another colour. */
+    val parts: List<List<Pair<Double, Double>>> = emptyList(),
+    /** During a drive: what comes after the next stop. Thin and pale, and under everything else, because the same road can lead in and out. */
+    val later: List<Pair<Double, Double>> = emptyList(),
+    /** The road through the next turn, for an arrow on it. */
+    val turn: List<Pair<Double, Double>> = emptyList(),
+    /** While driving the route is the brightest thing on the map. */
+    val driving: Boolean = false,
+    /** The charger is near. The map shows it together with the car. */
+    val goal: Pair<Double, Double>? = null,
     /** The roads of other plans. */
     val others: List<List<Pair<Double, Double>>> = emptyList(),
 ) {
-    val points get() = road + rest + pins.map { it.lat to it.lon }
+    val points get() = road + rest + later + pins.map { it.lat to it.lon }
 }
 
 /** With [others], the other plans have a pale label that chooses them. [numbers] puts the number of the stop in front, because the list in a car has the same ones. */
@@ -71,8 +84,32 @@ fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numb
         }
     }
     val labels = if (!others) emptyList() else otherPlans(plan, other, pins)
-    return Scene(pins + labels.mapNotNull { it.first }, road, if (other != null || plan.estimated) emptyList() else failedParts(road, stops), if (other != null) other.polyline == null else plan.estimated, crossings, others = labels.mapNotNull { it.second })
+    return Scene(pins + labels.mapNotNull { it.first }, road, if (other != null || plan.estimated) emptyList() else failedParts(road, stops), if (other != null) other.polyline == null else plan.estimated, crossings, others = labels.mapNotNull { it.second }, parts = if (stops.size < 3 || plan.estimated || other != null && other.polyline == null) emptyList() else legs(road, stops))
 }
+
+/**
+ * How far along the [line] each stop is, in metres of the line. The way to a charger and the way back are often the same road, so the
+ * metres of the plan alone are not exact enough: it is the place next to the stop within a kilometre of them.
+ */
+fun cuts(line: List<LatLon>, stops: List<PlanStop>): List<Double> {
+    val at = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+    if (line.size < 2) return stops.map { 0.0 }
+    val scale = at.last() / stops.sumOf { it.distanceM }.coerceAtLeast(1.0)
+    var planned = 0.0
+    var last = 0.0
+    return stops.mapIndexed { i, stop ->
+        planned += stop.distanceM * scale
+        if (i == 0) return@mapIndexed 0.0
+        if (i == stops.lastIndex) return@mapIndexed at.last()
+        val room = 1_000 + planned * 0.005
+        fun index(metres: Double) = at.binarySearch(metres).let { if (it >= 0) it else -it - 1 }.coerceIn(0, line.lastIndex)
+        val (from, to) = (index(maxOf(last, planned - room)) - 1).coerceAtLeast(0) to index(planned + room)
+        val spot = line.nearest(LatLon(stop.lat, stop.lon), from, to.coerceAtLeast(from + 1).coerceAtMost(line.lastIndex))
+        (at[spot.index] + spot.part * (at[minOf(spot.index + 1, line.lastIndex)] - at[spot.index])).coerceAtLeast(last).also { last = it }
+    }
+}
+
+private fun legs(road: List<Pair<Double, Double>>, stops: List<PlanStop>) = cuts(road.map { it.latLon }, stops).zipWithNext { a, b -> road.part(a, b) }
 
 /** The pale label of another road, "+12 min", at a place that only it has. */
 fun roadPin(road: OtherRoad, minutes: Double, i: Int) = Pin(road.via.lat, road.via.lon, R.drawable.ic_split, difference(road.minutes - minutes), "Another road", other = i)
@@ -164,8 +201,12 @@ fun drawPin(canvas: Canvas, context: Context, x: Float, y: Float, density: Float
     return box
 }
 
+/** So much larger is the charger to stop at now. */
+private const val BIG_PIN = 1.6f
+
 /** The same label for a marker of the Google map. Its point is at the bottom in the middle. */
-fun pinBitmap(context: Context, density: Float, pin: Pin, c: Colours): Bitmap {
+fun pinBitmap(context: Context, normal: Float, pin: Pin, c: Colours): Bitmap {
+    val density = if (pin.big) normal * BIG_PIN else normal
     val wide = drawPin(Canvas(), context, 0f, 0f, density, pin, c).width() + 12 * density
     val high = 42 * density
     return Bitmap.createBitmap(ceil(wide).toInt(), ceil(high).toInt(), Bitmap.Config.ARGB_8888).also { drawPin(Canvas(it), context, wide / 2, high - 1, density, pin, c) }
@@ -230,10 +271,13 @@ class RouteSketch(context: Context) : View(context) {
             drawPath(path, lines)
         }
         scene.others.forEach { draw(it, c.muted.toArgb(), 5f) }
+        draw(scene.later, (c.route.toArgb() and 0xFFFFFF) or (0x80 shl 24), 4f)
         if (scene.rest.isNotEmpty()) { draw(scene.rest, c.routeEdge.toArgb(), 10f); draw(scene.rest, c.muted.toArgb(), 6f) }
         draw(scene.road, c.routeEdge.toArgb(), 10f)
         if (scene.estimate) lines.pathEffect = DashPathEffect(floatArrayOf(1f, 11 * density), 0f)
-        draw(scene.road, c.route.toArgb(), 6f)
+        if (scene.parts.isEmpty()) draw(scene.road, c.route.toArgb(), 6f)
+        scene.parts.filterIndexed { i, _ -> i % 2 == 1 }.forEach { draw(it, c.routeNext.toArgb(), 8f) }
+        scene.parts.filterIndexed { i, _ -> i % 2 == 0 }.forEach { draw(it, c.route.toArgb(), 4f) }
         lines.pathEffect = null
         scene.failed.forEach { draw(it, c.bad.toArgb(), 6f) }
         scene.crossings.forEach { sea ->
@@ -247,7 +291,7 @@ class RouteSketch(context: Context) : View(context) {
         // Start and end last, so a charger next to them does not hide them. The open stop is on top of all.
         val last = scene.pins.indexOfLast { it.other == null }
         boxes = scene.pins.withIndex().sortedBy { (i, pin) -> if (pin.other != null) -1 else if (pin.chosen) 2 else if (i == 0 || i == last) 1 else 0 }
-            .map { (i, pin) -> i to drawPin(this, context, flat.x(pin.lon) + area.left, flat.y(pin.lat) + area.top, density * text, pin, c) }
+            .map { (i, pin) -> i to drawPin(this, context, flat.x(pin.lon) + area.left, flat.y(pin.lat) + area.top, density * text * (if (pin.big) BIG_PIN else 1f), pin, c) }
         car?.let { (lat, lon) ->
             lines.style = Paint.Style.FILL
             lines.color = c.panel.toArgb()

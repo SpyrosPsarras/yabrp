@@ -7,11 +7,13 @@ import android.content.pm.ServiceInfo
 import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.SystemClock
 import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -19,29 +21,43 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
 import yabrp.android.App
 import yabrp.android.CarBattery
 import yabrp.android.Guidance
-import yabrp.android.googleGuides
 import yabrp.android.ServerException
 import yabrp.android.Sound
+import yabrp.android.googleGuides
 import yabrp.android.obd.Dongle
 import yabrp.android.obd.DongleState
+import yabrp.shared.api.ChargerSearch
+import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.Position
 import yabrp.shared.api.RoadRequest
 import yabrp.shared.geo.LatLon
-import kotlin.math.roundToInt
+import yabrp.shared.geo.encodePolyline
+import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.Stop
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 val Context.driving get() = (applicationContext as App).driving
 
 /** So long the screen stays on when the car stands. */
 private const val SCREEN_MS = 10 * 60_000L
+
+/** So near the car was at its charger. */
+private const val CLOSE_TO_M = 150.0
+
+/** So far away again it has passed it. */
+private const val PASSED_M = 250.0
+
+/** On the last part of the way a wrong turn leads back, and not to a new plan. */
+private const val BACK_M = 3_000.0
+private const val ELSEWHERE_M = 5_000.0
 
 private fun utc() = System.currentTimeMillis() / 1000.0
 
@@ -179,12 +195,77 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     private fun add(sample: LiveSample) {
         live.add(sample)
         val (lat, lon) = (sample.lat ?: return) to (sample.lon ?: return)
-        val (next, words) = guide?.at(LatLon(lat, lon), sample.utc ?: utc()) ?: return
+        val now = live.state.value
+        val stop = now.ahead.firstOrNull { ahead -> (now.plan!!.plan.stops[ahead.index].chargeMinutes) > 0 }?.index
+        val (next, words) = guide?.at(LatLon(lat, lon), sample.utc ?: utc(), stop) ?: return
         turn.value = next.takeUnless { yielded.value }
-        if (words != null && !yielded.value && app.model.state.value.sound == Sound.ON) voice.say(words)
+        if (words != null) say(words)
         // A few fixes in a row, because one can be wrong. At a charger or a ferry port no road of the plan is close.
-        lost = if (next.turn != null || live.state.value.run { atCharger || atPort || (ahead.firstOrNull()?.distanceM ?: 0.0) < 500 || (speedKmh ?: 0.0) < STANDS_KMH }) 0 else lost + 1
-        if (lost >= 3) live.reroute()
+        lost = if (next.turn != null || now.run { atCharger || atPort || (ahead.firstOrNull()?.distanceM ?: 0.0) < 500 && goal() == null || (speedKmh ?: 0.0) < STANDS_KMH }) 0 else lost + 1
+        if (!turnsBack(now, next, stop) && lost >= 3) live.reroute()
+    }
+
+    private fun say(words: String) {
+        if (!yielded.value && app.model.state.value.sound == Sound.ON) voice.say(words)
+    }
+
+    /** The driver missed the charger. The card says so until the car is near it again. */
+    val missed = MutableStateFlow(false)
+    private var closeTo: Int? = null
+    private var missedAt = 0L
+
+    /**
+     * True when the car drove past its charger, or left the road to it on the last kilometres. Then the way back comes without a question.
+     * The road itself can pass the charger before it leads to it, so what counts are the metres along the road.
+     */
+    private fun turnsBack(now: DriveState, next: NextTurn, stop: Int?): Boolean {
+        val goal = now.goal(BACK_M)
+        if (goal == null || goal.index != stop) {
+            closeTo = null
+            missed.value = false
+            return false
+        }
+        if ((next.toStopM ?: Double.MAX_VALUE) < CLOSE_TO_M) closeTo = stop
+        if (goal.metres < CLOSE_TO_M) missed.value = false
+        val gone = (now.speedKmh ?: 0.0) >= STANDS_KMH && (lost >= 3 || closeTo == stop && goal.metres > PASSED_M)
+        if (!gone || now.seeking || now.replanning) return gone
+        val since = SystemClock.elapsedRealtime()
+        if (missedAt != 0L && since - missedAt < 30_000) return true
+        missedAt = since
+        closeTo = null
+        if (!missed.value) say("You passed the charger ${goal.stop.run { charger?.network ?: name }}. Turn back when you can")
+        missed.value = true
+        live.goNow(Stop(goal.stop.lat, goal.stop.lon, goal.stop.name, chargeHere = true))
+        return true
+    }
+
+    /** Other chargers around one that is not there, or that does not work. */
+    data class Elsewhere(val missing: PlanStop, /** Null while the server looks. */ val found: List<FoundCharger>? = null, val problem: String? = null)
+
+    val elsewhere = MutableStateFlow<Elsewhere?>(null)
+
+    fun notHere(stop: PlanStop) {
+        val vehicle = app.model.state.value.vehicle?.id ?: return
+        elsewhere.value = Elsewhere(stop)
+        scope.launch {
+            // A bit slower is fine, but not a plug for the night.
+            val least = ((stop.charger?.powerKw ?: 50.0) * 0.6).coerceIn(20.0, 100.0)
+            val answer = try {
+                val all = app.model.client().chargers(ChargerSearch(vehicle, encodePolyline(listOf(LatLon(stop.lat, stop.lon))), withinM = ELSEWHERE_M, minKw = least))
+                val found = all.filter { it.charger.id != stop.charger?.id && it.charger.now?.let { plugs -> plugs.known > 0 && plugs.broken == plugs.known } != true }.sortedBy { it.besideM }.take(4)
+                Elsewhere(stop, found, "There is no other fitting charger within ${(ELSEWHERE_M / 1_000).roundToInt()} km.".takeIf { found.isEmpty() })
+            } catch (e: ServerException) {
+                Elsewhere(stop, emptyList(), e.message)
+            }
+            if (elsewhere.value?.missing === stop) elsewhere.value = answer
+        }
+    }
+
+    fun goTo(found: FoundCharger) {
+        val missing = elsewhere.value?.missing?.charger?.id
+        elsewhere.value = null
+        missed.value = false
+        live.goNow(Stop(found.lat, found.lon, found.charger.name, chargeHere = true), missing)
     }
 
     /** Fixes in a row beside the road of the plan. */
@@ -393,9 +474,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         }
     }
 
-    /** The car leaves a charger. A tap, so the dongle may ask the car again. */
+    /** The driver has charged, or goes on without it. A tap, so the dongle may ask the car again. */
     fun goOn() {
         dongle.retry()
+        live.goOn()
         if (Guidance.state.value.running) Guidance.next()
     }
 
@@ -421,6 +503,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         roads.value = emptyList()
         roadsFor = null
         turn.value = null
+        elsewhere.value = null
+        missed.value = false
+        closeTo = null
         beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)
         beforeDemo = null
         driven = null

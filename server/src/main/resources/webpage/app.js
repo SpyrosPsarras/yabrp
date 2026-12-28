@@ -1097,6 +1097,19 @@ function decode(line) {
 }
 
 /** The part of the road between two distances. */
+/** How far along the line each stop is, in metres of the plan as [part] counts them. The place next to the stop counts, because the way in is often the way out too. */
+function cuts(points, stops) {
+  const at = [0]
+  points.forEach((point, i) => { if (i) at.push(at[i - 1] + map.distance(points[i - 1], point)) })
+  let planned = 0, last = 0
+  return stops.map((stop, i) => {
+    planned += stop.distanceM
+    if (!i || i === stops.length - 1) return i ? Infinity : 0
+    let best = [Infinity, planned]
+    points.forEach((point, k) => { if (at[k] >= last && Math.abs(at[k] - planned) < 1000 + planned * .005) { const away = map.distance(point, [stop.lat, stop.lon]); if (away < best[0]) best = [away, at[k]] } })
+    return last = best[1]
+  })
+}
 function part(points, from, to) {
   let passed = 0
   return points.filter((point, i) => { if (i) passed += map.distance(points[i - 1], point); return passed >= from && passed <= to })
@@ -1188,7 +1201,10 @@ function drawMap() {
     const { stops } = result.plans[picked], own = picked && result.plans[picked].polyline, points = decode(own || result.plan.polyline)
     const line = (track, color, options) => L.polyline(track, { color, weight: 6, interactive: false, ...options }).addTo(layer)
     line(points, colour('--panel'), { weight: 10, opacity: .8 })
-    line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : result.plan.estimated && !picked ? { dashArray: '1 9' } : {})
+    // Neighbouring parts have two colours, and where the road into a charger is also the road out of it, both can be seen.
+    const legs = stops.length > 2 && (own || !picked) && !(result.plan.estimated && !picked) ? cuts(points, stops).map((to, i, all) => part(points, i ? all[i - 1] : 0, to)).slice(1) : []
+    for (const odd of [1, 0]) legs.forEach((leg, i) => i % 2 === odd && line(leg, colour(odd ? '--route-next' : '--accent'), { weight: odd ? 8 : 4 }))
+    if (!legs.length) line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : result.plan.estimated && !picked ? { dashArray: '1 9' } : {})
     let passed = 0
     stops.forEach((stop, i) => {
       for (const { name, fromLat, fromLon, toLat, toLon } of stop.ferries) {

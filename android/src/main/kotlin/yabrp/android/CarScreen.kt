@@ -411,11 +411,14 @@ fun carManeuver(turn: Turn): Int {
     }
 }
 
+/** What stands on the sign, because the car has room for one line. */
+fun cue(turn: Turn) = listOfNotNull(turn.exitNumber?.let { "Exit $it" }, turn.road, yabrp.android.drive.sign(turn)).joinToString(" ").ifEmpty { turn.text }
+
 /** PROTOTYPE. A turn of the road server, for the car. */
 fun carStep(turn: Turn): Step {
     fun icon(picture: android.graphics.Bitmap) = CarIcon.Builder(IconCompat.createWithBitmap(picture)).build()
     val type = carManeuver(turn)
-    val step = Step.Builder(turn.text).setManeuver(Maneuver.Builder(type).apply { if (type == Maneuver.TYPE_ROUNDABOUT_ENTER_AND_EXIT_CCW) setRoundaboutExitNumber(turn.exit!!) }.setIcon(icon(turnBitmap(turn, 128, android.graphics.Color.WHITE))).build())
+    val step = Step.Builder(cue(turn)).setManeuver(Maneuver.Builder(type).apply { if (type == Maneuver.TYPE_ROUNDABOUT_ENTER_AND_EXIT_CCW) setRoundaboutExitNumber(turn.exit!!) }.setIcon(icon(turnBitmap(turn, 128, android.graphics.Color.WHITE))).build())
     if (turn.lanes.size > 1) {
         turn.lanes.forEach { lane ->
             step.addLane(Lane.Builder().apply { lane.directions.ifEmpty { listOf("straight") }.forEach { addDirection(LaneDirection.create(carLane(it), lane.good)) } }.build())
@@ -555,7 +558,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         draw()
     }
 
-    private fun shown() = only ?: live?.let { driveScene(it, numbers = true) } ?: model.state.value.plan?.let { scene(it.plan, numbers = true) } ?: around ?: Scene()
+    private fun shown() = only ?: live?.let { driveScene(it, numbers = true, next = carContext.driving.turn.value) } ?: model.state.value.plan?.let { scene(it.plan, numbers = true) } ?: around ?: Scene()
 
     /** With nothing to show, Europe and not the whole world. */
     private fun places() = shown().points.ifEmpty { listOf(36.0 to -8.0, 70.0 to 28.0) }
@@ -579,6 +582,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     /** The car on the sketch. Google's map draws it by itself. */
     fun car(position: LatLon?) {
+        keyless?.pace = live?.let { (it.speedKmh ?: 0.0) to carContext.driving.turn.value?.takeIf { turn -> turn.turn != null }?.metres }
         car = position?.let { it.lat to it.lon }
         sketch?.car = car
         keyless?.car(car, following)

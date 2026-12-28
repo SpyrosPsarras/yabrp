@@ -87,7 +87,9 @@ import yabrp.android.drive.OTHER_ROADS
 import yabrp.android.drive.OfflinePill
 import yabrp.android.drive.SpeedPill
 import yabrp.android.drive.StartBattery
+import yabrp.android.drive.GoalCard
 import yabrp.android.drive.GuessCard
+import yabrp.android.drive.goal
 import yabrp.android.drive.TurnCard
 import yabrp.android.drive.asStop
 import yabrp.android.drive.askThenDrive
@@ -187,9 +189,11 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     LaunchedEffect(wish) { if (wish != null) { delay(600); model.loadRoad(wish) } }
     val road = state.road?.takeIf { it.asked == state.roadWish }
     val roads by app.driving.roads.collectAsState()
-    val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, state.road, if (drives) live.sceneKey() to roads else null) {
+    val turn by app.driving.turn.collectAsState()
+    val turning = turn?.takeIf { it.metres < 1_500 }?.turn?.lineM
+    val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, state.road, if (drives) Triple(live.sceneKey(), roads, turning) else null) {
         when {
-            drives -> driveScene(live, roads = roads)
+            drives -> driveScene(live, roads = roads, next = turn)
             state.screen == Screen.CHARGERS -> Scene(finderPins(state), state.finder?.line?.takeIf { it.size > 1 }.orEmpty())
             state.screen == Screen.SPOT -> Scene(listOfNotNull(state.spot?.let { Pin(it.lat!!, it.lon!!, R.drawable.ic_map_pin, "", it.label, chosen = true) }))
             planned -> scene(state.plan?.plan, state.alternative, state.chosenStop.takeIf { state.screen == Screen.STOP }, others = state.screen != Screen.STOP)
@@ -200,7 +204,6 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     }
     var overview by rememberSaveable { mutableStateOf(false) }
     val follow = drives && !overview && !live.asks && !live.atCharger
-    val turn by app.driving.turn.collectAsState()
     MapWithSheet(page, modifier, strip, buttons = {
         if (state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_menu, "Settings") { pages.open(Page.SETTINGS) }
         if (moved && scene.pins.isNotEmpty() && (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++; moved = state.map == MapKind.GOOGLE }
@@ -211,7 +214,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
             state.screen == Screen.FORM && road != null -> { from, to -> model.dragRoad(road.line, from, to) }
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }
             else -> null
-        }, northUp = state.northUp)
+        }, northUp = state.northUp, pace = if (drives) (live.speedKmh ?: 0.0) to turn?.takeIf { it.turn != null }?.metres else null)
         if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort }, covered, overview, state.sound, model) { overview = it }
     }
 }
@@ -231,7 +234,9 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
         Modifier.padding(start = side(covered.left) + 8.dp, top = side(covered.top) + 8.dp, end = side(covered.right) + 8.dp).width(minOf(wide - 16.dp, 480.dp)),
         Arrangement.spacedBy(8.dp),
     ) {
-        if (turn != null) TurnCard(turn, live, Modifier) else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
+        val goal = live.goal().takeUnless { google || live.asks }
+        if (goal != null) GoalCard(goal, turn, LocalContext.current.driving.missed.collectAsState().value)
+        else if (turn != null) TurnCard(turn, live, Modifier) else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
         // Google draws its own card at the top.
         if (!google) Between { BatteryPill(live); SpeedPill(live) }
         // The drive goes on, so it is a sign and not a warning.

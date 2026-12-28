@@ -23,13 +23,15 @@ fun GoogleMap.show(context: Context, scene: Scene, density: Float, dark: Boolean
     fun line(points: List<Pair<Double, Double>>, color: Int, width: Float, z: Float) =
         PolylineOptions().addAll(points.map { LatLng(it.first, it.second) }).color(color).width(width * density).zIndex(z)
     scene.others.forEach { addPolyline(line(it, c.muted.toArgb(), 5f, 0f)) }
+    if (scene.later.isNotEmpty()) addPolyline(line(scene.later, (c.route.toArgb() and 0xFFFFFF) or (0x80 shl 24), 4f, 0.5f))
     if (scene.rest.isNotEmpty()) {
         addPolyline(line(scene.rest, c.routeEdge.toArgb(), 10f, 1f))
         addPolyline(line(scene.rest, c.muted.toArgb(), 6f, 2f))
     }
     if (scene.road.isNotEmpty()) {
         addPolyline(line(scene.road, c.routeEdge.toArgb(), 10f, 1f))
-        addPolyline(line(scene.road, c.route.toArgb(), 6f, 2f).apply { if (scene.estimate) pattern(listOf(Dot(), Gap(8 * density))) })
+        if (scene.parts.isNotEmpty()) scene.parts.forEachIndexed { i, part -> addPolyline(if (i % 2 == 1) line(part, c.routeNext.toArgb(), 8f, 2f) else line(part, c.route.toArgb(), 4f, 2.5f)) }
+        else addPolyline(line(scene.road, c.route.toArgb(), 6f, 2f).apply { if (scene.estimate) pattern(listOf(Dot(), Gap(8 * density))) })
         scene.failed.forEach { addPolyline(line(it, c.bad.toArgb(), 6f, 3f)) }
     }
     scene.crossings.forEach { sea ->

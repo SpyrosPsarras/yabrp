@@ -2,7 +2,7 @@
 :root {
   --panel: #14161b; --card: #24272f; --control: #3b404c; --line: #3b404c;
   --text: #f1f3f7; --muted: #aeb5c2;
-  --accent: #b7a3ff; --on-accent: #1a1430; --accent-soft: #352c5c; --on-accent-soft: #d9ceff;
+  --accent: #b7a3ff; --route-next: #6246d8; --on-accent: #1a1430; --accent-soft: #352c5c; --on-accent-soft: #d9ceff;
   --charge: #5fd0c5; --bad: #ff8f87; --bad-soft: #4a1f20;
   --shadow: 0 4px 20px #0007;
   --gap: 16px; --radius: 24px; --card-radius: 18px;
@@ -11,7 +11,7 @@
 :root[data-theme=light] {
   --panel: #eff1f5; --card: #fff; --control: #dfe2ea; --line: #d5d9e2;
   --text: #171a21; --muted: #555d6c;
-  --accent: #5a3fc0; --on-accent: #fff; --accent-soft: #e4ddff; --on-accent-soft: #412c94;
+  --accent: #5a3fc0; --route-next: #a78cff; --on-accent: #fff; --accent-soft: #e4ddff; --on-accent-soft: #412c94;
   --charge: #0c746b; --bad: #a8231c; --bad-soft: #fde4e2;
   --shadow: 0 4px 20px #0003;
   color-scheme: light;

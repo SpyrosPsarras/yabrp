@@ -36,6 +36,8 @@ data class Plan(
     val slower: SpeedTip? = null,
     /** Where to turn, when the route source may tell. Google's may not (design F12). */
     val turns: List<Turn> = emptyList(),
+    /** The numbers of the roads, each from where it begins. */
+    val roads: List<RoadNumber> = emptyList(),
 )
 
 /** With [maxSpeedKmh] as the maximum speed of the preferences the whole trip is faster, because the car charges less. */
@@ -53,7 +55,21 @@ data class Turn(
     val modifier: String? = null,
     val exit: Int? = null,
     val lanes: List<TurnLane> = emptyList(),
+    /** The number of the road after the turn, as on its signs: "E 6". */
+    val road: String? = null,
+    /** Its name, when it has no number. */
+    val street: String? = null,
+    /** The first place on the sign. */
+    val toward: String? = null,
+    /** The number of a motorway exit. */
+    val exitNumber: String? = null,
+    /** Through a roundabout: how far the car turns in all. 0 is straight on, 90 to the right. */
+    val angle: Int? = null,
 )
+
+/** From [lineM] metres along the drawn line the road has this number. Null when it has none. */
+@Serializable
+data class RoadNumber(val lineM: Double, val number: String?)
 
 @Serializable
 data class TurnLane(val directions: List<String>, val good: Boolean)

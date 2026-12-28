@@ -25,6 +25,8 @@ data class RouteStep(
     val boardingS: Double = 0.0,
     /** What the driver does at the start of the step. Its place on the line comes later. */
     val turn: Turn? = null,
+    /** The number of the road. */
+    val road: String? = null,
     /** Null when the source only knows one speed for the step. */
     val pace: Pace? = null,
 )

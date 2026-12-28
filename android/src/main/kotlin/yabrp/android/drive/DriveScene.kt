@@ -12,6 +12,7 @@ import yabrp.android.latLon
 import yabrp.android.part
 import yabrp.android.percent
 import yabrp.android.roadPin
+import yabrp.android.cuts
 import yabrp.android.scene
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.OtherRoad
@@ -21,14 +22,23 @@ import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
 
 /** What the map shows during a drive. A question shows its change, and a charging car shows how far the battery reaches. */
-fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhead> = emptyList()): Scene {
+fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhead> = emptyList(), next: NextTurn? = null): Scene = plainScene(state, numbers, roads).run {
+    val turn = next?.turn?.takeIf { next.metres < TURN_SHOWN_M && it.type != "arrive" && it.type != "depart" }
+    if (road.isEmpty()) this else copy(driving = true, turn = turn?.let { decodePolyline(state.plan!!.plan.polyline).part(it.lineM - 45, it.lineM + 55) }.orEmpty())
+}
+
+private const val TURN_SHOWN_M = 1_500.0
+
+private fun plainScene(state: DriveState, numbers: Boolean, roads: List<RoadAhead>): Scene {
     val plan = state.plan?.plan ?: return Scene()
     val status = state.status
     val whole = scene(plan, numbers = numbers)
-    if (status == null || status.offRoute) return whole
+    val road = RoadLine(plan)
+    // The way to the next stop, and what comes after it.
+    val next = state.ahead.firstOrNull()?.index ?: 1
+    if (status == null || status.offRoute) return whole.copy(parts = emptyList(), road = road.to(0.0, next), later = road.after(next))
     // The label of the destination says the same as the sheet.
     val pins = whole.pins.mapIndexed { i, pin -> status.stops.find { it.index == i && plan.stops[i].charger == null }?.let { pin.copy(text = percent(it.arrivalPercent)) } ?: pin }
-    val road = RoadLine(plan)
     val ahead = pins.filterIndexed { i, _ -> i > state.passed && status.stops.any { it.index == i } }
     val offer = state.offer
     val low = state.low
@@ -40,7 +50,7 @@ fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhea
         val added = offer?.added.orEmpty().map { it.pin(R.drawable.ic_circle_plus, duration(it.chargeMinutes), good = true) }
         return Scene(
             listOfNotNull(ahead.lastOrNull()).filter { end -> warned.none { it.lat == end.lat && it.lon == end.lon } } + warned + removed + added,
-            offer?.response?.plan?.polyline?.let(::decodePolyline)?.ifEmpty { null } ?: left, if (low == null || state.guess) emptyList() else listOf(left), offer?.response?.plan?.estimated ?: state.guess,
+            offer?.response?.plan?.polyline?.let(::decodePolyline)?.ifEmpty { null } ?: road.to(status.distanceM, next), if (low == null || state.guess) emptyList() else listOf(left), offer?.response?.plan?.estimated ?: state.guess, later = if (offer == null) road.after(next) else emptyList(),
         )
     }
     if (state.atCharger) {
@@ -59,7 +69,9 @@ fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhea
         .map { (i, way) -> Pin(way.stop.lat, way.stop.lon, R.drawable.ic_split, difference(way.minutes), "Another way", other = i) }
     val choices = roads.withIndex().filter { (_, road) -> !numbers && state.low == null && room.take(road.other.via.lat to road.other.via.lon) }
     val forks = choices.map { (i, road) -> roadPin(road.other, road.minutes, OTHER_ROADS + i) }
-    return whole.copy(pins = ahead + others + forks, others = choices.map { decodePolyline(it.value.other.polyline) }, road = left, failed = if (low == null || state.guess) emptyList() else listOf(left))
+    val goal = state.goal()
+    val near = if (goal == null) ahead else ahead.mapIndexed { i, pin -> if (i == 0) pin.copy(text = "Charge here", big = true) else pin }
+    return whole.copy(pins = near + others + forks, parts = emptyList(), later = road.after(next), goal = goal?.stop?.let { it.lat to it.lon }, others = choices.map { decodePolyline(it.value.other.polyline) }, road = road.to(status.distanceM, next), failed = if (low == null || state.guess) emptyList() else listOf(road.to(status.distanceM, next)))
 }
 
 private fun PlanStop.pin(icon: Int, text: String, good: Boolean) = Pin(lat, lon, icon, text, name, charge = good, failed = !good)
@@ -69,6 +81,13 @@ private class RoadLine(plan: Plan) {
     private val line = decodePolyline(plan.polyline)
     val lengthM = plan.stops.sumOf { it.distanceM }
     private val scale = line.zipWithNext { a, b -> distanceM(a.latLon, b.latLon) }.sum() / maxOf(lengthM, 1.0)
+
+    private val cuts = cuts(line.map { it.latLon }, plan.stops)
+
+    /** From [fromM] of the plan to its stop number [stop]. */
+    fun to(fromM: Double, stop: Int) = cuts.getOrElse(stop) { Double.MAX_VALUE }.let { end -> line.part(minOf(fromM * scale, end), end) }
+
+    fun after(stop: Int) = if (stop >= cuts.lastIndex) emptyList() else line.part(cuts[stop], Double.MAX_VALUE)
 
     fun part(fromM: Double, toM: Double) = line.part(fromM * scale, if (toM >= lengthM) Double.MAX_VALUE else toM * scale)
 }
@@ -110,7 +129,7 @@ fun DriveState.sceneKey(): List<Any?> {
     val now = status
     val still = atCharger
     return listOf(
-        plan?.id, asks, low?.kind, low?.stopIndex, offer?.response?.id, passed, still, now?.stops?.lastOrNull()?.arrivalPercent?.toInt(), now?.offRoute,
+        plan?.id, goal() != null, asks, low?.kind, low?.stopIndex, offer?.response?.id, passed, still, now?.stops?.lastOrNull()?.arrivalPercent?.toInt(), now?.offRoute,
         // The road starts at the car.
         ((now?.distanceM ?: 0.0) / 500).toInt(), others().map { it.stop.charger!!.id }, if (still) ((now?.reachM ?: 0.0) / 1_000).toInt() to now?.endPercent?.toInt() else null,
     )

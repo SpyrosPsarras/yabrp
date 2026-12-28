@@ -20,6 +20,7 @@ import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -335,6 +336,55 @@ class DrivingTest {
         assertTrue(title, "Turn" !in title && "Battery" in title)
     }
 
+    /** A fix every second on this line of the plan. */
+    private fun along(points: List<yabrp.shared.geo.LatLon>, kmh: Double = 50.0) = points.forEach {
+        org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(driving, "add", org.robolectric.util.ReflectionHelpers.ClassParameter.from(yabrp.shared.api.LiveSample::class.java, yabrp.shared.api.LiveSample(++fixes, 40.0, speed = kmh, lat = it.lat, lon = it.lon)))
+        wait(1.0)
+    }
+    private var fixes = 5_000.0
+
+    @Test
+    fun `whoever drives past the charger hears it, and the way back is asked for at once`() {
+        allow()
+        val asked = java.util.concurrent.CopyOnWriteArrayList<yabrp.shared.api.ReplanRequest>()
+        yabrp.android.TinyServer { call ->
+            when {
+                "/replan" in call.line -> { asked += yabrp.android.json.decodeFromString<yabrp.shared.api.ReplanRequest>(call.body); 200 to yabrp.android.json.encodeToString(inAndOut().copy(id = "back")) }
+                "/chargers" in call.line -> 200 to yabrp.android.json.encodeToString(listOf(20.0 to 900.0, 150.0 to 480.0, 150.0 to 300.0).mapIndexed { i, (kw, far) -> yabrp.shared.api.FoundCharger(yabrp.shared.plan.PlanCharger(if (i == 2) "Charger A" else "c$i", "Other $i", "Net", yabrp.shared.plan.VehiclePlug.CCS2, kw, "", 4), 60.35, 10.0, 0.0, far) }.filter { it.charger.powerKw >= yabrp.android.json.decodeFromString<yabrp.shared.api.ChargerSearch>(call.body).minKw })
+                "/status" in call.line -> 200 to """{"version":"1","sources":"dev","chargers":10}"""
+                "/vehicles/catalogue" in call.line -> 200 to yabrp.android.json.encodeToString(listOf(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019")))
+                else -> 200 to call.body
+            }
+        }.use { server ->
+            app.model.connect(server.url, "x")
+            wait(1.0)
+            driving.begin(inAndOut(), activity = null)
+            // On the road that passes the charger the first time: near it, but not at it.
+            along(listOf(38.5, 38.7, 38.9).map { at(it) } + listOf(0.1, 0.3, 0.5).map { at(39.0, it) })
+            assertFalse("the road itself goes by", driving.missed.value)
+            assertNotNull(state.goal())
+            along(listOf(at(39.2, 0.6), at(39.3, 0.5), at(39.2, 0.4), at(39.13, 0.4)))
+            assertFalse(driving.missed.value)
+            // Straight on over the fields, past it.
+            along((1..6).map { at(39.12 - it * 0.1, 0.4) })
+            val back = asked.mapNotNull { it.via }
+            assertEquals("$asked", listOf("Charger A"), back.map { it.label }.distinct())
+            assertTrue(back.first().chargeHere)
+            assertEquals("no question", "back", state.plan!!.id)
+
+            // The charger is not there: one tap for the list, and one for another charger.
+            driving.notHere(state.plan!!.plan.stops[1])
+            settle()
+            assertEquals("not the same one, and none that is much slower", listOf("Other 1"), driving.elsewhere.value!!.found!!.map { it.charger.name })
+            asked.clear()
+            driving.goTo(driving.elsewhere.value!!.found!!.single())
+            settle()
+            assertEquals("Other 1", asked.first { it.via != null }.via!!.label)
+            assertEquals(setOf("Charger A"), asked.first { it.via != null }.without)
+            assertFalse(state.asks)
+        }
+    }
+
     // The car screen
 
     private fun car(): Pair<TestCarContext, DriveScreen> {
@@ -379,7 +429,7 @@ class DrivingTest {
         demoUntil(DemoKind.NORMAL, turning()) { (it.status?.distanceM ?: 0.0) > 5_000 }
         assertEquals(1, host.navigationStartedCount)
         val trip = host.tripsSent.last()
-        assertEquals("Turn right onto E 6", trip.steps.single().cue.toString())
+        assertEquals("the sign, and not a sentence", "E 6", trip.steps.single().cue.toString())
         assertEquals("Charger A", trip.destinations.single().name.toString())
         val note = LiveService.ongoing(app)
         assertEquals("navigation", note.category)

@@ -27,6 +27,11 @@ interface KeylessMap {
     /** While it follows the car: north at the top, flat, with the car in the middle. Otherwise the map turns with the car. */
     var northUp: Boolean
 
+    /** The speed in km/h and the metres to the next turn, for how close the map looks. */
+    var pace: Pair<Double, Double?>?
+        get() = null
+        set(_) = Unit
+
     /** The user moved the map. */
     var onMove: () -> Unit
 

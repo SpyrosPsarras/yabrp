@@ -3,6 +3,10 @@ package yabrp.android.drive
 import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
+import androidx.car.app.model.MessageTemplate
+import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.Header
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.Alert
@@ -26,6 +30,7 @@ import yabrp.android.CarMap
 import yabrp.android.DARK
 import yabrp.android.Drive
 import yabrp.android.Guidance
+import yabrp.android.row
 import yabrp.android.button
 import yabrp.android.carStep
 import yabrp.android.distance
@@ -51,7 +56,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
     init {
         lifecycleScope.launch {
             // The car counts how often a screen changes, so it changes only when the text does.
-            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning, state.rerouting, state.arrived) } } }
+            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning, state.rerouting, state.arrived, state.goal()?.let { goal -> goal.where() }) } } }
                 .distinctUntilChanged().collect { invalidate() }
         }
         // shortcut: a new screen for each 10 m near a turn. A real car counts them, so that needs a look.
@@ -67,6 +72,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
             }
         }
         lifecycleScope.launch { driving.trouble.collect { it?.let(::tell) } }
+        lifecycleScope.launch { driving.missed.drop(1).collect { invalidate() } }
         lifecycleScope.launch { driving.yielded.drop(1).collect { invalidate() } }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
@@ -117,10 +123,12 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val arrived = state.running && state.arrived
         val atStop = turns.arrived || arrived || state.running && state.atCharger
         val yielded = driving.yielded.value
+        val goal = state.goal()?.takeIf { state.running && !state.asks }
         val actions = ActionStrip.Builder()
         if (arrived) Unit
         else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn() })
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
+        else if (goal != null) actions.addAction(button("Not here") { driving.notHere(goal.stop); screenManager.push(ElsewhereScreen(carContext)) })
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
         if (state.asks) actions.addAction(button("Ignore") { driving.live.ignore() })
         // The alert goes away after a while, and the question stays.
@@ -133,7 +141,8 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val facts = MessageInfo.Builder(car.title).apply { if (car.text.isNotEmpty()) setText(car.text) }.build()
         template.setNavigationInfo(
             when {
-                own != null -> RoutingInfo.Builder().setCurrentStep(carStep(own.turn!!), distance(rounded(own.metres))).apply { own.then?.let { setNextStep(carStep(it)) } }.build()
+                goal != null -> MessageInfo.Builder(if (driving.missed.value) "You passed the charger, turn back" else "Charge here, ${goal.where()}").setText(listOfNotNull("${goal.stop.name.substringBefore(',')}, ${chargerFacts(goal.stop)}".trimEnd(',', ' '), own?.takeIf { it.turn!!.type != "arrive" }?.let { "${rounded(it.metres)} m: ${it.turn!!.text}" }).joinToString(". ")).build()
+                own != null -> RoutingInfo.Builder().setCurrentStep(carStep(carTurn(own)), distance(rounded(own.metres))).apply { own.then?.let { setNextStep(carStep(it)) } }.build()
                 yielded && !state.asks -> MessageInfo.Builder("Another app gives the turns").setText(car.title).build()
                 atStop || !turns.running && state.running -> facts
                 turns.message != null -> MessageInfo.Builder(turns.message).build()
@@ -211,4 +220,27 @@ fun carText(state: DriveState): CarText {
     val ferry = facts.then?.takeIf { it.startsWith(FERRY_FIRST) }
     val text = listOfNotNull(if (state.asks) questionText(state) else null, if (state.guess && !state.asks && !state.atCharger) "No turns yet, the road is a guess" else if (state.toRoad && !state.asks) TO_ROAD else null, if (state.news == null && !(atCharger && !state.charging)) arrival else battery, state.slowerText()?.takeIf { state.low != null }, ferry ?: reason.takeIf { state.low == null }, atCharger.takeIf { it }?.let { reachText(state) }).filter { it != "" }.joinToString(". ")
     return CarText(title, text, facts.next)
+}
+
+/** The chargers around one that is not there. A tap goes to one at once. */
+class ElsewhereScreen(carContext: CarContext) : Screen(carContext) {
+    private val driving = carContext.driving
+
+    init { lifecycleScope.launch { driving.elsewhere.drop(1).collect { invalidate() } } }
+
+    override fun onGetTemplate(): Template {
+        val header = Header.Builder().setTitle("Other chargers near").setStartHeaderAction(Action.BACK).build()
+        val now = driving.elsewhere.value
+        now?.problem?.let { return MessageTemplate.Builder(it).setHeader(header).addAction(button("Back") { finish() }).build() }
+        val found = now?.found ?: return ListTemplate.Builder().setLoading(true).setHeader(header).build()
+        val rows = found.map { one ->
+            row(one.charger.name.substringBefore(','), "${(one.besideM / 10).toInt() * 10} m from there, ${one.charger.powerKw.toInt()} kW", yabrp.android.plugs(one.charger.plugs)).setOnClickListener { driving.goTo(one); finish() }.build()
+        }
+        return ListTemplate.Builder().setSingleList(ItemList.Builder().apply { rows.forEach(::addItem) }.build()).setHeader(header).build()
+    }
+}
+
+/** Far from the turn only the road counts, and no lanes. */
+private fun carTurn(next: NextTurn) = next.turn!!.let { turn ->
+    if (next.far) yabrp.shared.plan.Turn(turn.lineM, next.follow?.let { "Follow $it" } ?: "Straight on", "straight", "straight") else if (next.metres > 2_000) turn.copy(lanes = emptyList()) else turn
 }
