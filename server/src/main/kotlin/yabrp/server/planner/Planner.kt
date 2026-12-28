@@ -276,6 +276,9 @@ class Planner(
 
         /** The real way to chargers, by the charger and the part of the trip. */
         private val detours: MutableMap<Pair<String, Int>, Detour> = like?.detours?.toMutableMap() ?: mutableMapOf()
+        /** How much longer the real ways were than their guesses, one direction. */
+        private val tooKind: MutableList<Double> = like?.tooKind?.toMutableList() ?: mutableListOf()
+
         /** A driver on the road waits for the answer. */
         private var detourRequests = if (!routes.knowsDetours) 0 else if (replan == null) DETOUR_REQUESTS else 1
 
@@ -405,8 +408,22 @@ class Planner(
             answer?.zip(asked)?.forEach { (real, node) ->
                 node.detour = Detour(real.distanceM / 2, real.seconds / 2, if (real.distanceM < 1) 0.0 else wh(node.position, real.distanceM / 2, real.seconds / 2))
                 detours[node.key()] = node.detour
+                // One on the other side of the motorway must not make all the others look far.
+                tooKind += min(real.distanceM / 2 - node.guess.distanceM, SURPRISE_M)
             }
+            for (node in nodes) if (node.isGuess()) node.detour = corrected(node)
             return answer != null
+        }
+
+        /**
+         * A guess is mostly too short. Without this each search runs to the chargers that nobody has asked for yet, only because their
+         * guess is still the kind one. With it the best plan is there after 3 requests and not after 5.
+         */
+        private fun corrected(node: Node): Detour {
+            val more = if (tooKind.isEmpty()) 0.0 else max(0.0, tooKind.average())
+            if (more == 0.0) return node.guess
+            val (distance, seconds) = node.guess.distanceM + more to node.guess.seconds + more / DETOUR_MS
+            return Detour(distance, seconds, wh(node.position, distance, seconds))
         }
 
         /** Two places on the road before and after a charger, but not past a stop of the user or a ferry. */
@@ -645,6 +662,7 @@ class Planner(
             // Without the charging before it, so a charger further on counts as busy for a bit longer.
             val there = (start.toEpochMilli() - now) / 1000.0 + base.seconds[index]
             return Node(StopKind.CHARGER, charger.name, charger.position, index, plugged, detours[charger.id to from] ?: Detour(distance, seconds, wh(charger.position, distance, seconds)), busySeconds = plugged.now?.wait(there, now) ?: 0.0, section = from)
+                .also { if (charger.id to from !in detours) it.detour = corrected(it) }
         }
 
         /** Nobody knows the direction yet, so no wind. */

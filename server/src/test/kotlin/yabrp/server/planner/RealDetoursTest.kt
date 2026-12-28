@@ -55,4 +55,22 @@ class RealDetoursTest {
         assertEquals(PlanStatus.OK, plan(silent).status)
         assertEquals(1, silent.asked)
     }
+
+    @Test
+    fun `what the answers say about the guesses counts for the other chargers too`() = runTest {
+        // Every charger is 3 km further than it looks. Without that knowledge each search runs to those that nobody has asked for.
+        val all = Array(200) { charger("D$it", 5.0 + it * 2, 50.0) }
+        val longer = FakeRoutes { _, a, b -> abs(a.km - b.km) + 1.5 * listOf(a, b).count { place -> all.any { it.position == place } } }
+        val asked = mutableListOf<Int>()
+        val telling = object : RouteSource by longer {
+            override val knowsDetours get() = true
+            override suspend fun detours(places: List<Passing>): List<RoadDetour> {
+                asked += places.size
+                return places.map { RoadDetour(3_000.0, 3_000 / (110 / 3.6)) }
+            }
+        }
+        val plan = Planner(telling, FakeElevations(), FakeWeather(), FakeChargers(*all)).planned(PlanRequest(listOf(stop(0.0), stop(400.0, "End")), 90.0, "car"), eGolf()).plan
+        assertEquals(PlanStatus.OK, plan.status, plan.reason)
+        assertTrue(asked.size <= 3, "$asked")
+    }
 }

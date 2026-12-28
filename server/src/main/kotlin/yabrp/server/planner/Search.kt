@@ -97,6 +97,9 @@ internal class Node(
     /** The car charges here during the stay at a stop of the user, see [StayCharging.twin]. */
     val during: NearCharger? = null,
 ) {
+    /** The straight line, before anybody asked for the road. */
+    val guess = detour
+
     /** When the car leaves, if it arrives at [arrival] and could go on at [ready]. */
     fun leave(arrival: Double, ready: Double) = maxOf(ready, arrival + staySeconds, leaveSeconds)
 }
