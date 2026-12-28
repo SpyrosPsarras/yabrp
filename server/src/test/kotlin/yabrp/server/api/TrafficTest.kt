@@ -46,6 +46,7 @@ import java.util.zip.GZIPOutputStream
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 private const val CODE = "made-up-code-for-tests"
 private const val CAR = "vw-e-golf-2019"
@@ -64,8 +65,8 @@ private val appJson = Json { ignoreUnknownKeys = true }
 /**
  * The bytes on the wire between the phone or the browser and the server, with every header, on the made-up world of YABRP_SOURCES=fake.
  * The phone's side follows what the app does: the headers of Android's HttpURLConnection, a GPS fix and a round of the dongle every
- * 5 seconds, and the samples sent every 30 seconds. TLS is not in it: each new connection is one handshake more.
- * The table is in build/traffic.md.
+ * 5 seconds, and the samples sent as Outbox.kt sends them. TLS is not in it: each new connection is one handshake more.
+ * The table is in build/traffic.md. The test fails when a case costs more than its budget.
  */
 class TrafficTest {
     @TempDir
@@ -146,6 +147,17 @@ class TrafficTest {
         plans.forEach { (km, plan) -> sizes("$km km", plan) }
         write()
 
+        // A little room over what this version needs. Make a budget smaller when a change saves more, never larger without a reason.
+        budget("Plan, 500 km", bytes = 76_000, requests = 1)
+        budget("Live drive, 1 hour", bytes = 42_000, requests = 2)
+        budget("At a charger, 1 hour", bytes = 21_500, requests = 2)
+        budget("Web page, second load", bytes = 4_300, requests = 5)
+    }
+
+    private fun budget(name: String, bytes: Long, requests: Int) {
+        val got = results.getValue(name)
+        assertTrue(got.up + got.down <= bytes, "$name: ${got.up + got.down} bytes, the budget is $bytes")
+        assertTrue(got.requests <= requests, "$name: ${got.requests} requests, the budget is $requests")
     }
 
     private fun plan(phone: Wire, lat: Double): PlanResponse {
