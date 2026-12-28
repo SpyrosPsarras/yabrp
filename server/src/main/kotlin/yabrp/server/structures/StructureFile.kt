@@ -4,6 +4,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import yabrp.server.chargers.OSM_CREDIT
 import yabrp.server.chargers.fileJson
+import yabrp.server.files.About
+import yabrp.server.files.FileKind
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.encodePolyline
@@ -19,16 +21,6 @@ private const val MAX_UNPACKED_BYTES = 32_000_000
 private const val LICENCE = "ODbL 1.0"
 private const val LICENCE_URL = "https://opendatacommons.org/licenses/odbl/1-0/"
 private const val CHANGES = "yabrp kept only tunnels and bridges of 100 m or more on motorway to tertiary roads, and drew them with fewer points."
-
-/** What a data server has: `/v1/structures.json`. */
-@Serializable
-data class StructureList(val format: Int, val licence: String, val licenceUrl: String, val credit: String, val countries: List<StructureEntry>) {
-    constructor(countries: List<StructureEntry>) : this(STRUCTURES_FORMAT, LICENCE, LICENCE_URL, OSM_CREDIT, countries)
-}
-
-/** [imported] is when OpenStreetMap was last asked, ISO 8601. */
-@Serializable
-data class StructureEntry(val country: String, val imported: String, val structures: Int, val size: Int, val sha256: String)
 
 /** All tunnels and long bridges of one country, as `/v1/structures/NO.json.gz`. The licence travels with the data. */
 @Serializable
@@ -76,4 +68,9 @@ internal fun packedStructures(gzip: ByteArray, country: String): List<Packed> {
         pack(line) { Structure(kind, line(), layer) }
     }
     return (read(file.tunnels, StructureKind.TUNNEL) + read(file.bridges, StructureKind.BRIDGE)).also { check(it.isNotEmpty()) { "The file with the tunnels of $country is empty" } }
+}
+
+/** The tunnels and bridges as a kind of country file. */
+val STRUCTURE_FILES = FileKind("structures", MAX_STRUCTURES_BYTES) { bytes, country ->
+    About("osm", LICENCE, LICENCE_URL, OSM_CREDIT, CHANGES, packedStructures(bytes, country).size)
 }

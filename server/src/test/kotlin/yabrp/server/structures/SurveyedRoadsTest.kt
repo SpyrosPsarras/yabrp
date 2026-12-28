@@ -14,6 +14,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import yabrp.server.chargers.importClient
 import yabrp.server.devsources.OsrmRoutes
 import yabrp.server.devsources.TerrainTiles
+import yabrp.server.files.FileStore
 import yabrp.server.planner.roadHeights
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
@@ -50,8 +51,9 @@ class SurveyedRoadsTest {
     fun `the heights of three surveyed roads`() = runBlocking {
         val folder = Path.of(System.getenv("YABRP_SURVEY"))
         val http = importClient()
-        val structures = RoadStructures(folder.resolve("structures"), structureSource(System.getenv(), http))
-        if (structures.bytes("NO") == null) structures.load("NO")
+        val files = FileStore(folder, listOf(STRUCTURE_FILES))
+        structureKeeper(System.getenv(), http, files).makeDue(setOf("NO"))
+        val structures = RoadStructures(files)
         val osrm = OsrmRoutes(http, folder.resolve("roads"))
         val terrain = TerrainTiles(http, folder.resolve("terrain"))
         println("| Road | Surveyed | Terrain | roadHeights | Through tunnels and bridges | The same, beyond 5 m | Worst 5% of the heights off by, in the same order |")

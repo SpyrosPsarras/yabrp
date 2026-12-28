@@ -14,8 +14,8 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.io.TempDir
 import yabrp.server.chargers.Borders
-import yabrp.server.dataserver.CountryFiles
 import yabrp.server.dataserver.dataServer
+import yabrp.server.files.FileStore
 import yabrp.shared.geo.LatLon
 import java.nio.file.Path
 import java.time.Duration
@@ -100,38 +100,48 @@ class StructureLoadingTest {
         assertEquals("NO", Borders.at(LatLon(60.79, 11.07)))
     }
 
+    private fun store(folder: String = "files") = FileStore(dir.resolve(folder), listOf(STRUCTURE_FILES))
+    private val env = mapOf("YABRP_OVERPASS_URL" to "http://overpass")
+
     @Test
     fun `the roads of a yabrp server know their tunnels after the first load, also after a restart`() = runBlocking {
-        val structures = RoadStructures(dir) { OverpassStructures(overpass, "http://overpass").structures(it).let { found -> writeStructures("LU", found) } }
-        assertEquals(setOf("LU"), structures.along(road).missing)
+        val store = store()
+        val keeper = overpassStructureKeeper(env, overpass, store)
+        assertEquals(setOf("LU"), RoadStructures(store).along(road).missing)
 
-        structures.load("LU")
+        keeper.makeDue(setOf("LU"))
 
-        for (one in listOf(structures, RoadStructures(dir) { error("not again") })) {
-            val found = one.along(road)
+        for (one in listOf(store, store())) {
+            val found = RoadStructures(one).along(road)
             assertEquals(emptySet(), found.missing)
             assertEquals(1112.0, found.stretches.single().run { toM - fromM }, 25.0)
         }
-        assertEquals(emptySet(), structures.due(setOf("LU")))
-        assertEquals(setOf("LU"), structures.due(setOf("LU"), Instant.now() + Duration.ofDays(31)))
+        assertEquals(emptyList(), keeper.due(setOf("LU")))
+        assertEquals(listOf("LU"), keeper.due(setOf("LU"), Instant.now() + Duration.ofDays(31)))
     }
 
     @Test
-    fun `a file with less than half of the old one is not taken`() = runBlocking {
+    fun `a file with less than half of the old one is not taken, and a new one is seen at once`() = runBlocking {
         var count = 10
-        val structures = RoadStructures(dir) { writeStructures("LU", List(count) { Structure(StructureKind.TUNNEL, listOf(LatLon(49.6, 6.0 + it / 100.0), LatLon(49.61, 6.0 + it / 100.0)), -1) }) }
-        structures.load("LU")
+        val store = store()
+        fun make() = store.publish(STRUCTURE_FILES, "LU", writeStructures("LU", List(count) { Structure(StructureKind.TUNNEL, listOf(LatLon(49.6, 6.0 + it / 100.0), LatLon(49.61, 6.0 + it / 100.0)), -1) }))
+        val roads = RoadStructures(store)
+        suspend fun at(lon: Double) = roads.along(road.map { it.copy(lon = lon) }).stretches.size
+        make()
         count = 4
-        assertContains(assertFailsWith<IllegalStateException> { structures.load("LU") }.message!!, "only 4")
-        assertEquals(1, structures.along(road.map { it.copy(lon = 6.09) }).stretches.size)
+        assertContains(assertFailsWith<IllegalStateException> { make() }.message!!, "only 4")
+        assertEquals(listOf(1, 0), listOf(at(6.09), at(6.10)))
+        count = 11
+        make()
+        assertEquals(1, at(6.10))
     }
 
     @Test
     fun `a data server hands them out, and a yabrp server takes them only once`() = testApplication {
-        val served = RoadStructures(dir.resolve("server")) { writeStructures("LU", OverpassStructures(overpass, "http://overpass").structures("LU")) }
-        served.load("LU")
-        application { dataServer(CountryFiles(dir.resolve("chargers"), listOf("LU")), structures = served) }
-        assertContains(client.get("/v1/structures.json").bodyAsText(), "ODbL")
+        val served = store("server")
+        overpassStructureKeeper(env, overpass, served).makeDue(setOf("LU"))
+        application { dataServer(served) }
+        assertContains(client.get("/v1/files.json").bodyAsText(), "ODbL")
         assertEquals(HttpStatusCode.NotFound, client.get("/v1/structures/NO.json.gz").status)
 
         val asked = mutableListOf<String>()
@@ -140,11 +150,12 @@ class StructureLoadingTest {
             val reply = client.get(request.url.encodedPath)
             if (reply.status == HttpStatusCode.OK) respond(reply.bodyAsBytes()) else respondError(reply.status)
         })
-        val source = SharedStructures(http, "http://data")
-        val mine = RoadStructures(dir.resolve("mine")) { source.file(it, bytes(it)) }
-        repeat(2) { mine.load("LU") }
+        val mine = store("mine")
+        val keeper = structureKeeper(mapOf("YABRP_DATA_URL" to "http://data"), http, mine)
+        keeper.makeDue(setOf("LU"))
+        keeper.makeDue(setOf("LU"), Instant.now() + Duration.ofDays(31))
 
-        assertEquals(1, mine.along(road).stretches.size)
-        assertEquals(listOf("/v1/structures.json", "/v1/structures/LU.json.gz", "/v1/structures.json"), asked)
+        assertEquals(1, RoadStructures(mine).along(road).stretches.size)
+        assertEquals(listOf("/v1/files.json", "/v1/structures/LU.json.gz", "/v1/files.json"), asked)
     }
 }

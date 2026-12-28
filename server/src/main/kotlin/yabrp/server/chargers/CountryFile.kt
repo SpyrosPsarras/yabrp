@@ -3,15 +3,15 @@ package yabrp.server.chargers
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import yabrp.server.files.About
+import yabrp.server.files.FileKind
 import yabrp.server.planner.Charger
 import yabrp.server.planner.Connector
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Plug
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.security.MessageDigest
 import java.time.Instant
-import java.util.HexFormat
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -23,25 +23,6 @@ const val MAX_FILE_BYTES = 8_000_000
 private const val MAX_UNPACKED_BYTES = 32_000_000
 
 private const val CHANGES = "yabrp kept only public stations and the fields that it needs."
-
-/** What a data server has: `/v1/countries.json`. */
-@Serializable
-data class CountryList(val format: Int, val countries: List<CountryEntry>)
-
-@Serializable
-data class CountryEntry(
-    val country: String,
-    val source: String,
-    val licence: String,
-    val licenceUrl: String,
-    val credit: String,
-    val changes: String,
-    /** How old the data is: when the source last answered, or the time of its map. ISO 8601. Not in the file itself, so that an unchanged country is an unchanged file. */
-    val imported: String,
-    val stations: Int,
-    val size: Int,
-    val sha256: String,
-)
 
 /** All chargers of one country from one source, as `/v1/chargers/NO.json.gz`. The licence travels with the data. */
 @Serializable
@@ -141,4 +122,7 @@ private val invisible = Regex("""[\s\p{Cc}\p{Cf}]+""")
 internal fun cleanText(text: String?): String? =
     text?.replace(invisible, " ")?.trim()?.takeUnless { it.isEmpty() || contact in it }?.take(100)?.trim()
 
-fun sha256(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+/** The chargers as a kind of country file. */
+val CHARGER_FILES = FileKind("chargers", MAX_FILE_BYTES) { bytes, country ->
+    readCountryFile(bytes, country).run { About(source, licence, licenceUrl, credit, changes, chargers.size) }
+}

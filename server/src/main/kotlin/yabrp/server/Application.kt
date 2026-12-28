@@ -32,6 +32,7 @@ import yabrp.server.chargers.refreshChargers
 import yabrp.server.chargers.setting
 import yabrp.server.db.Database
 import yabrp.server.db.migrate
+import yabrp.server.files.FileStore
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.externalSources
 import yabrp.server.planner.ChargerSource
@@ -40,8 +41,8 @@ import yabrp.server.plans.PlanStore
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
 import yabrp.server.share.LinkStore
-import yabrp.server.structures.RoadStructures
-import yabrp.server.structures.structureSource
+import yabrp.server.structures.STRUCTURE_FILES
+import yabrp.server.structures.structureKeeper
 import yabrp.shared.Health
 import java.nio.file.Path
 import java.time.Instant
@@ -96,8 +97,8 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     background.launch { refreshChargers(env, dataDir, store, client) }
     val chargers = RoadChargers(store, background) { loadCountry(it, env, client, dataDir, store) }
     // After the chargers of a country, its tunnels and bridges.
-    val structures = RoadStructures(dataDir.resolve("structures"), structureSource(env, client))
-    background.launch { structures.keepFresh { store.countries().keys } }
+    val files = FileStore(dataDir.resolve("files"), listOf(STRUCTURE_FILES))
+    background.launch { structureKeeper(env, client, files).keep { store.countries().keys } }
     val port = listenPort(env)
     val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, chargers = chargers, code = code, sending = AccessCode.toSend(dataDir)) }
     server.monitor.subscribe(ServerReady) { println(welcome(port, code)) }

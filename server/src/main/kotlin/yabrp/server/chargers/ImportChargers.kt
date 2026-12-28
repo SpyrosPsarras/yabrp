@@ -21,6 +21,7 @@ import kotlinx.serialization.json.contentOrNull
 import org.slf4j.LoggerFactory
 import yabrp.server.db.Database
 import yabrp.server.db.migrate
+import yabrp.server.files.SharedFiles
 import yabrp.server.planner.Charger
 import java.nio.file.Path
 import java.time.Instant
@@ -173,7 +174,7 @@ fun chargerImporter(country: String, env: Map<String, String>, client: HttpClien
         else -> error("YABRP_CHARGER_SOURCE can be shared, own, open or osm")
     }
     return source?.open(Access(client, env, dataDir, forSharing = false))
-        ?: SharedImporter(client, checkNotNull(shared) { "The shared data server has no address yet. Set YABRP_DATA_URL" }, dataDir.resolve("charger-cache"))
+        ?: SharedImporter(SharedFiles(client, checkNotNull(shared) { "The shared data server has no address yet. Set YABRP_DATA_URL" }), dataDir.resolve("charger-cache"))
 }
 
 internal suspend fun HttpResponse.textOrFail(source: String): String {
