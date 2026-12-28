@@ -115,10 +115,10 @@ data class ApiError(val code: String, val message: String)
 @Serializable
 data class Status(
     val version: String,
-    /** "google", "dev", "fake" or "missing". */
+    /** "open" for the free services, "google", or "dev" and "fake" for tests. */
     val sources: String,
     val chargers: Int,
-    /** Seconds since the last good charger import. Null when there was none. */
+    /** The age in seconds of the oldest country, since its source last answered. Null when there are no chargers. */
     val chargerAgeS: Long? = null,
     /** The key for the map and navigation in the app. Null when the server has none. */
     val androidKey: String? = null,

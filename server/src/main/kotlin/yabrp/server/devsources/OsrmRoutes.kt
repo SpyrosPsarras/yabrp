@@ -23,8 +23,10 @@ import yabrp.shared.geo.decodePolyline
 import java.nio.file.Path
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 
-private const val NAME = "The public OSRM test server"
+private const val NAME = "The road server"
+private const val PUBLIC = "https://routing.openstreetmap.de/routed-car"
 
 /** OSRM moves a place to the nearest road, however far that is. Beyond this it is not the place the user meant. */
 private const val MAX_SNAP_M = 5_000
@@ -76,13 +78,16 @@ private val ferries = listOf(
 )
 
 /**
- * Roads from the OSRM server of FOSSGIS, without traffic. Data © OpenStreetMap contributors, ODbL.
- * Its policy: a user agent that names the application, one request a second, no heavy use.
+ * Roads from an [own] OSRM server or the one of FOSSGIS, without traffic. Data © OpenStreetMap contributors, ODbL.
+ * The terms of FOSSGIS: a user agent that names the application, and for requests of people 10 a minute on average, for all users of
+ * the application together. One household stays below that, all of them together may not.
  * https://fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/
  */
-class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
-    override val credit = "Roads: © OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright. Routing: OSRM server of FOSSGIS"
-    private val server = PublicServer(NAME, http, Pace(limit = 1, window = 1_100.milliseconds), cache)
+class OsrmRoutes(http: HttpClient, cache: Path? = null, own: String? = null) : RouteSource {
+    override val credit = "Roads: © OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright. " +
+        "Report a mistake on https://www.openstreetmap.org/fixthemap. Routing: OSRM${if (own == null) " server of FOSSGIS" else ""}"
+    private val url = own?.trimEnd('/') ?: PUBLIC
+    private val server = if (own != null) PublicServer(NAME, http, null) else PublicServer(NAME, http, Pace(limit = 1, window = 1_100.milliseconds), cache, Pace(limit = 100, window = 10.minutes))
 
     override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
         require(waypoints.size >= 2) { "A route needs an origin and a destination" }
@@ -104,14 +109,17 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
         // One request for the roads between all stops and ports.
         val places = waypoints + ferries.flatMap { listOf(it.from, it.to) }
         val reply = server.get(
-            "https://routing.openstreetmap.de/routed-car/table/v1/driving/${places.joinToString(";") { "${it.lon},${it.lat}" }}?annotations=duration,distance",
+            "$url/table/v1/driving/${places.joinToString(";") { "${it.lon},${it.lat}" }}?annotations=duration,distance",
         )
         return orFail(NAME) {
             fun table(name: String) = reply.getValue(name).jsonArray.map { row -> row.jsonArray.map { it.jsonPrimitive.doubleOrNull ?: 1e9 } }
             val (seconds, metres) = table("durations") to table("distances")
             fun List<List<Double>>.trip() = (1..waypoints.lastIndex).sumOf { this[it - 1][it] }
-            ferries.mapIndexed { index, ferry ->
+            val offMap = reply["destinations"]?.jsonArray.orEmpty().map { metres(it.jsonObject) > MAX_SNAP_M }
+            ferries.mapIndexedNotNull { index, ferry ->
                 val port = waypoints.size + 2 * index
+                // An own server may have a smaller map.
+                if (offMap.getOrElse(port) { false } || offMap.getOrElse(port + 1) { false }) return@mapIndexedNotNull null
                 val (leg, from, to) = (1..waypoints.lastIndex).flatMap { listOf(Triple(it, port, port + 1), Triple(it, port + 1, port)) }
                     .minBy { (leg, from, to) -> seconds[leg - 1][from] + seconds[to][leg] - seconds[leg - 1][leg] }
                 fun List<List<Double>>.with() = trip() + this[leg - 1][from] + this[to][leg] - this[leg - 1][leg]
@@ -167,7 +175,7 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
     private suspend fun ask(waypoints: List<LatLon>, direction: String): Route {
         val places = waypoints.joinToString(";") { "${it.lon},${it.lat}" }
         val reply = server.get(
-            "https://routing.openstreetmap.de/routed-car/route/v1/driving/$places?overview=false&steps=true&geometries=polyline&annotations=duration,distance$direction",
+            "$url/route/v1/driving/$places?overview=false&steps=true&geometries=polyline&annotations=duration,distance$direction",
         )
         return orFail(NAME) { read(reply).first() }
     }

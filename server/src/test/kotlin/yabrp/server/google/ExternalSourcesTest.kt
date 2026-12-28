@@ -19,6 +19,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ExternalSourcesTest {
@@ -28,16 +29,29 @@ class ExternalSourcesTest {
     private val requests = CopyOnWriteArrayList<HttpRequestData>()
     private val trip = listOf(LatLon(59.9111, 10.7528), LatLon(63.4305, 10.3951))
 
+    private val free = listOf("routing.openstreetmap.de", "s3.amazonaws.com", "api.open-meteo.com", "photon.komoot.io")
+
     @Test
-    fun `without a key and without YABRP_SOURCES the server starts and a plan says what is missing`() {
+    fun `without a key the free services are the normal sources`() {
         for (env in listOf(emptyMap(), mapOf("YABRP_GOOGLE_SERVER_KEY" to " ", "YABRP_SOURCES" to ""))) {
-            val sources = sources(env)
-
-            val error = assertFailsWith<SourceException> { runBlocking { sources.routes.route(trip) } }
-
-            assertContains(error.message!!, "YABRP_GOOGLE_SERVER_KEY is not set")
+            requests.clear()
+            callAll(sources(env))
+            assertEquals(free, requests.map { it.url.host }.distinct())
+            for (request in requests) assertContains(request.headers[HttpHeaders.UserAgent]!!, "yabrp")
         }
-        assertTrue(requests.isEmpty())
+        assertFalse("testing" in logOf(emptyMap()))
+    }
+
+    @Test
+    fun `an own road server and an own place search replace the public ones`() {
+        val sources = sources(mapOf("YABRP_OSRM_URL" to "http://roads:5000/", "YABRP_PHOTON_URL" to "http://places:2322"))
+
+        callAll(sources)
+
+        assertEquals(listOf("http://roads:5000/route/v1/driving/", "http://places:2322/api?"), requests.map { it.url.toString() }.filter { "://roads" in it || "://places" in it }.map { Regex(".*(driving/|api[?])").find(it)!!.value })
+        assertFalse(requests.any { it.url.host in listOf("routing.openstreetmap.de", "photon.komoot.io") })
+        assertFalse("FOSSGIS" in sources.routes.credit!!)
+        assertContains(sources.routes.credit!!, "OpenStreetMap")
     }
 
     @Test
@@ -56,10 +70,7 @@ class ExternalSourcesTest {
         callAll(sources)
 
         // Each height tile is asked for twice when it fails.
-        assertEquals(
-            listOf("routing.openstreetmap.de", "s3.amazonaws.com", "api.open-meteo.com", "photon.komoot.io"),
-            requests.map { it.url.host }.distinct(),
-        )
+        assertEquals(free, requests.map { it.url.host }.distinct())
         for (request in requests) assertContains(request.headers[HttpHeaders.UserAgent]!!, "yabrp")
     }
 

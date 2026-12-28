@@ -15,7 +15,7 @@ function keep() {
   try { localStorage.yabrp = JSON.stringify({ ...kept, settings: undefined }) } catch { /* works without storage too */ }
 }
 
-let token = sessionStorage.token, cars = [], server = null, problem = null
+let token = localStorage.yabrpCode, cars = [], server = null, problem = null
 let view = 'home', target = 1, chosenStop = 0
 let leaveAt = ''
 let result = null // { plans, plan, asked, start }, where plans[0] is the plan itself and the others are its alternatives
@@ -92,11 +92,11 @@ async function api(path, body, signal, method = body ? 'POST' : 'GET') {
 function askToken(wrong) {
   return new Promise((resolve, reject) => {
     let given = false
-    const input = h('input', { class: 'box', type: 'password', autocomplete: 'current-password', 'aria-label': 'Access token', required: true, autofocus: true })
-    const form = h('form', { onsubmit: event => { event.preventDefault(); token = sessionStorage.token = input.value.trim(); given = true; closeDialog() } },
-      h('p', { class: 'note', style: 'margin: 0 0 12px' }, wrong ? 'The server did not accept that token. Try again.' : 'This server asks for its access token. Whoever runs the server has it.'),
+    const input = h('input', { class: 'box', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': 'Access code', required: true, autofocus: true })
+    const form = h('form', { onsubmit: event => { event.preventDefault(); token = localStorage.yabrpCode = input.value.trim(); given = true; closeDialog() } },
+      h('p', { class: 'note', style: 'margin: 0 0 12px' }, wrong ? 'The server did not accept that code. Try again.' : 'Type the access code of your server. It was in the log at the first start, and the command "yabrp code" on the server shows it.'),
       input, h('p', { style: 'height: 12px' }), h('button', { class: 'primary' }, 'Continue'))
-    openDialog(() => ({ title: 'Access token', content: [form], closed: () => given ? resolve() : reject(new Error('The server needs its access token.')) }))
+    openDialog(() => ({ title: 'Access code', content: [form], closed: () => given ? resolve() : reject(new Error('The server needs its access code.')) }))
   })
 }
 
@@ -399,12 +399,12 @@ const lookPage = () => ({
 })
 const aboutPage = () => ({
   title: 'About and data', side: true, content: [
-    card(h('p', {}, 'yabrp plans trips for electric cars on your own server. This is its test page.'),
+    card(h('p', {}, 'yabrp plans trips for electric cars on your own server.'),
       h('p', { class: 'note' }, server ? `Version ${server.version}. Sources: ${server.sources}. ${server.chargers} usable charging stations.` : 'The server does not answer.')),
     card(h('p', { class: 'small' }, 'Place search: Photon by Komoot, © OpenStreetMap contributors. Map: © OpenStreetMap contributors. Icons: Lucide, ISC License.')),
-    h('p', { class: 'note' }, 'Your trip, places and settings stay in this browser.'),
+    h('p', { class: 'note' }, 'Your trip, places, settings and access code stay in this browser.'),
     h('p', { style: 'height: 12px' }),
-    button('secondary', 'forget', () => { localStorage.removeItem('yabrp'); location.reload() }, icon('trash-2'), 'Forget them'),
+    button('secondary', 'forget', () => { localStorage.removeItem('yabrp'); localStorage.removeItem('yabrpCode'); location.reload() }, icon('trash-2'), 'Forget them'),
   ],
 })
 const networksPage = () => {
@@ -662,7 +662,7 @@ const views = {
       h('span', { class: 'grow' }, shortName(place.label), h('span', { class: 'muted small', style: 'display: block' }, place.label.split(', ').slice(1).join(', ')))))))
     const recent = () => kept.recent.length ? show(kept.recent, 'history') : list.replaceChildren(h('p', { class: 'note', style: 'text-align: center; padding: 16px' }, 'Your last places appear here.'))
     let timer, shown = '', found = []
-    // Waits until the typing stops, because the search server of the test sources is a free one.
+    // Waits until the typing stops, because the search server is often a free one.
     const look = async () => {
       clearTimeout(timer)
       const text = input.value.trim()
@@ -976,7 +976,7 @@ function drag(event, from) {
 const map = L.map('map', { zoomControl: false }).setView([62, 10], 5)
 map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>')
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, <a href="https://www.openstreetmap.org/fixthemap">report a mistake</a>',
 }).addTo(map)
 const layer = L.layerGroup().addTo(map)
 // Leaflet makes this from the right button and from a long press.

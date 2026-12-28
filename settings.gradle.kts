@@ -15,4 +15,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "yabrp"
-include("shared", "server", "android")
+include("shared", "server")
+// The container image is built without it.
+if (file("android").isDirectory) include("android")

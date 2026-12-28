@@ -8,6 +8,8 @@ val migrationFiles = listOf(
     "0004_google_usage.sql",
     "0005_charger_import.sql",
     "0006_car_settings.sql",
+    "0007_charger_age.sql",
+    "0008_plans.sql",
 )
 
 private fun bundledMigrations() = migrationFiles.map { name ->
@@ -15,7 +17,7 @@ private fun bundledMigrations() = migrationFiles.map { name ->
 }
 
 /** Applies the scripts that the database has not seen yet, each in its own transaction. */
-// shortcut: no snapshot before a migration (design 6.3), I7 adds it together with the backups.
+// shortcut: no snapshot before a migration. The guide makes a backup before an update.
 fun Database.migrate(scripts: List<String> = bundledMigrations()) {
     val version = transaction { db ->
         db.createStatement().use { it.executeQuery("PRAGMA user_version").use { row -> row.next(); row.getInt(1) } }

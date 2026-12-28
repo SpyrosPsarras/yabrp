@@ -12,7 +12,7 @@ import java.sql.Connection
 class CarSettingsStore(private val database: Database) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun get(vehicleId: String): CarSettings = withContext(Dispatchers.IO) { database.transaction { read(it, vehicleId) } } ?: CarSettings()
+    suspend fun get(vehicleId: String): CarSettings = withContext(Dispatchers.IO) { database.read { read(it, vehicleId) } } ?: CarSettings()
 
     /** Keeps the newer one and returns it. */
     suspend fun put(vehicleId: String, settings: CarSettings): CarSettings = withContext(Dispatchers.IO) {

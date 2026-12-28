@@ -139,7 +139,7 @@ private val turns = ConcurrentHashMap<Class<*>, Mutex>()
 private suspend fun import(country: String, importer: ChargerImporter, store: ChargerStore): String {
     val chargers = importer.chargers(country)
     check(chargers.isNotEmpty()) { "The source has no chargers for $country" }
-    withContext(Dispatchers.IO) { store.replace(country, chargers) }
+    withContext(Dispatchers.IO) { store.replace(country, chargers, importer.asOf ?: Instant.now()) }
     return "$country: ${chargers.size} stations, ${chargers.count { it.connectors.isNotEmpty() }} with a known plug and power"
 }
 
@@ -149,19 +149,23 @@ interface ChargerImporter {
      * a wrong charge time. A station that has only such connectors comes with an empty list.
      */
     suspend fun chargers(country: String): List<Charger>
+
+    /** After [chargers], when the source itself got them. Null when they are of now. */
+    val asOf: Instant? get() = null
 }
 
 /**
  * YABRP_CHARGER_SOURCE is `shared`, `own` for only sources with a key of your own, `open` for the best source without the shared
- * data server, or `osm`. Without it, a country comes
- * from the source that has your key, and else from the shared data server.
+ * data server, or `osm`. Without it, a country comes from the source that has your key, else from the shared data server, and as long
+ * as that has no address, from the best open source.
  */
 // shortcut: one source per country, so there are no duplicates. Match stations by position and network
 // when Norway must have Open Charge Map stations that NOBIL does not list (P13).
 fun chargerImporter(country: String, env: Map<String, String>, client: HttpClient, dataDir: Path): ChargerImporter {
     val own = keyedSource(country, env)
+    val shared = env.setting("YABRP_DATA_URL") ?: SHARED_DATA_SERVER
     val source = when (env.setting("YABRP_CHARGER_SOURCE")) {
-        null -> own
+        null -> own ?: if (shared == null) bestSource(country, env) else null
         "shared" -> null
         "own" -> checkNotNull(own) { "No own key for $country. Set YABRP_NOBIL_KEY (Norway and Sweden) or YABRP_OCM_KEY" }
         "open" -> bestSource(country, env)
@@ -169,7 +173,7 @@ fun chargerImporter(country: String, env: Map<String, String>, client: HttpClien
         else -> error("YABRP_CHARGER_SOURCE can be shared, own, open or osm")
     }
     return source?.open(Access(client, env, dataDir, forSharing = false))
-        ?: SharedImporter(client, env.setting("YABRP_DATA_URL") ?: SHARED_DATA_SERVER, dataDir.resolve("charger-cache"))
+        ?: SharedImporter(client, checkNotNull(shared) { "The shared data server has no address yet. Set YABRP_DATA_URL" }, dataDir.resolve("charger-cache"))
 }
 
 internal suspend fun HttpResponse.textOrFail(source: String): String {

@@ -299,7 +299,7 @@ class LiveApiTest {
         } finally {
             System.setOut(out)
         }
-        val lines = output.toString().lines().filter { line -> ids.any { it in line } }
+        val lines = output.toString().lines().filter { line -> ids.any { it in line } }.map { it.substringAfter(' ') } // without the time, which can look like a position
         assertTrue(lines.any { "correction" in it }, lines.joinToString("\n"))
         assertTrue(lines.any { "replan" in it && ids[1] in it })
         val text = ids.fold(lines.joinToString("\n")) { all, id -> all.replace(id, "") }

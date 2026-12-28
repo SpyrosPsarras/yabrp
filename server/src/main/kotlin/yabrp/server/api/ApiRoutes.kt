@@ -18,6 +18,10 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.Json
@@ -26,10 +30,14 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import org.slf4j.LoggerFactory
+import yabrp.server.AccessCode
+import yabrp.server.Guesses
+import yabrp.server.Metrics
 import yabrp.server.VERSION
 import yabrp.server.chargers.ChargerStore
 import yabrp.server.google.MAX_PLACES
 import yabrp.server.google.PlaceSearch
+import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
@@ -42,6 +50,7 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.NoLiveTrip
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
+import yabrp.server.visitor
 import yabrp.shared.api.ApiError
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.LiveRequest
@@ -58,19 +67,27 @@ import yabrp.shared.api.VehicleSummary
 import yabrp.shared.car.CarSettings
 import yabrp.shared.car.CarValues
 import yabrp.shared.geo.decodePolyline
+import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.VehicleProfile
 import yabrp.shared.plan.facts
 import yabrp.shared.plan.with
-import java.security.MessageDigest
-import java.time.Duration
 import java.time.Instant
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 private const val MAX_BODY_BYTES = 100_000L
 private const val MAX_SEARCH_TEXT = 200
 private const val MAX_AHEAD_MS = 86_400_000L
 private const val MAX_CHARGERS = 300
+
+/** A search takes well under a second. It can wait 20 s for the chargers of a new country. */
+private val SEARCH_LIMIT = 30.seconds
+
+/** The app sends a point every 200 m, so this is a road of 4,000 km. Points closer than [SAME_PLACE_M] count as one. */
+private const val MAX_LINE_POINTS = 20_000
+private const val SAME_PLACE_M = 50.0
 
 private class RequestException(val status: HttpStatusCode, val error: ApiError) : Exception(error.message)
 
@@ -79,7 +96,7 @@ private fun badRequest(message: String) = RequestException(HttpStatusCode.BadReq
 private fun notFound(what: String) = RequestException(HttpStatusCode.NotFound, ApiError("NOT_FOUND", "$what does not exist"))
 
 /** The cars that come with the server. */
-private val catalogue = listOf("vw-e-golf-2019").map { id ->
+internal val catalogue = listOf("vw-e-golf-2019").map { id ->
     val file = checkNotNull(VehicleProfile::class.java.classLoader.getResource("vehicles/$id.json")) { "The car $id is missing" }
     Json.decodeFromString<VehicleProfile>(file.readText())
 }
@@ -107,15 +124,23 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, token: String?) =
+fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration) =
     route("/api/v1") {
-        if (token != null) {
-            val wanted = "Bearer $token".toByteArray()
-            install(createRouteScopedPlugin("Token") {
+        if (code != null) {
+            val guesses = Guesses()
+            install(createRouteScopedPlugin("Code") {
                 onCall { call ->
-                    val given = call.request.headers["Authorization"].orEmpty().toByteArray()
-                    if (!MessageDigest.isEqual(wanted, given)) {
-                        throw RequestException(HttpStatusCode.Unauthorized, ApiError("UNAUTHORIZED", "The server needs its access token"))
+                    val visitor = call.visitor(behindProxy)
+                    if (guesses.tooMany(visitor)) {
+                        throw RequestException(HttpStatusCode.TooManyRequests, ApiError("TOO_MANY_TRIES", "Too many wrong access codes. Try again in 10 minutes"))
+                    }
+                    val given = call.request.headers["Authorization"].orEmpty()
+                    if (!given.startsWith("Bearer ") || !code.matches(given.removePrefix("Bearer "))) {
+                        if (given.isNotEmpty()) {
+                            guesses.wrong(visitor, given)
+                            metrics.add("yabrp_wrong_codes_total")
+                        }
+                        throw RequestException(HttpStatusCode.Unauthorized, ApiError("UNAUTHORIZED", "The server needs its access code"))
                     }
                 }
             })
@@ -124,7 +149,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
 
         get("/status") {
             val (count, imported) = chargers.summary()
-            val age = imported?.let { Duration.between(it, Instant.now()).seconds.coerceAtLeast(0) }
+            val age = imported?.let { (Instant.now().epochSecond - it.epochSecond).coerceAtLeast(0) }
             call.respond(Status(VERSION, sourcesName, count, age, androidKey))
         }
         get("/vehicles/catalogue") { call.respond(catalogue.map { VehicleSummary(it.id, it.name, it.facts) }) }
@@ -177,9 +202,15 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
         post("/chargers") {
             val search = read<ChargerSearch>()
             val vehicle = catalogue.find { it.id == search.vehicleId } ?: throw badRequest("The server does not know this car")
-            val line = decodePolyline(search.line)
-            if (line.isEmpty()) throw badRequest("The line has no points")
-            call.respond(vehicle.along(line, near.near(line, search.withinM), search.minKw, MAX_CHARGERS))
+            val line = line(search.line)
+            val found = withTimeoutOrNull(minOf(timeLimit, SEARCH_LIMIT)) {
+                val chargers = near.near(line, search.withinM)
+                withContext(Dispatchers.Default) {
+                    // In parts, so that it can stop between them.
+                    chargers.chunked(200).flatMap { ensureActive(); vehicle.along(line, it, search.minKw, MAX_CHARGERS) }
+                }
+            } ?: throw SourceException(SOURCE_UNAVAILABLE, "The search took too long. Search along a shorter road")
+            call.respond(found.sortedBy { it.besideM }.take(MAX_CHARGERS).sortedWith(compareBy({ it.alongM }, { it.besideM })))
         }
         get("/networks") { call.respond(chargers.networks()) }
         get("/plans/{id}") { call.respond(plans.find(call.parameters["id"]!!) ?: throw notFound("This plan")) }
@@ -199,6 +230,21 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
         }
         get("/telemetry/latest") { call.respond(telemetry.latest() ?: throw notFound("A battery value")) }
     }
+
+private fun line(text: String): List<LatLon> {
+    val points = try {
+        decodePolyline(text)
+    } catch (_: IndexOutOfBoundsException) {
+        throw badRequest("The line stops in the middle of a point")
+    }
+    if (points.isEmpty()) throw badRequest("The line has no points")
+    if (points.any { it.lat !in -90.0..90.0 || it.lon !in -180.0..180.0 }) throw badRequest("The line has a point that is not on the earth")
+    val line = mutableListOf(points.first())
+    for (point in points) if (distanceM(line.last(), point) >= SAME_PLACE_M) line += point
+    if (line.last() != points.last()) line += points.last()
+    if (line.size > MAX_LINE_POINTS) throw badRequest("The line has too many points, more than $MAX_LINE_POINTS")
+    return line
+}
 
 /** Other tools send more than yabrp knows. */
 private val lenient = Json { ignoreUnknownKeys = true }

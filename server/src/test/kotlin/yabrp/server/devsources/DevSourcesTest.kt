@@ -6,6 +6,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
@@ -22,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /** All replies are made up, in the format of the services' documentation. */
@@ -124,6 +126,32 @@ class DevSourcesTest {
     }
 
     @Test
+    fun `the public road server gets 100 requests in ten minutes at most, and then says when to try again`() = runTest {
+        val budget = Pace(limit = 2, window = 10.minutes, time = testTimeSource)
+        val server = PublicServer("The road server", http("{}"), Pace(limit = 10, window = 1.seconds, time = testTimeSource), budget = budget)
+        server.get("http://a/1")
+        server.get("http://a/2")
+        assertTrue("Try again in 10 minutes" in assertFailsWith<SourceException> { server.get("http://a/3") }.message!!)
+        server.get("http://a/1") // from memory
+        delay(10.minutes)
+        server.get("http://a/3")
+        assertEquals(3, requests.size)
+    }
+
+    @Test
+    fun `the replies on disk stay below their limit and are asked for again after a month`() {
+        fun server(limit: Long = 1_000_000) = PublicServer("The road server", http("{\"a\":\"${"x".repeat(1_000)}\"}"), Pace(limit = 10, window = 1.seconds), dir, folderBytes = limit)
+        runBlocking { repeat(5) { server(limit = 3_500).get("http://a/$it") } }
+        assertEquals(3, dir.toFile().list()!!.size)
+        requests.clear()
+        runBlocking { server().get("http://a/4") }
+        assertEquals(0, requests.size)
+        dir.toFile().listFiles()!!.forEach { it.setLastModified(System.currentTimeMillis() - 31L * 86_400_000) }
+        runBlocking { server().get("http://a/4") }
+        assertEquals(1, requests.size)
+    }
+
+    @Test
     fun `a reply on disk needs no request after a restart`() {
         val first = runBlocking { OsrmRoutes(http(osrmReply()), dir).route(listOf(oslo, trondheim)) }
         val second = runBlocking { OsrmRoutes(http(osrmReply()), dir).route(listOf(oslo, trondheim)) }
@@ -205,6 +233,21 @@ class DevSourcesTest {
         assertEquals("Larvik - Hirtshals", best.name)
         assertEquals(45_000.0, best.roadM, 1.0)
         assertEquals(45 * 40 * 0.85 + 285 * 60, best.seconds, 1.0)
+    }
+
+    @Test
+    fun `a ferry to a port that is not on the map of an own road server is left out`() {
+        // A map of Norway: ports south of 58.1 or east of 11 degrees are moved to a road far away.
+        val http = HttpClient(MockEngine { request ->
+            val places = request.url.toString().substringAfter("driving/").substringBefore("?").split(";").map { it.split(",").map(String::toDouble) }
+            val moved = places.map { (lon, lat) -> if (lat < 58.1 || lon > 11) 90_000 else 20 }
+            val row = "[" + places.joinToString(",") { "60" } + "]"
+            respond("""{"code":"Ok","durations":[${places.joinToString(",") { row }}],"distances":[${places.joinToString(",") { row }}],"destinations":[${moved.joinToString(",") { """{"distance":$it}""" }}]}""")
+        })
+
+        val ferries = runBlocking { OsrmRoutes(http, own = "http://roads:5000").ferries(listOf(oslo, middle)) }
+
+        assertEquals(listOf("Moss - Horten"), ferries.map { it.name })
     }
 
     @Test

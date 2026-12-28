@@ -1,0 +1,11 @@
+# Only what the server needs
+*
+!gradle
+!gradlew
+!gradle.properties
+!*.gradle.kts
+!shared
+!server
+!LICENSE
+!NOTICE
+**/build

@@ -32,8 +32,7 @@ import kotlinx.coroutines.launch
 import yabrp.server.chargers.countries
 import yabrp.server.chargers.importClient
 import yabrp.server.chargers.setting
-import java.net.Inet6Address
-import java.net.InetAddress
+import yabrp.server.visitor
 import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
@@ -133,16 +132,6 @@ private suspend fun ApplicationCall.send(file: Published, type: ContentType) {
     response.cacheControl(CacheControl.MaxAge(3_600, visibility = CacheControl.Visibility.Public))
     val known = request.header(HttpHeaders.IfNoneMatch).orEmpty().split(',').map { it.trim().removePrefix("W/") }
     if (file.etag in known) respond(HttpStatusCode.NotModified) else respondBytes(file.bytes, type)
-}
-
-/** The address to count. An IPv6 household has a whole /64 network. */
-private fun ApplicationCall.visitor(behindProxy: Boolean): String {
-    // The proxy adds the last part. Everything before it is what the visitor claims.
-    val forwarded = if (behindProxy) request.headers.getAll(HttpHeaders.XForwardedFor)?.last()?.substringAfterLast(',')?.trim() else null
-    val address = forwarded ?: request.local.remoteAddress
-    if (':' !in address || !address.all { it in "0123456789abcdefABCDEF:." }) return address
-    val parsed = runCatching { InetAddress.getByName(address) }.getOrNull()
-    return if (parsed is Inet6Address) parsed.address.take(8).joinToString(":") else address
 }
 
 /** Numbers without addresses, in the Prometheus text format. */

@@ -20,8 +20,8 @@ class Source(
 )
 
 /** The address of the project's shared data server. YABRP_DATA_URL replaces it. */
-// shortcut: a placeholder that never resolves, replace it when the server has an address.
-const val SHARED_DATA_SERVER = "https://data.yabrp.example"
+// shortcut: it has no address yet, so a country without an own key comes from the open sources. With one here, it comes from there.
+val SHARED_DATA_SERVER: String? = null
 
 private const val CC_BY = "https://creativecommons.org/licenses/by/4.0/"
 

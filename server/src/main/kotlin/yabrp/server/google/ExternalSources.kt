@@ -6,6 +6,7 @@ import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.UserAgent
 import org.slf4j.LoggerFactory
+import yabrp.server.chargers.setting
 import yabrp.server.db.Database
 import yabrp.server.devsources.FakeElevation
 import yabrp.server.devsources.FakePlaces
@@ -28,9 +29,10 @@ class ExternalSources(
 )
 
 /**
- * Google with `YABRP_GOOGLE_SERVER_KEY`, unless `YABRP_SOURCES` names a set for testing:
- * `dev` uses free public servers without a key, `fake` a made-up world without a network.
- * Nothing falls back from one set to another. Without a key, each Google call fails with a message that names the setting.
+ * Google with `YABRP_GOOGLE_SERVER_KEY`. Without it, free services that a small private server may use, or your own road server and place
+ * search in `YABRP_OSRM_URL` and `YABRP_PHOTON_URL`.
+ * `YABRP_SOURCES` names a set for developers: `dev` is the free services also with a key, `fake` a made-up world without a network.
+ * Nothing falls back from one set to another.
  */
 fun externalSources(
     database: Database,
@@ -46,22 +48,25 @@ fun externalSources(
             requestTimeoutMillis = 30_000
         }
     }
+    val data = env.setting("YABRP_DATA_DIR")?.let(Path::of)
+    fun free(cache: String) = ExternalSources(
+        OsrmRoutes(http, data?.resolve(cache), env.setting("YABRP_OSRM_URL")), TerrainTiles(http, data?.resolve("terrain")),
+        OpenMeteoWeather(http), PhotonSearch(http, env.setting("YABRP_PHOTON_URL")),
+    )
     return when (val name = env["YABRP_SOURCES"].orEmpty()) {
         "" -> {
-            val key = env["YABRP_GOOGLE_SERVER_KEY"]?.trim()?.ifEmpty { null }
-            if (key == null) log.warn("YABRP_GOOGLE_SERVER_KEY is not set. The server runs, but cannot plan or search")
+            val key = env.setting("YABRP_GOOGLE_SERVER_KEY") ?: return free("roads")
             val google = GoogleApi(key, http, GoogleUsage(database))
             ExternalSources(GoogleRoutes(google), GoogleElevation(google), OpenMeteoWeather(http), GoogleGeocoding(google))
         }
         "dev" -> {
-            log.warn("YABRP_SOURCES=dev is for testing only. Roads, heights and place search come from free public servers, not from Google")
-            val data = env["YABRP_DATA_DIR"]?.let(Path::of)
-            ExternalSources(OsrmRoutes(http, data?.resolve("dev-cache")), TerrainTiles(http, data?.resolve("terrain")), OpenMeteoWeather(http), PhotonSearch(http))
+            log.warn("YABRP_SOURCES=dev is for testing only. Without YABRP_TOKEN, only this machine can connect")
+            free("dev-cache")
         }
         "fake" -> {
             log.warn("YABRP_SOURCES=fake is for testing only. Roads, hills, weather and places are made up")
             ExternalSources(FakeRoutes, FakeElevation, FakeWeather, FakePlaces)
         }
-        else -> error("YABRP_SOURCES is \"$name\". Use dev or fake for testing, or leave it out for Google")
+        else -> error("YABRP_SOURCES is \"$name\". Use dev or fake for testing, or leave it out")
     }
 }
