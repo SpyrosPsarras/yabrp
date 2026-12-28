@@ -6,7 +6,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import yabrp.android.obd.StopReason.AC_CHARGING
+import yabrp.android.obd.StopReason.CAR_OFF
 import yabrp.android.obd.StopReason.CAR_OFF_OR_CHARGING
+import yabrp.android.obd.StopReason.FAST_CHARGING
 
 /** The rules of design 11.7. [FakeDongle] counts every request that reaches the car. */
 class DongleReaderTest {
@@ -61,9 +64,9 @@ class DongleReaderTest {
         for (volts in listOf("12.2V", "12.7V", "12.8V")) {
             dongle.volts = volts
             reader.retry()
-            assertEquals(CAR_OFF_OR_CHARGING, stopped)
+            assertEquals(CAR_OFF, stopped)
         }
-        assertEquals("Car off or charging. No live battery.", stopped.text)
+        assertEquals("The car is off.", stopped.text)
         assertEquals(0, asked.size)
         assertFalse(dongle.isOpen)
     }
@@ -80,11 +83,12 @@ class DongleReaderTest {
     fun `a car that is not simply on gets one request`() {
         val answers = listOf(0, 2, 3, 4, 5, 6, 7, 0xFE).map { FakeDongle.mode(it) } +
             listOf(FakeDongle.SILENT, { "7ED 03 7F 22 31" }, { "CAN ERROR" }, { "7ED 04 62" })
+        val reasons = listOf(CAR_OFF, CAR_OFF_OR_CHARGING, AC_CHARGING, AC_CHARGING, CAR_OFF_OR_CHARGING, FAST_CHARGING) + List(6) { CAR_OFF_OR_CHARGING }
         for ((i, answer) in answers.withIndex()) {
             dongle.car = answer
             reader.retry()
             assertEquals("answer $i", i + 1, asked.size)
-            assertEquals("answer $i", CAR_OFF_OR_CHARGING, stopped)
+            assertEquals("answer $i", reasons[i], stopped)
             assertFalse(dongle.isOpen)
         }
         assertEquals(setOf("7448"), asked.toSet())
@@ -159,11 +163,11 @@ class DongleReaderTest {
 
     @Test
     fun `it stops when the car is no longer simply on`() {
-        for (mode in listOf(0, 2, 3, 4, 6)) {
+        for ((mode, reason) in listOf(0 to CAR_OFF, 2 to CAR_OFF_OR_CHARGING, 3 to AC_CHARGING, 4 to AC_CHARGING, 6 to FAST_CHARGING)) {
             dongle.car = FakeDongle.PARKED_ON
             clock.at(clock.now() + 12_000) { dongle.car = FakeDongle.mode(mode) }
             reader.retry()
-            assertEquals(CAR_OFF_OR_CHARGING, stopped)
+            assertEquals(reason, stopped)
             assertEquals("7448", asked.last())
             assertFalse(dongle.isOpen)
         }
@@ -294,7 +298,7 @@ class DongleReaderTest {
                 var offAt = 0L
                 dongle.onRequest = { if (asked.size == last + 1) { dongle.car = off; offAt = clock.now() } }
                 reader.retry()
-                assertEquals(CAR_OFF_OR_CHARGING, stopped)
+                assertTrue("$stopped", stopped in listOf(CAR_OFF, AC_CHARGING, CAR_OFF_OR_CHARGING))
                 val after = asked.size - last
                 assertTrue("$after requests after request $last", after <= 9)
                 assertTrue(dongle.requests.last().first - offAt <= 10_000)
@@ -313,6 +317,95 @@ class DongleReaderTest {
         val starts = dongle.requests.filter { it.second == "7448" }.map { it.first / 5_000 }
         assertTrue(dongle.requests.groupBy { it.first / 5_000 }.values.all { it.size <= 9 })
         assertTrue(starts.isNotEmpty())
+    }
+
+    // Rule 7: a DC charge, after a tap
+
+    private val charging: (String) -> String? = { if (it == "1E3D") "7ED 05 62 1E 3D 09 8C" else FakeDongle.mode(6)(it) }
+    private fun charges(from: Long = 0, until: Long = Long.MAX_VALUE) =
+        dongle.requests.filter { it.second == "7448" && it.first in from until until }.zipWithNext { a, b -> b.first - a.first }.distinct()
+
+    @Test
+    fun `a fast charge without a tap gets no further request`() {
+        clock.at(12_000) { dongle.car = charging }
+        reader.open()
+        assertEquals(FAST_CHARGING, stopped)
+        assertEquals("7448", asked.last())
+        val before = asked.size
+        clock.sleep(600_000)
+        reader.open()
+        assertEquals(before + 1, asked.size)
+        assertEquals(FAST_CHARGING, stopped)
+        assertFalse(dongle.isOpen)
+        assertTrue(samples.all { it.isCharging == 0 })
+    }
+
+    @Test
+    fun `after a tap it reads the charge once in 30 seconds, each round asking the state first`() {
+        dongle.car = charging
+        reader.open()
+        assertEquals(listOf("7448"), asked)
+        val tapAt = clock.now()
+        stopAt(tapAt + 125_000)
+        reader.readCharge()
+        assertEquals(StopReason.USER, stopped)
+        assertEquals(listOf(30_000L), charges(tapAt))
+        assertEquals(listOf("7448", "028C", "1E3B", "1E3D", "1E0E", "1E0F", "7448"), asked.drop(1).take(7))
+        assertEquals(5, samples.size)
+        for (sample in samples) {
+            assertEquals(listOf(1, 1), listOf(sample.isCharging, sample.isDcfc))
+            assertEquals(-32.5, sample.power!!, 0.01)
+            assertEquals(73.4, sample.soc!!, 0.0)
+            assertEquals(20.0, sample.battTemp!!, 0.0)
+            assertTrue(sample.utc!! > 0)
+        }
+        assertEquals(null, holdOff.sinceUtcMs)
+    }
+
+    @Test
+    fun `after the charge it reads as before without a tap, and the next charge needs a new one`() {
+        dongle.car = charging
+        clock.at(65_000) { dongle.car = FakeDongle.PARKED_ON }
+        clock.at(200_000) { dongle.car = charging }
+        reader.readCharge()
+        assertEquals(FAST_CHARGING, stopped)
+        assertEquals(listOf(30_000L), charges(until = 65_000))
+        assertEquals(listOf(5_000L), charges(70_000, 200_000))
+        assertEquals(listOf(1, 0), samples.map { it.isCharging }.distinct())
+        assertTrue(dongle.requests.last().first in 200_000..206_000)
+    }
+
+    @Test
+    fun `a charge that ends with the car off, on AC or silent stops within the limits`() {
+        var lost = false
+        val losesHalf: (String) -> String? = { lost = !lost; if (it == "7448" || lost) null else FakeDongle.PARKED_ON(it) }
+        for (off in listOf(FakeDongle.SILENT, FakeDongle.mode(0), FakeDongle.mode(3), FakeDongle.mode(4), losesHalf)) {
+            for (last in 1..14) {
+                dongle.requests.clear()
+                dongle.car = charging
+                lost = false
+                var offAt = 0L
+                dongle.onRequest = { if (asked.size == last + 1) { dongle.car = off; offAt = clock.now() } }
+                reader.readCharge()
+                assertTrue("$stopped", stopped in listOf(CAR_OFF, AC_CHARGING, CAR_OFF_OR_CHARGING))
+                val after = asked.size - last
+                assertTrue("$after requests after request $last", after <= 9)
+                assertTrue(dongle.requests.last().first - offAt <= 40_000)
+                assertFalse(dongle.isOpen)
+            }
+        }
+    }
+
+    @Test
+    fun `a tap on AC reads nothing`() {
+        for (mode in listOf(3, 4)) {
+            dongle.requests.clear()
+            dongle.car = FakeDongle.mode(mode)
+            reader.readCharge()
+            assertEquals(AC_CHARGING, stopped)
+            assertEquals(listOf("7448"), asked)
+        }
+        assertEquals(0, samples.size)
     }
 
     // Rule 8
