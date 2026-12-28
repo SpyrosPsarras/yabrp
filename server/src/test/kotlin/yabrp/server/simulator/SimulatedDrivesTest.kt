@@ -134,8 +134,7 @@ class SimulatedDrivesTest {
     /** Little worse than without a correction, which is right by chance here. */
     private fun assertNoHarm(errors: Errors) {
         for ((share, more) in listOf(0.25 to 2.0, 0.5 to 1.0, 0.75 to 1.0)) {
-            // Whole and late battery points allow no better, however lucky the plain guess was. Early on a climb the delay alone makes 3.
-            assertTrue(errors.mean(share) { it.corrected } <= max(if (share == 0.25) 3.0 else 2.0, errors.mean(share) { it.plain } + more), "does harm: $errors")
+            assertTrue(errors.mean(share) { it.corrected } <= errors.mean(share) { it.plain } + more, "does harm: $errors")
         }
     }
 
