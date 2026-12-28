@@ -589,7 +589,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
     const names = {}
     for (const { charger } of all ?? []) if (charger.network) names[charger.network] = (names[charger.network] ?? 0) + 1
     const chip = (text, on, change) => { const one = button('chip', `filter ${text}`, () => { change(); filter(); drawDialog() }, text); one.setAttribute('aria-pressed', on); return one }
-    return (Object.keys(names).length > 1 || hasNear(all)) && h('div', { class: 'chips', style: 'margin-top: 12px' }, hasNear(all) && chip('Food nearby', food, () => { food = !food }), [2, 6].map(n => chip(`${n} plugs or more`, minPlugs === n, () => { minPlugs = minPlugs === n ? 1 : n })),
+    return (Object.keys(names).length > 1 || hasNear(all)) && h('div', { class: 'chips', style: 'margin-top: 12px' }, hasNear(all) && (() => { const one = chip('', food, () => { food = !food }); one.replaceChildren(icon('utensils'), 'Food nearby'); one.setAttribute('aria-label', 'filter Food nearby'); return one })(), [2, 6].map(n => chip(`${n} plugs or more`, minPlugs === n, () => { minPlugs = minPlugs === n ? 1 : n })),
       Object.entries(names).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([name]) => chip(name, networks.has(name), () => networks.has(name) ? networks.delete(name) : networks.add(name))))
   }
   const page = () => ({

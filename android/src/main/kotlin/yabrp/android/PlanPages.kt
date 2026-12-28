@@ -196,7 +196,7 @@ fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): S
             Segments("Charger power", listOf(0 to "Any", 50 to "50 kW", 150 to "150 kW", 250 to "250 kW"), finder.minKw, model::findAtLeast)
             val near = finder.found.orEmpty().any { it.charger.near.isNotEmpty() }
             if (finder.choices.size > 1 || near) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-                if (near) Chip("Food nearby", finder.food) { model.filter { copy(food = !food) } }
+                if (near) SignChip(R.drawable.ic_utensils, "Food nearby", finder.food) { model.filter { copy(food = !food) } }
                 Chip("2 plugs or more", finder.minPlugs == 2) { model.filter { copy(minPlugs = if (minPlugs == 2) 1 else 2) } }
                 Chip("6 or more", finder.minPlugs == 6) { model.filter { copy(minPlugs = if (minPlugs == 6) 1 else 6) } }
                 finder.choices.take(12).forEach { network -> Chip(network, network in finder.networks) { model.filter { copy(networks = if (network in networks) networks - network else networks + network) } } }

@@ -37,6 +37,7 @@ import yabrp.android.drive.atCharger
 import yabrp.android.drive.driving
 import yabrp.android.drive.roadPlan
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.plan.Amenity
 import yabrp.shared.plan.BatteryPoint
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.Plan
@@ -54,7 +55,7 @@ import kotlin.math.sin
 private fun charger(name: String, network: String, kw: Double) = PlanCharger(name, name, network, VehiclePlug.CCS2, kw, "© OpenStreetMap contributors, ODbL 1.0")
 private val NORTH = listOf(
     PlanStop(StopKind.ORIGIN, "Oslo", 59.91, 10.74, 0.0, 0.0, null, 90.0),
-    PlanStop(StopKind.CHARGER, "Stange", 60.63, 11.27, 105_000.0, 68.0, 35.0, 75.0, 21.0, charger = charger("Stange", "Mer", 150.0)),
+    PlanStop(StopKind.CHARGER, "Stange", 60.63, 11.27, 105_000.0, 68.0, 35.0, 75.0, 21.0, charger = charger("Stange", "Mer", 150.0).copy(near = listOf(Amenity("food", 40), Amenity("toilets", 120), Amenity("shop", 260), Amenity("playground", 380)))),
     PlanStop(StopKind.CHARGER, "Åkrestrømmen", 61.69, 11.21, 139_000.0, 109.0, 13.0, 75.0, 33.0, charger = charger("Åkrestrømmen", "Kople", 75.0)),
     PlanStop(StopKind.CHARGER, "Kvikne", 62.57, 10.32, 123_000.0, 104.0, 15.0, 60.0, 24.0, charger = charger("Kvikne", "Recharge", 50.0)),
     PlanStop(StopKind.DESTINATION, "Trondheim", 63.43, 10.39, 122_000.0, 101.0, 12.0, null),
@@ -211,6 +212,13 @@ class ScreensTest {
         picture("11-plan-end")
         tap("Mer")
         text("From the start").assertIsDisplayed()
+        // Icons with metres, each one whole on one line also with large text on a narrow phone. A screen reader hears the kind too.
+        for ((kind, metres) in listOf("Food" to "40 m", "Toilets" to "120 m", "Shop" to "260 m", "Playground" to "380 m")) {
+            button(kind).assertIsDisplayed()
+            val shown = app.onAllNodesWithText(metres, useUnmergedTree = true)[0].fetchSemanticsNode()
+            val layout = ArrayList<androidx.compose.ui.text.TextLayoutResult>().apply { shown.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!(this) }
+            assertEquals("$metres on one line", 1, layout.single().lineCount)
+        }
         picture("12-stop")
         tap("Avoid")
         text("Plan again").assertIsDisplayed()
