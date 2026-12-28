@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -80,7 +81,7 @@ fun askThenDrive(begin: () -> Unit): () -> Unit {
     val notifications = rememberLauncherForActivityResult(RequestMultiplePermissions()) { begin() }
     when (ask) {
         Ask.NOTHING -> Unit
-        Ask.LOCATION -> if (context.model.state.value.location != true) Reason(
+        Ask.LOCATION -> if (context.model.state.collectAsState().value.location != true) Reason(
             "Your location", LOCATION_ASK,
             "Allow", { ask = Ask.NOTHING; context.model.setLocation(true); location.launch(App.LOCATION) }, "No", { ask = Ask.NOTHING; context.model.setLocation(false) }, LOCATION_CONSENT,
         ) else Reason(
@@ -111,7 +112,7 @@ fun askThenPlan(then: () -> Unit): () -> Unit {
     var open by rememberSaveable { mutableStateOf(false) }
     val location = rememberLauncherForActivityResult(RequestMultiplePermissions()) { then() }
     val model = LocalContext.current.model
-    if (open && model.state.value.location != true) Reason(
+    if (open && model.state.collectAsState().value.location != true) Reason(
         "Your location", LOCATION_ASK,
         "Allow", { open = false; model.setLocation(true); location.launch(App.LOCATION) }, "No", { open = false; model.setLocation(false); then() }, LOCATION_CONSENT,
     ) else if (open) Reason(
