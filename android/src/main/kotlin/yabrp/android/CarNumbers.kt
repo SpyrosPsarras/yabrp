@@ -25,6 +25,7 @@ import yabrp.shared.api.ShownAverage
 import yabrp.shared.api.ShownReply
 import yabrp.shared.car.CarFacts
 import yabrp.shared.car.CarSettings
+import yabrp.shared.car.ChargeLearned
 import yabrp.shared.car.Learned
 import java.time.Instant
 import java.time.ZoneId
@@ -51,6 +52,14 @@ fun learnedText(learned: Learned?, facts: CarFacts, zone: ZoneId = ZoneId.system
     val since = DateTimeFormatter.ofPattern("d MMMM", Locale.ENGLISH).format(Instant.ofEpochMilli(learned.sinceMs).atZone(zone))
     val from = if (learned.drives == 0) "From what your car showed on $since" else "Learned from ${learned.km.roundToInt()} km in ${if (learned.drives == 1) "1 drive" else "${learned.drives} drives"}, since $since"
     return "$from. The profile says ${consumption(facts.referenceWhPerKm)}."
+}
+
+/** How fast the car charges, for the user. */
+fun chargeText(charge: ChargeLearned?, zone: ZoneId = ZoneId.systemDefault()): String {
+    val how = "The server compares fast charges with the power your car tells, warm and below 80%. A slower charge moves it by at most 5%, a faster one by 2% and only after two of them."
+    if (charge == null) return "Nothing learned yet. $how"
+    val since = DateTimeFormatter.ofPattern("d MMMM", Locale.ENGLISH).format(Instant.ofEpochMilli(charge.sinceMs).atZone(zone))
+    return "Learned from ${if (charge.charges == 1) "1 charge" else "${charge.charges} charges"}, since $since. $how"
 }
 
 /** Which of the two numbers the drives teach. */
@@ -103,6 +112,12 @@ fun CarNumbers(state: AppState, model: Model) {
         SlideRow("Usable", (size * 10).roundToInt(), (limits.start * 10).roundToInt()..(limits.endInclusive * 10).toInt(), text = { "${tenth(it / 10.0)} kWh" }) { model.changeCar { battery(it / 10.0, facts, changedMs) } }
         Note("${batteryText(settings)} The profile says ${tenth(facts.usableKwh)} kWh.")
         if (settings.usableKwh != null) WideButton("Back to the default", Modifier.padding(top = 8.dp)) { model.changeCar { battery(null, facts, changedMs) } }
+    }
+    Heading("Charging speed")
+    CardBox {
+        Text("${((settings.charge?.factor ?: 1.0) * 100).roundToInt()}% of the profile", color = c.text, style = Type.title)
+        Note(chargeText(settings.charge))
+        if (settings.charge != null) WideButton("Reset", Modifier.padding(top = 8.dp)) { model.changeCar { forgetCharge(changedMs) } }
     }
 }
 

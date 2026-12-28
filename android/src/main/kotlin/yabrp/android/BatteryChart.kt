@@ -33,9 +33,9 @@ fun BatteryChart(state: AppState) {
     BatteryLine(line, (state.planned?.preferences ?: state.preferences).minArrivalChargerPercent)
 }
 
-/** [floor] is a dashed line. Null draws none. */
+/** [floor] is a dashed line. Null draws none. [planned] is a thin dashed line of what a plan expected. */
 @Composable
-fun BatteryLine(line: List<BatteryPoint>, floor: Double?) {
+fun BatteryLine(line: List<BatteryPoint>, floor: Double?, planned: List<BatteryPoint> = emptyList()) {
     val c = LocalColours.current
     val text = rememberTextMeasurer()
     if (line.size < 2) return
@@ -64,5 +64,9 @@ fun BatteryLine(line: List<BatteryPoint>, floor: Double?) {
         val under = Path().apply { addPath(curve); lineTo(right, bottom); lineTo(left, bottom); close() }
         drawPath(under, c.charge, alpha = 0.16f)
         drawPath(curve, c.charge, style = Stroke(2.5.dp.toPx(), join = StrokeJoin.Round))
+        if (planned.size >= 2) {
+            val plan = Path().apply { planned.forEachIndexed { i, p -> if (i == 0) moveTo(x(p.distanceM), y(p.percent)) else lineTo(x(p.distanceM), y(p.percent)) } }
+            drawPath(plan, c.text, alpha = 0.7f, style = Stroke(1.5.dp.toPx(), join = StrokeJoin.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))))
+        }
     }
 }

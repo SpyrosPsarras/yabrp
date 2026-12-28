@@ -19,6 +19,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private fun day(ms: Long) = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.ENGLISH).format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
 
@@ -60,14 +61,26 @@ fun ColumnScope.OneDrive(record: DriveRecord, forget: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { pair.forEach { (name, value) -> CardBox(Modifier.weight(1f)) { Text(name, color = c.muted, style = Type.small); Text(value, color = c.text, style = Type.strong) } } }
     }
     if (!record.live) Note("The car told no battery value on this drive. The numbers are what yabrp worked out, or what you typed.")
-    Heading("Battery along the way")
-    BatteryLine(record.points.map { BatteryPoint(it.metres, it.percent) }, null)
+    val planned = record.points.mapNotNull { point -> point.expected?.let { BatteryPoint(point.metres, it) } }
+    Heading(if (planned.isEmpty()) "Battery along the way" else "Battery against the plan")
+    BatteryLine(record.points.map { BatteryPoint(it.metres, it.percent) }, null, planned)
+    againstPlan(record)?.let { Note("$it. The full line is your car, the dashed one what the plan expected. After a replan the new plan starts at the real battery.") }
     if (record.charges.isNotEmpty()) {
         Heading("Charged")
         ListBox(record.charges.map { charge -> { Item(R.drawable.ic_zap, short(charge.name), value = clock(charge.startMs, record.startMs), second = "${percent(charge.fromPercent)} to ${percent(charge.toPercent)} · ${duration((charge.endMs - charge.startMs) / 60_000.0)}", end = null) { } } })
     }
     WideButton("Share as a table", icon = R.drawable.ic_share_2) { shareTable(context, record) }
     WideButton("Forget this drive", icon = R.drawable.ic_trash_2, tap = forget)
+}
+
+/** The battery at the end against the plan, or null for a drive from before yabrp kept the plan. */
+fun againstPlan(record: DriveRecord): String? {
+    val points = (record.points.lastOrNull { it.expected != null } ?: return null).let { it.percent - it.expected!! }.roundToInt()
+    return when {
+        points == 0 -> "At the end as planned"
+        points > 0 -> "At the end ${if (points == 1) "1 point" else "$points points"} above the plan"
+        else -> "At the end ${if (points == -1) "1 point" else "${-points} points"} below the plan"
+    }
 }
 
 private fun shareTable(context: Context, record: DriveRecord) =

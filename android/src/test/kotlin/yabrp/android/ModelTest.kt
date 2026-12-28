@@ -105,6 +105,16 @@ class ModelTest {
     }
 
     @Test
+    fun `replanning by itself is off until the driver turns it on, also after a restart`() {
+        val model = ready()
+        assertFalse(model.state.value.autoReplan)
+        model.setAutoReplan(true)
+        assertTrue(model().state.value.autoReplan)
+        model.setAutoReplan(false)
+        assertFalse(model().state.value.autoReplan)
+    }
+
+    @Test
     fun `the address works without http and without the port`() {
         // The small server of this test has a port of its own, so here only http is missing.
         val model = model()
