@@ -170,6 +170,12 @@ fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier) = CardText {
         if (!next.far && turn.lanes.size > 1 && next.metres < (if ((live.speedKmh ?: 0.0) > 75) 2_000 else 600)) {
             Image(remember(turn, ink) { lanesBitmap(turn.lanes, 160, ink).asImageBitmap() }, "Lanes", Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp).height(48.dp), alignment = Alignment.CenterStart)
         }
+        val charger = live.status?.chargeStop?.let { live.plan!!.plan.stops[it].charger }
+        if (charger != null && next.then == null && (next.toStopM ?: Double.MAX_VALUE) < 2_500) Row(Modifier.fillMaxWidth().background(c.control).padding(16.dp, 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Sign(R.drawable.ic_zap, c.charge, 28.dp, "Charging stop")
+            Text(charger.network ?: charger.name, Modifier.weight(1f), c.text, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(glance(next.toStopM!!), color = c.text, style = Type.title)
+        }
         next.then?.takeUnless { next.far }?.let { then ->
             Row(Modifier.fillMaxWidth().background(c.control).padding(16.dp, 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 Text("then", color = c.text, style = Type.large)

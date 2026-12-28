@@ -7,7 +7,6 @@ import android.content.pm.ServiceInfo
 import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
-import android.os.SystemClock
 import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -49,14 +48,6 @@ val Context.driving get() = (applicationContext as App).driving
 /** So long the screen stays on when the car stands. */
 private const val SCREEN_MS = 10 * 60_000L
 
-/** So near the car was at its charger. */
-private const val CLOSE_TO_M = 150.0
-
-/** So far away again it has passed it. */
-private const val PASSED_M = 250.0
-
-/** On the last part of the way a wrong turn leads back, and not to a new plan. */
-private const val BACK_M = 3_000.0
 private const val ELSEWHERE_M = 5_000.0
 
 private fun utc() = System.currentTimeMillis() / 1000.0
@@ -196,47 +187,23 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         live.add(sample)
         val (lat, lon) = (sample.lat ?: return) to (sample.lon ?: return)
         val now = live.state.value
-        val stop = now.ahead.firstOrNull { ahead -> (now.plan!!.plan.stops[ahead.index].chargeMinutes) > 0 }?.index
+        val stop = now.status?.chargeStop
         val (next, words) = guide?.at(LatLon(lat, lon), sample.utc ?: utc(), stop) ?: return
         turn.value = next.takeUnless { yielded.value }
         if (words != null) say(words)
         // A few fixes in a row, because one can be wrong. At a charger or a ferry port no road of the plan is close.
         lost = if (next.turn != null || now.run { atCharger || atPort || (ahead.firstOrNull()?.distanceM ?: 0.0) < 500 && goal() == null || (speedKmh ?: 0.0) < STANDS_KMH }) 0 else lost + 1
-        if (!turnsBack(now, next, stop) && lost >= 3) live.reroute()
+        if (lost >= 3) live.reroute()
+        // The live drive asks for the way back by itself.
+        val past = now.status?.pastChargeStop == true
+        if (past && !toldPast) say("You passed the charger. Turn back when you can")
+        toldPast = past
     }
+
+    private var toldPast = false
 
     private fun say(words: String) {
         if (!yielded.value && app.model.state.value.sound == Sound.ON) voice.say(words)
-    }
-
-    /** The driver missed the charger. The card says so until the car is near it again. */
-    val missed = MutableStateFlow(false)
-    private var closeTo: Int? = null
-    private var missedAt = 0L
-
-    /**
-     * True when the car drove past its charger, or left the road to it on the last kilometres. Then the way back comes without a question.
-     * The road itself can pass the charger before it leads to it, so what counts are the metres along the road.
-     */
-    private fun turnsBack(now: DriveState, next: NextTurn, stop: Int?): Boolean {
-        val goal = now.goal(BACK_M)
-        if (goal == null || goal.index != stop) {
-            closeTo = null
-            missed.value = false
-            return false
-        }
-        if ((next.toStopM ?: Double.MAX_VALUE) < CLOSE_TO_M) closeTo = stop
-        if (goal.metres < CLOSE_TO_M) missed.value = false
-        val gone = (now.speedKmh ?: 0.0) >= STANDS_KMH && (lost >= 3 || closeTo == stop && goal.metres > PASSED_M)
-        if (!gone || now.seeking || now.replanning) return gone
-        val since = SystemClock.elapsedRealtime()
-        if (missedAt != 0L && since - missedAt < 30_000) return true
-        missedAt = since
-        closeTo = null
-        if (!missed.value) say("You passed the charger ${goal.stop.run { charger?.network ?: name }}. Turn back when you can")
-        missed.value = true
-        live.goNow(Stop(goal.stop.lat, goal.stop.lon, goal.stop.name, chargeHere = true))
-        return true
     }
 
     /** Other chargers around one that is not there, or that does not work. */
@@ -264,7 +231,6 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     fun goTo(found: FoundCharger) {
         val missing = elsewhere.value?.missing?.charger?.id
         elsewhere.value = null
-        missed.value = false
         live.goNow(Stop(found.lat, found.lon, found.charger.name, chargeHere = true), missing)
     }
 
@@ -336,7 +302,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             live.state.map { it.unseenCharge }.distinctUntilChanged().collect { index ->
                 val state = live.state.value
                 val stop = index?.let { state.plan?.plan?.stops?.getOrNull(it) }
-                chargeQuestion.value = stop?.let { ChargeQuestion(it.name, state.status?.batteryPercent ?: 0.0, it.departurePercent ?: 80.0) }
+                chargeQuestion.value = stop?.let { ChargeQuestion(it.name, state.status?.batteryPercent ?: 0.0, it.departurePercent ?: 80.0, near = state.unseenInstead) }
             }
         }
         scope.launch {
@@ -504,8 +470,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         roadsFor = null
         turn.value = null
         elsewhere.value = null
-        missed.value = false
-        closeTo = null
+        toldPast = false
         beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)
         beforeDemo = null
         driven = null

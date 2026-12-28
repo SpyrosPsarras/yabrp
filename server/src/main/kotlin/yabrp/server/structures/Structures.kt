@@ -164,11 +164,11 @@ private fun joined(ways: List<Way>): List<Pair<Int?, List<LatLon>>> {
     return open.filterIndexed { i, _ -> !gone[i] }
 }
 
-/** Leaves out the points that are less than [EXACT_M] beside the line of the others (Douglas and Peucker). */
-private fun List<LatLon>.simple(): List<LatLon> {
+/** Leaves out the points that are less than [exactM] beside the line of the others (Douglas and Peucker). */
+internal fun List<LatLon>.simple(exactM: Double = EXACT_M): List<LatLon> {
     if (size < 3) return this
     val chord = listOf(first(), last())
     val far = (1 until lastIndex).maxBy { chord.nearest(this[it]).distanceM }
-    if (chord.nearest(this[far]).distanceM <= EXACT_M) return chord
-    return subList(0, far + 1).simple().dropLast(1) + subList(far, size).simple()
+    if (chord.nearest(this[far]).distanceM <= exactM) return chord
+    return subList(0, far + 1).simple(exactM).dropLast(1) + subList(far, size).simple(exactM)
 }

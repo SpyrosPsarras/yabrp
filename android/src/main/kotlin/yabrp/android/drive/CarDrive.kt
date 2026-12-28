@@ -56,7 +56,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
     init {
         lifecycleScope.launch {
             // The car counts how often a screen changes, so it changes only when the text does.
-            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning, state.rerouting, state.arrived, state.goal()?.let { goal -> goal.where() }) } } }
+            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning, state.rerouting, state.arrived, state.goal()?.let { goal -> goal.where() }, state.missed, state.status?.passedChargeStop) } } }
                 .distinctUntilChanged().collect { invalidate() }
         }
         // shortcut: a new screen for each 10 m near a turn. A real car counts them, so that needs a look.
@@ -72,7 +72,6 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
             }
         }
         lifecycleScope.launch { driving.trouble.collect { it?.let(::tell) } }
-        lifecycleScope.launch { driving.missed.drop(1).collect { invalidate() } }
         lifecycleScope.launch { driving.yielded.drop(1).collect { invalidate() } }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
@@ -128,6 +127,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         if (arrived) Unit
         else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn() })
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
+        else if (state.status?.passedChargeStop != null && !state.asks) actions.addAction(button("Way back") { driving.live.backToCharger() })
         else if (goal != null) actions.addAction(button("Not here") { driving.notHere(goal.stop); screenManager.push(ElsewhereScreen(carContext)) })
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
         if (state.asks) actions.addAction(button("Ignore") { driving.live.ignore() })
@@ -141,7 +141,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val facts = MessageInfo.Builder(car.title).apply { if (car.text.isNotEmpty()) setText(car.text) }.build()
         template.setNavigationInfo(
             when {
-                goal != null -> MessageInfo.Builder(if (driving.missed.value) "You passed the charger, turn back" else "Charge here, ${goal.where()}").setText(listOfNotNull("${goal.stop.name.substringBefore(',')}, ${chargerFacts(goal.stop)}".trimEnd(',', ' '), own?.takeIf { it.turn!!.type != "arrive" }?.let { "${rounded(it.metres)} m: ${it.turn!!.text}" }).joinToString(". ")).build()
+                goal != null -> MessageInfo.Builder(if (state.missed) "You passed the charger, turn back" else "Charge here, ${goal.where()}").setText(listOfNotNull("${goal.stop.name.substringBefore(',')}, ${chargerFacts(goal.stop)}".trimEnd(',', ' '), own?.takeIf { it.turn!!.type != "arrive" }?.let { "${rounded(it.metres)} m: ${it.turn!!.text}" }).joinToString(". ")).build()
                 own != null -> RoutingInfo.Builder().setCurrentStep(carStep(carTurn(own)), distance(rounded(own.metres))).apply { own.then?.let { setNextStep(carStep(it)) } }.build()
                 yielded && !state.asks -> MessageInfo.Builder("Another app gives the turns").setText(car.title).build()
                 atStop || !turns.running && state.running -> facts

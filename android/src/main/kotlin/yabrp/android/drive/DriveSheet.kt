@@ -110,7 +110,7 @@ private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
     val minutes = live.minutesToNext()
     val now = System.currentTimeMillis()
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        for (value in listOf(clock(now + (minutes * 60_000).toLong(), now), duration(minutes), kilometres(facts.roadM))) Text(value, color = c.text, style = ROW, maxLines = 1)
+        for (value in listOf(clock(now + (minutes * 60_000).toLong(), now), duration(minutes.coerceAtLeast(1.0)), kilometres(facts.roadM))) Text(value, color = c.text, style = ROW, maxLines = 1)
         if (live.demo) Badge("Demo")
     }
     Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -150,6 +150,9 @@ private fun Trouble(live: DriveState) {
         WideButton("I am not driving") { driving.passenger.value = true }
     }
     live.message?.let { text -> Message(text) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
+    live.status?.passedChargeStop?.takeIf { !live.asks }?.let { index ->
+        Message("You passed the charger ${live.plan!!.plan.stops[index].run { charger?.network ?: name.substringBefore(',') }}.") { WideButton(if (live.seeking) "Looking for the way" else "Way back", main = true, enabled = !live.seeking) { driving.live.backToCharger() } }
+    }
     UrgencyLine(live)
     if (live.demo) DemoPause()
     if ((live.atCharger || live.arrived) && !live.demo && driving.dongle.chosen != null) Message(UNPLUG)

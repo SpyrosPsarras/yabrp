@@ -361,10 +361,10 @@ class DrivingTest {
             driving.begin(inAndOut(), activity = null)
             // On the road that passes the charger the first time: near it, but not at it.
             along(listOf(38.5, 38.7, 38.9).map { at(it) } + listOf(0.1, 0.3, 0.5).map { at(39.0, it) })
-            assertFalse("the road itself goes by", driving.missed.value)
+            assertFalse("the road itself goes by", state.missed)
             assertNotNull(state.goal())
             along(listOf(at(39.2, 0.6), at(39.3, 0.5), at(39.2, 0.4), at(39.13, 0.4)))
-            assertFalse(driving.missed.value)
+            assertFalse(state.missed)
             // Straight on over the fields, past it.
             along((1..6).map { at(39.12 - it * 0.1, 0.4) })
             val back = asked.mapNotNull { it.via }

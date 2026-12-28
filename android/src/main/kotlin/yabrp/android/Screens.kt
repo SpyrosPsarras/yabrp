@@ -61,6 +61,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -90,6 +91,7 @@ import yabrp.android.drive.StartBattery
 import yabrp.android.drive.GoalCard
 import yabrp.android.drive.GuessCard
 import yabrp.android.drive.goal
+import yabrp.android.drive.missed
 import yabrp.android.drive.TurnCard
 import yabrp.android.drive.asStop
 import yabrp.android.drive.askThenDrive
@@ -203,19 +205,21 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
         }
     }
     var overview by rememberSaveable { mutableStateOf(false) }
+    // The map keeps the car and the charger out from under the card at the top.
+    var cardPx by remember { mutableIntStateOf(0) }
     val follow = drives && !overview && !live.asks && !live.atCharger
     MapWithSheet(page, modifier, strip, buttons = {
         if (state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_menu, "Settings") { pages.open(Page.SETTINGS) }
         if (moved && scene.pins.isNotEmpty() && (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++; moved = state.map == MapKind.GOOGLE }
     }) { covered ->
         if (state.screen == Screen.NAVIGATION && drive.running) NavigationMap(state.plan?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
-        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { drives || planned && live.follows(state) }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else if (drives) { i -> scene.pins.getOrNull(i)?.other?.let { live.others().getOrNull(it)?.asStop() ?: roads.getOrNull(it - OTHER_ROADS)?.asStop() }?.let(app.driving.live::goTo) } else if (state.screen == Screen.FORM && road != null) { i -> scene.pins.getOrNull(i)?.other?.let(road.others::getOrNull)?.let(model::takeRoad) } else null, driveMap(state, drives), follow, long = { lat, lon -> if (!drives) model.openSpot(lat, lon) }, move = { moved = true }, drag = when {
+        else TripMap(scene, state.mapKey, if (drives) android.graphics.Rect(covered.left, covered.top + cardPx, covered.right, covered.bottom) else covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { drives || planned && live.follows(state) }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else if (drives) { i -> scene.pins.getOrNull(i)?.other?.let { live.others().getOrNull(it)?.asStop() ?: roads.getOrNull(it - OTHER_ROADS)?.asStop() }?.let(app.driving.live::goTo) } else if (state.screen == Screen.FORM && road != null) { i -> scene.pins.getOrNull(i)?.other?.let(road.others::getOrNull)?.let(model::takeRoad) } else null, driveMap(state, drives), follow, long = { lat, lon -> if (!drives) model.openSpot(lat, lon) }, move = { moved = true }, drag = when {
             drives || live.follows(state) -> null
             state.screen == Screen.FORM && road != null -> { from, to -> model.dragRoad(road.line, from, to) }
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }
             else -> null
         }, northUp = state.northUp, pace = if (drives) (live.speedKmh ?: 0.0) to turn?.takeIf { it.turn != null }?.metres else null)
-        if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort }, covered, overview, state.sound, model) { overview = it }
+        if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort }, covered, overview, state.sound, model, { cardPx = it }) { overview = it }
     }
 }
 
@@ -224,18 +228,18 @@ fun driveMap(state: AppState, drives: Boolean) = if (drives && state.map == MapK
 
 /** During a drive: the turn at the top, the battery and the speed below it, and the buttons above the sheet. */
 @Composable
-private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphics.Rect, overview: Boolean, sound: Sound, model: Model, show: (Boolean) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
+private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphics.Rect, overview: Boolean, sound: Sound, model: Model, high: (Int) -> Unit, show: (Boolean) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val density = LocalDensity.current
     fun side(pixels: Int) = with(density) { pixels.toDp() }
     val google = Guidance.state.collectAsState().value.running
     // With a panel at the left the turn takes the first part of the rest, like on a phone in portrait.
     val wide = maxWidth - side(covered.left + covered.right)
     Column(
-        Modifier.padding(start = side(covered.left) + 8.dp, top = side(covered.top) + 8.dp, end = side(covered.right) + 8.dp).width(minOf(wide - 16.dp, 480.dp)),
+        Modifier.padding(start = side(covered.left) + 8.dp, top = side(covered.top) + 8.dp, end = side(covered.right) + 8.dp).width(minOf(wide - 16.dp, 480.dp)).onSizeChanged { high(it.height) },
         Arrangement.spacedBy(8.dp),
     ) {
         val goal = live.goal().takeUnless { google || live.asks }
-        if (goal != null) GoalCard(goal, turn, LocalContext.current.driving.missed.collectAsState().value)
+        if (goal != null) GoalCard(goal, turn, live.missed)
         else if (turn != null) TurnCard(turn, live, Modifier) else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
         // Google draws its own card at the top.
         if (!google) Between { BatteryPill(live); SpeedPill(live) }

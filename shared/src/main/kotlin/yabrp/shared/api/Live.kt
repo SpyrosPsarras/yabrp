@@ -99,6 +99,14 @@ data class LiveStatus(
     val endPercent: Double? = null,
     /** How to get to the next stop with this battery. Null when there is no need for it, or no speed is slow enough. */
     val slower: SlowerAdvice? = null,
+    /** The charge stop ahead, by its place in the stops, as long as the car has not been there. */
+    val chargeStop: Int? = null,
+    /** To [chargeStop] in a straight line. Null without a position. */
+    val chargeStopM: Double? = null,
+    /** The car has driven past [chargeStop] and is still near, so it looks for it or turns round. */
+    val pastChargeStop: Boolean = false,
+    /** A charge stop that the car has left behind without a stop there. */
+    val passedChargeStop: Int? = null,
 )
 
 /** With at most [maxKmh] the car gets to the next stop with [arrivalPercent]. */

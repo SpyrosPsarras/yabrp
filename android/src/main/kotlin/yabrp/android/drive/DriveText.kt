@@ -90,16 +90,23 @@ data class Goal(val stop: PlanStop, val index: Int, val metres: Double, val turn
 /** So near the card, the map and the voice are about the charger. */
 private const val NEAR_M = 1_000.0
 
+/** The way back to a charger that the car has driven past can be longer. */
+private const val BACK_M = 3_000.0
+
 /** The next charge stop, on the way there. Null when it is far, and when the car stands there already. */
-fun DriveState.goal(withinM: Double = NEAR_M): Goal? {
+fun DriveState.goal(): Goal? {
+    val past = status?.pastChargeStop == true
+    val withinM = if (past) BACK_M else NEAR_M
     val here = position ?: return null
-    val next = ahead.firstOrNull()?.takeIf(::chargesAt) ?: return null
+    val next = ahead.firstOrNull()?.takeIf { chargesAt(it) && it.index == status?.chargeStop } ?: return null
     if (atCharger || arrived || aboard != null) return null
     val stop = plan!!.plan.stops[next.index]
     val place = LatLon(stop.lat, stop.lon)
     val metres = distanceM(here, place).takeIf { it <= withinM } ?: return null
     return Goal(stop, next.index, metres, headingDeg?.let { (Math.toDegrees(atan2(eastM(here, place), northM(here, place))) - it).mod(360.0) })
 }
+
+val DriveState.missed get() = status?.pastChargeStop == true
 
 /** "240 m ahead to the right". */
 fun Goal.where(): String {

@@ -5,6 +5,7 @@ import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.UserAgent
+import java.nio.file.Path
 import org.slf4j.LoggerFactory
 import yabrp.server.chargers.setting
 import yabrp.server.db.Database
@@ -16,10 +17,11 @@ import yabrp.server.devsources.OsrmRoutes
 import yabrp.server.devsources.PhotonSearch
 import yabrp.server.devsources.TerrainTiles
 import yabrp.server.planner.ElevationSource
+import yabrp.server.planner.FerryLine
 import yabrp.server.planner.RouteSource
 import yabrp.server.planner.WeatherSource
 import yabrp.server.weather.OpenMeteoWeather
-import java.nio.file.Path
+import yabrp.shared.geo.LatLon
 
 class ExternalSources(
     val routes: RouteSource,
@@ -38,6 +40,8 @@ fun externalSources(
     database: Database,
     env: Map<String, String> = System.getenv(),
     engine: HttpClientEngine = Java.create(),
+    /** The car ferries near a place on the water. */
+    ferryLines: suspend (LatLon) -> List<FerryLine> = { emptyList() },
 ): ExternalSources {
     val log = LoggerFactory.getLogger("yabrp.server.sources")
     val http = HttpClient(engine) {
@@ -50,7 +54,7 @@ fun externalSources(
     }
     val data = env.setting("YABRP_DATA_DIR")?.let(Path::of)
     fun free(cache: String) = ExternalSources(
-        OsrmRoutes(http, data?.resolve(cache), env.setting("YABRP_OSRM_URL")), TerrainTiles(http, data?.resolve("terrain")),
+        OsrmRoutes(http, data?.resolve(cache), env.setting("YABRP_OSRM_URL"), ferryLines), TerrainTiles(http, data?.resolve("terrain")),
         OpenMeteoWeather(http), PhotonSearch(http, env.setting("YABRP_PHOTON_URL")),
     )
     return when (val name = env["YABRP_SOURCES"].orEmpty()) {

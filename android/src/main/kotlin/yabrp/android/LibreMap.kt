@@ -222,7 +222,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             add(line("sea", "sea", c.route.toArgb(), 0.5f).apply { setProperties(lineDasharray(arrayOf(0.1f, 2.5f))) })
             add(line("turn", "turn", android.graphics.Color.WHITE, 0.42f))
             style.addImage("turn-head", turnHead())
-            style.addLayer(SymbolLayer("turn-head", "turn-head").withProperties(iconImage("turn-head"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
+            add(SymbolLayer("turn-head", "turn-head").withProperties(iconImage("turn-head"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
             style.addLayer(CircleLayer("held", "held").withProperties(circleRadius(12f), circleColor(c.accent.toArgb()), circleStrokeColor(c.routeEdge.toArgb()), circleStrokeWidth(3f)))
             style.addLayer(SymbolLayer("car", "car").withProperties(iconImage("arrow"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
             style.addLayer(
@@ -458,7 +458,7 @@ internal fun zoomFor(car: LatLon, goal: LatLon, bearing: Double, wide: Double, h
     val up = abs(north * cos(turn) + east * sin(turn))
     val side = abs(east * cos(turn) - north * sin(turn))
     // The large label stands above its place, and the card and the buttons cover some of the edge.
-    val metresPerDp = maxOf(side / (wide / 2 - 70).coerceAtLeast(40.0), up / (high / 2 - 110).coerceAtLeast(40.0), 0.01)
+    val metresPerDp = maxOf(side / (wide / 2 - 70).coerceAtLeast(40.0), up / (high / 2 - 90).coerceAtLeast(40.0), 0.01)
     return (ln(cos(Math.toRadians(car.lat)) * GROUND_M / (512 * metresPerDp)) / ln(2.0)).coerceIn(12.0, 17.5)
 }
 

@@ -141,6 +141,8 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Off the route | two positions more than 1 km away. Ends within 500 m |
 | Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
 | A charge stop without a battery value | no charge, until the driver or the car says so. The car may have waited for a free charger. The warnings use the lower value |
+| The next charge stop | the way into a charger is often the way out too, so until the car has been there it can only be on the road before it. It has been there after standing within 200 m of it, after a charge or 5 minutes of standing within 1 km (`instead`: perhaps another charger), or when the driver goes on without it (`goOn`) |
+| Past the charger | near it (`pastChargeStop`) the car looks for it: nothing warns, and a new road leads back to it. More than 2 km away on the road of the plan, it is `passedChargeStop`, and its charge is not expected |
 | Typed value | counts like the best value of the car and teaches at once, also at a stop. A drive with only typed values teaches the car too, from the first value on. A stop over 30 minutes or at a planned charger begins a new stretch. More than 10 points off, it only sets the battery |
 | Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
 
@@ -167,7 +169,7 @@ The simulator is in the tests, `yabrp.server.simulator`. It drives plans with it
 mkdir -p server/build/sim-data
 cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db server/build/sim-data/
 python3 scripts/sim-tunnels.py
-cp -r ~/.local/share/yabrp-dev/structures server/build/sim-data/
+cp -r ~/.local/share/yabrp-dev/files server/build/sim-data/
 ./gradlew :server:test --tests '*SimulatedDrives*' -i
 ```
 
@@ -205,7 +207,7 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 | Fits | the car is still at least 12 s and 150 m before the point where the two roads part, and the battery is within 3 points of the new plan. Off the road: within 60 m of the new one |
 | Does not fit | it asks once more by itself, now with the real answer time. After that the old plan stays and the app says so |
 | Off the road, and no answer fits | asks again after 1, 2, 4, 8 and then every 15 minutes, until the car has driven 1 km on a road of the plan |
-| On board of a ferry | a place more than 400 m from any road and near the line of a ferry of `OsrmRoutes.kt` is on the water. The plan starts at the port ahead, when the ship gets there (`Plan.startsOnShip`). Until then the battery stays, and nothing warns or asks. The port is the one in the driving direction, or without one the port nearer to the next stop. Ferries that are not in the list, such as those over the fjords, are only known when the plan had them |
+| On board of a ferry | a place more than 400 m from any road and near the line of a ferry of `OsrmRoutes.kt` is on the water. The plan starts at the port ahead, when the ship gets there (`Plan.startsOnShip`). Until then the battery stays, and nothing warns or asks. The port is the one in the driving direction, or without one the port nearer to the next stop. Other ferries, such as those over the fjords, come from the file of the country, with their course on the map (`RoadStructures.ferriesNear`) |
 | Accept, too late | the plan is not taken. yabrp plans again |
 
 **When the driver does nothing** the warning stays. yabrp looks for chargers of 40 kW or more within 3 km of the road ahead and names the last one that the car reaches with 3%, also on the car screen. The question comes back, with the voice and a new notification, 15 km before it, 5 km before it, and when no charger is in reach any more. Without a signal it uses the chargers of the alternatives.
@@ -277,7 +279,7 @@ A hidden start is a square of a fixed grid. Everything inside it is left out, an
 
 ## Tunnels and bridges
 
-`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner takes a height at both ends and draws a straight line between (`KnownTunnels`). The 15% rule of `RoadHeights.kt` is only for a road through a country without data yet.
+`yabrp.server.structures` knows where a road runs in a tunnel or on a long bridge. The planner takes a height at both ends and draws a straight line between (`KnownTunnels`). The 15% rule of `RoadHeights.kt` is only for a road through a country without data yet. It also knows the car ferries: `RoadStructures.ferriesNear(place)`, see [data-server.md](data-server.md#car-ferries).
 
 ```kotlin
 val found = structures.along(route.points, withinM = 8.0, along = metresOfEachPoint)
