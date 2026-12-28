@@ -72,7 +72,11 @@ const day = time => new Date(time).toDateString() === new Date(result.start).toD
 const shortName = label => label.split(',')[0]
 /** Only the first plan is worked out in full, the others are estimates. */
 const guessed = (one, i) => i > 0 && one.estimated
-const total = (one, i) => (guessed(one, i) ? '~' : '') + minutes(one.totals.totalMinutes)
+/** Nobody knows its power, so the times with it are about right at best. */
+const unknown = stop => stop.charger?.powerKnown === false
+const kilowatts = charger => charger.powerKnown === false ? '? kW' : `${Math.round(charger.powerKw)} kW`
+const chargeTime = stop => (unknown(stop) ? '~' : '') + minutes(stop.chargeMinutes)
+const total = (one, i) => (guessed(one, i) || one.stops.some(unknown) ? '~' : '') + minutes(one.totals.totalMinutes)
 const ferriesOf = one => one.stops.flatMap(stop => stop.ferries)
 const sum = (list, value) => list.reduce((all, one) => all + value(one), 0)
 const ferryMinutes = one => sum(ferriesOf(one), ferry => ferry.crossingMinutes + ferry.boardingMinutes)
@@ -617,7 +621,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
     const mine = ++asking
     all = found = failed = null
     drawDialog()
-    try { const got = await api('/chargers', { vehicleId: kept.car ?? cars[0]?.id, line, withinM, minKw }); if (mine !== asking) return; all = got.filter(one => one.charger.id !== not); filter() } catch (error) { if (mine !== asking) return; failed = error.message }
+    try { const got = await api('/chargers', { vehicleId: kept.car ?? cars[0]?.id, line, withinM, minKw, unknownPower: true }); if (mine !== asking) return; all = got.filter(one => one.charger.id !== not); filter() } catch (error) { if (mine !== asking) return; failed = error.message }
     if (pages.at(-1) === page) drawDialog()
   }
   const choices = () => {
@@ -633,7 +637,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
       failed ? message({ title: 'The list failed', text: failed, again: look }) : !found ? h('p', { class: 'note' }, 'Looking for chargers') : !found.length ? h('p', { class: 'note' }, all.length ? `None of the ${all.length} chargers passes your filters.` : `No charger like this within ${km(withinM)}.`)
         : found.slice(0, 80).map(one => card(h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, one.charger.network ?? one.charger.name),
           one.charger.network && one.charger.network !== one.charger.name && h('div', { class: 'muted small' }, one.charger.name),
-          h('div', { class: 'small' }, h('span', { class: 'power' }, `${Math.round(one.charger.powerKw)} kW`), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`))),
+          h('div', { class: 'small' }, h('span', { class: 'power' }, kilowatts(one.charger)), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`))),
         round('plus', `Use ${one.charger.name}`, () => { closeDialog(); take(one) })))),
       found?.length > 80 && h('p', { class: 'note' }, `The first 80 of ${found.length}. Choose more power to see fewer.`),
       found?.length > 0 && credits([...new Set(found.map(one => one.charger.attribution))].join(' ')),
@@ -915,12 +919,12 @@ const views = {
       low: 410, title: stop.name, head: [h('span'), heading(charger?.network ?? shortName(stop.name)), round('x', 'Close this stop', back)],
       body: [
         h('p', { class: 'title' }, stop.name),
-        charger && h('p', { class: 'row', style: 'margin-top: 6px' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), `${Math.round(charger.powerKw)} kW`), h('span', { class: 'muted' }, [{ CCS2: 'CCS', CHADEMO: 'CHAdeMO', TYPE2: 'Type 2' }[charger.plug], plugsOf(charger)].filter(Boolean).join(' · '))),
+        charger && h('p', { class: 'row', style: 'margin-top: 6px' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'muted' }, [{ CCS2: 'CCS', CHADEMO: 'CHAdeMO', TYPE2: 'Type 2' }[charger.plug], plugsOf(charger)].filter(Boolean).join(' · '))),
         !stop.validStep && h('div', { style: 'margin-top: 12px' }, message({ text: 'The battery does not reach this stop with enough left.' })),
         h('dl', { class: 'grid' },
           line('Arrive', stop.arrivalPercent != null ? `${percent(stop.arrivalPercent)}, ${day(time.arrive)}` : null),
           line('Leave', stop.departurePercent != null ? `${percent(stop.departurePercent)}, ${day(time.leave)}` : null),
-          line('Charging', charger ? minutes(stop.chargeMinutes) : null),
+          line('Charging', charger ? chargeTime(stop) : null),
           line('From the start', km(stops.slice(0, chosenStop + 1).reduce((sum, one) => sum + one.distanceM, 0)))),
         inner && wishControls(kept.trip[at]?.wish ?? {}, !!charger, { ...stop, leave: time.leave }, change => wishFor(chosenStop, change), () => render(true)),
         inner && charger && h('div', { class: 'list', style: 'margin-top: 16px' },
@@ -962,10 +966,10 @@ function stopCard(stop, i, time, length) {
       h('div', { class: 'row battery' }, icon('battery-medium'), h('b', {}, percent(stop.arrivalPercent ?? stop.departurePercent))))
   }
   return button(stop.validStep ? 'card stop' : 'card stop fails', `stop ${i}`, open,
-    h('div', { class: 'row' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), `${Math.round(charger.powerKw)} kW`), h('span', { class: 'grow muted small' }, plugsOf(charger)), h('span', { class: 'muted' }, day(time.arrive))),
+    h('div', { class: 'row' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'grow muted small' }, plugsOf(charger)), h('span', { class: 'muted' }, day(time.arrive))),
     h('div', { class: 'name' }, charger.network ?? stop.name),
     charger.network && charger.network !== stop.name && h('div', { class: 'muted small' }, stop.name),
-    h('div', { class: 'row battery' }, icon('battery-charging'), h('b', {}, `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}`), h('span', { class: 'muted' }, minutes(stop.chargeMinutes))))
+    h('div', { class: 'row battery' }, icon('battery-charging'), h('b', {}, `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}`), h('span', { class: 'muted' }, chargeTime(stop))))
 }
 
 /** When the car arrives and leaves. The extra time of a charge stop is what the total has more than driving and charging. */
@@ -1008,7 +1012,7 @@ function table() {
   return h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'All numbers' }, h('table', {},
     h('thead', {}, cells('th', ['Stop', 'Arrive', 'Leave', 'Charging', 'Next leg', 'Driving', 'Arrival', 'Departure'])),
     h('tbody', {}, one.stops.map((stop, i) => cells('td', [
-      shortName(stop.name), stop.arrivalPercent != null ? percent(stop.arrivalPercent) : '', stop.departurePercent != null ? percent(stop.departurePercent) : '', stop.charger ? minutes(stop.chargeMinutes) : '',
+      shortName(stop.name), stop.arrivalPercent != null ? percent(stop.arrivalPercent) : '', stop.departurePercent != null ? percent(stop.departurePercent) : '', stop.charger ? chargeTime(stop) : '',
       one.stops[i + 1] ? km(one.stops[i + 1].distanceM) : '', one.stops[i + 1] ? minutes(one.stops[i + 1].driveMinutes) : '', i ? day(times[i].arrive) : '', i < one.stops.length - 1 ? day(times[i].leave) : '']))),
     h('tfoot', {}, cells('td', ['Total', '', '', minutes(totals.chargeMinutes), km(totals.distanceM), minutes(totals.driveMinutes), minutes(totals.totalMinutes), '']))))
 }
@@ -1247,7 +1251,7 @@ function drawMap() {
       if (!stop.validStep && !picked) line(part(points, passed, passed + stop.distanceM), colour('--bad'))
       passed += stop.distanceM
       const kind = `${stop.charger ? 'charge' : ''} ${stop.validStep ? '' : 'fails'} ${view === 'stop' && chosenStop === i ? 'chosen' : ''}`
-      pin(stop, stop.charger ? 'zap' : i === 0 ? 'navigation' : i === stops.length - 1 ? 'flag' : 'map-pin', stop.charger ? minutes(stop.chargeMinutes) : percent(stop.arrivalPercent ?? stop.departurePercent), kind, i, () => { const replace = view === 'stop'; chosenStop = i; go('stop', null, replace) })
+      pin(stop, stop.charger ? 'zap' : i === 0 ? 'navigation' : i === stops.length - 1 ? 'flag' : 'map-pin', stop.charger ? chargeTime(stop) : percent(stop.arrivalPercent ?? stop.departurePercent), kind, i, () => { const replace = view === 'stop'; chosenStop = i; go('stop', null, replace) })
     })
     if (view === 'plan') otherPlans(stops, line, pin)
     if (view === 'plan' && (own || !picked)) grip(points)

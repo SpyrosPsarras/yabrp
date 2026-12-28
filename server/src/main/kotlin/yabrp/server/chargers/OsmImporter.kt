@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import yabrp.server.planner.ASSUMED_KW
 import yabrp.server.planner.Charger
 import yabrp.server.planner.Connector
 import yabrp.server.planner.LatLon
@@ -32,9 +33,17 @@ private val plugs = mapOf(
     "tesla_supercharger_ccs" to Plug.CCS2,
     "chademo" to Plug.CHADEMO,
 )
+private val fast = setOf(Plug.CCS2, Plug.CHADEMO)
 private val socket = Regex("socket:([a-z0-9_]+)")
 private val power = Regex("""(\d+(?:[.,]\d+)?)\s*(kw|w)?""", RegexOption.IGNORE_CASE)
 private val publicAccess = setOf(null, "yes", "permissive", "public", "customers")
+
+/** The lines of an element, not those of its tags. */
+private val mapper = Regex("""(?m)^ {2}"(?:user|uid|changeset)": .*\n""")
+
+/** An old import from NOBIL put the names of the Swedish stations there. Other descriptions are about plugs or payment. */
+private val noPlace = Regex("""\d\s*x|\d\s*kw|type\s*-?\s*[12]|https?:|\n""", RegexOption.IGNORE_CASE)
+private fun saysWhere(description: String) = description.length <= 60 && noPlace !in description
 
 /** OpenStreetMap charging stations through an Overpass server. Needs no key. */
 class OsmImporter(private val client: HttpClient, private val url: String, private val cacheDir: Path) : ChargerImporter {
@@ -49,9 +58,10 @@ class OsmImporter(private val client: HttpClient, private val url: String, priva
             [out:json][timeout:180];
             area["ISO3166-1"="$country"][admin_level=2]->.country;
             nwr[amenity=charging_station](area.country);
-            out center;
+            out center meta;
         """.trimIndent()
-        val reply = Overpass(client, url).ask(query)
+        // The mappers are nobody's business here.
+        val reply = Overpass(client, url).ask(query).replace(mapper, "")
         val chargers = parse(reply)
         check(chargers.isNotEmpty()) { "Overpass has no chargers for $country" }
         withContext(Dispatchers.IO) {
@@ -82,7 +92,7 @@ class OsmImporter(private val client: HttpClient, private val url: String, priva
         val network = tags.text("brand") ?: tags.text("network") ?: tags.text("operator")
         return Charger(
             id = "osm:${element.text("type")}/${element.text("id")}",
-            name = tags.text("name") ?: network ?: "Charging station",
+            name = tags.text("name") ?: tags.text("description")?.takeIf(::saysWhere) ?: network ?: "Charging station",
             position = LatLon(
                 place.text("lat")?.toDoubleOrNull() ?: return null,
                 place.text("lon")?.toDoubleOrNull() ?: return null,
@@ -91,7 +101,7 @@ class OsmImporter(private val client: HttpClient, private val url: String, priva
             connectors = tags.keys.flatMap { connectors(tags, it) },
             source = "osm",
             attribution = OSM_CREDIT,
-            updated = null,
+            updated = element.text("timestamp")?.let { runCatching { Instant.parse(it) }.getOrNull() },
         )
     }
 
@@ -100,10 +110,17 @@ class OsmImporter(private val client: HttpClient, private val url: String, priva
         val name = socket.matchEntire(tag)?.groupValues?.get(1) ?: return emptyList()
         val counts = tags.text(tag).orEmpty().split(';').map { it.trim() }
         if (counts == listOf("no") || counts == listOf("0")) return emptyList()
-        val powers = tags.text("$tag:output").orEmpty().split(';').map { kilowatts(it.trim()) }
+        // "62,5 kW" is one power, and "300 kW, 400 kW" are two.
+        val powers = tags.text("$tag:output").orEmpty().split(";", ", ").map { kilowatts(it.trim()) }
+        val plug = plugs[name] ?: Plug.OTHER
+        if (powers.all { it == null } && plug in fast) {
+            val count = counts.singleOrNull()?.toIntOrNull()
+            val station = tags.text("charging_station:output")?.let(::kilowatts).takeIf { plug == Plug.CCS2 }
+            return listOf(Connector(plug, station ?: ASSUMED_KW, count, powerKnown = station != null))
+        }
         return powers.mapIndexedNotNull { index, power ->
             val count = if (counts.size == powers.size) counts[index].toIntOrNull() else null
-            power?.let { Connector(plugs[name] ?: Plug.OTHER, it, count) }
+            power?.let { Connector(plug, it, count) }
         }
     }
 

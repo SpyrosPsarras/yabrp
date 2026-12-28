@@ -5,6 +5,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import yabrp.server.files.About
 import yabrp.server.files.FileKind
+import yabrp.server.planner.ASSUMED_KW
 import yabrp.server.planner.Charger
 import yabrp.server.planner.Connector
 import yabrp.server.planner.LatLon
@@ -45,6 +46,8 @@ data class FileCharger(
     val lon: Double,
     val network: String? = null,
     val connectors: List<FileConnector> = emptyList(),
+    /** Fast plugs whose power nobody knows. Not in [connectors], because an older yabrp server would take a guess for the truth. */
+    val withoutPower: List<FilePlug> = emptyList(),
     val updated: String? = null,
     /** Only when it is not the credit of the file. */
     val credit: String? = null,
@@ -52,6 +55,9 @@ data class FileCharger(
 
 @Serializable
 data class FileConnector(val plug: Plug = Plug.OTHER, val kw: Double, val count: Int? = null, val ids: List<String> = emptyList())
+
+@Serializable
+data class FilePlug(val plug: Plug = Plug.OTHER, val count: Int? = null)
 
 internal val fileJson = Json {
     ignoreUnknownKeys = true
@@ -67,7 +73,8 @@ fun writeCountryFile(country: String, source: Source, chargers: List<Charger>): 
             val network = cleanText(charger.network)
             FileCharger(
                 charger.id, cleanText(charger.name) ?: network ?: "Charging station", charger.position.lat, charger.position.lon,
-                network, charger.connectors.map { FileConnector(it.plug, it.powerKw, it.count, it.ids) },
+                network, charger.connectors.filter { it.powerKnown }.map { FileConnector(it.plug, it.powerKw, it.count, it.ids) },
+                charger.connectors.filter { !it.powerKnown }.map { FilePlug(it.plug, it.count) },
                 charger.updated?.toString(), charger.attribution.takeIf { it != source.credit },
             )
         },
@@ -101,7 +108,7 @@ fun readCountryFile(gzip: ByteArray, country: String): CountryFile {
 private fun isPossible(charger: FileCharger) = isText(charger.name) &&
     listOfNotNull(charger.network, charger.credit).all(::isText) &&
     charger.lat in -90.0..90.0 && charger.lon in -180.0..180.0 &&
-    charger.connectors.size <= 1000 &&
+    charger.connectors.size <= 1000 && charger.withoutPower.size <= 1000 && charger.withoutPower.all { it.count == null || it.count in 1..10_000 } &&
     charger.connectors.all { it.kw > 0 && it.kw < 4000 && (it.count == null || it.count in 1..10_000) && it.ids.size <= 1000 && it.ids.all(plugId::matches) }
 
 private val plugId = Regex("[A-Z0-9]{3,60}")
@@ -111,7 +118,7 @@ private fun isText(text: String) = text.isNotBlank() && text.length <= 500 && te
 fun CountryFile.toChargers() = chargers.map { charger ->
     Charger(
         charger.id, charger.name, LatLon(charger.lat, charger.lon), charger.network,
-        charger.connectors.map { Connector(it.plug, it.kw, it.count, it.ids) },
+        charger.connectors.map { Connector(it.plug, it.kw, it.count, it.ids) } + charger.withoutPower.map { Connector(it.plug, ASSUMED_KW, it.count, powerKnown = false) },
         source, charger.credit ?: credit, charger.updated?.let(Instant::parse),
     )
 }

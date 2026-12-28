@@ -56,6 +56,7 @@ private const val OFFER_S = 30
 /** After a failed call to the server. */
 private const val AGAIN_S = 60.0
 private const val LONGEST_AGAIN_S = 900.0
+private const val NEAR_CHARGER_M = 3_000.0
 
 /** The road service was at its limit when the guess came, so not so often. */
 private const val GUESS_S = 120.0
@@ -123,6 +124,8 @@ data class DriveState(
     val filling: Boolean = false,
     /** The charge stop that the car has left without a battery value since. Only the driver knows whether it charged. */
     val unseenCharge: Int? = null,
+    /** The car stood near [unseenCharge] and not at it, so it was perhaps at another charger. */
+    val unseenInstead: Boolean = false,
     /** Only with a low battery. */
     val urgency: Urgency? = null,
 ) {
@@ -281,6 +284,7 @@ class LiveDrive(
                 liveLost = (status.batteryAgeS ?: 0) > LIVE_LOST_S && it.copy(status = status).run { !atCharger && !atPort && !typed },
                 arrived = arrivedAt != null,
                 unseenCharge = tracker?.unseenCharge,
+                unseenInstead = tracker?.instead == true,
             )
         }
         leave(status)
@@ -300,7 +304,8 @@ class LiveDrive(
             againAt = 0.0
             mutable.update { it.copy(noRoad = 0) }
         }
-        if (status.offRoute) return reroute()
+        // Who drives past the charger looks for it, so the road back comes by itself.
+        if (status.offRoute || status.pastChargeStop) return reroute()
         if (now.guess) reroute()
         if (notice == null || now.seeking || now.replanning) return
         if (now.offer.let { it != null && (status.distanceM > it.fromM + OLD_OFFER_M || status.distanceM > it.untilM) }) {
@@ -408,7 +413,7 @@ class LiveDrive(
         scope.launch {
             val response = try {
                 // The first time it asks once more, because the car has gone on. After that the server has said all it knows.
-                planAhead(plan, tries = if (refused == 0) 2 else 1) { it }?.response?.takeIf { problem(it.plan) == null && !it.plan.estimated }
+                planAhead(plan, tries = if (refused == 0) 2 else 1) { request -> nearCharger(plan, old.status)?.let { request.copy(via = it) } ?: request }?.response?.takeIf { problem(it.plan) == null && !it.plan.estimated }
             } catch (_: ServerException) {
                 null
             }
@@ -420,6 +425,27 @@ class LiveDrive(
             mutable.update { it.copy(rerouting = false, noRoad = refused) }
         }
     }
+
+    /** The next charge stop, when the car is near it and has not been there. A new road then leads to it, and not on without a charge. */
+    private fun nearCharger(plan: PlanResponse, status: LiveStatus) =
+        status.chargeStop?.takeIf { (status.chargeStopM ?: Double.MAX_VALUE) < NEAR_CHARGER_M }?.let { charger(plan, it) }
+
+    private fun charger(plan: PlanResponse, index: Int) = plan.plan.stops[index].run { Stop(lat, lon, name, chargeHere = true) }
+
+    /** The driver does not want the charge stop ahead. */
+    fun goOn() {
+        tracker?.goOn()
+        refresh()
+    }
+
+    /** Back to the charger that the car has passed. It comes as a question, with the time it costs. */
+    fun backToCharger() {
+        val now = state.value
+        goTo(charger(now.plan ?: return, now.status?.passedChargeStop ?: return))
+    }
+
+    /** Up to where on the line of the plan the turns may go. */
+    val lineEndM get() = tracker?.lineEndM
 
     private var againAt = 0.0
 
@@ -505,7 +531,7 @@ class LiveDrive(
             val status = old.status ?: return null
             val here = old.position ?: return null
             val since = time
-            val ahead = if (status.offRoute || lostRoad(old)) 0.0 else leadM(old.speedKmh, answerS, thinkS)
+            val ahead = if (status.offRoute || status.pastChargeStop || lostRoad(old)) 0.0 else leadM(old.speedKmh, answerS, thinkS)
             val heading = heading.takeIf { ahead == 0.0 && (old.speedKmh ?: 0.0) >= STANDS_KMH }
             val response = plan(plan, status, here) { request -> wish(request.copy(aheadM = ahead, headingDeg = heading)) }
             answerS = max(1.0, time - since)

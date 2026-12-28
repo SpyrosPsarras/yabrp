@@ -28,7 +28,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
      * before now. Blocks the thread.
      */
     fun replace(country: String, chargers: List<Charger>, asOf: Instant = Instant.now()) {
-        require(chargers.any { it.connectors.isNotEmpty() }) { "No charger with a known plug and power" }
+        require(chargers.any { it.usable }) { "No charger with a known plug and power" }
         database.transaction { db ->
             db.prepareStatement("DELETE FROM charger WHERE country = ?").use {
                 it.setString(1, country)
@@ -56,7 +56,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
         database.read { db ->
             db.createStatement().use { query ->
                 query.executeQuery(
-                    "SELECT (SELECT count(DISTINCT charger_row) FROM charger_connector), (SELECT min(imported) FROM charger_import)",
+                    "SELECT (SELECT count(DISTINCT charger_row) FROM charger_connector WHERE power_known), (SELECT min(imported) FROM charger_import)",
                 ).use {
                     it.next()
                     val imported = it.getLong(2).takeUnless { _ -> it.wasNull() }
@@ -99,7 +99,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
             query.executeQuery("SELECT coalesce(max(row_id), 0) + 1 FROM charger").use { it.next(); it.getLong(1) }
         }
         db.prepareStatement("INSERT INTO charger ($columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").use { station ->
-            db.prepareStatement("INSERT INTO charger_connector (charger_row, plug, power_kw, count, ids) VALUES (?, ?, ?, ?, ?)").use { connector ->
+            db.prepareStatement("INSERT INTO charger_connector (charger_row, plug, power_kw, count, ids, power_known) VALUES (?, ?, ?, ?, ?, ?)").use { connector ->
                 chargers.forEachIndexed { index, charger ->
                     val row = first + index
                     listOf(
@@ -113,6 +113,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
                         connector.setDouble(3, it.powerKw)
                         connector.setObject(4, it.count)
                         connector.setString(5, it.ids.joinToString(" "))
+                        connector.setBoolean(6, it.powerKnown)
                         connector.executeUpdate()
                     }
                 }
@@ -133,7 +134,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
         }
     }
 
-    /** Leaves out stations without a known plug and power, because nobody can plan a stop there. */
+    /** Leaves out stations without a known plug, because nobody can plan a stop there. */
     override suspend fun near(line: List<LatLon>, distanceM: Double): List<Charger> = withContext(Dispatchers.IO) {
         database.read { db ->
             read(db, rowsNear(db, line, distanceM, ::ensureActive))
@@ -172,7 +173,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
     }
 
     private fun read(db: Connection, rows: Set<Long>): List<Charger> =
-        db.prepareStatement("SELECT plug, power_kw, count, ids FROM charger_connector WHERE charger_row = ?").use { plugs ->
+        db.prepareStatement("SELECT plug, power_kw, count, ids, power_known FROM charger_connector WHERE charger_row = ?").use { plugs ->
             db.prepareStatement("SELECT * FROM charger WHERE row_id = ?").use { station ->
                 rows.mapNotNull { row ->
                     plugs.setLong(1, row)
@@ -180,7 +181,7 @@ class ChargerStore(private val database: Database) : ChargerSource {
                         buildList {
                             while (it.next()) {
                                 val count = it.getInt(3).takeUnless { _ -> it.wasNull() }
-                                add(Connector(Plug.valueOf(it.getString(1)), it.getDouble(2), count, it.getString(4).split(' ').filter(String::isNotEmpty)))
+                                add(Connector(Plug.valueOf(it.getString(1)), it.getDouble(2), count, it.getString(4).split(' ').filter(String::isNotEmpty), powerKnown = it.getBoolean(5)))
                             }
                         }
                     }

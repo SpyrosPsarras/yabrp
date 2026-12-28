@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import yabrp.server.chargers.ChargerStore
 import yabrp.server.db.Database
+import yabrp.server.db.migrate
 import yabrp.server.google.externalSources
 import yabrp.server.planner.FakeChargers
 import yabrp.server.planner.FakeElevations
@@ -216,7 +217,8 @@ class SimulatedDrivesTest {
     fun `Oslo to Trondheim and Oslo to Bergen`() {
         val data = Path.of("build/sim-data")
         assumeTrue(data.resolve("yabrp.db").exists(), "No data folder in $data")
-        val database = Database(data.resolve("yabrp.db"))
+        // The copy can be older than the tables of today.
+        val database = Database(data.resolve("yabrp.db")).also { it.migrate() }
         val sources = externalSources(database, mapOf("YABRP_SOURCES" to "dev", "YABRP_DATA_DIR" to data.toString()))
         val world = World(sources.routes, KnownTunnels(sources.elevation, RoadStructures(FileStore(data.resolve("files"), listOf(STRUCTURE_FILES))), 8.0), ChargerStore(database), tunnels(data))
         val oslo = Stop(59.9133, 10.739, "Oslo")

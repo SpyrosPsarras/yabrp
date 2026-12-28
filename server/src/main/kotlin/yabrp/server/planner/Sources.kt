@@ -72,7 +72,12 @@ data class Connector(
     val ids: List<String> = emptyList(),
     /** Which of them are free. */
     val now: PlugsNow? = null,
+    /** False when the source has no power. Then [powerKw] is [ASSUMED_KW], and only a driver who picks this charger gets it. */
+    val powerKnown: Boolean = true,
 )
+
+/** What a fast charger without a known power counts with. In OpenStreetMap nine of ten that say it have this or more. */
+const val ASSUMED_KW = 50.0
 
 data class Charger(
     /** Source name and source ID, for example "nobil:NOR_01234". */
@@ -84,7 +89,10 @@ data class Charger(
     val source: String,
     val attribution: String,
     val updated: Instant?,
-)
+) {
+    /** A plan can use it by itself. */
+    val usable get() = connectors.any { it.powerKnown }
+}
 
 /** The outside world, as the planner sees it. */
 interface RouteSource {
