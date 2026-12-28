@@ -165,6 +165,22 @@ class ChargeStopTest {
     }
 
     @Test
+    fun `a phone that repeats its last position is no stand while the car drives`() {
+        drive(P(0.0, 20.35), P(0.06, 20.35), P(0.06, 20.1))
+        // In a tunnel, 100 m before the charger.
+        val stuck = here.latLon()
+        repeat(40) {
+            utc += 5
+            percent -= 0.03
+            tracker.add(LiveSample(utc, percent.roundToInt().toDouble(), lat = stuck.lat, lon = stuck.lon, speed = 60.0))
+        }
+        assertEquals(1, status.chargeStop)
+        // With the same positions and no speed it stands.
+        repeat(40) { utc += 5; tracker.add(LiveSample(utc, percent.roundToInt().toDouble(), lat = stuck.lat, lon = stuck.lon, speed = 0.0)) }
+        assertNull(status.chargeStop)
+    }
+
+    @Test
     fun `the driver can go on without it`() {
         drive(P(0.0, 20.35))
         tracker.goOn()
@@ -182,7 +198,8 @@ class ChargeStopTest {
         assertNull(late.status().chargeStop)
         assertNull(late.status().passedChargeStop)
         near(41_100.0, late.status().distanceM, 500.0)
-        near(plan.battery.last().percent + 19.5 * use, late.status().expectedPercent, 1.5)
+        assertEquals(yabrp.shared.api.StopVisit.UNSURE, late.status().visits[1])
+        assertTrue(late.status().expectedPercent < 15, "nobody saw a charge: ${late.status()}")
     }
 
     @Test

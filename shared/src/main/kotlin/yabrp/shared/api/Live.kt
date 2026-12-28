@@ -44,6 +44,8 @@ data class LiveRequest(
     val samples: List<LiveSample>,
     /** The [LiveReply.profileVersion] the caller has. 0 is the profile of the plan. */
     val profileVersion: Int = 0,
+    /** What the caller knows about the charge stops, from [LiveStatus.visits]. A server that was restarted does not. */
+    val visits: Map<Int, StopVisit> = emptyMap(),
 ) {
     init {
         require(samples.size <= MAX_SAMPLES) { "Send at most $MAX_SAMPLES samples in one call" }
@@ -107,9 +109,20 @@ data class LiveStatus(
     val chargeStopM: Double? = null,
     /** The car has driven past [chargeStop] and is still near, so it looks for it or turns round. */
     val pastChargeStop: Boolean = false,
+    /** What is known about each charge stop, by its place in the stops. */
+    val visits: Map<Int, StopVisit> = emptyMap(),
     /** A charge stop that the car has left behind without a stop there. */
     val passedChargeStop: Int? = null,
 )
+
+/** What is known about a charge stop. Only [CHARGED] says that the car has charged there. */
+@Serializable
+enum class StopVisit {
+    @SerialName("open") OPEN,
+    @SerialName("unsure") UNSURE,
+    @SerialName("charged") CHARGED,
+    @SerialName("skipped") SKIPPED,
+}
 
 /** With at most [maxKmh] the car gets to the next stop with [arrivalPercent]. */
 @Serializable

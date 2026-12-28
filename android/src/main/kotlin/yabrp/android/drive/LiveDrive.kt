@@ -496,7 +496,17 @@ class LiveDrive(
     }
 
     /** The car left the stop of [DriveState.unseenCharge] with this much, and has driven on since. */
-    fun charged(percent: Int) = type((tracker?.afterCharge(percent.toDouble()) ?: percent.toDouble()).roundToInt())
+    fun charged(percent: Int) {
+        val now = tracker?.afterCharge(percent.toDouble()) ?: percent.toDouble()
+        tracker?.answer(charged = true)
+        type(now.roundToInt())
+    }
+
+    /** It did not charge at the stop of [DriveState.unseenCharge]. */
+    fun notCharged() {
+        tracker?.answer(charged = false)
+        refresh()
+    }
 
     fun clearMessage() = mutable.update { it.copy(message = null) }
 
@@ -646,7 +656,7 @@ class LiveDrive(
 
     /** Sends what waits. Call it every 30 seconds, and when a trip ends. */
     suspend fun flush() {
-        val reply = outbox.send(client(), profileVersion) ?: return
+        val reply = state.value.let { outbox.send(client(), profileVersion, it.status?.visits.orEmpty(), it.plan?.id) } ?: return
         val new = reply.profile
         if (reply.planId != state.value.plan?.id || new == null) return
         forecast = forecastChange(profile, new)

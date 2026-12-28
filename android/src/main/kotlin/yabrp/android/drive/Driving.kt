@@ -152,7 +152,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     fun charged(percent: Int?) {
         val question = chargeQuestion.value ?: return
         chargeQuestion.value = null
-        if (percent == null) return
+        if (percent == null) return live.notCharged()
         // The tracker knows the road since the charger, also when the battery shown has been at 0% for a while.
         if (live.state.value.unseenCharge != null) return live.charged(percent)
         val now = live.state.value.status?.batteryPercent ?: return
