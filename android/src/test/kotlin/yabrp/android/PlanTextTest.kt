@@ -1,9 +1,11 @@
 package yabrp.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import yabrp.shared.api.ErrorCode
 import yabrp.shared.api.Status
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
@@ -93,10 +95,17 @@ class PlanTextTest {
         assertEquals("No charger between km 210 and 340", problem(Plan(PlanStatus.INVALID, reason = "No charger between km 210 and 340"))!!.second)
         assertTrue(problem(Plan(PlanStatus.NOTFOUND))!!.second.isNotBlank())
         assertTrue("key" in problem(Plan(PlanStatus.ERROR, code = "GOOGLE_KEY_REJECTED"))!!.second)
-        assertTrue("charger" in problem(Plan(PlanStatus.ERROR, code = "CHARGER_DATA_EMPTY", reason = "x"))!!.second)
         assertTrue("log" in problem(Plan(PlanStatus.ERROR, code = "INTERNAL"))!!.second)
         assertTrue("did not answer" in problem(Plan(PlanStatus.ERROR, code = "SOURCE_UNAVAILABLE"))!!.second)
         assertTrue("SOMETHING_NEW" in problem(Plan(PlanStatus.ERROR, code = "SOMETHING_NEW"))!!.second)
+    }
+
+    @Test
+    fun `every code of the server has its own words`() {
+        val texts = ErrorCode.entries.associateWith { explain(it.name, null) }
+        texts.forEach { (code, text) -> assertFalse("$code has no words", code.name in text || "reported" in text) }
+        assertEquals("two codes share their words", texts.size, texts.values.toSet().size)
+        assertEquals("The server reported X.\nDetails: y", explain("X", "y"))
     }
 
     @Test

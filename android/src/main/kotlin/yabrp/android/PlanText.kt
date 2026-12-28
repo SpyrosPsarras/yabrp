@@ -1,5 +1,6 @@
 package yabrp.android
 
+import yabrp.shared.api.ErrorCode
 import yabrp.shared.api.LoadingCountry
 import yabrp.shared.api.Status
 import yabrp.shared.geo.LatLon
@@ -122,18 +123,25 @@ fun problem(plan: Plan): Pair<String, String>? = when (plan.status) {
 
 /** The cause and what to do about it. */
 fun explain(code: String, detail: String?): String {
-    val advice = when (code) {
-        "GOOGLE_KEY_REJECTED" -> "Google refused the server's key. Check the key in the server settings."
-        "GOOGLE_API_DISABLED" -> "A Google API is switched off for the server's key. Switch it on in the Google Cloud console."
-        "GOOGLE_GUARD_LIMIT" -> "The server reached its own limit for Google calls. Try again tomorrow, or raise the limit."
-        "GOOGLE_NO_ROUTE" -> "There is no road between these places. Check each place."
-        "CHARGER_DATA_EMPTY" -> "The server has no charger data for this area. Import the chargers on the server."
-        "SOURCE_UNAVAILABLE", "WEATHER_UNAVAILABLE" -> "A service that the server needs did not answer. Try again in a minute."
-        "INTERNAL" -> "Something went wrong inside your server. Its log says what."
-        "BAD_REQUEST" -> "The server did not accept the trip."
-        else -> "The server reported $code."
-    }
+    val advice = ErrorCode.of(code)?.let(::advice) ?: "The server reported $code."
     return if (detail.isNullOrBlank()) advice else "$advice\nDetails: $detail"
+}
+
+/** A new code does not build without its words here. */
+private fun advice(code: ErrorCode) = when (code) {
+    ErrorCode.GOOGLE_KEY_REJECTED -> "Google refused the server's key. Check the key in the server settings."
+    ErrorCode.GOOGLE_API_DISABLED -> "A Google API is switched off for the server's key. Switch it on in the Google Cloud console."
+    ErrorCode.GOOGLE_GUARD_LIMIT -> "The server reached its own limit for Google calls. Try again tomorrow, or raise the limit."
+    ErrorCode.GOOGLE_NO_ROUTE -> "There is no road between these places. Check each place."
+    ErrorCode.WEATHER_UNAVAILABLE -> "The weather service did not answer. Try again later, or choose your own weather in the settings, under Routing."
+    ErrorCode.SOURCE_UNAVAILABLE -> "A service that the server needs did not answer. Try again in a minute."
+    ErrorCode.BAD_REQUEST -> "The server did not accept what the app sent. If the details do not help, update the app and the server."
+    ErrorCode.NOT_FOUND -> "The server does not have this any more. Plan the trip again. If it happens every time, update the server."
+    ErrorCode.UNAUTHORIZED -> "The server did not take the access code. Type it again in the settings. $FIND_CODE"
+    ErrorCode.TOO_MANY_TRIES -> "Too many wrong access codes came from this network. Type the right one, it works at once."
+    ErrorCode.NO_LIVE -> "The server has forgotten this drive, for example after a restart. End the drive and plan the trip again."
+    ErrorCode.NO_LINK -> "This link has ended, or its owner took it back. Ask for a new link."
+    ErrorCode.INTERNAL -> "Something went wrong inside your server. Its log says what."
 }
 
 fun warnings(status: Status): List<String> = buildList {

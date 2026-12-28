@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class Plan(
     val status: PlanStatus,
-    /** The error code of design 8.6. Only for [PlanStatus.ERROR]. */
+    /** The name of a [yabrp.shared.api.ErrorCode]. Only for [PlanStatus.ERROR]. */
     val code: String? = null,
     /** Why the plan is not ok, for the user. */
     val reason: String? = null,

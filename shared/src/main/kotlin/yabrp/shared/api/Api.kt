@@ -123,7 +123,7 @@ data class ShownReply(
     val text: String,
 )
 
-/** Every request that fails answers with this. [code] is one of design 8.6, or BAD_REQUEST, NOT_FOUND, UNAUTHORIZED. */
+/** Every request that fails answers with this. [code] is the name of an [ErrorCode]. */
 @Serializable
 data class ApiError(val code: String, val message: String)
 
