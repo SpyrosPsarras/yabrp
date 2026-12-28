@@ -82,6 +82,7 @@ import yabrp.android.drive.driveGoal
 import yabrp.android.drive.follows
 import yabrp.android.drive.others
 import yabrp.android.drive.NextTurn
+import yabrp.android.drive.OTHER_ROADS
 import yabrp.android.drive.OfflinePill
 import yabrp.android.drive.SpeedPill
 import yabrp.android.drive.StartBattery
@@ -180,15 +181,16 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     // A moment, because the user can still be moving stops.
     LaunchedEffect(wish) { if (wish != null) { delay(600); model.loadRoad(wish) } }
     val road = state.road?.takeIf { it.asked == state.roadWish }
-    val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, state.road, if (drives) live.sceneKey() else null) {
+    val roads by app.driving.roads.collectAsState()
+    val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, state.road, if (drives) live.sceneKey() to roads else null) {
         when {
-            drives -> driveScene(live)
+            drives -> driveScene(live, roads = roads)
             state.screen == Screen.CHARGERS -> Scene(finderPins(state), state.finder?.line?.takeIf { it.size > 1 }.orEmpty())
             state.screen == Screen.SPOT -> Scene(listOfNotNull(state.spot?.let { Pin(it.lat!!, it.lon!!, R.drawable.ic_map_pin, "", it.label, chosen = true) }))
             planned -> scene(state.plan?.plan, state.alternative, state.chosenStop.takeIf { state.screen == Screen.STOP }, others = state.screen != Screen.STOP)
             state.screen == Screen.HOME -> Scene()
             // The road of the places as they are now, pale, because it is not a plan yet.
-            else -> Scene(places(state.stops), others = listOfNotNull(road?.line))
+            else -> Scene(places(state.stops) + road?.others.orEmpty().mapIndexed { i, other -> roadPin(other, road!!.minutes, i) }, others = listOfNotNull(road?.line) + road?.others.orEmpty().map { decodePolyline(it.polyline) })
         }
     }
     var overview by rememberSaveable { mutableStateOf(false) }
@@ -199,7 +201,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
         if (moved && scene.pins.isNotEmpty() && (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++; moved = state.map == MapKind.GOOGLE }
     }) { covered ->
         if (state.screen == Screen.NAVIGATION && drive.running) NavigationMap(state.plan?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
-        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { drives || planned && live.follows(state) }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else if (drives) { i -> scene.pins.getOrNull(i)?.other?.let { live.others().getOrNull(it) }?.let { app.driving.live.goTo(it.asStop()) } } else null, driveMap(state, drives), follow, long = { lat, lon -> if (!drives) model.openSpot(lat, lon) }, move = { moved = true }, drag = when {
+        else TripMap(scene, state.mapKey, covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { drives || planned && live.follows(state) }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else if (drives) { i -> scene.pins.getOrNull(i)?.other?.let { live.others().getOrNull(it)?.asStop() ?: roads.getOrNull(it - OTHER_ROADS)?.asStop() }?.let(app.driving.live::goTo) } else if (state.screen == Screen.FORM && road != null) { i -> scene.pins.getOrNull(i)?.other?.let(road.others::getOrNull)?.let(model::takeRoad) } else null, driveMap(state, drives), follow, long = { lat, lon -> if (!drives) model.openSpot(lat, lon) }, move = { moved = true }, drag = when {
             drives || live.follows(state) -> null
             state.screen == Screen.FORM && road != null -> { from, to -> model.dragRoad(road.line, from, to) }
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }

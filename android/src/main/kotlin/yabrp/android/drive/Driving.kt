@@ -18,17 +18,21 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
 import yabrp.android.App
 import yabrp.android.CarBattery
 import yabrp.android.Guidance
 import yabrp.android.googleGuides
+import yabrp.android.ServerException
 import yabrp.android.Sound
 import yabrp.android.obd.Dongle
 import yabrp.android.obd.DongleState
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.Position
+import yabrp.shared.api.RoadRequest
 import yabrp.shared.geo.LatLon
 import kotlin.math.max
 import kotlin.math.min
@@ -63,6 +67,36 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     /** The car asked for a test drive, so the next drive is a simulated one (Google's rule NF-7). */
     var autoDrive = false
+
+    /** Other roads to the next stop, as long as the fork is ahead. */
+    val roads = MutableStateFlow<List<RoadAhead>>(emptyList())
+    private var roadsAskedM = 0.0
+    private var roadsFor: Pair<String, Int>? = null
+
+    /** Asks once for each next stop, and again every 30 km. The free road server allows no more, and Google's costs money. */
+    private fun lookForRoads(state: DriveState) {
+        val status = state.status ?: return
+        val here = state.position ?: return
+        val plan = state.plan ?: return
+        val next = state.ahead.firstOrNull() ?: return
+        roads.update { all -> all.filter { status.distanceM < it.untilM } }
+        val key = plan.id to next.index
+        if (roadsFor == key && status.distanceM < roadsAskedM + 30_000 || next.distanceM < 15_000 || status.offRoute || state.atPort) return
+        if (app.model.state.value.status?.sources.let { it == null || it == "google" }) return
+        roadsFor = key
+        roadsAskedM = status.distanceM
+        roads.value = emptyList()
+        val stop = plan.plan.stops[next.index]
+        scope.launch {
+            val reply = try {
+                app.model.client().road(RoadRequest(listOf(Position(here.lat, here.lon), Position(stop.lat, stop.lon)), avoidFerries = app.model.state.value.wishes.avoidFerries, others = true))
+            } catch (_: ServerException) {
+                return@launch
+            }
+            // The driver needs a moment to choose, and the answer took one too.
+            if (roadsFor == key) roads.value = reply.others.map { RoadAhead(it, reply.minutes, status.distanceM + it.forkM - 2_000) }.filter { it.untilM > status.distanceM + 1_000 }
+        }
+    }
 
     /** The phone has no internet. */
     val offline = MutableStateFlow(false)
@@ -183,6 +217,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             live.state.collect { state ->
                 notifier.show(state, visible > 0)
                 recorder.add(state)
+                lookForRoads(state)
                 val status = state.status
                 if (status != null && !status.batteryLive && !state.demo) app.model.carBattery(CarBattery(status.batteryPercent, live = false, atMs = System.currentTimeMillis()))
             }
@@ -349,6 +384,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         passenger.value = false
         turnedAway.value = false
         chargeQuestion.value = null
+        roads.value = emptyList()
+        roadsFor = null
         turn.value = null
         beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)
         beforeDemo = null

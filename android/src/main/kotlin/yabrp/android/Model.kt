@@ -13,6 +13,7 @@ import yabrp.android.drive.DriveRecord
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.Network
+import yabrp.shared.api.OtherRoad
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.Position
 import yabrp.shared.api.RoadRequest
@@ -88,7 +89,7 @@ data class StopWish(
 }
 
 /** The plain road between the places of the trip, before there is a plan. */
-data class Road(val asked: RoadRequest, val line: List<Pair<Double, Double>>, val metres: Double, val minutes: Double)
+data class Road(val asked: RoadRequest, val line: List<Pair<Double, Double>>, val metres: Double, val minutes: Double, val others: List<OtherRoad> = emptyList())
 
 /** A list of chargers: along the road of the plan, or near a place. */
 data class Finder(
@@ -247,7 +248,7 @@ data class AppState(
     val roadWish: RoadRequest? get() {
         if (status == null || status.sources == "google") return null
         val places = stops.map { Position(it?.lat ?: return null, it.lon ?: return null) }
-        return RoadRequest(places, preferences.avoidTolls, preferences.avoidHighways, preferences.avoidFerries)
+        return RoadRequest(places, preferences.avoidTolls, preferences.avoidHighways, preferences.avoidFerries, others = places.size == 2)
     }
 
     /** Where in the trip the stop [index] would be: after the last one before it. */
@@ -773,13 +774,21 @@ class Model(
     suspend fun loadRoad(wish: RoadRequest) {
         if (state.value.road?.asked == wish) return
         val reply = try { client().road(wish) } catch (_: ServerException) { return }
-        set { if (roadWish == wish) copy(road = Road(wish, decodePolyline(reply.polyline), reply.distanceM, reply.minutes)) else this }
+        set { if (roadWish == wish) copy(road = Road(wish, decodePolyline(reply.polyline), reply.distanceM, reply.minutes, reply.others)) else this }
     }
 
     /** The user pulled the road of [line] from one place to another, so the trip gets a stop there, between the right two others. */
     fun dragRoad(line: List<Pair<Double, Double>>, from: Pair<Double, Double>, to: Pair<Double, Double>) {
+        val at = gap(line, state.value.stops, from)
+        over(to) { place -> add(at, place) }
+    }
+
+    /** Another good road: the trip gets a stop on it. */
+    fun takeRoad(other: OtherRoad) = over(other.via.lat to other.via.lon) { place -> add(1, place) }
+
+    private fun over(to: Pair<Double, Double>, put: MutableList<Place?>.(Place) -> Unit) {
         val place = Place("Via %.3f %.3f".format(java.util.Locale.ROOT, to.first, to.second), to.first, to.second)
-        set { copy(screen = Screen.FORM, error = null, notice = null, stops = stops.toMutableList().apply { add(gap(line, stops, from), place) }) }
+        set { copy(screen = Screen.FORM, error = null, notice = null, stops = stops.toMutableList().apply { put(place) }) }
         scope.launch {
             val name = runCatching { client().at(Position(to.first, to.second)) }.getOrNull()?.label ?: return@launch
             set { copy(stops = stops.map { if (it == place) place.copy(label = "Via $name") else it }) }

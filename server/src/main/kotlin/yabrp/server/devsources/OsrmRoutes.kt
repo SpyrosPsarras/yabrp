@@ -94,6 +94,11 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
         return if (options.avoidFerries) withoutFerries(waypoints, road, options.headingDeg) else road
     }
 
+    override suspend fun others(from: LatLon, to: LatLon): List<Route> {
+        val reply = server.get("https://routing.openstreetmap.de/routed-car/route/v1/driving/${from.lon},${from.lat};${to.lon},${to.lat}?overview=false&steps=true&geometries=polyline&alternatives=2")
+        return orFail(NAME) { read(reply).drop(1) }
+    }
+
     // shortcut: one ferry for the whole trip, so not out and back.
     override suspend fun ferries(waypoints: List<LatLon>): List<FerryGuess> {
         // One request for the roads between all stops and ports.
@@ -164,17 +169,17 @@ class OsrmRoutes(http: HttpClient, cache: Path? = null) : RouteSource {
         val reply = server.get(
             "https://routing.openstreetmap.de/routed-car/route/v1/driving/$places?overview=false&steps=true&geometries=polyline&annotations=duration,distance$direction",
         )
-        return orFail(NAME) { read(reply) }
+        return orFail(NAME) { read(reply).first() }
     }
 
-    private fun read(reply: JsonObject): Route {
+    /** The best road first. */
+    private fun read(reply: JsonObject): List<Route> {
         val code = reply.getValue("code").jsonPrimitive.content
         val offRoad = reply["waypoints"]?.jsonArray.orEmpty().any { metres(it.jsonObject) > MAX_SNAP_M }
         if (code == "NoRoute" || code == "NoSegment" || offRoad) {
             throw SourceException("GOOGLE_NO_ROUTE", "$NAME found no road between these places")
         }
-        val legs = reply.getValue("routes").jsonArray.first().jsonObject.getValue("legs").jsonArray.map { leg(it.jsonObject) }
-        return route(legs)
+        return reply.getValue("routes").jsonArray.map { road -> route(road.jsonObject.getValue("legs").jsonArray.map { leg(it.jsonObject) }) }
     }
 
     private fun route(legs: List<RouteLeg>): Route {

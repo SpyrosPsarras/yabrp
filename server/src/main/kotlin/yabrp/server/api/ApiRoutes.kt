@@ -36,6 +36,7 @@ import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteSource
 import yabrp.server.planner.SourceException
 import yabrp.server.planner.along
+import yabrp.server.planner.otherRoad
 import yabrp.server.planner.shown
 import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.NoLiveTrip
@@ -165,7 +166,13 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             // The first step of a plan asks for the same road. At Google every question costs, also for a trip that nobody plans.
             if (sourcesName == "google") throw badRequest("This server shows the road only with a plan, because Google counts every road")
             val route = roads.route(ask.places.map { LatLon(it.lat, it.lon) }, RouteOptions(avoidTolls = ask.avoidTolls, avoidHighways = ask.avoidHighways, avoidFerries = ask.avoidFerries))
-            call.respond(RoadReply(encodePolyline(route.points), route.legs.sumOf { it.distanceM }, route.legs.sumOf { it.durationS } / 60))
+            // Without them the first road is still good.
+            val others = if (!ask.others || ask.places.size != 2) emptyList() else try {
+                roads.others(LatLon(ask.places[0].lat, ask.places[0].lon), LatLon(ask.places[1].lat, ask.places[1].lon)).mapNotNull { otherRoad(route, it) }
+            } catch (_: SourceException) {
+                emptyList()
+            }
+            call.respond(RoadReply(encodePolyline(route.points), route.legs.sumOf { it.distanceM }, route.legs.sumOf { it.durationS } / 60, others))
         }
         post("/chargers") {
             val search = read<ChargerSearch>()
