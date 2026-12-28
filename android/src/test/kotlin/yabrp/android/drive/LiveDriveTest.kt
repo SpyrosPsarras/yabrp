@@ -438,17 +438,23 @@ class LiveDriveTest {
     }
 
     @Test
-    fun `a DC charge read by the dongle is the charge, and warns about nothing`() {
+    fun `a DC charge read by the dongle is the charge, and warns about nothing`() = chargeRead(dcfc = 1, everyS = 30, kw = 38.0)
+
+    /** With "Read battery while charging" on, AC rounds come every 60 seconds and say that it is not DC. */
+    @Test
+    fun `an AC charge read by the dongle is the charge too`() = chargeRead(dcfc = 0, everyS = 60, kw = 11.0)
+
+    private fun chargeRead(dcfc: Int, everyS: Int, kw: Double) {
         drive.start(roadPlan())
         var utc = 5_000.0
         for (i in 0..200) drive.add(at(i * 0.5).let { LiveSample(utc, 90 - i * 0.5 * 0.46875, lat = it.lat, lon = it.lon, speed = 90.0) }.also { utc += 20 })
         drive.add(at(100.0).let { LiveSample(utc, lat = it.lat, lon = it.lon, speed = 0.0) })
         assertTrue(state.atCharger)
         val left = mutableListOf<Double>()
-        // As the reader sends it: every 30 seconds, no position, power negative while charging.
+        // As the reader sends it: no position, power negative while charging.
         for (round in 0..74) {
-            utc += 30
-            drive.add(LiveSample(utc, 43.0 + round * 0.5, power = -38.0, isCharging = 1, isDcfc = 1, source = "obd"))
+            utc += everyS
+            drive.add(LiveSample(utc, 43.0 + round * 0.5, power = -kw, isCharging = 1, isDcfc = dcfc, source = "obd"))
             main.idle()
             assertTrue(state.charging)
             assertNull(state.notice)
@@ -460,8 +466,8 @@ class LiveDriveTest {
         assertTrue(state.status!!.batteryLive)
         assertEquals(left.sortedDescending(), left)
         assertEquals(0.0, left.last(), 0.01)
-        assertEquals("38 kW", chargeKw(LiveSample(utc, power = -38.0, isCharging = 1), utc + 30))
-        assertNull("too old", chargeKw(LiveSample(utc, power = -38.0, isCharging = 1), utc + 120))
+        assertEquals("${kw.toInt()} kW", chargeKw(LiveSample(utc, power = -kw, isCharging = 1, isDcfc = dcfc), utc + everyS))
+        assertNull("too old", chargeKw(LiveSample(utc, power = -kw, isCharging = 1, isDcfc = dcfc), utc + 120))
         assertTrue(server.asked.none { "/replan" in it.line })
     }
 

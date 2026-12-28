@@ -333,6 +333,15 @@ class DrivingTest {
         wait(1.0)
         assertEquals("the drive is over", 1, unplug())
 
+        driving.dongle.readWhileCharging(true)
+        driving.begin(roadPlan(), activity = null)
+        goTo(98.0)
+        stand(100.0)
+        driving.end()
+        wait(1.0)
+        assertEquals("it reads while charging, so the dongle may stay", 0, unplug())
+        driving.dongle.readWhileCharging(false)
+
         driving.dongle.choose(null)
         driving.begin(roadPlan(), activity = null)
         goTo(1.0)
