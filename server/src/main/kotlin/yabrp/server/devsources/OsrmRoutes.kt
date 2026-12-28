@@ -14,8 +14,6 @@ import yabrp.server.planner.FerryLine
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Landing
 import yabrp.server.planner.Pace
-import yabrp.server.planner.Passing
-import yabrp.server.planner.RoadDetour
 import yabrp.server.planner.part
 import yabrp.server.planner.Route
 import yabrp.server.planner.RouteLeg
@@ -28,7 +26,6 @@ import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.nearest
 import java.nio.file.Path
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -167,21 +164,6 @@ class OsrmRoutes(
         return ways.minBy(::off).let { ferry ->
             val left = distanceM(here, ferry.to)
             Landing(ferry.name, ferry.to, ferry.seconds * left / (left + distanceM(ferry.from, here)))
-        }
-    }
-
-    override val knowsDetours get() = true
-
-    /** One road through all of them. The table service would fit better, but the public server answers it only every 10 seconds. */
-    override suspend fun detours(places: List<Passing>): List<RoadDetour> {
-        val points = places.flatMap { listOf(it.before, it.place, it.after) }
-        val reply = server.get("$url/route/v1/driving/${points.joinToString(";") { "${it.lon},${it.lat}" }}?overview=false&steps=false")
-        return orFail(NAME) {
-            val legs = reply.getValue("routes").jsonArray.first().jsonObject.getValue("legs").jsonArray.map { it.jsonObject }
-            places.mapIndexed { i, place ->
-                fun through(name: String) = legs[3 * i].getValue(name).jsonPrimitive.double + legs[3 * i + 1].getValue(name).jsonPrimitive.double
-                RoadDetour(max(0.0, through("distance") - place.roadM), max(0.0, through("duration") * TIME_FACTOR - place.roadS))
-            }
         }
     }
 

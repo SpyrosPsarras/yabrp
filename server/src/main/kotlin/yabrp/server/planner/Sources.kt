@@ -112,12 +112,6 @@ interface RouteSource {
 
     /** For a car on board of a ferry: where it gets off. Null on land. Without [headingDeg] the ship goes to the port nearer to [next]. */
     suspend fun landing(here: LatLon, headingDeg: Double?, next: LatLon): Landing? = null
-
-    /** Whether [detours] works. Only for a source that takes many places in one cheap request. */
-    val knowsDetours: Boolean get() = false
-
-    /** What the road through each of the places is longer than the one past it. The places are in the order of the road. */
-    suspend fun detours(places: List<Passing>): List<RoadDetour> = emptyList()
 }
 
 /** A car ferry with its course on the map, from port to port. It sails both ways. [seconds] is the crossing. */
@@ -125,12 +119,6 @@ data class FerryLine(val name: String, val line: List<LatLon>, val seconds: Doub
 
 /** The [port] that the ship gets to in so many [seconds]. */
 data class Landing(val ferry: String, val port: LatLon, val seconds: Double)
-
-/** A place beside a road that comes from [before] and goes on to [after], [roadM] and [roadS] later. */
-data class Passing(val before: LatLon, val place: LatLon, val after: LatLon, val roadM: Double, val roadS: Double)
-
-/** There and back. */
-data class RoadDetour(val distanceM: Double, val seconds: Double)
 
 interface ElevationSource {
     val credit: String? get() = null
