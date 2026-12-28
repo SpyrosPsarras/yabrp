@@ -33,13 +33,24 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import yabrp.android.App
 import yabrp.android.LocalColours
+import yabrp.android.Model
+import yabrp.android.model
 import yabrp.android.Type
 import yabrp.android.WideButton
 
 private fun Context.has(permission: String) = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
 /** Android 12 and later let the user give only an approximate position, which is up to 3 km off. That is too far to follow a road. */
-val Context.mayFollow get() = has(Manifest.permission.ACCESS_FINE_LOCATION)
+val Context.mayFollow get() = model.state.value.location == true && has(Manifest.permission.ACCESS_FINE_LOCATION)
+
+/** What yabrp does with the location. The user agrees before the first use (design 10.3). */
+const val LOCATION_CONSENT = "yabrp reads your location only to start a plan where you are and to follow a drive. " +
+    "Your location and the battery values of the car go only to your own server. It keeps your last 200 plans, and forgets a drive when it restarts. " +
+    "While Google guides you, Google gets your position too.\n\nWithout it you can still plan: search for the start. You can change this in the settings."
+
+/** Asks once, also after an update from a version without this question. */
+@Composable
+fun LocationQuestion(model: Model) = Reason("Your location", LOCATION_CONSENT, "Allow", { model.setLocation(true) }, "No", { model.setLocation(false) })
 
 private const val ASKED = "asked for notifications"
 private val Context.asked get() = getSharedPreferences("drive", Context.MODE_PRIVATE)
@@ -63,7 +74,10 @@ fun askThenDrive(begin: () -> Unit): () -> Unit {
     val notifications = rememberLauncherForActivityResult(RequestMultiplePermissions()) { begin() }
     when (ask) {
         Ask.NOTHING -> Unit
-        Ask.LOCATION -> Reason(
+        Ask.LOCATION -> if (context.model.state.value.location != true) Reason(
+            "Your location", LOCATION_CONSENT,
+            "Allow", { ask = Ask.NOTHING; context.model.setLocation(true); location.launch(App.LOCATION) }, "No", { ask = Ask.NOTHING; context.model.setLocation(false) },
+        ) else Reason(
             "Your location", "yabrp follows the car along the road of your plan, to compare the battery with it. It does that only while a drive runs. In the next question choose Precise.",
             "Continue", { ask = Ask.NOTHING; location.launch(App.LOCATION) }, "Not now", { ask = Ask.NOTHING },
         )
@@ -87,7 +101,11 @@ fun askThenDrive(begin: () -> Unit): () -> Unit {
 fun askThenPlan(then: () -> Unit): () -> Unit {
     var open by rememberSaveable { mutableStateOf(false) }
     val location = rememberLauncherForActivityResult(RequestMultiplePermissions()) { then() }
-    if (open) Reason(
+    val model = LocalContext.current.model
+    if (open && model.state.value.location != true) Reason(
+        "Your location", LOCATION_CONSENT,
+        "Allow", { open = false; model.setLocation(true); location.launch(App.LOCATION) }, "No", { open = false; model.setLocation(false); then() },
+    ) else if (open) Reason(
         "Your location", "Your trip starts at your current position, so yabrp has to read it once. You can also search for the start.",
         "Continue", { open = false; location.launch(App.LOCATION) }, "Not now", { open = false },
     )

@@ -33,6 +33,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import yabrp.android.drive.DemoKind
 import yabrp.android.drive.DriveState
+import yabrp.android.drive.LOCATION_CONSENT
 import yabrp.android.drive.atCharger
 import yabrp.android.drive.driving
 import yabrp.android.drive.roadPlan
@@ -162,11 +163,13 @@ class ScreensTest {
         text(result)
     }
 
-    private fun toPlan(look: Look) {
+    private fun toPlan(look: Look, location: Boolean = true) {
         app.runOnUiThread { model.setLook(look) }
         picture("01-setup")
         app.onAllNodesWithText("Server address")[0].performTextInput(server.url)
         text("Connect").performClick()
+        text(LOCATION_CONSENT).assertIsDisplayed()
+        text(if (location) "Allow" else "No").performClick()
         text("Volkswagen e-Golf 2019").assertIsDisplayed()
         picture("02-car")
         text("Volkswagen e-Golf 2019").performClick()
@@ -365,6 +368,22 @@ class ScreensTest {
         text("Start drive").assertIsDisplayed()
         assertFalse("and not without a drive", staysOn())
         assertEquals("the plan of the user is back after a demo that made another one", mine, model.state.value.plan)
+    }
+
+    @Test
+    fun `no to the location still plans, and the settings change it`() {
+        name = "390-dark"
+        toPlan(Look.DARK, location = false)
+        assertEquals(false, model.state.value.location)
+        text("Start drive").performClick()
+        text(LOCATION_CONSENT).assertIsDisplayed()
+        picture("50-location")
+        text("No").performClick()
+        assertFalse(app.activity.driving.live.state.value.running)
+        button("Settings").performClick()
+        tap("Allow")
+        assertEquals(true, model.state.value.location)
+        picture("51-location-settings")
     }
 
     @Test fun `a drive, dark`() { name = "390-dark"; drive(Look.DARK) }

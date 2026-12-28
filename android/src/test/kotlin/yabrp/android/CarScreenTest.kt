@@ -30,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import yabrp.android.drive.DriveScreen
+import yabrp.android.drive.LOCATION_CONSENT
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.VehicleSummary
 import yabrp.shared.plan.Plan
@@ -114,6 +115,10 @@ class CarScreenTest {
         assertEquals(listOf("Try again", "Back"), message().actions.map { it.title.toString() })
         state(asked.copy(stops = listOf(HERE, Place("Home", 60.79, 11.07)), error = "yabrp does not know where you are"))
         assertTrue("without the permission the car asks for it", "location" in message().message.toString() && LOOK_LATER in message().message.toString())
+        assertTrue("first the yes of the user", LOCATION_CONSENT in message().message.toString())
+        assertEquals(listOf("No", "Allow"), message().actions.map { it.title.toString() })
+        state(asked.copy(stops = listOf(HERE, Place("Home", 60.79, 11.07)), error = "yabrp does not know where you are", location = true))
+        assertEquals(listOf("Ask on the phone"), message().actions.map { it.title.toString() })
         state(asked.copy(plan = null))
         assertTrue(message().actions.isNotEmpty())
         // The phone changed the trip, so Start drive would drive the wrong one.

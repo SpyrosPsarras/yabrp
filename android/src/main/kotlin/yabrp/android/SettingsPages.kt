@@ -122,6 +122,9 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             ))
             Heading("Sound during a drive")
             Segments("Sound", Sound.entries.map { it to it.label }, state.sound, model::setSound)
+            Heading("Your location")
+            Segments("Your location", listOf(true to "Allow", false to "No"), state.location == true, model::setLocation)
+            Note(if (state.location == true) "For a plan from where you are and for drives. It goes only to your server, and to Google while Google guides you." else "yabrp does not read it. You can still plan from a place that you search.")
             if (LocalContext.current.driving.canDemo) ListBox(listOf({ Item(R.drawable.ic_plug_zap, "Dongle test") { pages.open(Page.DONGLE_TEST) } }))
             ListBox(listOf(
                 { Item(R.drawable.ic_server, "Server", value = state.server.substringAfter("://")) { pages.close(); model.openSetup() } },

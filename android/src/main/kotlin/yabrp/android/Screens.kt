@@ -79,6 +79,7 @@ import yabrp.android.drive.DemoButton
 import yabrp.android.drive.DriveFacts
 import yabrp.android.drive.DriveState
 import yabrp.android.drive.DriveStrip
+import yabrp.android.drive.LocationQuestion
 import yabrp.android.drive.driveGoal
 import yabrp.android.drive.follows
 import yabrp.android.drive.others
@@ -152,8 +153,12 @@ fun YabrpApp(model: Model) {
                 if (!locked && state.screen != Screen.SETUP && state.screen != Screen.CAR) Pages(pages, state, model)
             }
         }
+        if (asksLocation(state, live.running || drive.running)) LocationQuestion(model)
     }
 }
+
+/** Once, also after an update from a version that did not ask. Never over a running drive. */
+fun asksLocation(state: AppState, driving: Boolean) = state.connected && state.location == null && !driving
 
 /** Every screen with the map. The map stays the same one, and only the sheet changes. */
 @Composable

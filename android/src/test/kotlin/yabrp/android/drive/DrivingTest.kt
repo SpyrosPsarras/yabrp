@@ -97,7 +97,10 @@ class DrivingTest {
         wait(1.0)
     }
 
-    private fun allow() = shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+    private fun allow() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+        app.model.setLocation(true)
+    }
 
     private fun goTo(km: Double) {
         val here = at(km)
@@ -120,8 +123,19 @@ class DrivingTest {
     }
 
     @Test
+    fun `without the yes of the user yabrp reads no location, also with the permission of Android`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        assertFalse(app.mayLocate || app.mayFollow)
+        driving.begin(roadPlan(), activity = null)
+        assertFalse(state.running)
+        app.model.setLocation(true)
+        assertTrue(app.mayLocate && app.mayFollow)
+    }
+
+    @Test
     fun `an approximate location is too little for a drive`() {
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        app.model.setLocation(true)
         driving.begin(roadPlan(), activity = null)
         assertFalse(state.running)
         assertTrue("precise" in state.message!!)

@@ -193,6 +193,8 @@ data class AppState(
     val spotFrom: Screen = Screen.HOME,
     val searchFrom: Screen = Screen.FORM,
     val sound: Sound = Sound.ON,
+    /** The user lets yabrp read and send the location (design 10.3). Null means never asked. */
+    val location: Boolean? = null,
     val northUp: Boolean = false,
     /** The server does not take the access code any more. */
     val codeRefused: Boolean = false,
@@ -297,7 +299,7 @@ class Model(
     private val expand: (String) -> List<String>,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK, map = MapKind.entries.find { it.name == store["map"] } ?: MapKind.OSM, sound = Sound.entries.find { it.name == store["sound"] } ?: Sound.ON))
+    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK, map = MapKind.entries.find { it.name == store["map"] } ?: MapKind.OSM, sound = Sound.entries.find { it.name == store["sound"] } ?: Sound.ON, location = store["location"]?.toBooleanStrictOrNull()))
     val state: StateFlow<AppState> = mutable
     private var job: Job? = null
     private var waitingShare: String? = null
@@ -969,6 +971,12 @@ class Model(
     fun setSound(sound: Sound) {
         store["sound"] = sound.name
         set { copy(sound = sound) }
+    }
+
+    /** A running drive goes on until its end. Only new plans and drives ask. */
+    fun setLocation(allowed: Boolean) {
+        store["location"] = allowed.toString()
+        set { copy(location = allowed) }
     }
 
     fun openNavigation() = set { copy(screen = Screen.NAVIGATION) }

@@ -227,7 +227,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         }
         scope.launch {
             dongle.sample.filterNotNull().collect { sample ->
-                live.add(sample)
+                // Outside a drive the values only go to the server, and that needs the user's yes.
+                if (live.state.value.running || app.model.state.value.location == true) live.add(sample)
                 sample.soc?.let { app.model.carBattery(CarBattery(it, live = true, atMs = System.currentTimeMillis())) }
             }
         }

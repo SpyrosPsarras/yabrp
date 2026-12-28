@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import yabrp.android.drive.LOCATION_CONSENT
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.geo.LatLon
@@ -238,16 +239,22 @@ class NoteScreen(carContext: CarContext, private val text: String, private val t
 }
 
 /** Android asks on the phone, so the car only lets a parked driver tap this. [then] runs when yabrp got what it needs. */
-fun Screen.askLocation(then: () -> Unit): Template = MessageTemplate.Builder("yabrp needs your precise location, to follow the road and the battery during a drive. Your phone will ask you. $LOOK_LATER")
-    .setHeader(Header.Builder().setTitle("Your location").setStartHeaderAction(Action.BACK).build())
-    .addAction(
-        Action.Builder().setTitle("Ask on the phone").setOnClickListener(ParkedOnlyOnClickListener.create {
-            carContext.requestPermissions(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) { granted, _ ->
-                if (Manifest.permission.ACCESS_FINE_LOCATION in granted) then()
-                else CarToast.makeText(carContext, "Without the precise location there is no drive.", CarToast.LENGTH_LONG).show()
-            }
-        }).build(),
-    ).build()
+fun Screen.askLocation(then: () -> Unit): Template {
+    val model = carContext.model
+    val agreed = model.state.value.location == true
+    return MessageTemplate.Builder(if (agreed) "yabrp needs your precise location, to follow the road and the battery during a drive. Your phone will ask you. $LOOK_LATER" else "$LOCATION_CONSENT $LOOK_LATER")
+        .setHeader(Header.Builder().setTitle("Your location").setStartHeaderAction(Action.BACK).build())
+        .apply { if (!agreed) addAction(button("No") { model.setLocation(false); finish() }) }
+        .addAction(
+            Action.Builder().setTitle(if (agreed) "Ask on the phone" else "Allow").setOnClickListener(ParkedOnlyOnClickListener.create {
+                model.setLocation(true)
+                carContext.requestPermissions(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) { granted, _ ->
+                    if (Manifest.permission.ACCESS_FINE_LOCATION in granted) then()
+                    else CarToast.makeText(carContext, "Without the precise location there is no drive.", CarToast.LENGTH_LONG).show()
+                }
+            }).build(),
+        ).build()
+}
 
 class LocationScreen(carContext: CarContext, private val then: () -> Unit) : Screen(carContext) {
     override fun onGetTemplate() = askLocation { finish(); then() }
