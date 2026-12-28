@@ -124,7 +124,7 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Off the route | two positions more than 1 km away. Ends within 500 m |
 | Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
 | A charge stop without a battery value | no charge, until the driver or the car says so. The car may have waited for a free charger. The warnings use the lower value |
-| Typed value | counts like the best value of the car and teaches at once, also at a stop. More than 10 points off, it only sets the battery |
+| Typed value | counts like the best value of the car and teaches at once, also at a stop. A drive with only typed values teaches the car too, from the first value on. A stop over 30 minutes or at a planned charger begins a new stretch. More than 10 points off, it only sets the battery |
 | Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
 
 The design warns below the minimum + 3 points. The planner uses the battery down to the minimum, so that rule alone would warn on most good plans from the first km.

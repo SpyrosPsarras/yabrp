@@ -92,6 +92,7 @@ private const val SPEED_SPREAD = 0.1
 /** Less movement than this in 2 minutes is standing. */
 private const val STILL_M = 100.0
 private const val STILL_S = 120.0
+private const val LONG_STOP_S = 1_800.0
 
 /** Without a position for longer than this, the car may have stopped or charged unseen. */
 private const val GAP_S = 300.0
@@ -259,6 +260,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
 
     private val book = LessonBook(fullWh)
 
+    /** The car has told its battery by itself, so it is not only the driver who types it. */
+    private var carTells = false
+
     /** What this drive says about the car. Not for a demo. */
     fun lesson(): Lesson = book.lesson
 
@@ -299,6 +303,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         standing = utc - stillSince >= STILL_S || sample.isParked == 1 || sample.isCharging == 1
         if (standing) drivingSince = utc
         val typed = battery != null && sample.source == "manual"
+        if (battery != null && !typed) carTells = true
         val good = battery != null && !typed && believe(battery)
         if (battery != null && (typed || good)) silentStop = null
         when {
@@ -376,7 +381,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
         odd.clear()
         if (off || aboard || far || unknownRoad) return level()
         val part = road.between(markM, along)
-        book.add(value, along - markM, part.drivingWh(speed), part.hillWh, part.heatWh / speed, time)
+        book.type(value, along - markM, part.drivingWh(speed), part.hillWh, part.heatWh / speed, time)
         advance()
         val before = battery
         correct(battery, TYPED_NOISE)
@@ -431,7 +436,10 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
     /** The car stands still or is on a ferry, and is silent: it is switched off, so it needs nothing until it drives again. */
     private fun pause() {
         if (standing) stopM.indices.firstOrNull { plan.stops[it].chargeMinutes > 0 && abs(stopM[it] - along) <= AT_STOP_M }?.let { silentStop = it }
-        book.close()
+        // Who stops to type the battery has driven until here. A charger or a long stop could have changed the battery.
+        if (standing && silentStop == null && !carTells && time - stillSince < LONG_STOP_S) {
+            road.between(markM, along).let { book.drive(along - markM, it.drivingWh(speed), it.hillWh, it.heatWh / speed) }
+        } else book.close()
         advance()
         guessed = true
     }
