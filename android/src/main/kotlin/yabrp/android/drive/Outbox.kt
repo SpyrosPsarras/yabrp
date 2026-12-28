@@ -5,6 +5,7 @@ import yabrp.android.YabrpClient
 import yabrp.shared.api.LiveReply
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
+import yabrp.shared.api.StopVisit
 
 // shortcut: samples wait in memory, up to about 14 hours of driving, and are gone when Android ends the app. Use a file if the server ever needs them all.
 private const val MAX_WAITING = 20_000
@@ -22,8 +23,8 @@ class Outbox {
         if (waiting.size > MAX_WAITING) waiting.removeFirst()
     }
 
-    /** The last answer for a trip, or null. */
-    suspend fun send(client: YabrpClient, profileVersion: Int): LiveReply? {
+    /** The last answer for a trip, or null. [visits] is what the phone knows about the charge stops of the plan [of]. */
+    suspend fun send(client: YabrpClient, profileVersion: Int, visits: Map<Int, StopVisit> = emptyMap(), of: String? = null): LiveReply? {
         if (sending) return null
         sending = true
         var reply: LiveReply? = null
@@ -35,7 +36,7 @@ class Outbox {
                 val samples = batch.map { it.sample }
                 try {
                     if (planId == null || planId in forgotten) client.telemetry(samples)
-                    else reply = client.live(planId, LiveRequest(samples, profileVersion))
+                    else reply = client.live(planId, LiveRequest(samples, profileVersion, if (planId == of) visits else emptyMap()))
                 } catch (e: ServerException) {
                     if (planId != null && e.code in FORGOTTEN) forgotten += planId
                     // The server will never take these.

@@ -141,8 +141,12 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Off the route | two positions more than 1 km away. Ends within 500 m |
 | Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
 | A charge stop without a battery value | no charge, until the driver or the car says so. The car may have waited for a free charger. The warnings use the lower value |
-| The next charge stop | the way into a charger is often the way out too, so until the car has been there it can only be on the road before it. It has been there after standing within 200 m of it, after a charge or 5 minutes of standing within 1 km (`instead`: perhaps another charger), or when the driver goes on without it (`goOn`) |
-| Past the charger | near it (`pastChargeStop`) the car looks for it: nothing warns, and a new road leads back to it. More than 2 km away on the road of the plan, it is `passedChargeStop`, and its charge is not expected |
+| Charge stops | `ChargeStops.kt` keeps one state for each: open, unsure, charged or skipped. The way into a charger is often the way out too, so while a stop is open the car can only be on the road before it |
+| Charged | only from an observation: the car says that it charges, its measured battery goes up by 5 points during the visit (two values in a row), or the driver says so. Never because the battery is better than the model |
+| Unsure | it stood there: 2 minutes within 200 m of it or 5 minutes within 1 km, with a position at least every minute and no speed above 7 km/h. Or nobody saw it: more than 5 minutes without a position, or a restart. Without a battery value the app then asks once |
+| Skipped | the driver goes on without it, or the car is 2 km away on the road out that is not the road in. Nearer than that it looks for the charger (`pastChargeStop`): a new road leads back to it |
+| The forecast | adds the planned charge only at open stops. Everywhere else it goes on from the battery of now. While the car stands at a charger no new low warning starts, but one that is on stays |
+| The phone and the server | the phone sends its states with the samples, because a restarted server knows none |
 | Typed value | counts like the best value of the car and teaches at once, also at a stop. A drive with only typed values teaches the car too, from the first value on. A stop over 30 minutes or at a planned charger begins a new stretch. More than 10 points off, it only sets the battery |
 | Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
 
@@ -160,6 +164,8 @@ When a source fails, the plan uses what is known, and its `note` says what is mi
 | Roads, for a replan | the road of the running plan, and straight lines to the chargers, 1.4 times as long at 50 km/h. The plan is `estimated` |
 | Roads to the chargers, for a first plan | the same straight lines. Without any road there is no plan |
 | Weather, for a replan | the forecast of the running plan, then careful weather as for a first plan |
+
+`RandomDrivesTest` checks the rules of the charge stops with made-up drives: missed exits, turning round, waiting, all kinds of charges, no GPS, no battery values, restarts and new plans. 300 of them run with the tests. After a change of `ChargeStops.kt` run more: `./gradlew :shared:test --tests '*RandomDrives*' -Pdrives=1..60000`. A failure names its seed, and `-Pdrives=<seed>` runs only that one.
 
 `GET /api/v1/plans/{id}/trace` lists every correction, warning, forecast and replan under `live`. The log has the same without names of places.
 

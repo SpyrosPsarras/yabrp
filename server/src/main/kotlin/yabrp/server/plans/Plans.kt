@@ -117,7 +117,8 @@ class Plans(
     private inner class Trip(private val id: String, plan: Plan, val drive: Drive?, var weatherAt: Instant) {
         val lock = Mutex()
         val steps = CopyOnWriteArrayList<LiveStep>()
-        val tracker = TripTracker(plan) { note(it) }
+        /** After a restart nobody here knows about the charge stops, until the phone tells it. */
+        val tracker = TripTracker(plan, known = if (drive == null) null else emptyMap()) { note(it) }
 
         /** The road with each forecast so far. The first is the one of the plan. */
         val profiles = mutableListOf(plan.profile!!)
@@ -172,6 +173,7 @@ class Plans(
         return trip.lock.withLock {
             val now = clock()
             val dropped = request.samples.count { it.isAhead(now) || !trip.tracker.add(it.copy(utc = it.utc ?: now.seconds())) }
+            trip.tracker.take(request.visits)
             if (Duration.between(trip.weatherAt, now) >= WEATHER_EVERY && !trip.tracker.isOffRoute) trip.newWeather()
             val version = trip.profiles.lastIndex
             LiveReply(

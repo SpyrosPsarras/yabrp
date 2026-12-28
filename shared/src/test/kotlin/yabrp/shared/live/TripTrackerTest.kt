@@ -18,7 +18,7 @@ class TripTrackerTest {
     private val steps = mutableListOf<LiveStep>()
 
     private fun car(plan: Plan = plan(), correction: Correction = plan.correction) =
-        TestCar(TripTracker(plan, correction, steps::add), plan.profile!!, plan.stops.first().departurePercent!!).apply { tracker.add(sample()) }
+        TestCar(TripTracker(plan, correction, onStep = steps::add), plan.profile!!, plan.stops.first().departurePercent!!).apply { tracker.add(sample()) }
 
     private val TestCar.status get() = tracker.status()
     private val TestCar.driving get() = status.correction.driving
@@ -89,8 +89,8 @@ class TripTrackerTest {
         val before = car.driving
         car.stand(minutes = 6.0, kw = -30.0, isCharging = 1)
         assertEquals(before, car.driving)
-        // Still charging, so the plan says it leaves with 80%.
-        near(80 - 80 * 150 / 320.0, car.status.stops.last().arrivalPercent, 1.5)
+        // Nobody knows with how much it leaves, so it counts what is there now. And that is no warning at the charger.
+        near(car.percent - 80 * 150 / 320.0, car.status.stops.last().arrivalPercent, 1.5)
         assertEquals(emptyList(), car.status.notices)
         // It leaves too early.
         val left = car.percent
@@ -546,6 +546,21 @@ class TripTrackerTest {
     }
 
     @Test
+    fun `road without positions does not make a thirsty car look thrifty`() {
+        val car = car()
+        car.drive(10.0, driving = 1.3)
+        // 10 km with battery values only.
+        repeat(80) {
+            car.utc += 5
+            car.km += 0.125
+            car.percent -= 0.125 * (20 + 1.3 * 130) / 320
+            car.tracker.add(car.sample().copy(lat = null, lon = null))
+        }
+        car.drive(35.0, driving = 1.3)
+        assertTrue(car.driving > 1.1, "${car.driving}")
+    }
+
+    @Test
     fun `a smaller notice never hides a more serious one`() {
         val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else (70 - km).coerceIn(0.0, 10.0) * 120 }
         // At every place where the way goes below the minimum, the notice is about the way, however the arrival looks.
@@ -636,10 +651,13 @@ class TripTrackerTest {
         val there = plan(chargerKm = 40, endKm = 80)
         val line = List(81) { at(if (it <= 40) it.toDouble() else 80.0 - it) }
         val tracker = TripTracker(there.copy(polyline = yabrp.shared.geo.encodePolyline(line)))
+        var stood = 0
         for (i in 0..700) {
             val along = i * 0.1
+            // Without a stop at the charger it could also have turned round before it.
+            if (i == 400) repeat(60) { stood += 5; tracker.add(LiveSample(1e6 + i * 4 + stood, lat = at(40.0).lat, lon = at(40.0).lon)) }
             val spot = at(if (along <= 40) along else 80 - along)
-            tracker.add(LiveSample(1e6 + i * 4, lat = spot.lat, lon = spot.lon))
+            tracker.add(LiveSample(1e6 + i * 4 + stood, lat = spot.lat, lon = spot.lon))
             if (abs(along - 40) > 1) near(along * 1000, tracker.status().distanceM, 50.0)
         }
     }
