@@ -97,7 +97,13 @@ interface ElevationSource {
 
     /** Metres above sea level, one value per point, in the same order. */
     suspend fun elevations(points: List<LatLon>): List<Double>
+
+    /** Where the road is not on the ground. [along] are the metres of each point. Null when nobody knows. */
+    suspend fun tunnels(line: List<LatLon>, along: List<Double>): Tunnels? = null
 }
+
+/** The tunnels and bridges of a road, in metres from its start. Not [complete] when it passes a country without data. */
+class Tunnels(val stretches: List<ClosedFloatingPointRange<Double>>, val complete: Boolean)
 
 interface WeatherSource {
     val credit: String? get() = null

@@ -38,6 +38,7 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.PlanStore
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
+import yabrp.server.structures.KnownTunnels
 import yabrp.server.structures.RoadStructures
 import yabrp.server.structures.structureSource
 import yabrp.shared.Health
@@ -92,8 +93,11 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     // After the chargers of a country, its tunnels and bridges.
     val structures = RoadStructures(dataDir.resolve("structures"), structureSource(env, client))
     background.launch { structures.keepFresh { store.countries().keys } }
+    // A road of Google is drawn a bit beside that of OpenStreetMap.
+    val withinM = if (env.setting("YABRP_SOURCES") == null && env.setting("YABRP_GOOGLE_SERVER_KEY") != null || env.setting("YABRP_SOURCES") == "google") 20.0 else 8.0
+    val sources = externalSources(database, env).run { ExternalSources(routes, KnownTunnels(elevation, structures, withinM), weather, places) }
     val port = listenPort(env)
-    val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, chargers = chargers, code = code) }
+    val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, sources, chargers = chargers, code = code) }
     server.monitor.subscribe(ServerReady) { println(welcome(port, code)) }
     server.start(wait = true)
 }

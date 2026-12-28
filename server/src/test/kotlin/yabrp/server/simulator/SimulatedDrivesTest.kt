@@ -11,6 +11,8 @@ import yabrp.server.planner.FakeRoutes
 import yabrp.server.planner.Weather
 import yabrp.server.planner.charger
 import yabrp.server.planner.stop
+import yabrp.server.structures.KnownTunnels
+import yabrp.server.structures.RoadStructures
 import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.Stop
 import java.nio.file.Path
@@ -213,7 +215,7 @@ class SimulatedDrivesTest {
         assumeTrue(data.resolve("yabrp.db").exists(), "No data folder in $data")
         val database = Database(data.resolve("yabrp.db"))
         val sources = externalSources(database, mapOf("YABRP_SOURCES" to "dev", "YABRP_DATA_DIR" to data.toString()))
-        val world = World(sources.routes, sources.elevation, ChargerStore(database), tunnels(data))
+        val world = World(sources.routes, KnownTunnels(sources.elevation, RoadStructures(data.resolve("structures")) { error("Copy the structures folder of a server") }, 8.0), ChargerStore(database), tunnels(data))
         val oslo = Stop(59.9133, 10.739, "Oslo")
         // The wind blows against the direction of the trip.
         fun against(from: Double) = drives.map { if (it.real === headWind) it.copy(real = headWind.copy(windFromDeg = from)) else it }
