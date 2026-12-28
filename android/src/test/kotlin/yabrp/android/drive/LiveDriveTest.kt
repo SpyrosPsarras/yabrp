@@ -263,6 +263,43 @@ class LiveDriveTest {
         assertFalse(state.foundNoRoad)
     }
 
+    /** What the server gives when its road service does not answer: straight lines from the car, and no turns. */
+    private fun guessed(from: ReplanRequest) = newPlan(from) { it.copy(estimated = true, turns = emptyList(), polyline = encodePolyline(listOf(yabrp.shared.geo.LatLon(from.lat, from.lon), at(120.0)))) }
+
+    @Test
+    fun `a guess never takes the place of a real road by itself, wherever the car is`() {
+        demo(roadPlan(), DemoKind.NORMAL, 20.0)
+        replan = { 200 to json.encodeToString(guessed(it)) }
+        for (i in 0..60) {
+            drive.add(at(21.0 + i * 0.1, eastKm = 3.0).let { LiveSample(3_000.0 + i * 5, 80.0, lat = it.lat, lon = it.lon) })
+            main.idle()
+        }
+        assertTrue(server.asked.any { "/replan" in it.line })
+        assertEquals("p1", state.plan!!.id)
+        assertFalse(state.guess)
+    }
+
+    @Test
+    fun `with a guess it asks for the real road by itself, and says why there are no turns`() {
+        val guess = roadPlan().run { copy(id = "guess", plan = plan.copy(estimated = true, turns = emptyList())) }
+        replan = { 200 to json.encodeToString(guessed(it)) }
+        demo(guess, DemoKind.NORMAL, 10.0)
+        assertEquals("guess", state.plan!!.id)
+        assertTrue(carText(state).text, "No turns yet, the road is a guess" in carText(state).text)
+        assertFalse("no sign that comes and goes", state.looksForRoad)
+        val asked = server.asked.count { "/replan" in it.line }
+        // 10 km take 400 seconds.
+        assertTrue("$asked", asked in 2..8)
+        replan = { 200 to json.encodeToString(newPlan(it)) }
+        for (i in 0..40) {
+            drive.add(at(10.1 + i * 0.125).let { LiveSample(state.status!!.utc + 5, lat = it.lat, lon = it.lon, speed = 90.0) })
+            main.idle()
+        }
+        assertEquals("p2", state.plan!!.id)
+        assertFalse(state.guess)
+        assertFalse(state.asks)
+    }
+
     @Test
     fun `another charger is one tap, and then a question`() {
         demo(roadPlan(), DemoKind.NORMAL, 20.0)

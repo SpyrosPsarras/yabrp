@@ -65,6 +65,13 @@ fun DriveFacts(state: DriveState) = CardBox {
     facts.then?.let { Text(it, Modifier.padding(top = 6.dp), c.muted, style = Type.text) }
 }
 
+/** In the place of the turns, so that nobody wonders where they are. */
+@Composable
+fun GuessCard() = Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(LocalColours.current.card).padding(16.dp, 14.dp)) {
+    Text(NO_TURNS, color = LocalColours.current.text, style = Type.title)
+    Text(GUESSED, color = LocalColours.current.text, style = Type.text)
+}
+
 /** The next turn, at the top of the map. Bright when it is close. */
 @Composable
 fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier) {

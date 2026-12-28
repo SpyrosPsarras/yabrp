@@ -56,6 +56,9 @@ private const val OFFER_S = 30
 /** After a failed call to the server. */
 private const val AGAIN_S = 60.0
 
+/** The road service was at its limit when the guess came, so not so often. */
+private const val GUESS_S = 120.0
+
 /** After so long without a try it is another place, and the counting starts again. */
 private const val FORGET_S = 300.0
 
@@ -133,6 +136,9 @@ data class DriveState(
 
     /** What is worth telling. More battery than planned is news only when it makes the trip faster. */
     val news get() = notice?.takeIf { it.kind != NoticeKind.SURPLUS || offer != null }
+
+    /** The road service did not answer for this plan: its roads are straight lines, and there are no turns. */
+    val guess get() = plan?.plan?.estimated == true
 
     /** The driver has to choose. */
     val asks get() = offer != null || news != null
@@ -286,6 +292,7 @@ class LiveDrive(
             }
         }
         if (status.offRoute) return reroute()
+        if (now.guess) reroute()
         if (notice == null || now.seeking || now.replanning) return
         if (now.offer.let { it != null && (status.distanceM > it.fromM + OLD_OFFER_M || status.distanceM > it.untilM) }) {
             asked -= notice.key
@@ -380,7 +387,10 @@ class LiveDrive(
         return Offer(response, after.without(before), before.without(after), minutesLeft(old, status) - (response.plan.totals?.totalMinutes ?: 0.0), untilM, status.distanceM, now(), kind, wish)
     }
 
-    /** The car left the road, so it gets a new one without a question. */
+    /**
+     * The car left the road, or the road is a guess, so it gets a new one without a question. Never a guess: that one has no turns, and it
+     * begins at the car wherever that is, so it would win against every real road.
+     */
     fun reroute() {
         val old = state.value
         val plan = old.plan ?: return
@@ -389,11 +399,11 @@ class LiveDrive(
         mutable.update { it.copy(rerouting = true, noRoad = tries) }
         scope.launch {
             val response = try {
-                planAhead(plan) { it }?.response?.takeIf { problem(it.plan) == null }
+                planAhead(plan) { it }?.response?.takeIf { problem(it.plan) == null && !it.plan.estimated }
             } catch (_: ServerException) {
                 null
             }
-            againAt = time + AGAIN_S
+            againAt = time + if (plan.plan.estimated) GUESS_S else AGAIN_S
             val taken = response != null && state.value.plan === plan
             if (taken) adopt(response)
             mutable.update { it.copy(rerouting = false, noRoad = if (taken) 0 else tries + 1) }

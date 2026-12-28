@@ -87,6 +87,7 @@ import yabrp.android.drive.OTHER_ROADS
 import yabrp.android.drive.OfflinePill
 import yabrp.android.drive.SpeedPill
 import yabrp.android.drive.StartBattery
+import yabrp.android.drive.GuessCard
 import yabrp.android.drive.TurnCard
 import yabrp.android.drive.asStop
 import yabrp.android.drive.askThenDrive
@@ -230,7 +231,7 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
         Modifier.padding(start = side(covered.left) + 8.dp, top = side(covered.top) + 8.dp, end = side(covered.right) + 8.dp).width(minOf(wide - 16.dp, 480.dp)),
         Arrangement.spacedBy(8.dp),
     ) {
-        turn?.let { TurnCard(it, live, Modifier) }
+        if (turn != null) TurnCard(turn, live, Modifier) else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
         // Google draws its own card at the top.
         if (!google) Between { BatteryPill(live); SpeedPill(live) }
         // The drive goes on, so it is a sign and not a warning.

@@ -209,6 +209,6 @@ fun carText(state: DriveState): CarText {
     if (atCharger && state.asks) return CarText(left, "${questionTitle(state)}. ${questionText(state)}", facts.next)
     val title = if (state.asks) questionTitle(state) else if (atCharger) left else state.low?.let(::headline) ?: battery
     val ferry = facts.then?.takeIf { it.startsWith(FERRY_FIRST) }
-    val text = listOfNotNull(if (state.asks) questionText(state) else null, if (state.news == null && !(atCharger && !state.charging)) arrival else battery, state.slowerText()?.takeIf { state.low != null }, ferry ?: reason.takeIf { state.low == null }, atCharger.takeIf { it }?.let { reachText(state) }).filter { it != "" }.joinToString(". ")
+    val text = listOfNotNull(if (state.asks) questionText(state) else null, if (state.guess && !state.asks && !state.atCharger) "No turns yet, the road is a guess" else null, if (state.news == null && !(atCharger && !state.charging)) arrival else battery, state.slowerText()?.takeIf { state.low != null }, ferry ?: reason.takeIf { state.low == null }, atCharger.takeIf { it }?.let { reachText(state) }).filter { it != "" }.joinToString(". ")
     return CarText(title, text, facts.next)
 }
