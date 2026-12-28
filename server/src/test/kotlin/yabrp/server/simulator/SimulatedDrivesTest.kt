@@ -18,6 +18,7 @@ import java.util.Locale
 import kotlin.io.path.exists
 import kotlin.io.path.readLines
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -82,7 +83,7 @@ class SimulatedDrivesTest {
         val wrong get() = runs.filter { it.lowest >= MINIMUM }.sumOf { it.warnings.size }
 
         fun warnings(): String {
-            val first = runs.filter { it.lowest < MINIMUM }.map { run -> run.warnings.firstOrNull()?.let { "%.0f".format(it.kmBefore - run.lowestKm) } ?: "missed at %.1f".format(run.lowest) }
+            val first = runs.filter { it.lowest < MINIMUM }.map { run -> run.warnings.firstOrNull()?.let { "%.0f".format(it.kmBefore - run.lowestKm) } ?: (if (run.lowest < MINIMUM - 1) "MISSED at %.1f" else "none, only %.1f").format(run.lowest) }
             return "| $name | " + "%.1f to %.1f | ".format(runs.minOf { it.lowest }, runs.maxOf { it.lowest }) + first.joinToString().ifEmpty { "no danger" } + " | $wrong |"
         }
 
@@ -100,7 +101,7 @@ class SimulatedDrivesTest {
         println("| Drive | 25% | 50% | 75% | 95% | worst corrected |\n|---|---|---|---|---|---|")
         all.forEach { println(it) }
         println("\nWarnings over $SEEDS drives. The minimum is 30%")
-        println("| Drive | real lowest | first warning, km before the lowest place | wrong warnings |\n|---|---|---|---|")
+        println("| Drive | real lowest | first warning, km before the lowest place. A miss of up to 1 point below the minimum is accepted | wrong warnings |\n|---|---|---|---|")
         all.forEach { println(it.warnings()) }
         all.associateBy { it.name }
     }
@@ -163,6 +164,43 @@ class SimulatedDrivesTest {
             val thirsty = results.getValue(more.name)
             for (share in listOf(0.25, 0.5, 0.75)) assertTrue(thirsty.mean(share) { it.corrected } < thirsty.mean(share) { it.plain }, "$thirsty")
         }
+    }
+
+    /** The plan arrives at its minimum here, so every point counts, and a calm drive must still be quiet. */
+    @Test
+    fun `long climbs with nothing to spare`() {
+        fun climb(from: Double, to: Double): (Double) -> Double = { km -> (km - from).coerceIn(0.0, to - from) * 45 }
+        val roads = listOf(
+            "Climb of 900 m at the start" to climb(0.0, 20.0),
+            "Climb of 900 m in the middle" to climb(20.0, 40.0),
+            "Climb of 900 m just before the stop" to climb(40.0, 60.0),
+            "Pass of 900 m, 10 km before the stop" to { km: Double -> climb(30.0, 50.0)(km) - (km - 50).coerceIn(0.0, 10.0) * 90 },
+        )
+        val little = listOf(1.03, 1.06, 1.09, 1.12, 1.16).map { Drive("${((it - 1) * 100).roundToInt()}% more", Habits(thirst = it)) }
+        val all = (drives + little).filter { it.leg == 1 && it.leaveAt == null && !it.forecastLearns }
+        val results = roads.flatMap { (title, height) ->
+            // The lowest start that needs no charger, and some points more.
+            fun simulator(start: Double) = Simulator(world(height), Trip(stop(0.0, "Start"), stop(60.0, "End"), start))
+            val least = (50..95).first { start -> runBlocking { runCatching { simulator(start.toDouble()).stops() == 2 }.getOrDefault(false) } }.toDouble()
+            listOf(0.0, 2.0, 4.0).filter { least + it <= 97 }.flatMap { more ->
+                listOf(5, 15, 30).flatMap { late ->
+                    val name = "$title, ${(least + more).toInt()}% at the start, battery $late s late"
+                    run(name, simulator(least + more), all.map { it.copy(lateS = late) }).values.map { name to it }
+                }
+            }
+        }
+        val faults = results.flatMap { (road, errors) ->
+            errors.runs.mapNotNull { run ->
+                val low = run.lowest < MINIMUM - 1 && run.warnings.none { it.kmBefore - run.lowestKm >= 5 }
+                // A plan that arrives 0.3 points above the minimum, with a battery that is only 5 seconds late, can get a warning too
+                // many. The other choice was a missing one for a battery that is 30 seconds late.
+                val atTheEdge = run.lowest < MINIMUM + 0.5 && "battery 5 s late" in road
+                val calm = errors.name in calmNames && run.lowest >= MINIMUM && !atTheEdge && run.warnings.isNotEmpty() || run.lowest >= MINIMUM + 3 && run.warnings.isNotEmpty()
+                if (low) "MISSED $road" else if (calm) "FALSE $road" else null
+            }.distinct().map { "$it ${errors.warnings()}" }
+        }
+        faults.forEach { println("FAULT $it") }
+        assertTrue(faults.isEmpty(), "${faults.size} faults, first: ${faults.firstOrNull()}")
     }
 
     /**

@@ -5,6 +5,7 @@ import yabrp.shared.api.NoticeKind
 import yabrp.shared.plan.Correction
 import yabrp.shared.plan.Plan
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -526,6 +527,25 @@ class TripTrackerTest {
         repeat(5) { car.tracker.add(car.sample(eastKm = 5.0).copy(utc = car.utc + it)) }
         assertTrue(car.status.offRoute)
         assertEquals(setOf(NoticeKind.LOW_ARRIVAL, NoticeKind.OFF_ROUTE), car.status.notices.map { it.kind }.toSet())
+    }
+
+    @Test
+    fun `a battery that shows late on a climb does not look like a thrifty car`() {
+        val top: (Double) -> Double = { km -> if (km < 40) 0.0 else if (km < 60) (km - 40) * 60 else 1200.0 }
+        for (power in listOf(false, true)) {
+            val car = car(plan(chargerKm = 70, start = 80.0, heightM = top))
+            val seen = ArrayDeque<Double>()
+            var before = car.percent
+            // 15 seconds late, in steps of 0.1.
+            car.drive(58.0, silent = true) {
+                seen += car.percent
+                val kw = (before - car.percent) / 100 * BATTERY_WH / 1000 / 5 * 3600
+                before = car.percent
+                val late = if (seen.size > 3) seen.removeFirst() else seen.first()
+                car.tracker.add(car.sample().copy(soc = (late * 10).roundToInt() / 10.0, power = kw.takeIf { power }))
+            }
+            near(1.0, car.driving, 0.02, "power $power")
+        }
     }
 
     @Test

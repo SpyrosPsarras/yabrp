@@ -117,6 +117,8 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan, or below the minimum itself. The arrival must be lower than that by its own doubt, which shrinks as the trip goes on. Ends 2 points above the limit |
 | Low on the way | the same for the lowest place before the stop, and it comes first: a good arrival after a pass says nothing about its top. Leaving the route does not end a low warning |
 | Doubt | below the minimum it delays a warning by 0.05 points per km that is left, at least 0.5. That is a third of what slowing down from 110 to 80 km/h still saves |
+| Late battery | the value of the car counts as 20 seconds old, and is moved to now with the measured power, or with the model when there is none. 20 seconds are an assumption, nobody has measured the e-Golf |
+| Climbs ahead | 5% more until the car has shown how it climbs, 0.7 points for 900 m. A third of it is left after about 300 m of climbing |
 | Surplus | also needs its doubt on top. Starts 8 points above the plan at the next charge stop, ends below 5. Or when the trip works without that charger with 5 points to spare |
 | Off the route | two positions more than 1 km away. Ends within 500 m |
 | Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
