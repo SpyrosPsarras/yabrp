@@ -391,7 +391,7 @@ private fun searchPage(state: AppState, model: Model, instead: (Place) -> Boolea
                 }
                 results.isEmpty() -> Message("Nothing found for \"${state.searchText}\". Check the spelling, or add the city or country.")
                 else -> ListBox(results.map { result ->
-                    { Item(R.drawable.ic_map_pin, result.label.substringBefore(','), second = listOfNotNull(result.label.substringAfter(", ", "").ifEmpty { null }, away(state, result)).joinToString(" · ").ifEmpty { null }, end = R.drawable.ic_info, more = "More about ${result.label.substringBefore(',')}" to { model.openSpot(result) }) { if (!instead(Place(result.label.substringBefore(','), result.lat, result.lon))) model.pick(result) } }
+                    { Item(R.drawable.ic_map_pin, result.label.substringBefore(','), second = details(result, away(state, result)), end = R.drawable.ic_info, more = "More about ${result.label.substringBefore(',')}" to { model.openSpot(result) }) { if (!instead(Place(result.label.substringBefore(','), result.lat, result.lon))) model.pick(result) } }
                 })
             }
         },

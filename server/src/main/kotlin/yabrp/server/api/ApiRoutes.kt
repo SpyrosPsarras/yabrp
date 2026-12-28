@@ -190,7 +190,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             val found = places.search(text).take(MAX_PLACES)
             // A new server starts to load where its user searches first. Later the road says it better.
             if (near is RoadChargers && found.isNotEmpty() && chargers.countries().isEmpty() && near.loading().isEmpty()) near.prepare(listOf(found.first().position))
-            call.respond(found.map { SearchResult(it.address, it.position.lat, it.position.lon, it.placeId) })
+            call.respond(found.map { SearchResult(it.address, it.position.lat, it.position.lon, it.placeId, it.kind) })
         }
         post("/plans") {
             val request = read<PlanRequest>()

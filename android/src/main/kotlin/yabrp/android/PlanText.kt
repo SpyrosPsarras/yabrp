@@ -2,6 +2,7 @@ package yabrp.android
 
 import yabrp.shared.api.ErrorCode
 import yabrp.shared.api.LoadingCountry
+import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
@@ -110,6 +111,10 @@ fun carLines(stop: PlanStop): List<String> {
         (if (leave == null) "" else "Charge ${duration(stop.chargeMinutes)}, ") + kilometres(stop.distanceM) + if (stop.ferries.isEmpty()) " drive" else ", ferry",
     )
 }
+
+/** The second line of a search result: what it is, where, and how far. */
+fun details(result: SearchResult, away: String?) =
+    listOfNotNull(result.kind?.replaceFirstChar { it.uppercase() }, result.label.substringAfter(", ", "").ifEmpty { null }, away).joinToString(" · ").ifEmpty { null }
 
 fun title(plan: Plan): String? = if (plan.stops.isEmpty()) null else stopLines(plan.stops).let { "${it.first().name} to ${it.last().name}" }
 

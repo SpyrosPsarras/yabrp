@@ -22,7 +22,11 @@ data class LoadingCountry(val name: String, val sinceS: Long, val aboutS: Long)
 data class SearchRequest(val text: String)
 
 @Serializable
-data class SearchResult(val label: String, val lat: Double, val lon: Double, val placeId: String? = null)
+data class SearchResult(
+    val label: String, val lat: Double, val lon: Double, val placeId: String? = null,
+    /** What sort of place, in plain words, such as city or restaurant. Null when the search does not say. */
+    val kind: String? = null,
+)
 
 @Serializable
 data class Position(val lat: Double, val lon: Double) {

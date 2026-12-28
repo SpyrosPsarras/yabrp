@@ -47,6 +47,17 @@ class PhotonSearch(http: HttpClient, own: String? = null) : PlaceSearch {
             listOf(name, text("street", "housenumber"), city, text("country")).filter { it.isNotEmpty() }.distinct().joinToString(", "),
             LatLon(lat, lon),
             placeId = null,
+            kind(text("osm_key"), text("osm_value")),
         )
     }
 }
+
+/** What sort of place, in plain words, from the tags of OpenStreetMap. */
+private fun kind(key: String, value: String): String? = when {
+    key == "place" -> value
+    key == "highway" -> "road"
+    key == "building" || value == "house" -> "address"
+    key == "boundary" -> "area"
+    value == "yes" || value.isEmpty() -> null
+    else -> value
+}?.replace('_', ' ')

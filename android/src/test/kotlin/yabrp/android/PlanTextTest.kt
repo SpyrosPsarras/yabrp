@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import yabrp.shared.api.ErrorCode
+import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
@@ -98,6 +99,13 @@ class PlanTextTest {
         assertTrue("log" in problem(Plan(PlanStatus.ERROR, code = "INTERNAL"))!!.second)
         assertTrue("did not answer" in problem(Plan(PlanStatus.ERROR, code = "SOURCE_UNAVAILABLE"))!!.second)
         assertTrue("SOMETHING_NEW" in problem(Plan(PlanStatus.ERROR, code = "SOMETHING_NEW"))!!.second)
+    }
+
+    @Test
+    fun `a search result says what sort of place it is`() {
+        assertEquals("City · Norway · 12 km", details(SearchResult("Trondheim, Norway", 63.4, 10.4, kind = "city"), "12 km"))
+        assertEquals("Norway", details(SearchResult("Trondheim, Norway", 63.4, 10.4), null))
+        assertNull(details(SearchResult("Trondheim", 63.4, 10.4), null))
     }
 
     @Test
