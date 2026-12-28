@@ -161,7 +161,9 @@ private fun Trouble(live: DriveState) {
     // At a charger and on a ferry the car is off, so silence is normal. Without a chosen dongle there is nothing to retry.
     val quiet = live.demo || live.atCharger || live.atPort || driving.dongle.chosen == null
     if (!quiet && dongle == DongleState.Checking) Note("Asking the car for the battery")
-    (dongle as? DongleState.Stopped)?.takeIf { !quiet }?.let { stopped -> Message(stopped.reason.text) { WideButton("Retry") { driving.dongle.retry() } } }
+    // Also at a charger, because that is where it happens.
+    if (!live.demo && dongle.asksToReadCharge) ReadCharge(driving.dongle::readCharge)
+    (dongle as? DongleState.Stopped)?.takeIf { !quiet && !dongle.asksToReadCharge }?.let { stopped -> Message(stopped.reason.text) { WideButton("Retry") { driving.dongle.retry() } } }
 }
 
 /** What the driver finds when the sheet goes up. */
@@ -338,11 +340,12 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             Trouble(live)
             Between {
                 Text(percent(status.batteryPercent), color = c.text, style = HEAD)
-                Text(if (left < 0.5) "Ready to go" else if (live.charging) "about ${duration(left)} left" else "${duration(left)} planned", color = c.text, style = Type.large)
+                Text(if (left < 0.5) "Ready to go" else if (live.charging) "${duration(left)} to ${percent(target)}" else "${duration(left)} planned", color = c.text, style = Type.large)
             }
             ChargeBar(status.batteryPercent, target)
+            val sample by LocalContext.current.driving.dongle.sample.collectAsState()
             Between {
-                Text(batterySource(status, live.typed), color = c.muted, style = Type.small)
+                Text(chargeKw(sample, System.currentTimeMillis() / 1000.0)?.takeIf { live.charging } ?: batterySource(status, live.typed), color = c.muted, style = Type.small)
                 Text("Charge to ${percent(target)}", color = c.text, style = Type.strong)
             }
             live.ahead.getOrNull(1)?.let { Note("Next: ${it.name.substringBefore(',')}, ${kilometres(it.distanceM)}. The view changes when you drive away.") }

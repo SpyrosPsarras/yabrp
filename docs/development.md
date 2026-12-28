@@ -65,6 +65,8 @@ The free servers have limits. The road server takes one request a second and 100
 
 `yabrp.android.obd` reads an e-Golf 2019 through a Vgate vLinker MC+. `DongleReader` holds the safety rules of design 11.7. Nothing else may send a request to the car.
 
+A DC charge is read only after a tap on Read, every 30 seconds, until the charge ends (design 11.7, rule 7). `DC_CHARGE_NEEDS_TAP` in `DongleReader.kt` decides that. AC charging is never read. The question and the kW of the charge page are in `drive/ReadCharge.kt`.
+
 A debug build has the page Dongle test in the settings. It connects, sends one check or reads one round, and gives text to copy. That text is a recording. To make it a test:
 
 1. Save it as a file in `android/src/test/resources/obd/`. It has no position, address or vehicle number. The lines with `#` are notes, and one of them is the odometer. Remove it if the car should stay unknown.

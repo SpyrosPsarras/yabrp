@@ -72,6 +72,11 @@ class Dongle private constructor(private val context: Context) {
         thread(name = "dongle") { reader.retry(extent) }
     }
 
+    /** Call it only for a tap on Read, during a DC charge. */
+    fun readCharge() {
+        thread(name = "dongle") { reader.readCharge() }
+    }
+
     fun stop() = reader.stop()
 
     /** During a demo drive nothing may reach a real car. */
