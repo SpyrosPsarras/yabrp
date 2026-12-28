@@ -104,7 +104,7 @@ async function connect() {
   problem = null
   try {
     [server, cars] = await Promise.all([api('/status'), api('/vehicles/catalogue')])
-    if (!cars.some(car => car.id === kept.car)) kept.car = cars[0]?.id
+    if (!cars.some(car => car.id === kept.car)) kept.car = cars.length === 1 ? cars[0].id : null
     await loadNumbers()
   } catch (error) { problem = { title: 'No connection', text: error.message, again: connect } }
   render()
@@ -331,14 +331,46 @@ const settingsPage = () => ({
     h('div', { class: 'list' }, item('info', 'About and data', '', () => openDialog(aboutPage))),
   ],
 })
+const carName = () => cars.find(car => car.id === kept.car)?.name
+/** The choice of the car. The list follows the typing, and the input stays. [then] goes on after the choice. */
+function carPage(then) {
+  const input = h('input', { class: 'box', type: 'search', placeholder: 'Search, for example ID.4', 'aria-label': 'Search a car', autocomplete: 'off' })
+  const list = h('div', { class: 'list' }), found = h('p', { class: 'note', role: 'status' })
+  const choose = async car => {
+    if (car.id !== kept.car) { kept.car = car.id; keep(); numbers = { automatic: true, changedMs: 0 }; await loadNumbers() }
+    pages.pop()
+    if (then) { closeDialog(); then() } else if (pages.length) drawDialog(); else closeDialog()
+  }
+  const show = () => {
+    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean), fits = cars.filter(car => words.every(word => car.name.toLowerCase().includes(word)))
+    found.textContent = fits.length ? `${count(fits.length, 'car')}. Not there? Take the closest one, and set its battery and consumption in the vehicle settings.` : 'No such car. Take the closest one, and set its battery and consumption in the vehicle settings.'
+    list.replaceChildren(...fits.map(car => {
+      const row = button('item', car.id, () => choose(car), icon('car'), h('span', { class: 'grow' }, car.name), car.id === kept.car && icon('check'))
+      row.setAttribute('aria-pressed', car.id === kept.car)
+      return row
+    }))
+  }
+  input.addEventListener('input', show)
+  show()
+  return () => ({ title: 'Choose your car', side: true, content: [input, found, list] })
+}
+const origins = { estimate: 'Estimate', specification: 'From the maker', 'open-ev-data': 'open-ev-data' }
+async function openKnown() {
+  const car = await api(`/vehicles/${kept.car}`).catch(error => ({ name: carName(), values: [], failed: error.message }))
+  openDialog(() => ({
+    title: car.name, side: true, content: [
+      car.failed ? message({ title: 'The values are missing', text: car.failed }) : h('p', { class: 'note' }, 'Estimates can be wrong. The consumption gets better with the drives of the app, or set your own number.'),
+      h('dl', { class: 'grid' }, car.values.map(({ name, value, origin }) => h('div', {}, h('dt', {}, name), h('dd', {}, value, h('span', { class: 'muted small', style: 'display: block' }, origins[origin] ?? origin))))),
+      car.source && h('p', { class: 'note' }, `Data: ${car.source}. Nobody has checked it for yabrp.`),
+    ],
+  }))
+}
 const vehiclePage = () => ({
   title: 'Vehicle', side: true, content: [
     h('h2', {}, 'Your car'),
-    h('div', { class: 'list' }, cars.map(car => {
-      const row = button('item', car.id, async () => { kept.car = car.id; keep(); numbers = { automatic: true, changedMs: 0 }; await loadNumbers(); drawDialog() }, icon('car'), h('span', { class: 'grow' }, car.name), car.id === kept.car && icon('check'))
-      row.setAttribute('aria-pressed', car.id === kept.car)
-      return row
-    })),
+    h('div', { class: 'list' },
+      item('car', carName() ?? 'Choose your car', '', () => openDialog(carPage())),
+      kept.car && item('info', 'What yabrp knows about it', '', openKnown)),
     ...loadCards(),
     ...numbersCards(),
     h('h2', {}, 'How you drive'),
@@ -530,7 +562,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
     const mine = ++asking
     all = found = failed = null
     drawDialog()
-    try { const got = await api('/chargers', { vehicleId: kept.car, line, withinM, minKw }); if (mine !== asking) return; all = got.filter(one => one.charger.id !== not); filter() } catch (error) { if (mine !== asking) return; failed = error.message }
+    try { const got = await api('/chargers', { vehicleId: kept.car ?? cars[0]?.id, line, withinM, minKw }); if (mine !== asking) return; all = got.filter(one => one.charger.id !== not); filter() } catch (error) { if (mine !== asking) return; failed = error.message }
     if (pages.at(-1) === page) drawDialog()
   }
   const choices = () => {
@@ -650,7 +682,7 @@ const message = ({ title, text, again, info }) => h('div', { class: info ? 'mess
 const optionsButton = () => round('sliders-horizontal', 'Plan options', () => openDialog(optionsPage))
 const heading = text => h('h1', { tabindex: -1 }, text)
 const vehicleCard = () => card(
-  h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, [cars.find(car => car.id === kept.car)?.name ?? 'No car yet', load()?.name.toLowerCase()].filter(Boolean).join(', ')), round('settings', 'Vehicle settings', () => openDialog(vehiclePage))),
+  h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, [carName() ?? 'Choose your car', load()?.name.toLowerCase()].filter(Boolean).join(', ')), round('settings', 'Vehicle settings', () => openDialog(kept.car ? vehiclePage : carPage()))),
   batterySlider('Battery now'))
 
 const views = {
@@ -1178,6 +1210,7 @@ function loadingText(loading) {
 async function plan() {
   const missing = kept.trip.findIndex(place => !place)
   if (missing >= 0) return go('search', missing)
+  if (!kept.car) return openDialog(carPage(plan))
   problem = null
   const mine = planning = new AbortController(), began = Date.now(), asked = request()
   render()

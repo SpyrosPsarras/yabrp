@@ -3,6 +3,7 @@ package yabrp.shared.api
 import kotlinx.serialization.Serializable
 import yabrp.shared.car.CarFacts
 import yabrp.shared.plan.Plan
+import yabrp.shared.plan.ValueOrigin
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.PlanRequest
 
@@ -89,6 +90,13 @@ data class VehicleSummary(
     /** The numbers of the profile, for the settings of the car. Null from an old server. */
     val facts: CarFacts? = null,
 )
+
+/** Everything that yabrp knows about a car. [source] is the dataset, null when somebody made the profile by hand. */
+@Serializable
+data class VehicleDetails(val id: String, val name: String, val source: String? = null, val values: List<CarValue>)
+
+@Serializable
+data class CarValue(val name: String, val value: String, val origin: ValueOrigin)
 
 /** What the display of the car shows as its average, with everything that takes energy in it. */
 @Serializable

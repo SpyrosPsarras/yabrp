@@ -35,6 +35,8 @@ data class VehicleProfile(
     val chargeEfficiency: Double,
     /** Where each number comes from, by field name. */
     val origins: Map<String, ValueOrigin> = emptyMap(),
+    /** The dataset with its licence. Null for a profile made by hand. */
+    val source: String? = null,
 )
 
 val VehicleProfile.facts get() = CarFacts(referenceWhPerKm, usableKwh * healthPercent / 100, grossKwh)
@@ -58,5 +60,7 @@ data class ChargePoint(val percent: Double, val kw: Double)
 @Serializable
 enum class ValueOrigin {
     @SerialName("specification") SPECIFICATION,
+    /** What the dataset says. Nobody of yabrp has checked it. */
+    @SerialName("open-ev-data") OPEN_EV_DATA,
     @SerialName("estimate") ESTIMATE,
 }
