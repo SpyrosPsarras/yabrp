@@ -27,11 +27,15 @@ import yabrp.server.chargers.textOrFail
 import yabrp.shared.geo.LatLon
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 private const val MAX_LIST_BYTES = 1_000_000
 private const val BOX_DEGREES = 2.0
 private const val SMALLEST_BOX_DEGREES = 0.5
+
+/** So many times it waits for a busy server, a minute longer each time. */
+private const val PAUSES = 3
 private const val ROADS = "^(motorway|trunk|primary|secondary|tertiary)(_link)?$"
 
 /** Like the chargers: the data server when there is one, unless YABRP_CHARGER_SOURCE says otherwise, and else OpenStreetMap. */
@@ -63,13 +67,29 @@ class OverpassStructures(private val client: HttpClient, private val url: String
         return structures(ways).also { done -= country }
     }
 
+    /** Overpass gave up on a box, and not because others kept it busy. */
+    private class TooMuch(message: String) : Exception(message)
+
+    private suspend fun patient(box: Borders.Box): List<Way> {
+        for (minutes in 1..PAUSES) {
+            try {
+                return ask(box)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TooMuch) {
+                throw e
+            } catch (_: Exception) { // Busy, or no connection.
+                pause(minutes.minutes)
+            }
+        }
+        return ask(box)
+    }
+
     private suspend fun ways(box: Borders.Box): List<Way> {
         val size = box.north - box.south
         return try {
-            ask(box)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
+            patient(box)
+        } catch (e: TooMuch) {
             check(size > SMALLEST_BOX_DEGREES) { "Overpass did not give the tunnels: ${e.message}" }
             log.info("A box of {} degrees was too much for Overpass. It gets four smaller ones", size)
             pause(30.seconds)
@@ -90,7 +110,7 @@ class OverpassStructures(private val client: HttpClient, private val url: String
         val reply = client.submitForm(url, parameters { append("data", query) }).textOrFail("Overpass")
         val root = Json.parseToJsonElement(reply).jsonObject
         // Overpass reports a timeout with status 200, a remark and only a part of the ways.
-        root.text("remark")?.let { error("Overpass did not finish: $it") }
+        root.text("remark")?.let { throw TooMuch("Overpass did not finish: $it") }
         return root.getValue("elements").jsonArray.mapNotNull { way(it.jsonObject) }
     }
 

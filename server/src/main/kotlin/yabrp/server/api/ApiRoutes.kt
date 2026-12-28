@@ -51,6 +51,8 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.NoLiveTrip
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
+import yabrp.server.vehicles.catalogue
+import yabrp.server.vehicles.details
 import yabrp.server.visitor
 import yabrp.shared.api.ApiError
 import yabrp.shared.api.ChargerSearch
@@ -71,7 +73,6 @@ import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.PlanRequest
-import yabrp.shared.plan.VehicleProfile
 import yabrp.shared.plan.facts
 import yabrp.shared.plan.with
 import java.time.Instant
@@ -95,12 +96,6 @@ private class RequestException(val status: HttpStatusCode, val error: ApiError) 
 private fun badRequest(message: String) = RequestException(HttpStatusCode.BadRequest, ApiError("BAD_REQUEST", message))
 
 private fun notFound(what: String) = RequestException(HttpStatusCode.NotFound, ApiError("NOT_FOUND", "$what does not exist"))
-
-/** The cars that come with the server. */
-internal val catalogue = listOf("vw-e-golf-2019").map { id ->
-    val file = checkNotNull(VehicleProfile::class.java.classLoader.getResource("vehicles/$id.json")) { "The car $id is missing" }
-    Json.decodeFromString<VehicleProfile>(file.readText())
-}
 
 private fun RoutingContext.car() = catalogue.find { it.id == call.parameters["id"] } ?: throw notFound("This car")
 
@@ -156,6 +151,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             call.respond(Status(VERSION, sourcesName, count, age, androidKey, (near as? RoadChargers)?.loading().orEmpty()))
         }
         get("/vehicles/catalogue") { call.respond(catalogue.map { VehicleSummary(it.id, it.name, it.facts) }) }
+        get("/vehicles/{id}") { call.respond(details(car())) }
         get("/vehicles/{id}/settings") { call.respond(cars.get(car().id)) }
         put("/vehicles/{id}/settings") {
             val car = car()

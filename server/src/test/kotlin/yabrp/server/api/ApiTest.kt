@@ -398,7 +398,12 @@ class ApiTest {
         // Only stations that a plan can use.
         assertEquals(1, status.chargers)
         assertTrue(status.chargerAgeS!! in 0..60)
-        assertEquals(listOf(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", CarFacts(190.0, 32.0, 35.8))), client.get("/api/v1/vehicles/catalogue").read())
+        val cars = client.get("/api/v1/vehicles/catalogue").read<List<VehicleSummary>>()
+        assertEquals(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", CarFacts(190.0, 32.0, 35.8)), cars.first())
+        val details = client.get("/api/v1/vehicles/${cars[1].id}").read<yabrp.shared.api.VehicleDetails>()
+        assertEquals(cars[1].name, details.name)
+        assertTrue(details.values.any { it.origin == yabrp.shared.plan.ValueOrigin.ESTIMATE })
+        assertEquals(404, client.get("/api/v1/vehicles/none").status.value)
     }
 
     @Test
@@ -508,7 +513,7 @@ class ApiTest {
         var made: PlanResponse? = null
         var trace: PlanTrace? = null
         server { made = post("/plans", trip()).read(); trace = client.get("/api/v1/plans/${made!!.id}/trace").read() }
-        val car = yabrp.server.api.catalogue.first()
+        val car = yabrp.server.vehicles.catalogue.first()
         repeat(200) { store.save(yabrp.server.plans.StoredPlan(made!!.copy(id = "z%03d".format(it)), trace!!, car, 0, false)) }
         assertNull(store.find(made!!.id))
         assertEquals("z000", store.find("z000")!!.response.id)

@@ -53,8 +53,8 @@ class CarSettingsApiTest {
     @Test
     fun `the catalogue tells the numbers of the profile`() = server {
         val cars = Json.decodeFromString<List<VehicleSummary>>(client.get("/api/v1/vehicles/catalogue").bodyAsText())
-        assertEquals(190.0, cars.single().facts!!.referenceWhPerKm)
-        assertEquals(32.0, cars.single().facts!!.usableKwh)
+        assertEquals(190.0, cars.first().facts!!.referenceWhPerKm)
+        assertEquals(32.0, cars.first().facts!!.usableKwh)
     }
 
     @Test

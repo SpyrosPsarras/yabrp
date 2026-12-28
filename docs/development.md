@@ -84,6 +84,18 @@ After a real drive the app compares the whole drive with its plan, at the real s
 
 `POST /api/v1/vehicles/{id}/shown` works out the number from the average on the display. A slow average has stops and short cold trips in it, which the model does not know, so it is unsure. The answer suggests a change only when it is 1.5 doubts away, and then a number between the two. 155 Wh/km without a speed gives 203 with a doubt of 37, so the 190 stays.
 
+## Cars
+
+`yabrp.server.vehicles.catalogue` has the e-Golf, made by hand, and the cars of `vehicles/open-ev-data.json`. `tools/cars/build.py` makes that file from a release of [open-ev-data](https://github.com/open-ev-data/open-ev-data-dataset) (CDLA-Permissive-2.0) and prints what it left out. The dataset has cars from 2023 on, only what a maker publishes, and mistakes. So the script keeps the cars that are sold in Europe, gives them the European plugs, and leaves out cars without a WLTP range, a weight or fast charging, and those with an impossible range.
+
+`GET /api/v1/vehicles/{id}` lists every value with its origin: `specification`, `open-ev-data` (nobody has checked it) or `estimate`. The consumption at 110 km/h is always an estimate:
+
+1. The force in the WLTP test follows from the usable battery and the WLTP range.
+2. Rolling follows from the weight. The rest is air, and at 110 km/h there is 2.03 times as much of it as in the test. Both numbers are set so that the e-Golf gets its 190 Wh/km.
+3. The result stays between 1.30 and 1.45 times the WLTP consumption. The e-Golf has 1.37. Without the lower limit a streamlined car comes out too good.
+
+The method knows one car only, the e-Golf. Every car that somebody has measured makes it better.
+
 ## Speed
 
 100% in the setting Speed is the speed limit, and the energy counts with it on every piece of road.
