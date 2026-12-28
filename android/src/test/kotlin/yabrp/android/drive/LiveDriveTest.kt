@@ -398,6 +398,34 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `a DC charge read by the dongle is the charge, and warns about nothing`() {
+        drive.start(roadPlan())
+        var utc = 5_000.0
+        for (i in 0..200) drive.add(at(i * 0.5).let { LiveSample(utc, 90 - i * 0.5 * 0.46875, lat = it.lat, lon = it.lon, speed = 90.0) }.also { utc += 20 })
+        drive.add(at(100.0).let { LiveSample(utc, lat = it.lat, lon = it.lon, speed = 0.0) })
+        assertTrue(state.atCharger)
+        val left = mutableListOf<Double>()
+        // As the reader sends it: every 30 seconds, no position, power negative while charging.
+        for (round in 0..74) {
+            utc += 30
+            drive.add(LiveSample(utc, 43.0 + round * 0.5, power = -38.0, isCharging = 1, isDcfc = 1, source = "obd"))
+            main.idle()
+            assertTrue(state.charging)
+            assertNull(state.notice)
+            assertNull(state.low)
+            assertFalse(state.replanning)
+            left += state.chargeMinutesLeft()
+        }
+        assertEquals(80.0, state.status!!.batteryPercent, 0.5)
+        assertTrue(state.status!!.batteryLive)
+        assertEquals(left.sortedDescending(), left)
+        assertEquals(0.0, left.last(), 0.01)
+        assertEquals("38 kW", chargeKw(LiveSample(utc, power = -38.0, isCharging = 1), utc + 30))
+        assertNull("too old", chargeKw(LiveSample(utc, power = -38.0, isCharging = 1), utc + 120))
+        assertTrue(server.asked.none { "/replan" in it.line })
+    }
+
+    @Test
     fun `an estimate stays an estimate after a replan`() {
         replan = { 200 to json.encodeToString(newPlan(it)) }
         drive.start(roadPlan())

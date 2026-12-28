@@ -124,7 +124,7 @@ fun DongleSettings() {
             is DongleState.Stopped -> now.reason.text
             DongleState.Idle -> "Not tried yet"
         }
-        Text(text, Modifier.padding(top = 4.dp, bottom = 6.dp), c.muted, style = Type.small)
+        if (state.asksToReadCharge) ReadCharge(dongle::readCharge) else Text(text, Modifier.padding(top = 4.dp, bottom = 6.dp), c.muted, style = Type.small)
         Note(UNPLUG)
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             WideButton("Try now", Modifier.weight(1f), enabled = state != DongleState.Checking && state != DongleState.Reading) { dongle.retry() }
