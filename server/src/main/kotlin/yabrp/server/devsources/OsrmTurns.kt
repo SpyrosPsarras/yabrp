@@ -46,9 +46,11 @@ internal fun turn(step: JsonObject, after: JsonObject? = null): Turn? {
     val angle = out?.let { ((it.getValue("bearing_after").jsonPrimitive.int - (maneuver["bearing_before"]?.jsonPrimitive?.int ?: return@let null) + 540).mod(360) - 180) }
     // The road behind the roundabout, and not the ring itself.
     val onward = if (out == null) step else after
+    // "180: Hurdal, Eidsvoll Verk". The ramp itself often still has the number of the road that it leaves.
+    val sign = text(onward, "destinations") ?: text(step, "destinations")
+    val number = sign?.takeIf { ": " in it }?.substringBefore(": ")?.substringBefore(',')?.trim() ?: roadNumber(onward)
     return Turn(
-        0.0, words, type, modifier, exit, lanes, roadNumber(onward), text(onward, "name").takeIf { roadNumber(onward) == null },
-        (text(onward, "destinations") ?: text(step, "destinations"))?.substringAfter(": ")?.substringBefore(',')?.trim(), text(step, "exits")?.substringBefore(';'), angle,
+        0.0, words, type, modifier, exit, lanes, number, text(onward, "name").takeIf { number == null }, sign?.substringAfter(": ")?.substringBefore(',')?.trim(), text(step, "exits")?.substringBefore(';'), angle,
     )
 }
 
