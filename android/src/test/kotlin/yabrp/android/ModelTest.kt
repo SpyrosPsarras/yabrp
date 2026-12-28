@@ -1,11 +1,9 @@
 package yabrp.android
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -23,6 +21,9 @@ import yabrp.shared.car.CarValues
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanTotals
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
 
 class ModelTest {
     private val saved = mutableMapOf<String, String>()
@@ -37,6 +38,14 @@ class ModelTest {
     private var clock = 1_000L
     private var links = { url: String -> listOf(url) }
 
+    /** The thread of the test is the main thread, as in the app. Answers of the server wait for it and never run beside the test. */
+    private val main = object : CoroutineDispatcher() {
+        val waiting = LinkedBlockingQueue<Runnable>()
+        private val thread = Thread.currentThread()
+        override fun isDispatchNeeded(context: CoroutineContext) = Thread.currentThread() !== thread
+        override fun dispatch(context: CoroutineContext, block: Runnable) = waiting.put(block)
+    }
+
     private var good = "good"
     private val server = TinyServer { asked ->
         when {
@@ -48,13 +57,21 @@ class ModelTest {
         }
     }
 
-    private fun model() = Model(store, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+    private fun model() = Model(store, CoroutineScope(SupervisorJob() + main),
         { if (it == null) MapKey.NONE else MapKey.READY }, { position }, { links(it) }, { clock })
 
     @After
     fun stop() = server.close()
 
-    private fun Model.waitFor(what: (AppState) -> Boolean = { it.busy == null }) = runBlocking { withTimeout(10_000) { state.first(what) } }
+    /** Runs what waits for the main thread until the state is as asked. */
+    private fun Model.waitFor(what: (AppState) -> Boolean = { it.busy == null }): AppState {
+        val end = System.nanoTime() + 30_000_000_000
+        while (!what(state.value)) {
+            val next = main.waiting.poll(end - System.nanoTime(), TimeUnit.NANOSECONDS) ?: throw AssertionError("Still waiting. ${state.value.copy(plan = null)}")
+            next.run()
+        }
+        return state.value
+    }
 
     private fun connected() = model().apply {
         connect(server.url, "good")
@@ -65,7 +82,6 @@ class ModelTest {
     private fun ready() = connected().apply {
         openSearch(1)
         search("trondheim")
-        // The app does all this on the main thread. Here the search ends on its own thread, so wait for its end too.
         pick(waitFor { it.results != null && it.busy == null }.results!!.single())
     }
 
