@@ -356,6 +356,20 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `at sea it refuses far roads and guesses, and takes the plan that starts at the port`() {
+        // The first real drive: roads on land, then a guess that begins at the car. A newer server knows the ship.
+        val answers = ArrayDeque<(yabrp.shared.plan.Plan) -> yabrp.shared.plan.Plan>(
+            listOf({ it }, { it }, { it.copy(estimated = true, turns = emptyList()) }, { it.copy(startsOnShip = true) }),
+        )
+        val taken = mutableListOf<String>()
+        replan = { from -> (answers.removeFirstOrNull() ?: { it }).let { change -> 200 to json.encodeToString(newPlan(from, change).copy(id = "p${5 - answers.size}")) } }
+        drive.start(roadPlan())
+        sail(12) { state.plan!!.id.let { if (it !in taken) taken += it } }
+        assertEquals(listOf("p1", "p5"), taken)
+        assertTrue("${state.status}", state.status!!.onFerry && !state.asks && !state.toRoad && state.noRoad == 0)
+    }
+
+    @Test
     fun `another charger is one tap, and then a question`() {
         demo(roadPlan(), DemoKind.NORMAL, 20.0)
         drive.without("Charger A")

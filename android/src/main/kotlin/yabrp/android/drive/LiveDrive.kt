@@ -432,7 +432,7 @@ class LiveDrive(
         val here = old.position ?: return
         keepLesson()
         follow(response)
-        mutable.update { DriveState(response, it.demo, position = it.position, typed = it.typed, speedKmh = it.speedKmh, replanning = it.replanning, rerouting = it.rerouting, toRoad = !onRoad(response.plan, here)) }
+        mutable.update { DriveState(response, it.demo, position = it.position, typed = it.typed, speedKmh = it.speedKmh, replanning = it.replanning, rerouting = it.rerouting, toRoad = !response.plan.startsOnShip && !onRoad(response.plan, here)) }
         // The plan starts at this battery %. Only a value of the car may count as live.
         tracker?.add(LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon, source = if (old.typed) "manual" else null))
         refresh()
