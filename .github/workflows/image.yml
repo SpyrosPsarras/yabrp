@@ -1,6 +1,6 @@
 name: Image
 
-# A tag such as v1.2.3 publishes ghcr.io/spyrospsarras/yabrp:1.2.3 and :latest.
+# A tag such as v1.2.3 on main publishes ghcr.io/spyrospsarras/yabrp:1.2.3 after the tests, and :latest when no version is higher.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
@@ -12,7 +12,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      latest: ${{ steps.check.outputs.latest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # All branches and tags
+          fetch-depth: 0
+      - id: check
+        run: scripts/release-check "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+
   image:
+    needs: [test, version]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -34,7 +56,7 @@ jobs:
         with:
           images: ghcr.io/spyrospsarras/yabrp
           tags: type=semver,pattern={{version}}
-          flavor: latest=true
+          flavor: latest=${{ needs.version.outputs.latest }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
