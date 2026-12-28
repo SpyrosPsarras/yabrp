@@ -94,6 +94,8 @@ class ChargeStopTest {
         drive(P(0.0, 21.4), each = ::quiet)
         assertTrue(status.pastChargeStop && status.passedChargeStop == null, "$status")
         assertEquals(1_400.0, status.chargeStopM!!, 20.0)
+        assertEquals(plan.stops[1].distanceM, status.openEndM)
+        assertTrue(status.distanceM <= status.openEndM!!)
         drive(P(0.0, 20.35), P(0.06, 20.35), P(0.06, 20.0), kmh = 30.0) {
             quiet()
             assertTrue(status.expectedPercent > 17, "$status")
@@ -102,6 +104,7 @@ class ChargeStopTest {
         dongle = false
         stand(25)
         assertNull(status.chargeStop, "it has been there")
+        assertNull(status.openEndM)
         percent = 65.0
         drive(P(0.06, 20.35), P(0.0, 20.35), P(0.0, 22.0))
         assertEquals(1, tracker.unseenCharge)

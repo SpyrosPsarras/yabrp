@@ -856,6 +856,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, p
             endPercent = reach?.second,
             slower = arrivals.firstOrNull { isAhead(it.index) }?.takeIf { it.percent < limit(plan.stops[it.index]) }?.let { slower(it, now) },
             chargeStop = open,
+            openEndM = open?.let { stopM[it] },
             chargeStopM = open?.let { stop -> place?.let { distanceM(it, at(stop)) } },
             pastChargeStop = past,
             passedChargeStop = passed,

@@ -36,16 +36,22 @@ private const val ON_ROAD_M = 60.0
 class TurnGuide(plan: Plan) {
     private val line = decodePolyline(plan.polyline)
     private val lineM = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
-    private val turns = plan.turns
+    private val all = plan.turns
     private var index = 0
+    private var lastEndM = Double.MAX_VALUE
     private var last: Pair<Double, Double>? = null
     private var said = -1 to 0
 
-    val hasTurns get() = turns.isNotEmpty() && line.size > 1
+    val hasTurns get() = all.isNotEmpty() && line.size > 1
 
     /** The turn ahead, and the sentence to say now, if any. The car is not further on the line than [endM]: the way out of a charger is often the way in. */
     fun at(here: LatLon, utc: Double, endM: Double = Double.MAX_VALUE): Pair<NextTurn, String?> {
         val end = lineM.indexOfFirst { it >= endM }.let { if (it == -1) line.lastIndex else it }
+        // What comes after the stop is not said, not even as "then", before the car was there.
+        val turns = all.indexOfFirst { it.type == "arrive" && it.lineM >= endM - 5 }.let { if (it == -1) all else all.subList(0, it + 1) }
+        // The car was at the stop, so on the same road it is now on the way out.
+        if (endM > lastEndM + 5) index = max(index, lineM.indexOfFirst { it >= lastEndM - 5 })
+        lastEndM = endM
         // A new plan starts from its first point.
         index = min(index, end)
         // First only the road just ahead, because a road can pass the same place twice.

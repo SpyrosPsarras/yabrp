@@ -101,6 +101,8 @@ data class LiveStatus(
     val slower: SlowerAdvice? = null,
     /** The charge stop ahead, by its place in the stops, as long as the car has not been there. */
     val chargeStop: Int? = null,
+    /** Where the road to [chargeStop] ends, in metres of the plan as in [distanceM]. The road after it does not count before the car was there. */
+    val openEndM: Double? = null,
     /** To [chargeStop] in a straight line. Null without a position. */
     val chargeStopM: Double? = null,
     /** The car has driven past [chargeStop] and is still near, so it looks for it or turns round. */
