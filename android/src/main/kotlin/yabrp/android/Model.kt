@@ -64,7 +64,7 @@ data class Place(
     val wish: StopWish = StopWish(),
     /** When Google gave the position. It may stay on the phone for 29 days (design 9.1, P65). Null for one of our own or of the user. */
     val googleMs: Long? = null,
-    /** The link that it came from, to look it up again. */
+    /** The short link that it came from, to look it up again. A long one holds the position itself, so it may not stay. */
     val link: String? = null,
 ) {
     /** The position had to go, and there is no new one yet. This is not the position of the phone. */
@@ -116,6 +116,9 @@ data class Finder(
 data class SavedTrip(val name: String, val stops: List<Place?>)
 
 val HERE = Place("Current position")
+
+/** The name of a shared place without one. Nobody can search for it. */
+private const val PIN = "Pin on the map"
 
 private const val CAR_BATTERY_MOVES = 5
 
@@ -299,9 +302,9 @@ class Model(
         forgetOld()
     }
 
-    /** Google's positions go after 29 days, also when nobody opens the place. Its name and link stay. */
+    /** Google's positions go after 29 days, also when nobody opens the place. Its name and a short link stay. */
     private fun forgetOld() {
-        fun Place.kept() = if (lat != null && googleMs != null && now() - googleMs > KEEP_MS) copy(lat = null, lon = null, placeId = null) else this
+        fun Place.kept() = if (googleMs != null && now() - googleMs > KEEP_MS) copy(lat = null, lon = null, placeId = null, link = link?.takeIf(ShareParser::isShort)) else this
         val old = state.value
         val places = old.places.mapValues { it.value.kept() }
         val trips = old.trips.map { trip -> trip.copy(stops = trip.stops.map { it?.kept() }) }
@@ -337,6 +340,7 @@ class Model(
             val at = runCatching { withContext(Dispatchers.IO) { expand(link) }.reversed().map(ShareParser::parse).firstOrNull { it.kind == ShareKind.PLACE } }.getOrNull()?.places?.singleOrNull()
             if (at?.lat != null && at.lon != null) return place.copy(lat = at.lat, lon = at.lon, googleMs = now())
         }
+        if (place.label == PIN) return null
         val hit = runCatching { client().search(place.label).firstOrNull() }.getOrNull() ?: return null
         return place.copy(lat = hit.lat, lon = hit.lon, placeId = hit.placeId, googleMs = searched())
     }
@@ -990,7 +994,7 @@ class Model(
         val missing = mutableListOf<String>()
         val places = link.places.mapNotNull { place ->
             val name = place.name?.ifBlank { null } ?: words.substringBefore(", ").takeIf { it.isNotEmpty() && link.places.size == 1 }
-            if (place.lat != null && place.lon != null) return@mapNotNull Place(name ?: "Pin on the map", place.lat, place.lon, googleMs = now(), link = url.takeIf { _ -> link.kind == ShareKind.PLACE })
+            if (place.lat != null && place.lon != null) return@mapNotNull Place(name ?: PIN, place.lat, place.lon, googleMs = now(), link = url.takeIf { _ -> link.kind == ShareKind.PLACE && ShareParser.isShort(url) })
             val found = name?.let { client().search(it).firstOrNull() }
             if (found == null) null.also { missing += name ?: "a place without a name" }
             else Place(name, found.lat, found.lon, found.placeId, googleMs = searched()).also { searched += name }

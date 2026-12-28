@@ -363,6 +363,30 @@ class ModelTest {
     }
 
     @Test
+    fun `a long link holds the position itself, so it goes too`() {
+        val long = "https://www.google.com/maps/place/Nidaros+Cathedral/data=!3d63.4269!4d10.3969"
+        val model = connected()
+        model.share(long)
+        model.savePlace("Church", model.waitFor().stops[1]!!)
+        assertNull("only a short link has no position in it", model.state.value.places["Church"]!!.link)
+        // As the version before this one kept them.
+        saved["places"] = Json.encodeToString(mapOf(
+            "Church" to Place("Nidaros Cathedral", 63.4269, 10.3969, googleMs = clock, link = long),
+            "Lost" to Place("Nidaros Cathedral", googleMs = clock, link = long),
+            "Pin" to Place("Pin on the map", 63.4269, 10.3969, googleMs = clock, link = long),
+        ))
+        clock += 30 * 86_400_000L
+        found = """[{"label":"Nidaros Cathedral, Trondheim","lat":63.427,"lon":10.397}]"""
+        val later = model()
+        assertFalse(saved["places"], "63.4269" in saved["places"]!!)
+        later.refresh()
+        val places = later.waitFor { it.notice != null }.places
+        assertEquals(listOf(63.427, 63.427), listOf("Church", "Lost").map { places[it]!!.lat })
+        assertTrue("a pin has no name to search for, so the user has to", places["Pin"]!!.lost && "Pin" in later.state.value.notice!!)
+        assertFalse(saved["places"], "63.4269" in saved["places"]!!)
+    }
+
+    @Test
     fun `a share before the first run waits for it`() {
         val model = model()
         model.share("https://www.google.com/maps/place/Nidaros+Cathedral/data=!3d63.4269!4d10.3969")
