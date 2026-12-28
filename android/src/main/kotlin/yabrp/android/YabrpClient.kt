@@ -16,6 +16,7 @@ import yabrp.shared.api.LiveReply
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
@@ -67,10 +68,10 @@ class YabrpClient(private val server: String, private val code: String, private 
     suspend fun networks(): List<Network> = call("networks")
 
     /** A plan can need several slow sources. */
-    suspend fun plan(request: PlanRequest): PlanResponse = call("plans", json.encodeToString(request), timeoutMs = 180_000)
+    suspend fun plan(request: PlanRequest, why: PlanWhy = PlanWhy.START): PlanResponse = call("plans?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
 
     suspend fun live(planId: String, request: LiveRequest): LiveReply = call("plans/$planId/live", json.encodeToString(request))
-    suspend fun replan(planId: String, request: ReplanRequest): PlanResponse = call("plans/$planId/replan", json.encodeToString(request), timeoutMs = 180_000)
+    suspend fun replan(planId: String, request: ReplanRequest, why: PlanWhy): PlanResponse = call("plans/$planId/replan?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
 
     /** Samples outside a trip. */
     suspend fun telemetry(samples: List<LiveSample>): TelemetryReply = call("telemetry", json.encodeToString(samples))

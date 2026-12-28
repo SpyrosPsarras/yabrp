@@ -31,6 +31,7 @@ import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.LiveStatus
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.geo.distanceM
 import yabrp.shared.live.LiveStep
@@ -97,6 +98,8 @@ data class PlanTrace(
     val correction: Correction = Correction.NONE,
     /** What happened on the road. */
     val live: List<LiveStep> = emptyList(),
+    /** Null when nobody said it, as the page does. */
+    val why: PlanWhy? = null,
 )
 
 /** [result] starts with ok, is an error code, or is "stopped" at the time limit. */
@@ -208,7 +211,7 @@ class Plans(
     }
 
     /** Plans the rest of the trip from here. Null when the plan does not exist. */
-    suspend fun replan(id: String, request: ReplanRequest): PlanResponse? {
+    suspend fun replan(id: String, request: ReplanRequest, why: PlanWhy? = null): PlanResponse? {
         val old = saved(id) ?: return null
         val trip = trip(old)
         val now = clock()
@@ -230,7 +233,7 @@ class Plans(
         }
         val wishes = old.trace.request.preferences
         val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + request.without))
-        val response = create(plan, old.vehicle, replan, id)
+        val response = create(plan, old.vehicle, replan, id, why)
         trip.lock.withLock {
             val status = trip.tracker.status()
             trip.note(
@@ -281,14 +284,14 @@ class Plans(
     }
 
     @OptIn(ExperimentalUuidApi::class)
-    suspend fun create(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, replanOf: String? = null): PlanResponse {
+    suspend fun create(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, replanOf: String? = null, why: PlanWhy? = null): PlanResponse {
         val landing = if (replan?.onShip == true) null else landing(request, replan?.headingDeg)
-        if (landing == null) return make(request, vehicle, replan, replanOf)
+        if (landing == null) return make(request, vehicle, replan, replanOf, why)
         // The car can only go on from the port. The road of the plan before says nothing about it.
         val port = Stop(landing.port.lat, landing.port.lon, "Ferry port")
         val there = request.copy(stops = listOf(port) + request.stops.drop(1), departure = clock().plusSeconds(landing.seconds.toLong()).toKotlinInstant())
         val note = "You are on ${if (landing.ferry.isBlank()) "a ferry" else "the ferry ${landing.ferry}"}. The plan starts at the port, in about ${(landing.seconds / 60).roundToInt()} minutes"
-        return make(there, vehicle, Replan(replan?.correction ?: Correction.NONE, null, onShip = true), replanOf, note)
+        return make(there, vehicle, Replan(replan?.correction ?: Correction.NONE, null, onShip = true), replanOf, why, note)
     }
 
     /** Where a car on board gets off. A trip for later does not start on a ship. */
@@ -302,7 +305,7 @@ class Plans(
         }
     }
 
-    private suspend fun make(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, replanOf: String?, note: String? = null): PlanResponse {
+    private suspend fun make(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, replanOf: String?, why: PlanWhy?, note: String? = null): PlanResponse {
         dropOldTrips()
         val id = Uuid.generateV7().toString()
         val created = clock()
@@ -322,9 +325,9 @@ class Plans(
         val plan = planned.plan.run { copy(startsOnShip = replan?.onShip == true, note = listOfNotNull(note, this.note).joinToString(". ").ifEmpty { null }) }
             .let { amenities?.addTo(it) ?: it }
         val durationMs = calls.passedMs()
-        val trace = PlanTrace(id, created.toString(), request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction)
+        val trace = PlanTrace(id, created.toString(), request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction, why = why)
         // The reason can name a place, so it is only in the trace.
-        log.info("plan {} {} {} stops={} calls={} ms={}", id, plan.status.name.lowercase(), plan.code ?: "-", plan.stops.size, trace.calls.size, durationMs)
+        log.info("plan {} {} {} stops={} calls={} ms={} why={} by={}", id, plan.status.name.lowercase(), plan.code ?: "-", plan.stops.size, trace.calls.size, durationMs, why?.name?.lowercase() ?: "-", why?.run { if (byDriver) "driver" else "yabrp" } ?: "-")
         val trip = planned.drive?.let { Trip(id, plan, it, created) }
         metrics.add("yabrp_plans_total", "status", plan.status.name.lowercase())
         metrics.add("yabrp_plan_seconds_sum", amount = durationMs / 1000.0)

@@ -224,6 +224,38 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `more battery than planned is no news after a charge that the driver made, and is when it comes later`() {
+        // A second charger 80 km after the first one.
+        val plan = roadPlan(chargerKm = 60, endKm = 200).run {
+            val (first, end) = plan.stops[1] to plan.stops[2]
+            val there = at(140.0)
+            val second = first.copy(name = "Charger B", lat = there.lat, lon = there.lon, distanceM = 80_000.0, driveMinutes = 53.3, arrivalPercent = plan.battery.last { it.distanceM == 140_000.0 }.percent, charger = first.charger!!.copy(id = "b"))
+            copy(plan = plan.copy(stops = listOf(plan.stops[0], first, second, end.copy(distanceM = 60_000.0, driveMinutes = 40.0))))
+        }
+        replan = { 200 to json.encodeToString(newPlan(it) { new -> new.copy(totals = PlanTotals(100_000.0, 1.0, 0.0, 1.0)) }) }
+        var utc = 1_000.0
+        fun drive(km: Double, percent: Double, kmh: Double = 90.0) { utc += 40; at(km).let { drive.add(LiveSample(utc, percent, speed = kmh, lat = it.lat, lon = it.lon)) }; main.idle() }
+        fun charge(to: Double) {
+            server.asked.clear()
+            drive.start(plan)
+            for (km in 50..60) drive(km.toDouble(), plan.plan.battery.last { it.distanceM == km * 1000.0 && it.percent < 80 }.percent)
+            for (i in 0..30) drive(60.0, to, kmh = 0.0)
+            // Before the charge it may ask, because the driver could skip that stop.
+            server.asked.clear()
+        }
+        fun left(km: Int) = 80 - (km - 60) * (80 - plan.plan.stops[2].arrivalPercent!!) / 80
+        charge(98.0)
+        for (km in 61..100) drive(km.toDouble(), left(km) + 18)
+        assertEquals("the tracker sees it", NoticeKind.SURPLUS, state.status!!.notices.single().kind)
+        assertNull(state.notice)
+        assertEquals("and no plan is asked for", emptyList<String>(), server.asked.map { it.line }.filter { "/replan" in it })
+        // It charged as planned, and the battery lasts better than planned on the way.
+        charge(80.0)
+        for (km in 61..100) drive(km.toDouble(), left(km) + if (km < 80) 0.0 else 20.0)
+        main.until({ server.asked.any { "/replan?why=surplus" in it.line } }) { state.copy(plan = null) }
+    }
+
+    @Test
     fun `off the road it follows a new one without a question`() {
         val beside = encodePolyline(List(40) { at(20.0 + it, eastKm = 3.0) })
         // Not faster than the first one, so more battery than planned is no question either.
@@ -413,13 +445,13 @@ class LiveDriveTest {
         demo(roadPlan(), DemoKind.NORMAL, 20.0)
         drive.goTo(yabrp.shared.plan.Stop(60.5, 10.0, "Charger B", chargeHere = true))
         waitFor { it.offer != null }
-        val asked = json.decodeFromString<PlanRequest>(server.asked.last { "/plans " in it.line }.body)
+        val asked = json.decodeFromString<PlanRequest>(server.asked.last { "/plans?" in it.line }.body)
         assertEquals(listOf("Your position", "Charger B", "End"), asked.stops.map { it.label })
         assertTrue(asked.stops[1].chargeHere)
         drive.ignore()
         drive.without("Charger A")
         waitFor { it.offer != null }
-        assertTrue("Charger A" in json.decodeFromString<PlanRequest>(server.asked.last { "/plans " in it.line }.body).preferences.excludedChargers)
+        assertTrue("Charger A" in json.decodeFromString<PlanRequest>(server.asked.last { "/plans?" in it.line }.body).preferences.excludedChargers)
     }
 
     @Test

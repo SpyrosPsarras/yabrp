@@ -137,7 +137,7 @@ fun DriveState.sceneKey(): List<Any?> {
     val now = status
     val still = atCharger
     return listOf(
-        plan?.id, goal() != null, asks, low?.kind, low?.stopIndex, offer?.response?.id, passed, still, now?.stops?.lastOrNull()?.arrivalPercent?.toInt(), now?.offRoute,
+        plan?.id, ahead.firstOrNull()?.index, goal() != null, asks, low?.kind, low?.stopIndex, offer?.response?.id, passed, still, now?.stops?.lastOrNull()?.arrivalPercent?.toInt(), now?.offRoute,
         // The road starts at the car.
         ((now?.distanceM ?: 0.0) / 500).toInt(), others().map { it.stop.charger!!.id }, if (still) ((now?.reachM ?: 0.0) / 1_000).toInt() to now?.endPercent?.toInt() else null,
     )

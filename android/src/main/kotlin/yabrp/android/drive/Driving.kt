@@ -33,6 +33,7 @@ import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.Position
 import yabrp.shared.api.RoadRequest
 import yabrp.shared.geo.LatLon
@@ -193,7 +194,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         if (words != null) say(words)
         // A few fixes in a row, because one can be wrong. At a charger or a ferry port no road of the plan is close.
         lost = if (next.turn != null || now.run { atCharger || atPort || (ahead.firstOrNull()?.distanceM ?: 0.0) < 500 && goal() == null || (speedKmh ?: 0.0) < STANDS_KMH }) 0 else lost + 1
-        if (lost >= 3) live.reroute()
+        if (lost >= 3) live.reroute(PlanWhy.NO_TURNS)
         // The live drive asks for the way back by itself.
         val past = now.status?.pastChargeStop == true
         if (past && !toldPast) say("You passed the charger. Turn back when you can")

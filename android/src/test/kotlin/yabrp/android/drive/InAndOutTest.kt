@@ -20,12 +20,13 @@ import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.Turn
 import kotlin.math.pow
 
-/** An invented place: the road leaves the main road, passes the charger behind a fence, leads around to it, and goes out the same way. */
-fun inAndOut(): PlanResponse {
+/** An invented place: the road leaves the main road, passes the charger behind a fence, leads around to it, and goes out the same way, or [through] to the main road. */
+fun inAndOut(through: Boolean = false): PlanResponse {
     // In km: north on the main road, then east past the charger, around, and back to it.
     val road = (0..38).map { it.toDouble() to 0.0 } + listOf(39.0 to 0.0, 39.0 to 0.3, 39.0 to 0.6, 39.3 to 0.6)
     val spur = listOf(39.3 to 0.4, 39.12 to 0.4)
-    val line = road + spur + spur.first() + road.drop(39).reversed() + (40..80).map { it.toDouble() to 0.0 }
+    val out = if (through) listOf(39.12 to 0.2, 39.3 to 0.0) else listOf(spur.first()) + road.drop(39).reversed()
+    val line = road + spur + out + (40..80).map { it.toDouble() to 0.0 }
     // One degree to the east is half as long there, and at() counts for that.
     val points = line.map { (north, east) -> at(north, east) }
     val metres = points.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
@@ -122,6 +123,69 @@ class InAndOutTest {
             assertEquals("$metres: no way back", 800.0 - metres, length, 8.0)
             near = near.from(car, anywhere = false) ?: near
         }
+    }
+
+    /** The demo gives an exact position each second. The map does the same as here: a new scene when its key changes, and between two of them a shorter line. */
+    private fun holes(plan: yabrp.shared.plan.Plan, kind: DemoKind): List<String> {
+        val live = LiveDrive(kotlinx.coroutines.CoroutineScope(yabrp.android.MainThread()), { yabrp.android.YabrpClient("http://127.0.0.1:1", "") }, { null }, {})
+        live.start(PlanResponse("p", plan), demo = true)
+        val demo = DemoDrive(plan, kind, 2_000.0)
+        val stop = plan.stops[1].let { LatLon(it.lat, it.lon) }
+        var key: List<Any?>? = null
+        var near = emptyList<Pair<Double, Double>>()
+        var stood = false
+        var after = 0
+        val holes = mutableListOf<String>()
+        while (after < 180) {
+            val state = live.state.value
+            val away = state.position?.let { distanceM(it, stop) } ?: 1e6
+            val sample = demo.next(if (away > 3_000 && !stood || state.atCharger) 5.0 else 1.0) ?: break
+            live.add(sample)
+            val now = live.state.value
+            if (now.sceneKey() != key) {
+                key = now.sceneKey()
+                near = driveScene(now).road.splitAt(3_000.0).first
+            }
+            if (now.atCharger || plan.stops[1].charger == null && away < 100) stood = true
+            if (now.atCharger || (now.speedKmh ?: 0.0) < 5) continue
+            if (stood) after++
+            val car = LatLon(sample.lat!!, sample.lon!!)
+            val line = near.takeIf { it.size > 1 }?.under(car, car).orEmpty()
+            val metres = line.zipWithNext { a, b -> distanceM(LatLon(a.first, a.second), LatLon(b.first, b.second)) }.sum()
+            val gap = line.firstOrNull()?.let { distanceM(LatLon(it.first, it.second), car) }
+            if (gap == null || gap > 5 || metres < 1 && stood) holes += "${if (stood) "$after s after the stop" else "before"}: gap $gap, line $metres m, next ${now.ahead.firstOrNull()?.index}, passed ${now.passed}, open ${now.status?.chargeStop}"
+            near = near.takeIf { it.size > 1 }?.from(car, anywhere = false) ?: near
+        }
+        assertTrue("the car was there and drove on", stood && after > 100)
+        return holes
+    }
+
+    /** One more place of the user, [metres] after the charger. */
+    private fun yabrp.shared.plan.Plan.withPlace(metres: Double): yabrp.shared.plan.Plan {
+        val line = decodePolyline(polyline)
+        val here = cuts(line, stops, turns)[1] + metres
+        val along = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+        val i = along.indexOfLast { it <= here }
+        val part = (here - along[i]) / (along[i + 1] - along[i])
+        val place = stops[1].copy(kind = yabrp.shared.plan.StopKind.STOP, name = "Place", lat = line[i].lat + (line[i + 1].lat - line[i].lat) * part, lon = line[i].lon + (line[i + 1].lon - line[i].lon) * part, distanceM = metres, driveMinutes = 0.1, arrivalPercent = 80.0, departurePercent = 80.0, chargeMinutes = 0.0, charger = null)
+        val at = turns.indexOfFirst { it.type == "depart" } + 1
+        return copy(stops = listOf(stops[0], stops[1], place, stops[2].copy(distanceM = stops[2].distanceM - metres)), turns = turns.take(at) + Turn(here, "Arrive at Place", "arrive") + Turn(here, "Drive", "depart") + turns.drop(at))
+    }
+
+    @Test
+    fun `the line starts at the car also after a place without a charge`() {
+        val plain = inAndOut(through = true).plan.run { copy(stops = stops.mapIndexed { i, it -> if (i == 1) it.copy(kind = yabrp.shared.plan.StopKind.STOP, name = "Shop", chargeMinutes = 0.0, charger = null) else it }) }
+        val found = holes(plain, DemoKind.NORMAL).map { "shop, $it" } + holes(inAndOut(through = true).plan.withPlace(45.0), DemoKind.NORMAL).map { "place after the charger, $it" }
+        assertTrue("${found.size} holes:\n" + found.joinToString("\n"), found.isEmpty())
+    }
+
+    @Test
+    fun `the line starts at the car in each second, before a charge and after it`() {
+        fun charge(plan: yabrp.shared.plan.Plan, minutes: Double) = plan.copy(stops = plan.stops.mapIndexed { i, it -> if (i == 1) it.copy(chargeMinutes = minutes) else it })
+        val found = listOf(false, true).flatMap { through -> listOf(30.0, 1.0).flatMap { minutes -> DemoKind.entries.flatMap { kind ->
+            holes(charge(inAndOut(through).plan, minutes), kind).map { "${if (through) "through" else "back"}, $minutes min, $kind, $it" }
+        } } }
+        assertTrue("${found.size} holes:\n" + found.joinToString("\n"), found.isEmpty())
     }
 
     @Test

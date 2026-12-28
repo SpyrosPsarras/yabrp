@@ -172,6 +172,24 @@ data class Notice(
     val text: String,
 )
 
+/** Who asked for a plan, for the log. It comes as ?why= in the address, because a server from before it refuses fields that it does not know. */
+@Serializable
+enum class PlanWhy(val byDriver: Boolean = false) {
+    /** The driver made the trip, or tapped "Plan again from here". */
+    START(true), REPLAN(true),
+    /** Another place to go to, a trip without this charger, or another charger in place of one that is not there. */
+    PLACE(true), CHARGER(true), OTHERS(true),
+    /** Accepted when the exit was behind the car already, so the same wish went out once more. */
+    LATE(true),
+    /** The two warnings of the battery. */
+    LOW, SURPLUS,
+    OFF_ROAD, PAST_CHARGER,
+    /** Beside the road of the plan for a few positions, too near to count as off the road. */
+    NO_TURNS,
+    /** The road of the plan is a guess. */
+    GUESS,
+}
+
 /** Plans the rest of a trip from here. */
 @Serializable
 data class ReplanRequest(

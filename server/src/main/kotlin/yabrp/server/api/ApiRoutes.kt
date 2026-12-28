@@ -71,6 +71,7 @@ import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.Position
+import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.RoadReply
 import yabrp.shared.api.RoadRequest
@@ -220,7 +221,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
             val request = read<PlanRequest>()
             val vehicle = find(request.vehicleId) ?: throw badRequest("The server does not know this car")
             vehicle.facts.problem(request.car)?.let { throw badRequest(it) }
-            call.respond(plans.create(request, vehicle.with(request.car)))
+            call.respond(plans.create(request, vehicle.with(request.car), why = why()))
         }
         post("/places/at") {
             val here = read<Position>()
@@ -289,7 +290,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
             call.respond(plans.live(call.parameters["id"]!!, request) ?: throw notFound("This plan"))
         }
         post("/plans/{id}/replan") {
-            call.respond(plans.replan(call.parameters["id"]!!, read<ReplanRequest>()) ?: throw notFound("This plan"))
+            call.respond(plans.replan(call.parameters["id"]!!, read<ReplanRequest>(), why()) ?: throw notFound("This plan"))
         }
         post("/telemetry") {
             val body = json()
@@ -331,6 +332,9 @@ private val lenient = Json { ignoreUnknownKeys = true }
 private val sampleFields = LiveSample.serializer().descriptor.elementNames.toSet()
 
 private fun unknownFields(samples: JsonElement?) = (samples as? JsonArray).orEmpty().sumOf { sample -> (sample as? JsonObject)?.keys.orEmpty().count { it !in sampleFields } }
+
+/** Anything else counts as not said, so that nothing foreign gets into the log. */
+private fun RoutingContext.why() = call.request.queryParameters["why"]?.let { said -> PlanWhy.entries.find { it.name.lowercase() == said } }
 
 private suspend inline fun <reified T> RoutingContext.read(): T = decode(json(), Json)
 
