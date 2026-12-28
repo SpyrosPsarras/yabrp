@@ -2,7 +2,12 @@ package yabrp.android
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -287,6 +292,45 @@ class ScreensTest {
         text("150 kW").performScrollTo().assertIsDisplayed()
         picture("08-plan-stops")
     }
+
+    /** Each text under the battery slider stays on one line, whole and beside the others, for a typed value, the car and an estimate. */
+    private fun batteryRow() {
+        app.runOnUiThread { model.setLook(Look.DARK) }
+        app.onAllNodesWithText("Server address")[0].performTextInput(server.url)
+        tap("Connect")
+        tap("Allow")
+        tap("Volkswagen e-Golf 2019")
+        val old = System.currentTimeMillis() - 6 * 60_000
+        val cases = listOf(
+            { model.setBattery(72); model.carBattery(CarBattery(16.0, live = false, atMs = old)) },
+            { model.useCarBattery(); model.carBattery(CarBattery(64.0, live = true, atMs = old)) },
+            { model.setBattery(40) },
+        )
+        cases.forEachIndexed { i, case ->
+            app.runOnUiThread(case)
+            app.waitForIdle()
+            picture("60-battery-$i")
+            val texts = app.onAllNodes(hasAnyAncestor(hasTestTag("start battery")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+            assertEquals("a word and a chip", if (i == 1) 1 else 2, texts.size)
+            texts.forEach { node ->
+                val layouts = mutableListOf<TextLayoutResult>()
+                node.config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+                val layout = layouts.single()
+                val words = layout.layoutInput.text.text
+                assertEquals("\"$words\" on one line", 1, layout.lineCount)
+                assertFalse("\"$words\" is cut", layout.isLineEllipsized(0))
+                assertTrue("\"$words\" is wider than its place", layout.size.width <= node.boundsInRoot.width + 1)
+            }
+            val boxes = texts.map { it.boundsInRoot }
+            boxes.forEachIndexed { n, a -> boxes.drop(n + 1).forEach { b -> assertFalse("texts lie over each other", a.overlaps(b)) } }
+        }
+    }
+
+    @Test @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun `the battery row on a narrow phone`() { name = "320"; batteryRow() }
+
+    @Test @Config(qualifiers = "w320dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `the battery row on a narrow phone with the largest text`() { name = "320-largest"; batteryRow() }
 
     @Test
     fun `a finger on the list opens the sheet first`() {

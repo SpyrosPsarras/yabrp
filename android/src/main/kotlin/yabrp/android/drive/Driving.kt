@@ -238,7 +238,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                 recorder.add(state)
                 lookForRoads(state)
                 val status = state.status
-                if (status != null && !status.batteryLive && !state.demo) app.model.carBattery(CarBattery(status.batteryPercent, live = false, atMs = System.currentTimeMillis()))
+                if (status?.batteryLive != true && !state.demo) app.model.carEstimate(status?.batteryPercent?.takeIf { state.running && !state.atCharger })
             }
         }
         scope.launch {

@@ -178,6 +178,7 @@ class DrivingTest {
         service.get().onStartCommand(Intent("yabrp.STOP"), 0, 2)
         wait(1.0)
         assertFalse(state.running)
+        assertNull("an estimate does not outlive its drive: the car may charge now", app.model.state.value.carBattery)
         assertTrue(shown.isStoppedBySelf)
         val place = driving.live.state.value
         goTo(2.0)

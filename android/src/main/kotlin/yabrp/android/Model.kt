@@ -645,6 +645,12 @@ class Model(
 
     fun carBattery(value: CarBattery) = set { copy(carBattery = value, battery = if (batteryTyped) battery else value.percent.roundToInt()) }
 
+    /** The estimate of a running drive, or null when it cannot be true any more: at a charge stop, or after the drive. A value read from the car stays. */
+    fun carEstimate(percent: Double?) {
+        if (percent != null) return carBattery(CarBattery(percent, live = false, atMs = now()))
+        if (state.value.carBattery?.live == false) set { copy(carBattery = null) }
+    }
+
     fun useCarBattery() = set { copy(batteryTyped = false, battery = carBattery?.percent?.roundToInt() ?: battery) }
 
     /** The position of the phone, for a list of what is near. */
