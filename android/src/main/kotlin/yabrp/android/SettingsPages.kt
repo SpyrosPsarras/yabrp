@@ -62,7 +62,7 @@ import yabrp.shared.plan.FixedWeather
 
 /** Pages above the map. OPTIONS and PLACE come from the bottom, the others fill the screen. */
 enum class Page(val title: String) {
-    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE_TEST("Dongle test"),
+    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE_TEST("Dongle test"), OWN_CAR("Own car"),
 }
 
 /** The open pages, so that Back goes to the page before. */
@@ -131,6 +131,10 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 
         Page.VEHICLE -> {
             Heading("Your car")
+            ListBox(listOfNotNull(
+                if (state.vehicle?.own == true) ({ Item(R.drawable.ic_settings, "Change car") { pages.open(Page.OWN_CAR, OwnCarStart.CHANGE.ordinal) } }) else null,
+                { Item(R.drawable.ic_add, "New own car") { pages.open(Page.OWN_CAR, OwnCarStart.CHOSEN.ordinal) } },
+            ))
             Cars(state, model)
             Loads(state, model)
             CarNumbers(state, model)
@@ -219,6 +223,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.DRIVE -> state.drives.getOrNull(pages.place)?.let { record -> OneDrive(record) { pages.back(); model.forgetDrive(record) } }
 
         Page.DONGLE_TEST -> DongleTest()
+
+        Page.OWN_CAR -> OwnCar(state, model, OwnCarStart.entries[pages.place], { pages.back(); pages.open(Page.OWN_CAR, OwnCarStart.EMPTY.ordinal) }, pages::back)
 
         Page.LOOK -> {
             Segments("Appearance", Look.entries.map { it to it.label }, state.look, model::setLook)
@@ -311,7 +317,7 @@ private fun Cars(state: AppState, model: Model) {
         Note(state.busy ?: "There is no car to choose from. Check the connection to your server.")
         if (state.busy == null) WideButton("Try again", tap = model::loadCars)
     } else ListBox(state.vehicles.map { car ->
-        { Item(R.drawable.ic_car, car.name, Modifier.semantics { selected = car.id == state.vehicle?.id }, end = R.drawable.ic_check.takeIf { car.id == state.vehicle?.id }) { model.chooseCar(car) } }
+        { Item(R.drawable.ic_car, car.name, Modifier.semantics { selected = car.id == state.vehicle?.id }, value = if (car.own) "Own" else "", end = R.drawable.ic_check.takeIf { car.id == state.vehicle?.id }) { model.chooseCar(car) } }
     })
 }
 
