@@ -167,17 +167,17 @@ fun Badge(text: String, modifier: Modifier = Modifier, bad: Boolean = false) {
 fun Message(text: String, bad: Boolean = false, title: String? = null, action: (@Composable () -> Unit)? = null) {
     val c = LocalColours.current
     val more = text.substringAfter('\n', "").trim()
-    Row(
-        Modifier.fillMaxWidth().clip(CARD).background(if (bad) c.badSoft else c.card).padding(14.dp).semantics { liveRegion = if (bad) LiveRegionMode.Assertive else LiveRegionMode.Polite },
-        Arrangement.spacedBy(10.dp),
-    ) {
-        Sign(if (bad) R.drawable.ic_triangle_alert else R.drawable.ic_info, if (bad) c.bad else c.muted)
-        Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
-            title?.let { Text(it, color = c.text, style = Type.strong) }
-            Text(text.substringBefore('\n'), color = c.text, style = Type.text)
-            action?.let { Box(Modifier.padding(top = 8.dp)) { it() } }
+    Column(Modifier.fillMaxWidth().clip(CARD).background(if (bad) c.badSoft else c.card).padding(14.dp).semantics { liveRegion = if (bad) LiveRegionMode.Assertive else LiveRegionMode.Polite }) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            // The button of the info tap has the same symbol, and one is enough.
+            if (bad || more.isEmpty()) Sign(if (bad) R.drawable.ic_triangle_alert else R.drawable.ic_info, if (bad) c.bad else c.muted)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                title?.let { Text(it, color = c.text, style = Type.strong) }
+                Text(text.substringBefore('\n'), color = c.text, style = Type.text)
+            }
+            if (more.isNotEmpty()) Info(more)
         }
-        if (more.isNotEmpty()) Info(more)
+        action?.let { Box(Modifier.padding(top = 8.dp)) { it() } }
     }
 }
 

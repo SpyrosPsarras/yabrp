@@ -98,7 +98,7 @@ class LiveService : Service() {
             channels(context)
             val stop = PendingIntent.getService(context, 0, Intent(context, LiveService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
             return NotificationCompat.Builder(context, ONGOING).setSmallIcon(R.drawable.ic_navigate).setContentTitle(title).setContentText(text)
-                .setContentIntent(openPhone(context)).setOngoing(true).setSilent(true).setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .setContentIntent(openPhone(context)).setOngoing(true).setSilent(true).setShowWhen(false).setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .addAction(0, if (state.running) "End drive" else "Stop", stop).apply { ongoingPart(state)?.let { setProgress(100, it, false) } }
                 .apply { context.driving.turn.value?.let { turn -> turnFor(context, this, turn) } }.build()
         }

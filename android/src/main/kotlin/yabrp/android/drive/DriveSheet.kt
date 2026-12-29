@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,12 +33,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -113,14 +118,12 @@ private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
     if (live.looksForRoad) return@Column Grey()
     val minutes = live.minutesToNext()
     val now = System.currentTimeMillis()
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        for (value in listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM))) Text(value, color = c.text, style = ROW, maxLines = 1)
-        if (live.demo) Badge("Demo")
-    }
+    Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
     Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
         // The card has the name when the charger is near. Then its plugs are here.
         Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = HEAD, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (live.demo) Badge("Demo")
         Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
         Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW)
     }
@@ -133,6 +136,21 @@ private fun Slower(text: String, modifier: Modifier = Modifier) = Row(
 ) {
     Sign(R.drawable.ic_turtle, LocalColours.current.bad)
     Text(text, color = LocalColours.current.text, style = Type.strong)
+}
+
+/** Side by side and each one whole: "02:52", "1 h 38 min", "147 km". With large text long ones get as small as the room needs. */
+@Composable
+fun Numbers(values: List<String>) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val needed = values.sumOf { measurer.measure(it, ROW, maxLines = 1).size.width } + (values.size - 1) * with(density) { 12.dp.toPx() }
+    val share = minOf(1f, constraints.maxWidth / needed)
+    // In real sizes, because Android makes large letters grow less than small ones.
+    val size = with(density) { ROW.fontSize.toPx() } / density.density * share
+    CompositionLocalProvider(LocalDensity provides Density(density.density, 1f)) {
+        val style = ROW.copy(fontSize = size.sp, lineHeight = (size * 1.27f).sp)
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { for (value in values) Text(value, color = LocalColours.current.text, style = style, maxLines = 1) }
+    }
 }
 
 /** Stands in for numbers that are on their way. */
