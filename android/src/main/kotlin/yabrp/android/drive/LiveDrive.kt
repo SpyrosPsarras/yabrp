@@ -632,7 +632,8 @@ class LiveDrive(
             val ahead = if (fromHere || status.offRoute || status.pastChargeStop || lostRoad(old)) 0.0 else leadM(old.speedKmh, answerS, thinkS)
             val heading = heading.takeIf { ahead == 0.0 && (old.speedKmh ?: 0.0) >= STANDS_KMH }
             val response = plan(plan, status, here, why) { request -> wish(request.copy(aheadM = ahead, headingDeg = heading)) }
-            answerS = max(1.0, time - since)
+            // Never below the first guess: one fast answer said nothing about the next one, and a slow line would then answer too late.
+            answerS = max(FIRST_ANSWER_S * if (old.demo) DEMO_ANSWER_TIMES else 1, time - since)
             val now = state.value
             val then = now.status
             if (now.plan !== plan || then == null || problem(response.plan) != null) return Answer(response, status, Double.MAX_VALUE)

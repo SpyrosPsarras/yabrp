@@ -20,6 +20,7 @@ import yabrp.android.drive.roadPlan
 import yabrp.android.network
 import yabrp.android.networkChanged
 import yabrp.shared.api.LiveSample
+import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.geo.encodePolyline
 import java.util.concurrent.CountDownLatch
@@ -100,5 +101,21 @@ class SlowNetworkTest {
         assertEquals(2, backend.asked.count { "off_road" in it.line })
         assertEquals(0, state.noRoad)
         networkChanged(null)
+    }
+
+    /** One fast answer must not make the next new plan begin so close that a slow line brings it too late. */
+    @Test
+    fun `after a fast answer the next new plan still begins far enough ahead`() {
+        gate("replan").countDown()
+        drive.start(roadPlan())
+        for (i in 0..12) drive.add(at(10.0 + i * 0.139).let { LiveSample(3_000.0 + i * 5, 80.0, speed = 100.0, lat = it.lat, lon = it.lon) })
+        drive.replan()
+        main.idle()
+        drive.add(at(12.0).let { LiveSample(3_070.0, 80.0, speed = 100.0, lat = it.lat, lon = it.lon) })
+        drive.replan()
+        main.idle()
+        val ahead = backend.asked.filter { "why=replan" in it.line }.map { json.decodeFromString<ReplanRequest>(it.body).aheadM }
+        // 29 s at 100 km/h, as before the first answer. A lead learned from that instant answer would be 20 s, 556 m.
+        assertTrue("$ahead", ahead.size >= 2 && ahead.last() >= 800.0)
     }
 }
