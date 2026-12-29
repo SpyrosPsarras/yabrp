@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -20,7 +21,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.Json
 import org.junit.After
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -105,6 +108,11 @@ class VehiclePageTest {
     fun `the switch of the dongle is there without scrolling with the largest text on a narrow phone`() {
         open()
         picture("60-vehicle-large")
+        app.onNodeWithText("190 Wh/km").performScrollTo()
+        picture("60-vehicle-large-numbers")
+        val number = app.onNodeWithText("190 Wh/km").getUnclippedBoundsInRoot()
+        assertTrue("on one line: $number", number.bottom - number.top < 60.dp)
+        app.onNodeWithText(golf.name).performScrollTo()
         theSwitch().assertIsDisplayed()
     }
 
