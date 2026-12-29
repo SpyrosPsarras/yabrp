@@ -587,6 +587,8 @@ class ScreensTest {
         toPlan(Look.DARK)
         app.runOnUiThread { app.activity.driving.begin(model.state.value.plan!!, app.activity) }
         for (i in 1..5) moves(i * 0.5)
+        assertEquals("the plan was open when the car began to move", Screen.NAVIGATION, model.state.value.screen)
+        assertTrue("nobody tapped, so nothing needs a reason", app.onAllNodesWithText("Locked while driving").fetchSemanticsNodes().isEmpty())
         app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
         app.waitForIdle()
         assertEquals("Back leaves the drive while the car moves", Screen.NAVIGATION, model.state.value.screen)

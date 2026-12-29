@@ -69,7 +69,7 @@ class OsmImporterTest {
             dir.resolve("cache").toFile().deleteRecursively()
             return import().single().name
         }
-        assertEquals("Recharge McDonald's Munkedal", name(""""brand":"Recharge","description":"Recharge McDonald's Munkedal""""))
+        assertEquals("Recharge McDonald's Exampletown", name(""""brand":"Recharge","description":"Recharge McDonald's Exampletown""""))
         assertEquals("InCharge", name(""""description":"InCharge""""))
         assertEquals("Real name", name(""""name":"Real name","description":"Something""""))
         // These say nothing about the place.

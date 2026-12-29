@@ -53,6 +53,9 @@ val json = Json { ignoreUnknownKeys = true }
 /** Where calls to the network wait for their answer. The tests put their own here, which knows when none is on its way. */
 internal var network: CoroutineDispatcher = Dispatchers.IO
 
+/** The tests put one here that asks for gzip and unpacks it, as Android does by itself and Java does not. */
+internal var connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
+
 /** The default network of the phone, as ConnectivityManager names it. Null without one. */
 @Volatile
 private var onNetwork: Any? = null
@@ -171,7 +174,7 @@ class YabrpClient(private val server: String, private val code: String, private 
     }
 
     private fun send(path: String, body: String?, timeoutMs: Int, method: String, waiting: Pending, gzip: Boolean): Pair<Int, String> {
-        val connection = try { URL("$server/api/v1/$path").openConnection() as HttpURLConnection } catch (_: IOException) { throw unreachable() }
+        val connection = try { connect(URL("$server/api/v1/$path")) } catch (_: IOException) { throw unreachable() }
         var connected = false
         waiting.connection = connection
         try {

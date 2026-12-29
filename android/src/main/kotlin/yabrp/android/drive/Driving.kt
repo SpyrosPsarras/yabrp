@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -131,17 +132,14 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** The phone has no internet. */
     val offline = MutableStateFlow(false)
 
+    private val networks = MutableStateFlow(0)
+
     private fun watchNetwork() {
         val network = app.getSystemService(ConnectivityManager::class.java) ?: return
         offline.value = network.activeNetwork == null
         networkChanged(network.activeNetwork)
         network.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(it: Network) {
-                offline.value = false
-                networkChanged(it)
-                // Another network can answer what the old one did not.
-                scope.launch { live.wake() }
-            }
+            override fun onAvailable(it: Network) { offline.value = false; networkChanged(it); networks.update { n -> n + 1 } }
             override fun onLost(it: Network) { offline.value = true; networkChanged(null) }
         })
     }
@@ -333,9 +331,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     init {
         watchNetwork()
+        // A plan that waits for a pause goes out at once with the network back. LiveDrive.online is the one rule for it.
+        scope.launch { networks.drop(1).collect { live.online() } }
         gps.onPlace = { place.value = it }
-        // A plan that waits for a pause after answers that brought nothing goes out at once with the network back.
-        scope.launch { offline.collect { if (!it) live.wake() } }
         dongle.movement = { gps.moving }
         scope.launch {
             // Null without a drive.

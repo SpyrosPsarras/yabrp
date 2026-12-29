@@ -316,6 +316,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     /** The battery is a guess after a time in which the car was silent, so the next value of the car counts as it is. */
     private var guessed = false
 
+    /** Then heating or a charger can have changed the battery too, and not only the road. */
+    private var stoodSilent = false
+
     private val book = LessonBook(fullWh)
 
     /** The car has told its battery by itself, so it is not only the driver who types it. */
@@ -484,7 +487,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     /** The driver typed what the dashboard shows. It is right, and there are few of them, so each one teaches, also at a stop. */
     private fun typed(value: Double) {
         val far = abs(value - percent(estimateWh())) > max(TYPED_POINTS, 4 * doubtNow(road.between(markM, along).drivingWh(speed)))
-        val unknownRoad = relevel && (soc != null || startedOnTheWay) || fixTime?.let { time - it > FRESH_FIX_S } == true
+        val unknownRoad = relevel && (soc != null || startedOnTheWay) || stoodSilent || fixTime?.let { time - it > FRESH_FIX_S } == true
         soc = value
         socTime = time
         roadSoc = roadSoc ?: value
@@ -541,6 +544,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         gapSinceMark = false
         relevel = false
         guessed = false
+        stoodSilent = false
         if (!levelShown) step(StepKind.LEVEL, if (off) "off the route" else if (aboard) "on the ferry" else if (standing) "standing or charging" else "start, gap or jump")
         levelShown = true
     }
@@ -551,6 +555,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         if (standing && !stops.isVisiting && !carTells && time - stops.standsSince < LONG_STOP_S) {
             road.between(markM, along).let { book.drive(along - markM, it.drivingWh(speed), it.hillWh, it.heatWh / speed) }
         } else book.close()
+        // Who only types stops for that, but the values of a car are missing for another reason.
+        if (standing && time - stops.standsSince >= if (carTells) GAP_S else LONG_STOP_S) stoodSilent = true
         advance()
         guessed = true
     }
@@ -672,7 +678,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     private fun arrivals(road: EnergyRoad, startWh: Double, correction: Correction, without: Int = -1): List<Arrival> {
         var at = along
         // Past the charger, the way back to it is on no plan.
-        val back = if (stops.past) max(0.0, stops.away(stops.open!!)!! * BESIDE - (stopM[stops.open!!] - along)) else 0.0
+        val back = stops.pastStop?.let { max(0.0, stops.away(it) * BESIDE - (stopM[it] - along)) } ?: 0.0
         var left = startWh - back * mean
         var care = 0.0
         return (nextStop()..plan.stops.lastIndex).map { i ->
@@ -780,7 +786,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val reach = if (off) null else reach(now)
         return LiveStatus(
             utc = time,
-            batteryPercent = if (live) soc!! else percent(now),
+            batteryPercent = soc?.takeIf { live } ?: percent(now),
             batteryLive = live,
             batteryAgeS = age?.toLong(),
             expectedPercent = expected(along),
@@ -846,8 +852,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
 
         // It goes on when the car gets to the next stop without a charge.
         val on = active.any { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }
-        // At the charger the next stop is always far. A warning that is on stays, and a new one waits until the car leaves.
-        if (!on && stops.isVisiting) return null
+        // At the charger the next stop is always far. A warning that is on stays, and a new one waits for the charge.
+        if (!on && stops.isQuiet) return null
         val doubt = doubt(arrival)
         /** Close to the minimum it waits for a sure estimate. Below the minimum it waits less and less, the nearer the place is. */
         fun isLow(percent: Double, limit: Double, minimum: Double, atM: Double) =
