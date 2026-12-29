@@ -81,19 +81,27 @@ class PageStack(start: List<String> = emptyList()) {
     fun close() = names.clear()
 }
 
+/** A low page leaves the top of the screen free. */
+private val Page.low get() = this == Page.OPTIONS || this == Page.PLACE
+
+/** The open page covers all of a screen of [widthDp]. */
+fun PageStack.hidesAll(widthDp: Int) = top.let { it != null && !it.low } && widthDp <= PAGE_DP
+
+private const val PAGE_DP = 480
+
 val PAGES = listSaver<PageStack, String>({ it.names.toList() }, { PageStack(it) })
 
 @Composable
 fun Pages(pages: PageStack, state: AppState, model: Model) {
     val page = pages.top ?: return
     BackHandler { pages.back() }
-    val low = page == Page.OPTIONS || page == Page.PLACE
+    val low = page.low
     val last = state.stops.lastIndex
     val title = if (page != Page.PLACE) page.title else when (pages.place) { 0 -> "Start"; last -> "Destination"; else -> "Stop ${pages.place}" }
     Box(Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { pages.close() } }) {
         val shape = if (low) RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp) else RoundedCornerShape(0.dp)
         Column(
-            Modifier.align(if (low) Alignment.BottomCenter else Alignment.TopEnd).widthIn(max = 480.dp).fillMaxWidth().then(if (low) Modifier else Modifier.fillMaxHeight())
+            Modifier.align(if (low) Alignment.BottomCenter else Alignment.TopEnd).widthIn(max = PAGE_DP.dp).fillMaxWidth().then(if (low) Modifier else Modifier.fillMaxHeight())
                 .clip(shape).background(LocalColours.current.panel).pointerInput(Unit) { detectTapGestures { } }.then(if (low) Modifier.navigationBarsPadding() else Modifier.safeDrawingPadding()).imePadding(),
         ) {
             Box(Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp)) {

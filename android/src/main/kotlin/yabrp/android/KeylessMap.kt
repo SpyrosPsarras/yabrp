@@ -48,8 +48,15 @@ interface KeylessMap {
 
     /** A tap from the car, which sends no touches. */
     fun tap(x: Float, y: Float)
+
+    /** Whether anybody can see it. A hidden map draws nothing and loads nothing, and comes back at the right place. */
+    fun seen(on: Boolean)
     fun close()
 }
+
+/** The phone's map comes from here. Tests put their own in. */
+@androidx.annotation.VisibleForTesting
+internal var keylessMaps: (MapKind, Context, Float, Boolean) -> KeylessMap? = ::keylessMap
 
 /** [info] is the (i) for the credits, which nobody can tap in a car. [density] is that of the screen, which in a car is not the one of the phone. */
 fun keylessMap(kind: MapKind, context: Context, density: Float, info: Boolean = true): KeylessMap? = when (kind) {

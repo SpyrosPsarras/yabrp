@@ -101,6 +101,13 @@ class LibreMap(private val context: Context, private val density: Float, private
     private var map: MapLibreMap? = null
     private var scene = Scene()
     private var dark: Boolean? = null
+
+    /** The look that [show] asked for. A hidden map takes it when it is seen again. */
+    private var wanted: Boolean? = null
+    private var seen = true
+
+    /** A fit or the end of following came while the map was hidden. */
+    private var missed = false
     private var loading = false
     private var sides = Rect()
     private var car: Pair<Double, Double>? = null
@@ -332,6 +339,8 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     override fun show(scene: Scene, dark: Boolean) {
         this.scene = scene
+        wanted = dark
+        if (!seen) return
         if (this.dark == dark) return fill()
         this.dark = dark
         style()
@@ -339,32 +348,43 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     override fun cover(sides: Rect) {
         this.sides = sides
-        drawCar()
+        if (seen) drawCar()
         // The credits stay in the free part.
         map?.uiSettings?.setAttributionMargins(sides.left + 12, 0, 0, sides.bottom + 12)
     }
 
-    override fun fit(points: List<Pair<Double, Double>>) {
+    override fun fit(points: List<Pair<Double, Double>>) = fit(points, ease = true)
+
+    private fun fit(points: List<Pair<Double, Double>>, ease: Boolean) {
         fitted = points
+        if (!seen) {
+            missed = true
+            return
+        }
         if (points.isEmpty() || shown.width == 0) return
         val map = map ?: return
         val room = min((44 * density).toInt(), min(shown.width - sides.left - sides.right, shown.height - sides.top - sides.bottom) / 4)
-        if (points.distinct().size == 1) return map.easeCamera(CameraUpdateFactory.newLatLngZoom(LatLng(points[0].first, points[0].second), if (scene.driving) 16.0 else 11.0))
-        val box = LatLngBounds.Builder().apply { points.forEach { include(LatLng(it.first, it.second)) } }.build()
-        map.easeCamera(CameraUpdateFactory.newLatLngBounds(box, 0.0, 0.0, sides.left + room, sides.top + room, sides.right + room, sides.bottom + room))
+        val goal = if (points.distinct().size == 1) CameraUpdateFactory.newLatLngZoom(LatLng(points[0].first, points[0].second), if (scene.driving) 16.0 else 11.0)
+        else CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().apply { points.forEach { include(LatLng(it.first, it.second)) } }.build(), 0.0, 0.0, sides.left + room, sides.top + room, sides.right + room, sides.bottom + room)
+        if (ease) map.easeCamera(goal) else map.moveCamera(goal)
     }
+
+    private fun flat() = map?.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().tilt(0.0).bearing(0.0).padding(0.0, 0.0, 0.0, 0.0).build()))
 
     override fun car(position: Pair<Double, Double>?, follow: Boolean) {
         val before = car
         car = position
-        if (following && !follow) map?.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().tilt(0.0).bearing(0.0).padding(0.0, 0.0, 0.0, 0.0).build()))
+        if (following && !follow) {
+            if (seen) flat() else missed = true
+        }
         val began = follow && !following
         following = follow
         glide?.cancel()
         val from = drawn
         if (position == null || from == null || before == null) {
             drawn = position
-            return drawCar()
+            if (seen) drawCar()
+            return
         }
         val metres = LatLon(before.first, before.second) to LatLon(position.first, position.second)
         val (east, north) = eastM(metres.first, metres.second) to northM(metres.first, metres.second)
@@ -373,6 +393,12 @@ class LibreMap(private val context: Context, private val density: Float, private
         // As long as the last step took, so the next one starts where this one ends.
         val time = (now - movedAt).coerceIn(100, 1_000)
         movedAt = now
+        // Nobody sees it glide. It is at the car when it is seen again.
+        if (!seen) {
+            drawn = position
+            drawnHeading = heading
+            return
+        }
         if (began || hypot(east, north) > JUMP_M) {
             drawn = position
             drawnHeading = heading
@@ -470,11 +496,37 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     override fun tap(x: Float, y: Float) = Unit
 
+    override fun seen(on: Boolean) {
+        if (seen == on) return
+        seen = on
+        if (!on) {
+            glide?.cancel()
+            // Stops the drawing, and the downloads when no other map is seen. The car has a map of its own.
+            shown.onPause()
+            shown.onStop()
+            return
+        }
+        shown.onStart()
+        shown.onResume()
+        drawn = car
+        drawnHeading = heading
+        closeness = followZoom(pace)
+        if (missed && !following) {
+            flat()
+            fitted?.let { fit(it, ease = false) }
+        }
+        missed = false
+        wanted?.let { show(scene, it) }
+        drawCar()
+    }
+
     override fun close() {
         glide?.cancel()
         map = null
-        shown.onPause()
-        shown.onStop()
+        if (seen) {
+            shown.onPause()
+            shown.onStop()
+        }
         shown.onDestroy()
     }
 

@@ -35,10 +35,13 @@ import com.google.android.libraries.navigation.NavigationView
 import kotlinx.coroutines.delay
 import yabrp.shared.plan.Plan
 
-/** The whole trip, or the open stop, in the part of the map that [covered] leaves free. [again] goes up when the user asks to see the whole trip. */
+/**
+ * The whole trip, or the open stop, in the part of the map that [covered] leaves free. [again] goes up when the user asks to see the whole trip.
+ * [hidden] when something lies over all of it.
+ */
 @Composable
-fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, kind: MapKind = MapKind.GOOGLE, follow: Boolean = false, long: ((Double, Double) -> Unit)? = null, move: () -> Unit = {}, drag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null, northUp: Boolean = false, pace: Pair<Double, Double?>? = null) {
-    if (kind != MapKind.GOOGLE) return KeylessTripMap(kind, scene, covered, again, modifier, car, tap, follow, long, move, drag, northUp, pace)
+fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, kind: MapKind = MapKind.GOOGLE, follow: Boolean = false, long: ((Double, Double) -> Unit)? = null, move: () -> Unit = {}, drag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null, northUp: Boolean = false, pace: Pair<Double, Double?>? = null, hidden: Boolean = false) {
+    if (kind != MapKind.GOOGLE) return KeylessTripMap(kind, scene, covered, again, modifier, car, tap, follow, long, move, drag, northUp, pace, hidden)
     // Google shows an empty map for a key that it refuses, without telling the app.
     var silent by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -66,15 +69,20 @@ fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modi
 
 /** PROTOTYPE. The maps that need no key. */
 @Composable
-private fun KeylessTripMap(kind: MapKind, scene: Scene, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, follow: Boolean, long: ((Double, Double) -> Unit)?, move: () -> Unit, drag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)?, northUp: Boolean, pace: Pair<Double, Double?>?) = key(kind) {
+private fun KeylessTripMap(kind: MapKind, scene: Scene, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, follow: Boolean, long: ((Double, Double) -> Unit)?, move: () -> Unit, drag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)?, northUp: Boolean, pace: Pair<Double, Double?>?, hidden: Boolean) = key(kind) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val dark = LocalColours.current.dark
     var note by remember { mutableStateOf<String?>(null) }
-    val map = remember { keylessMap(kind, context, density.density)!! }
+    val map = remember { keylessMaps(kind, context, density.density, true)!! }
     DisposableEffect(map) {
         map.onNote = { note = it }
         onDispose { map.close() }
+    }
+    // Screen off, another app in front or a page over it: nobody sees the map, so it draws and loads nothing.
+    LifecycleStartEffect(map, hidden) {
+        map.seen(!hidden)
+        onStopOrDispose { map.seen(false) }
     }
     LaunchedEffect(map, scene, dark) { map.show(scene, dark) }
     LaunchedEffect(map, covered) { map.cover(covered) }
