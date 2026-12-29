@@ -5,6 +5,8 @@ import android.app.TimePickerDialog
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -63,7 +67,7 @@ import yabrp.shared.plan.FixedWeather
 
 /** Pages above the map. OPTIONS and PLACE come from the bottom, the others fill the screen. */
 enum class Page(val title: String) {
-    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE_TEST("Dongle test"), OWN_CAR("Own car"),
+    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CARS("Choose car"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE_TEST("Dongle test"), OWN_CAR("Own car"),
 }
 
 /** The open pages, so that Back goes to the page before. */
@@ -133,15 +137,11 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         }
 
         Page.VEHICLE -> {
-            Heading("Your car")
-            ListBox(listOfNotNull(
-                if (state.vehicle?.own == true) ({ Item(R.drawable.ic_settings, "Change car") { pages.open(Page.OWN_CAR, OwnCarStart.CHANGE.ordinal) } }) else null,
-                { Item(R.drawable.ic_add, "New own car") { pages.open(Page.OWN_CAR, OwnCarStart.CHOSEN.ordinal) } },
-            ))
-            Cars(state, model)
+            state.error?.let { Message(it, bad = true) }
+            ListBox(listOf({ Item(R.drawable.ic_car, state.vehicle?.name ?: "Choose car", value = if (state.vehicle?.own == true) "Own" else "") { pages.open(Page.CARS) } }))
+            DongleSettings()
             Loads(state, model)
             CarNumbers(state, model)
-            DongleSettings()
             Heading("How you drive")
             CardBox {
                 SlideRow("Speed, 100% = the speed limit", wishes.speedPercent.roundToInt(), 70..130) { model.prefer { copy(speedPercent = it.toDouble()) } }
@@ -149,6 +149,14 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
                     model.prefer { copy(maxSpeedKmh = if (it == NO_LIMIT) null else it.toDouble()) }
                 }
             }
+        }
+
+        Page.CARS -> {
+            ListBox(listOfNotNull(
+                state.vehicle?.takeIf { it.own }?.let { own -> { Item(R.drawable.ic_settings, "Change ${own.name}") { pages.open(Page.OWN_CAR, OwnCarStart.CHANGE.ordinal) } } },
+                { Item(R.drawable.ic_add, "New own car") { pages.open(Page.OWN_CAR, OwnCarStart.CHOSEN.ordinal) } },
+            ))
+            Cars(state, model) { pages.back() }
         }
 
         Page.CHARGING -> {
@@ -228,7 +236,10 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 
         Page.DONGLE_TEST -> DongleTest()
 
-        Page.OWN_CAR -> OwnCar(state, model, OwnCarStart.entries[pages.place], { pages.back(); pages.open(Page.OWN_CAR, OwnCarStart.EMPTY.ordinal) }, pages::back)
+        Page.OWN_CAR -> OwnCar(state, model, OwnCarStart.entries[pages.place], { pages.back(); pages.open(Page.OWN_CAR, OwnCarStart.EMPTY.ordinal) }) {
+            // Back to the page of the car, which shows the new one.
+            while (pages.top == Page.OWN_CAR || pages.top == Page.CARS) pages.back()
+        }
 
         Page.LOOK -> {
             Heading("Look", "Day and night is dark from sunset to sunrise. Device follows the setting of your phone.")
@@ -314,15 +325,26 @@ private fun Weather(state: AppState, model: Model) {
     Note("For planning only", "During a drive yabrp uses the forecast.")
 }
 
+/** A busy phone can tell only where a fast swipe came down and where it left. Compose takes that for a tap. */
+private fun Modifier.clearTaps() = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, PointerEventPass.Initial)
+        do {
+            val changes = awaitPointerEvent(PointerEventPass.Initial).changes
+            changes.forEach { if (it.id == down.id && it.changedToUp() && (it.position - down.position).getDistance() > viewConfiguration.touchSlop) it.consume() }
+        } while (changes.any { it.pressed })
+    }
+}
+
 @Composable
-private fun Cars(state: AppState, model: Model) {
+private fun Cars(state: AppState, model: Model, chosen: () -> Unit = {}) {
     state.error?.let { Message(it, bad = true) }
     if (state.vehicles.isEmpty()) {
         Note(state.busy ?: "No cars. Check the server.")
         if (state.busy == null) WideButton("Try again", tap = model::loadCars)
     } else ListBox(state.vehicles.map { car ->
-        { Item(R.drawable.ic_car, car.name, Modifier.semantics { selected = car.id == state.vehicle?.id }, value = if (car.own) "Own" else "", end = R.drawable.ic_check.takeIf { car.id == state.vehicle?.id }) { model.chooseCar(car) } }
-    })
+        { Item(R.drawable.ic_car, car.name, Modifier.semantics { selected = car.id == state.vehicle?.id }, value = if (car.own) "Own" else "", end = R.drawable.ic_check.takeIf { car.id == state.vehicle?.id }) { model.chooseCar(car); chosen() } }
+    }, Modifier.clearTaps())
 }
 
 @Composable
