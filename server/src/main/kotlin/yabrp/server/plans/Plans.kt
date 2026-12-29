@@ -268,13 +268,18 @@ class Plans(
         val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + request.without))
         val response = create(plan, old.vehicle, replan, id, why)
         trip.lock.withLock {
-            val status = trip.tracker.status()
-            trip.note(
-                LiveStep(
-                    now.seconds(), StepKind.REPLAN, status.distanceM, request.batteryPercent, status.expectedPercent, replan.correction,
-                    detail = "new plan ${response.id}, ${response.plan.status.name.lowercase()}, ${rest.size - 1} stops of the user left",
-                ),
-            )
+            // Only for the log and the trace. The plan is ready, and a fault here must not cost the driver his new road.
+            try {
+                val status = trip.tracker.status()
+                trip.note(
+                    LiveStep(
+                        now.seconds(), StepKind.REPLAN, status.distanceM, request.batteryPercent, status.expectedPercent, replan.correction,
+                        detail = "new plan ${response.id}, ${response.plan.status.name.lowercase()}, ${rest.size - 1} stops of the user left",
+                    ),
+                )
+            } catch (e: RuntimeException) {
+                log.error("trip {} has no status after its new plan {}", id, response.id, e)
+            }
         }
         return response
     }
