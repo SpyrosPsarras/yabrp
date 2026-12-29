@@ -55,6 +55,8 @@ import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -75,6 +77,9 @@ private const val AT_STOP_M = 200.0
 /** Back to a stop of the trip is that stop, and not one more. */
 private const val SAME_PLACE_M = 30.0
 private val LATER = Duration.ofHours(1)
+
+/** The old rhythm of the phone, also for a forecast that is due while the car is off the route. */
+private const val SOON_LIVE_S = 30
 
 /** Nobody has to ask more often than this whether a country is there. */
 private const val SOON_S = 10L
@@ -131,6 +136,10 @@ class Plans(
     private inner class Trip(private val id: String, plan: Plan, val drive: Drive?, var weatherAt: Instant) {
         val lock = Mutex()
         val steps = CopyOnWriteArrayList<LiveStep>()
+
+        /** The last status for the history. */
+        var looked: LiveStatus? = null
+
         /** After a restart nobody here knows about the charge stops, until the phone tells it. */
         val tracker = TripTracker(plan, known = if (drive == null) null else emptyMap()) { note(it) }
 
@@ -190,24 +199,39 @@ class Plans(
         val trip = trip(plan)
         return trip.lock.withLock {
             val now = clock()
-            val dropped = request.samples.count { it.isAhead(now) || !trip.tracker.add(it.copy(utc = it.utc ?: now.seconds())) }
+            // Along the samples, because a phone can send half an hour at once.
+            val seen = mutableListOf<LiveStatus>()
+            val dropped = request.samples.count { sample ->
+                val utc = sample.utc ?: now.seconds()
+                (sample.isAhead(now) || !trip.tracker.add(sample.copy(utc = utc))).also { added ->
+                    // Only where the history may take a point, because each status forecasts the whole road ahead.
+                    val last = trip.looked
+                    val moved = last == null || trip.tracker.distanceM - last.distanceM >= POINT_EVERY_M || utc - last.utc >= POINT_EVERY_S ||
+                        sample.soc.let { it != null && abs(it - last.batteryPercent) >= 1 }
+                    if (!added && history != null && moved) {
+                        trip.looked = trip.tracker.status().also { seen += it }
+                    }
+                }
+            }
             trip.tracker.take(request.visits)
             if (Duration.between(trip.weatherAt, now) >= WEATHER_EVERY && !trip.tracker.isOffRoute) trip.newWeather()
             val version = trip.profiles.lastIndex
-            val status = trip.tracker.status()
-            if (request.samples.isNotEmpty()) remember(id, plan, status)
+            remember(id, plan, seen)
             LiveReply(
-                id, status, trip.tracker.takeEnded(), dropped, version,
+                id, if (request.status) trip.tracker.status() else null, trip.tracker.takeEnded(), dropped, version,
                 if (request.profileVersion == version) null else trip.profiles.last(),
+                // Without a road there is no new forecast, and the history can wait as long.
+                if (trip.drive == null) WEATHER_EVERY.seconds.toInt() else max(SOON_LIVE_S, Duration.between(now, trip.weatherAt + WEATHER_EVERY).seconds.toInt()),
             )
         }
     }
 
     /** For the history of drives. */
-    private suspend fun remember(id: String, plan: Saved, status: LiveStatus) {
+    private suspend fun remember(id: String, plan: Saved, statuses: List<LiveStatus>) {
+        if (statuses.isEmpty()) return
         val stops = plan.response.plan.stops
         try {
-            history?.let { withContext(Dispatchers.IO) { it.point(id, plan.trace.replanOf, stops.firstOrNull()?.name ?: "Start", stops.lastOrNull()?.name ?: "Destination", status) } }
+            history?.let { withContext(Dispatchers.IO) { it.point(id, plan.trace.replanOf, stops.firstOrNull()?.name ?: "Start", stops.lastOrNull()?.name ?: "Destination", *statuses.toTypedArray()) } }
         } catch (e: SQLException) { // A full disk. The drive goes on.
             log.error("trip {} point is not stored", id, e)
         }

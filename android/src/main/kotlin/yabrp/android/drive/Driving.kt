@@ -43,6 +43,7 @@ import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
+import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -59,7 +60,7 @@ private fun utc() = System.currentTimeMillis() / 1000.0
 /** Joins the parts of a drive: GPS, dongle, trip, guidance, service and notifications. For the phone and the car. Main thread only. */
 class Driving(private val app: App, private val scope: CoroutineScope) {
     val dongle = Dongle.of(app)
-    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { wishes to carValues } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) }, { app.model.state.value.autoReplan })
+    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { wishes to carValues } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) }, { app.model.state.value.autoReplan }, Outbox(File(app.filesDir, "outbox")))
     private val gps = Gps(app) { sample, accuracyM ->
         add(sample)
         if (oneMoreTry.now(dongle.state.value, sample, accuracyM)) dongle.retry()

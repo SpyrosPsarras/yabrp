@@ -19,8 +19,8 @@ private const val SAMPLE_EVERY_S = 60.0
 private const val DRIVE_DAYS = 365
 private const val MOST_DRIVES = 500
 private const val MOST_POINTS = 2_000
-private const val POINT_EVERY_M = 500.0
-private const val POINT_EVERY_S = 600.0
+internal const val POINT_EVERY_M = 500.0
+internal const val POINT_EVERY_S = 600.0
 private const val DAY_S = 86_400.0
 
 /** A sample as the database keeps it. */
@@ -53,31 +53,38 @@ class History(private val database: Database, private val clock: () -> Instant) 
         if (endedAt == null) emptyList() else db.query("SELECT * FROM sample WHERE utc < ? ORDER BY utc DESC LIMIT 1000", endedAt) { it.kept() }.takeWhile { it.charging }.reversed()
     }
 
-    /** Where the car is on its plan [planId], from the [status] of the trip. A replan goes on with the drive of [replanOf]. */
-    fun point(planId: String, replanOf: String?, from: String, to: String, status: LiveStatus) = database.transaction { db ->
+    /** Where the car is on its plan [planId], from each [statuses] of the trip, oldest first. A replan goes on with the drive of [replanOf]. */
+    fun point(planId: String, replanOf: String?, from: String, to: String, vararg statuses: LiveStatus) = database.transaction { db ->
         val drive = listOfNotNull(planId, replanOf).firstNotNullOfOrNull { plan ->
             db.query("SELECT drive_id FROM drive_point WHERE plan_id = ? LIMIT 1", plan) { it.getString(1) }.firstOrNull()
         } ?: planId
         data class Last(val plan: String, val planM: Double, val metres: Double, val percent: Double, val utc: Double)
-        val last = db.query("SELECT plan_id, plan_m, metres, percent, utc FROM drive_point WHERE drive_id = ? ORDER BY utc DESC LIMIT 1", drive) {
+        var last = db.query("SELECT plan_id, plan_m, metres, percent, utc FROM drive_point WHERE drive_id = ? ORDER BY utc DESC LIMIT 1", drive) {
             Last(it.getString(1), it.getDouble(2), it.getDouble(3), it.getDouble(4), it.getDouble(5))
         }.firstOrNull()
-        // A position a little behind the last one is GPS, not a way back. A replan starts its metres again, the drive does not.
-        val metres = when {
-            last == null -> 0.0
-            last.plan == planId -> last.metres + max(0.0, status.distanceM - last.planM)
-            else -> last.metres + max(0.0, status.distanceM)
+        var count = db.query("SELECT COUNT(*) FROM drive_point WHERE drive_id = ?", drive) { it.getInt(1) }.first()
+        val before = count
+        for (status in statuses) {
+            // A position a little behind the last one is GPS, not a way back. A replan starts its metres again, the drive does not.
+            val metres = when {
+                last == null -> 0.0
+                last.plan == planId -> last.metres + max(0.0, status.distanceM - last.planM)
+                else -> last.metres + max(0.0, status.distanceM)
+            }
+            if (last != null) {
+                if (status.utc <= last.utc) continue
+                val moved = last.plan != planId || metres - last.metres >= POINT_EVERY_M || abs(status.batteryPercent - last.percent) >= 1 || status.utc - last.utc >= POINT_EVERY_S
+                if (!moved || count >= MOST_POINTS) continue
+            }
+            db.update("INSERT INTO drive (id, from_name, to_name) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET to_name = excluded.to_name", drive, from, to)
+            db.update(
+                "INSERT INTO drive_point (drive_id, plan_id, utc, plan_m, metres, percent, expected, live) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                drive, planId, status.utc, status.distanceM, metres, status.batteryPercent, status.expectedPercent, if (status.batteryLive) 1 else 0,
+            )
+            last = Last(planId, status.distanceM, metres, status.batteryPercent, status.utc)
+            count++
         }
-        if (last != null) {
-            if (status.utc <= last.utc) return@transaction
-            val moved = last.plan != planId || metres - last.metres >= POINT_EVERY_M || abs(status.batteryPercent - last.percent) >= 1 || status.utc - last.utc >= POINT_EVERY_S
-            if (!moved || db.query("SELECT COUNT(*) FROM drive_point WHERE drive_id = ?", drive) { it.getInt(1) }.first() >= MOST_POINTS) return@transaction
-        }
-        db.update("INSERT INTO drive (id, from_name, to_name) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET to_name = excluded.to_name", drive, from, to)
-        db.update(
-            "INSERT INTO drive_point (drive_id, plan_id, utc, plan_m, metres, percent, expected, live) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            drive, planId, status.utc, status.distanceM, metres, status.batteryPercent, status.expectedPercent, if (status.batteryLive) 1 else 0,
-        )
+        if (count == before) return@transaction
         val old = db.query("SELECT drive_id FROM drive_point GROUP BY drive_id HAVING MAX(utc) < ?", clock().seconds() - DRIVE_DAYS * DAY_S) { it.getString(1) } +
             db.query("SELECT drive_id FROM drive_point GROUP BY drive_id ORDER BY MIN(utc) DESC LIMIT -1 OFFSET ?", MOST_DRIVES) { it.getString(1) }
         old.forEach { db.update("DELETE FROM drive WHERE id = ?", it) }

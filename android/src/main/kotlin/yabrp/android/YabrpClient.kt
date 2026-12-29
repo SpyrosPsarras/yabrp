@@ -30,6 +30,9 @@ import yabrp.shared.plan.PlanRequest
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.GZIPOutputStream
+
+private const val MIN_GZIP_BYTES = 1_000
 
 // A newer server may send fields that this app does not know.
 val json = Json { ignoreUnknownKeys = true }
@@ -70,14 +73,15 @@ class YabrpClient(private val server: String, private val code: String, private 
     /** A plan can need several slow sources. */
     suspend fun plan(request: PlanRequest, why: PlanWhy = PlanWhy.START): PlanResponse = call("plans?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
 
-    suspend fun live(planId: String, request: LiveRequest): LiveReply = call("plans/$planId/live", json.encodeToString(request))
+    /** [gzip] only to a server that said it takes it, with [LiveReply.nextS]. */
+    suspend fun live(planId: String, request: LiveRequest, gzip: Boolean = false): LiveReply = call("plans/$planId/live", json.encodeToString(request), gzip = gzip)
     suspend fun replan(planId: String, request: ReplanRequest, why: PlanWhy): PlanResponse = call("plans/$planId/replan?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
 
     /** Samples outside a trip. */
     suspend fun telemetry(samples: List<LiveSample>): TelemetryReply = call("telemetry", json.encodeToString(samples))
 
-    private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000, method: String = "POST"): T {
-        val (status, text) = withContext(network) { send(path, body, timeoutMs, method) }
+    private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000, method: String = "POST", gzip: Boolean = false): T {
+        val (status, text) = withContext(network) { send(path, body, timeoutMs, method, gzip) }
         refused(status == 401)
         if (status == 204 && T::class == Unit::class) return Unit as T
         if (status == 401) throw ServerException("UNAUTHORIZED", if (code.isEmpty()) "This server needs its access code.\n$FIND_CODE" else "This is not the access code of your server.\nCompare it letter by letter. Capitals and lines do not matter. $FIND_CODE")
@@ -91,7 +95,7 @@ class YabrpClient(private val server: String, private val code: String, private 
         throw ServerException(error.code, explain(error.code, error.message))
     }
 
-    private fun send(path: String, body: String?, timeoutMs: Int, method: String): Pair<Int, String> = try {
+    private fun send(path: String, body: String?, timeoutMs: Int, method: String, gzip: Boolean): Pair<Int, String> = try {
         val connection = URL("$server/api/v1/$path").openConnection() as HttpURLConnection
         try {
             // A redirect could carry the code to another server.
@@ -105,7 +109,14 @@ class YabrpClient(private val server: String, private val code: String, private 
                 connection.requestMethod = method
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
-                connection.outputStream.use { it.write(body.toByteArray()) }
+                val bytes = body.toByteArray()
+                // A small body grows with gzip.
+                if (gzip && bytes.size >= MIN_GZIP_BYTES) {
+                    connection.setRequestProperty("Content-Encoding", "gzip")
+                    connection.outputStream.use { out -> GZIPOutputStream(out).use { it.write(bytes) } }
+                } else {
+                    connection.outputStream.use { it.write(bytes) }
+                }
             }
             val status = connection.responseCode
             val stream = if (status < 400) connection.inputStream else connection.errorStream

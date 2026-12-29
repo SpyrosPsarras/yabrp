@@ -1,6 +1,7 @@
 package yabrp.server.api
 
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.createRouteScopedPlugin
@@ -9,9 +10,10 @@ import io.ktor.server.plugins.PayloadTooLargeException
 import io.ktor.server.plugins.bodylimit.RequestBodyLimit
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.contentType
-import io.ktor.server.request.receiveText
+import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.RoutingContext
 import io.ktor.server.routing.delete
@@ -59,6 +61,7 @@ import yabrp.server.plans.Telemetry
 import yabrp.server.share.LinkStore
 import yabrp.server.share.nameOf
 import yabrp.server.share.shared
+import yabrp.server.tag
 import yabrp.server.vehicles.CarProblem
 import yabrp.server.vehicles.OwnCars
 import yabrp.server.vehicles.catalogue
@@ -91,11 +94,16 @@ import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.facts
 import yabrp.shared.plan.VehicleProfile
 import yabrp.shared.plan.with
+import java.io.IOException
 import java.time.Instant
+import java.util.zip.GZIPInputStream
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 private const val MAX_BODY_BYTES = 100_000L
+
+/** A body in gzip may grow to this, and not to a bomb. */
+private const val MAX_UNZIPPED_BYTES = 1_000_000
 private const val MAX_SEARCH_TEXT = 200
 private const val MAX_AHEAD_MS = 86_400_000L
 private const val MAX_CHARGERS = 300
@@ -178,7 +186,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
             call.respond(Status(VERSION, sourcesName, count, age, androidKey, (near as? RoadChargers)?.loading().orEmpty()))
         }
         // The own cars come first.
-        get("/vehicles/catalogue") { call.respond(withContext(Dispatchers.IO) { own.all() }.map { summary(it, true) } + catalogue.map { summary(it, false) }) }
+        get("/vehicles/catalogue") { tagged(withContext(Dispatchers.IO) { own.all() }.map { summary(it, true) } + catalogue.map { summary(it, false) }) }
         post("/vehicles") {
             val numbers = read<CarNumbers>()
             call.respond(summary(withContext(Dispatchers.IO) { own.add(numbers) }, true))
@@ -191,7 +199,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
             if (!withContext(Dispatchers.IO) { own.delete(call.parameters["id"]!!) }) throw notFound("This own car")
             call.respond(HttpStatusCode.NoContent)
         }
-        get("/vehicles/{id}") { call.respond(details(car())) }
+        get("/vehicles/{id}") { tagged(details(car())) }
         get("/vehicles/{id}/settings") { call.respond(cars.get(car().id)) }
         put("/vehicles/{id}/settings") {
             val car = car()
@@ -257,7 +265,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
             val shown = found.sortedBy { it.besideM }.take(MAX_CHARGERS).sortedWith(compareBy({ it.alongM }, { it.besideM }))
             call.respond(amenities?.addTo(shown) ?: shown)
         }
-        get("/networks") { call.respond(chargers.networks()) }
+        get("/networks") { tagged(chargers.networks()) }
         get("/plans/{id}") { call.respond(plans.find(call.parameters["id"]!!) ?: throw notFound("This plan")) }
         get("/plans/{id}/trace") { call.respond(plans.trace(call.parameters["id"]!!) ?: throw notFound("This plan")) }
         get("/plans/{id}/plugs") {
@@ -338,15 +346,35 @@ private fun RoutingContext.why() = call.request.queryParameters["why"]?.let { sa
 
 private suspend inline fun <reified T> RoutingContext.read(): T = decode(json(), Json)
 
+private val everyField = Json { encodeDefaults = true }
+
+/** For lists that seldom change. A browser that has the answer asks with its tag and hears only "not modified". */
+private suspend inline fun <reified T> RoutingContext.tagged(value: T) {
+    val text = everyField.encodeToString(value)
+    call.response.header(HttpHeaders.ETag, "W/\"${tag(text.toByteArray())}\"")
+    call.respondText(text, ContentType.Application.Json)
+}
+
 private suspend fun RoutingContext.json(): JsonElement {
     // A web page of someone else can post plain text to this machine, but the browser stops JSON.
     if (!call.request.contentType().match(ContentType.Application.Json)) throw badRequest("The request must be application/json")
-    val text = call.receiveText()
+    val body = call.receive<ByteArray>()
+    val text = if (call.request.headers[HttpHeaders.ContentEncoding].equals("gzip", ignoreCase = true)) unzip(body) else body.decodeToString()
     return try {
         Json.parseToJsonElement(text)
     } catch (_: SerializationException) {
         throw badRequest("The request is not the JSON that this call needs")
     }
+}
+
+private fun unzip(body: ByteArray): String {
+    val text = try {
+        GZIPInputStream(body.inputStream()).use { it.readNBytes(MAX_UNZIPPED_BYTES + 1) }
+    } catch (_: IOException) {
+        throw badRequest("The request is not the gzip that it says")
+    }
+    if (text.size > MAX_UNZIPPED_BYTES) throw RequestException(HttpStatusCode.PayloadTooLarge, ApiError("BAD_REQUEST", "The request is too large"))
+    return text.decodeToString()
 }
 
 private inline fun <reified T> decode(body: JsonElement, json: Json = lenient): T {

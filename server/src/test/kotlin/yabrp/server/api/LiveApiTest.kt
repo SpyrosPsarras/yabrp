@@ -109,10 +109,10 @@ class LiveApiTest {
         val reply = live(made.id, sample(line.first(), 88, ""","tyres":"new","is_charging":0,"power":12.5""")).read<LiveReply>()
 
         assertEquals(made.id, reply.planId)
-        assertEquals(88.0, reply.status.batteryPercent)
-        assertEquals(90.0, reply.status.expectedPercent)
-        assertEquals(made.plan.stops.drop(1).map { it.name }, reply.status.stops.map { it.name })
-        val next = reply.status.stops.first()
+        assertEquals(88.0, reply.status!!.batteryPercent)
+        assertEquals(90.0, reply.status!!.expectedPercent)
+        assertEquals(made.plan.stops.drop(1).map { it.name }, reply.status!!.stops.map { it.name })
+        val next = reply.status!!.stops.first()
         assertEquals(next.plannedPercent - 2, next.arrivalPercent, 0.2)
         assertEquals(0, reply.droppedSamples)
         assertNull(reply.profile)
@@ -132,7 +132,7 @@ class LiveApiTest {
         assertEquals(409, refused.status.value)
         assertEquals("NO_LIVE", refused.read<ApiError>().code)
         assertEquals(400, post("/plans/${made.id}/live", "{}").status.value)
-        assertEquals(400, live(made.id, *Array(201) { """{"soc":50}""" }).status.value)
+        assertEquals(400, live(made.id, *Array(1_001) { """{"soc":50}""" }).status.value)
         assertEquals(400, post("/plans/${made.id}/replan", """{"lat":95.0,"lon":10.0,"batteryPercent":50}""").status.value)
         now = now.plusSeconds(25 * 3600)
         assertEquals(409, live(made.id).status.value)
@@ -153,7 +153,7 @@ class LiveApiTest {
         assertEquals(asked + 1, weatherCalls)
         assertEquals(1, first.profileVersion)
         assertTrue(first.profile!!.airWh.sum() > made.plan.profile!!.airWh.sum())
-        assertTrue(first.status.why!!.weather < -1, "${first.status.why}")
+        assertTrue(first.status!!.why!!.weather < -1, "${first.status!!.why}")
 
         now = now.plusSeconds(60)
         assertNull(live(made.id, sample(line[2], 90), version = 1).read<LiveReply>().profile)
@@ -185,7 +185,7 @@ class LiveApiTest {
         val (late, lateNames) = names(line[line.size * 4 / 5])
         assertEquals(listOf("Lillehammer"), lateNames.drop(1))
         // The new plan can go on live.
-        val status = live(late.id, sample(line[line.size * 4 / 5], 80)).read<LiveReply>().status
+        val status = live(late.id, sample(line[line.size * 4 / 5], 80)).read<LiveReply>().status!!
         assertEquals(1.2, status.correction.driving, 0.01)
 
         val trace = client.get("/api/v1/plans/${late.id}/trace").read<PlanTrace>()
@@ -216,13 +216,13 @@ class LiveApiTest {
         val first = sample(away, 87)
         now = now.plusSeconds(5)
         val reply = live(made.id, first, sample(away, 87)).read<LiveReply>()
-        assertTrue(reply.status.offRoute && reply.status.replan)
-        assertEquals(NoticeKind.OFF_ROUTE, reply.status.notices.single().kind)
+        assertTrue(reply.status!!.offRoute && reply.status!!.replan)
+        assertEquals(NoticeKind.OFF_ROUTE, reply.status!!.notices.single().kind)
 
         val rest = post("/plans/${made.id}/replan", """{"lat":${away.lat},"lon":${away.lon},"batteryPercent":87}""").read<PlanResponse>()
         assertEquals(PlanStatus.OK, rest.plan.status, rest.plan.reason)
         assertTrue("Lunch" in rest.plan.stops.map { it.name })
-        assertFalse(live(rest.id, sample(away, 87)).read<LiveReply>().status.offRoute)
+        assertFalse(live(rest.id, sample(away, 87)).read<LiveReply>().status!!.offRoute)
     }
 
     @Test
@@ -253,13 +253,13 @@ class LiveApiTest {
             }
             repeat(12) { i ->
                 now = now.plusSeconds(60)
-                val status = live(again.id, sample(water.copy(lon = water.lon + i * 0.008), 80)).read<LiveReply>().status
+                val status = live(again.id, sample(water.copy(lon = water.lon + i * 0.008), 80)).read<LiveReply>().status!!
                 assertTrue(!status.offRoute && !status.replan && status.notices.isEmpty(), "minute $i $status")
                 assertEquals(80.0, status.batteryPercent)
             }
             // The car drives off the ship.
             now = now.plusSeconds(120)
-            assertFalse(live(again.id, sample(LatLon(60.12, 10.75), 80)).read<LiveReply>().status.onFerry)
+            assertFalse(live(again.id, sample(LatLon(60.12, 10.75), 80)).read<LiveReply>().status!!.onFerry)
             assertFalse(post("/plans", body(LatLon(60.1, 10.76))).read<PlanResponse>().plan.startsOnShip)
         }
     }
@@ -290,7 +290,7 @@ class LiveApiTest {
             now = now.plusSeconds(3600)
             // Half way, and 5 km beside the straight line.
             val here = ship(0.5).let { it.copy(lon = it.lon + 0.09) }
-            val status = live(made.id, sample(here, 80)).read<LiveReply>().status
+            val status = live(made.id, sample(here, 80)).read<LiveReply>().status!!
             assertTrue(status.onFerry && !status.offRoute && !status.replan, "$status")
 
             val rest = post("/plans/${made.id}/replan", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":80}""").read<PlanResponse>()
@@ -302,7 +302,7 @@ class LiveApiTest {
             assertEquals(now.epochSecond + 3600.0, request.departure!!.epochSeconds.toDouble(), 300.0)
             // Still at sea, and the new plan is quiet.
             now = now.plusSeconds(60)
-            assertFalse(live(rest.id, sample(here, 80), sample(here, 80)).read<LiveReply>().status.replan)
+            assertFalse(live(rest.id, sample(here, 80), sample(here, 80)).read<LiveReply>().status!!.replan)
         }
     }
 
@@ -338,7 +338,7 @@ class LiveApiTest {
         val line = decodePolyline(made.plan.polyline)
         live(made.id, sample(line.first(), 90))
         now = now.plusSeconds(600)
-        val there = live(made.id, sample(line[line.size / 3], 80)).read<LiveReply>().status
+        val there = live(made.id, sample(line[line.size / 3], 80)).read<LiveReply>().status!!
 
         val drive = client.get("/api/v1/drives").read<List<DriveSummary>>().single()
         assertEquals(made.id, drive.id)

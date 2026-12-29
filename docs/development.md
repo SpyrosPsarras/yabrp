@@ -270,7 +270,7 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 |---|---|
 | `LiveDrive.kt` | The trip: `TripTracker`, warnings, replan. Plain Kotlin, one thread, no Android |
 | `DriveText.kt` | Every text about the drive, and the advice for a replan without a server |
-| `Outbox.kt` | Samples on their way to the server |
+| `Outbox.kt` | Samples on their way to the server. They wait in the file `outbox` until the server wants them |
 | `Driving.kt` | Joins GPS, dongle, guidance, service and demo |
 | `LiveService.kt` | The foreground service and the notifications |
 | `DrivePanel.kt`, `DriveParts.kt` | The phone |
@@ -291,6 +291,33 @@ YABRP_TEST_SERVER=http://127.0.0.1:8099 ./gradlew :android:testDebugUnitTest --t
 ```
 
 yabrp does not ask a car that charges, unless the driver allows it (11.7 rule 7), so the dongle is often silent at a charger. `TripTracker` then keeps the battery as it was. When the car has left the charger by 500 m and there is still no value, the app asks "Did you charge? To how much?" (`unseenCharge`), and takes off what the road since the charger needs. After charging, Continue asks the dongle again.
+
+## Data between the phone, the page and the server
+
+A phone on the road has a slow and often expensive connection, and each transfer wakes its radio. `TrafficTest` in `yabrp.server.api` measures what yabrp sends: it starts a server with the made-up world, talks to it as the app and Chrome do, and counts every byte with its headers, the requests and the new connections. Each new connection is one TLS handshake more, which the test does not count in bytes. The table is in `server/build/traffic.md`. The test fails when a plan, an hour of driving, an hour at a charger or the second load of the page costs more than its budget. Make a budget smaller when a change saves more.
+
+| What | How |
+|---|---|
+| Answers | gzip from 1,000 bytes. Android's HttpURLConnection and every browser ask for it by themselves. Never `/status` and the links, which hold a secret: beside text of somebody else, the size of a compressed answer gives a secret away (BREACH) |
+| Cars, a car's values, networks | an ETag, so a browser that has them gets 304 |
+| The page | `app.js`, `shared.js` and `style.css` have their hash in the address and are kept a year. The page itself is asked again each time and is 304 when nothing changed |
+| Samples of a trip | each live answer has `nextS`, the seconds until the next forecast is due. The app keeps the samples until then, also through a restart, and sends them at once before a replan and at the end of a trip. Up to 1,000 in a call, in gzip, and the answer leaves out the `status` that the phone works out itself |
+| Digits of a sample | positions to 1 cm, the speed as the float that Android gives, the power to 7 decimals, which hold the quarters of volt and ampere of the car exactly. The trip on the phone has the numbers as they came |
+| The history | the server looks at the trip only where a drive may take a point: each 500 m, 10 minutes or battery point. So half an hour at once gives the same points, and costs a status about every 20 seconds |
+
+The app of version 0.1.0 gets gzip and nothing else changes for it. The app sends to a server of 0.1.0 as before: every 30 seconds, 200 samples at most, without gzip.
+
+Bytes up and down in `TrafficTest`, before and after:
+
+| Case | Before | After |
+|---|---|---|
+| Plan of 500 km | 219,721 | 72,286 |
+| Plan of 1,000 km | 435,928 | 139,117 |
+| An hour of driving | 484,562 in 120 requests | 39,871 in 2 requests |
+| An hour at a charger | 369,163 in 120 requests | 20,268 in 2 requests |
+| The page, second load | 226,414 in 7 requests | 4,014 in 5 requests |
+
+The battery line is 80% of a plan. The trip on the phone reads it for the battery that the plan expected, and a line with fewer points would move that number, so it stays whole.
 
 ## Maps and turns without a Google key (prototype)
 
