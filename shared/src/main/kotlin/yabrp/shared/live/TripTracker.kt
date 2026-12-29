@@ -678,7 +678,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     private fun arrivals(road: EnergyRoad, startWh: Double, correction: Correction, without: Int = -1): List<Arrival> {
         var at = along
         // Past the charger, the way back to it is on no plan.
-        val back = if (stops.past) max(0.0, stops.away(stops.open!!)!! * BESIDE - (stopM[stops.open!!] - along)) else 0.0
+        val back = stops.pastStop?.let { max(0.0, (stops.away(it) ?: 0.0) * BESIDE - (stopM[it] - along)) } ?: 0.0
         var left = startWh - back * mean
         var care = 0.0
         return (nextStop()..plan.stops.lastIndex).map { i ->

@@ -63,9 +63,11 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     val open get() = visits.entries.firstOrNull { it.value == OPEN }?.key
     private val settled get() = visits.entries.lastOrNull { it.value != OPEN }?.key
 
-    /** The car has driven past the [open] stop and is still near it. */
-    var past = false
+    /** The [open] stop, when the car has driven past it and is still near it. Null as soon as another one is open. */
+    var pastStop: Int? = null
+        get() = field.takeIf { it == open }
         private set
+    val past get() = pastStop != null
 
     /** Left behind without a stop there. */
     var passed: Int? = null
@@ -236,7 +238,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
 
     /** Up to the next open stop. On the road out of it that is not the road in, the car has passed it. */
     private fun end(position: LatLon): Int {
-        past = false
+        pastStop = null
         while (true) {
             val stop = open ?: return line.lastIndex
             val end = lineEnd(stop)
@@ -261,7 +263,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
             val away = distanceM(position, at(stop))
             // No wrong position is on the road of the plan that far away.
             if (away < GONE_M || ++goneFixes < GONE_FIXES && away < 5 * GONE_M) {
-                past = true
+                pastStop = stop
                 return end
             }
             skip()
@@ -348,7 +350,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         if (isPlaced(visit)) visit.placed = true
         doubtful = true
         passed = null
-        past = false
+        pastStop = null
         goneFixes = 0
         if (state == CHARGED) {
             question = null

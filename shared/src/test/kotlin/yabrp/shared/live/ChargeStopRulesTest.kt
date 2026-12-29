@@ -420,4 +420,15 @@ class ChargeStopRulesTest {
         assertEquals(before, t.status().correction.driving, 0.01)
         assertEquals(41.0, t.status().batteryPercent, 0.1)
     }
+
+    @Test
+    fun `a tracker past the charger takes over that the car goes on without it`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 60.0))
+        repeat(12) { t.feed(1000.0 + it * 5, 19.0 + it * 0.125, 50.0, 90.0) }
+        assertTrue(t.status().pastChargeStop, "${t.status()}")
+        t.take(mapOf(1 to StopVisit.SKIPPED))
+        val status = t.status()
+        assertEquals(StopVisit.SKIPPED, status.visits[1])
+        assertFalse(status.pastChargeStop)
+    }
 }
