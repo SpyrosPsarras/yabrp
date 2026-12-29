@@ -173,7 +173,7 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Limits of the driving factor | 0.7 to 1.6 |
 | Speed | the mean against the plan, 0.65 to 1.25, weighed by the planned air drag, so a street says less than a motorway. The planned speed counts like 20 km at 90 km/h and fades over 20 km. Below 65% of the planned speed is a jam and does not count |
 | Nothing learned | while charging, after 2 minutes within 100 m, off the route, in a gap over 5 minutes that is much longer than the drive |
-| Wrong battery value | 5 points or more from the estimate. Three in a row that agree count as true |
+| Wrong battery value | 5 points or more from the estimate. Three in a row that agree count as true. While the car charges or stands at its charge stop, two higher ones are enough, because reading can start late in a charge |
 | Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan, or below the minimum itself. The arrival must be lower than that by its own doubt, which shrinks as the trip goes on. Ends 2 points above the limit |
 | Low on the way | the same for the lowest place before the stop, and it comes first: a good arrival after a pass says nothing about its top. Leaving the route does not end a low warning |
 | Doubt | below the minimum it delays a warning by 0.05 points per km that is left, at least 0.5. That is a third of what slowing down from 110 to 80 km/h still saves |
@@ -207,7 +207,7 @@ When a source fails, the plan uses what is known, and its `note` says what is mi
 | Roads to the chargers, for a first plan | the same straight lines. Without any road there is no plan |
 | Weather, for a replan | the forecast of the running plan, then careful weather as for a first plan |
 
-`RandomDrivesTest` checks the rules of the charge stops with made-up drives: missed exits, turning round, waiting, all kinds of charges, no GPS, no battery values, restarts and new plans. 300 of them run with the tests. After a change of `ChargeStops.kt` run more: `./gradlew :shared:test --tests '*RandomDrives*' -Pdrives=1..60000`. A failure names its seed, and `-Pdrives=<seed>` runs only that one.
+`RandomDrivesTest` checks the rules of the charge stops with made-up drives: missed exits, turning round, waiting, all kinds of charges, no GPS, no battery values, restarts and new plans. The truth comes from the made-up car and road only, up to the door. It also checks the low battery warnings: each one must come within 40 seconds after it could be known, and at most 0.25 false ones for each 1,000 km are allowed (0.07 measured). Only a car that stands at a charger now may wait with a new warning. The learned consumption must stay within 0.2 of the plan and the real car. 300 of them run with the tests. After a change of `ChargeStops.kt` run more: `./gradlew :shared:test --tests '*RandomDrives*' -Pdrives=1..60000`. A failure names its seed, and `-Pdrives=<seed>` runs only that one.
 
 `GET /api/v1/plans/{id}/trace` lists every correction, warning, forecast and replan under `live`. The log has the same without names of places.
 

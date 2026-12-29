@@ -100,6 +100,9 @@ private const val FRESH_S = 120.0
 private const val JUMP_POINTS = 5.0
 private const val SURE = 3
 
+/** While it charges, a higher value is no surprise, so one repeat is enough. */
+private const val SURE_AT_CHARGER = 2
+
 /** The driver reads the dashboard right. A typed value this far from the estimate means that the estimate was wrong, not the car. */
 private const val TYPED_POINTS = 10.0
 
@@ -258,6 +261,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     private var relevel = true
     private var levelShown = false
 
+    /** Then the plan does not say what the battery had where this tracker started. */
+    private var startedOnTheWay = false
+
     /** The charge stop where the car stood without a battery value. The driver has to say whether it charged. Null again with the next value. */
     val unseenCharge get() = stops.asks
 
@@ -268,10 +274,19 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     fun afterCharge(percent: Double) = unseenCharge?.let { percent(after(wh(percent), min(stopM[it], along), along)) } ?: percent
 
     /** The answer of the driver about [unseenCharge]. */
-    fun answer(charged: Boolean) = stops.answer(charged)
+    fun answer(charged: Boolean) {
+        stops.answer(charged)
+        watch()
+    }
 
     /** What another tracker of the same drive knows about the charge stops. */
-    fun take(known: Map<Int, StopVisit>) = stops.take(known)
+    fun take(known: Map<Int, StopVisit>) {
+        if (known.isEmpty() || known == stops.states) return
+        val open = stops.open
+        stops.take(known)
+        if (stops.open != open) arrived()
+        watch()
+    }
 
     /** Up to where on the drawn line the car can be, in metres. Null when there is no charge stop ahead. */
     val lineEndM get() = stops.open?.let { lineM[lineEnd(it)] }
@@ -332,9 +347,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val typed = battery != null && sample.source == "manual"
         if (battery != null && !typed) carTells = true
         // The model says what the battery does on the road, so the state of the car comes first.
-        standing = stops.isStanding || sample.isParked == 1 || sample.isCharging == 1
+        standing = stops.isStanding
         if (standing) drivingSince = utc
-        val good = battery != null && !typed && believe(battery)
+        val good = battery != null && !typed && believe(battery, charges = stops.isVisiting || sample.isCharging == 1 && !((sample.speed ?: 0.0) > WALKING_KMH))
         if (typed || good) stops.battery(battery!! - road.descentWh(along) / fullWh * 100, typed)
         stops.observe(utc, sample.isCharging == 1, sample.isParked == 1, sample.speed)
         standing = stops.isStanding
@@ -404,10 +419,13 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         onRoad = true
         val jumped = at < along - 1000 || at > along + 1300 + 60 * seconds
         if (before == null || off || jumped) relevel = true
+        if (before == null) startedOnTheWay = at > OFF_ROUTE_M
         // The battery was taken as it is while nobody knew where the car was, so the road since then does not belong to it.
         if (before != null && markTime > before + FRESH_FIX_S) relevel = true
         off = false
         if (aboard || crossings.any { along < it.endInclusive && at > it.start + ON_BOARD_M }) relevel = true
+        // No car is that fast, so the last positions were old ones, and the battery has moved on without them. When it seemed to stand, all of it has.
+        if (before != null && at > along && road.between(along, at).seconds / speed > if (levelShown) seconds + 10 else 2 * seconds + FRESH_FIX_S) relevel = true
         if (seconds > GAP_S) {
             gapSinceMark = true
             val drive = road.between(along, max(at, along)).seconds / speed
@@ -429,7 +447,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     /** The driver typed what the dashboard shows. It is right, and there are few of them, so each one teaches, also at a stop. */
     private fun typed(value: Double) {
         val far = abs(value - percent(estimateWh())) > max(TYPED_POINTS, 4 * doubtNow(road.between(markM, along).drivingWh(speed)))
-        val unknownRoad = relevel && soc != null
+        val unknownRoad = relevel && (soc != null || startedOnTheWay) || fixTime?.let { time - it > FRESH_FIX_S } == true
         soc = value
         socTime = time
         roadSoc = roadSoc ?: value
@@ -446,7 +464,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         step(StepKind.CORRECTION, "typed ${text(value)}, estimate ${text(percent(before))}")
     }
 
-    private fun believe(value: Double): Boolean {
+    private fun believe(value: Double, charges: Boolean): Boolean {
         if (guessed) {
             odd.clear()
             soc = value
@@ -459,8 +477,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val doubt = doubtNow(if (standing || off || aboard) 0.0 else road.between(markM, along).drivingWh(speed))
         if (abs(value - expected) > max(JUMP_POINTS, 4 * doubt)) {
             odd += value
-            val last = odd.takeLast(SURE)
-            if (last.size < SURE || last.max() - last.min() > JUMP_POINTS) {
+            val enough = if (charges && value > expected) SURE_AT_CHARGER else SURE
+            val last = odd.takeLast(enough)
+            if (last.size < enough || last.max() - last.min() > JUMP_POINTS) {
                 step(StepKind.REJECTED, "the car says ${text(value)}, expected ${text(expected)}")
                 return false
             }
@@ -691,8 +710,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     /** A stop counts as next until the car is well past it, because it charges there. */
     private fun nextStop() = (1..plan.stops.lastIndex).firstOrNull { stops[it] == StopVisit.OPEN || stops[it] != StopVisit.SKIPPED && stopM[it] > along - AT_STOP_M } ?: plan.stops.lastIndex
 
-    /** At a stop the battery is what it is, and the question is the next one. But an open charge stop is one until the car was there. */
-    private fun isAhead(stop: Int) = stops[stop].let { it == StopVisit.OPEN || it == null && stopM[stop] > along + AT_STOP_M }
+    /** At a stop the battery is what it is, and the question is the next one. But an open charge stop is one until the car was there, and the destination is one until the end. */
+    private fun isAhead(stop: Int) = stops[stop].let { it == StopVisit.OPEN || it == null && (stop == plan.stops.lastIndex || stopM[stop] > along + AT_STOP_M) }
 
     /** Only the charges that are known to have happened are in it. */
     private fun expected(at: Double): Double {
