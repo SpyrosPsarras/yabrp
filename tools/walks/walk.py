@@ -1,0 +1,902 @@
+#!/usr/bin/env python3
+"""One walk of the app on an emulator, driven from outside with adb and UiAutomator. See tools/walks/README.md.
+
+usage: walk.py <job> <out folder>
+Environment: WALK_NEW_APK, WALK_OLD_APK, WALK_SERVER_DIST. adb must reach exactly one emulator.
+
+Each step checks what can fail and keeps a picture. out/results.json, out/table.md and out/sheet.png sum it up.
+"""
+import json
+import math
+import os
+import random
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+PACKAGE = "com.example.evplanner.temporary"
+ACTIVITY = PACKAGE + "/yabrp.android.MainActivity"
+PORT, LINE_PORT = 8099, 8098
+CODE = "made-up-code-for-tests"
+# Where the trip starts: 1.7 km south of the made-up charger at 63.4 N 10.5 E, on the way to Trondheim (fake).
+START = (63.385, 10.50)
+START_BATTERY = 10
+# Words that may never show while the car stands at a planned charger without values.
+FALSE_PAGES = ["Not enough battery", "Arrive with only", "Did you charge", "Find a charger before"]
+
+
+class Failed(Exception):
+    pass
+
+
+def run(*args, timeout=60, check=False):
+    done = subprocess.run(args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    if check and done.returncode:
+        raise Failed(f"{' '.join(args[:4])}: {(done.stderr or done.stdout).strip()[:300]}")
+    return done.stdout
+
+
+def adb(*args, timeout=60, check=False):
+    return run("adb", *args, timeout=timeout, check=check)
+
+
+def sh(*args, timeout=60):
+    return adb("shell", *args, timeout=timeout)
+
+
+# ---- The screen
+
+
+class Node:
+    def __init__(self, attrs):
+        self.text = attrs.get("text", "")
+        self.desc = attrs.get("content-desc", "")
+        self.kind = attrs.get("class", "").split(".")[-1]
+        b = list(map(int, re.findall(r"\d+", attrs.get("bounds", "[0,0][0,0]"))))
+        self.bounds = b if len(b) == 4 else [0, 0, 0, 0]
+        self.scrollable = attrs.get("scrollable") == "true"
+
+    @property
+    def words(self):
+        return self.text or self.desc
+
+    @property
+    def centre(self):
+        return (self.bounds[0] + self.bounds[2]) // 2, (self.bounds[1] + self.bounds[3]) // 2
+
+
+class Screen:
+    def __init__(self, xml):
+        self.xml = xml
+        self.nodes = [Node(dict(re.findall(r'([\w-]+)="([^"]*)"', m))) for m in re.findall(r"<node [^>]*>", xml)]
+
+    def all_words(self):
+        return [n.words for n in self.nodes if n.words]
+
+    def find(self, text, exact=False):
+        for n in self.nodes:
+            for w in (n.text, n.desc):
+                if w and (w == text if exact else text.lower() in w.lower()):
+                    return n
+        return None
+
+    def has(self, *texts):
+        return any(self.find(t) for t in texts)
+
+    def fields(self):
+        return [n for n in self.nodes if n.kind == "EditText"]
+
+
+def dump():
+    for _ in range(4):
+        xml = adb("exec-out", "sh", "-c", "uiautomator dump /sdcard/w.xml >/dev/null 2>&1; cat /sdcard/w.xml; rm -f /sdcard/w.xml", timeout=40)
+        if "<hierarchy" in xml:
+            return Screen(xml)
+        time.sleep(1)
+    return Screen("")
+
+
+def tap_xy(x, y):
+    sh("input", "tap", str(x), str(y))
+
+
+def tap(text, exact=False, screen=None):
+    node = (screen or dump()).find(text, exact)
+    if node:
+        tap_xy(*node.centre)
+    return node is not None
+
+
+def wait_for(text, seconds=30, *also):
+    end = time.time() + seconds
+    while True:
+        screen = dump()
+        if screen.has(text, *also):
+            return screen
+        if time.time() > end:
+            raise Failed(f"not on the screen after {seconds} s: {' or '.join((text,) + also)}")
+        time.sleep(1)
+
+
+def need_tap(text, seconds=30, exact=False):
+    screen = wait_for(text, seconds)
+    tap(text, exact, screen)
+    return screen
+
+
+def type_text(text):
+    sh("input", "text", text.replace(" ", "%s"))
+
+
+def scroll_to(text, seconds=40, up=True):
+    """Swipes the sheet or list until the text shows."""
+    end = time.time() + seconds
+    size = screen_size()
+    while time.time() < end:
+        screen = dump()
+        node = screen.find(text)
+        if node and node.bounds[3] < size[1] - 20:
+            return screen
+        x = size[0] // 2
+        a, b = int(size[1] * 0.75), int(size[1] * 0.35)
+        sh("input", "swipe", str(x), str(a if up else b), str(x), str(b if up else a), "500")
+        time.sleep(1)
+    raise Failed(f"not found by scrolling: {text}")
+
+
+_size = None
+
+
+def screen_size():
+    global _size
+    if _size is None:
+        found = re.findall(r"(\d+)x(\d+)", sh("wm", "size"))
+        _size = tuple(map(int, found[-1])) if found else (720, 1600)
+    return _size
+
+
+def unstick(screen=None):
+    """Android's own dialogs that a person would wave away."""
+    screen = screen or dump()
+    if screen.has("isn't responding"):
+        tap("Wait", True, screen)
+        time.sleep(1)
+
+
+# ---- The phone's position
+
+
+def fix(lat, lon, kmh=0.0):
+    adb("emu", "geo", "fix", f"{lon:.6f}", f"{lat:.6f}", "50", "8", f"{kmh / 1.852:.2f}", timeout=10)
+
+
+def metres(a, b):
+    k = 111_320.0
+    return math.hypot((a[0] - b[0]) * k, (a[1] - b[1]) * k * math.cos(math.radians(a[0])))
+
+
+def decode(text):
+    points, index, lat, lon = [], 0, 0, 0
+    while index < len(text):
+        for axis in range(2):
+            shift = value = 0
+            while True:
+                b = ord(text[index]) - 63
+                index += 1
+                value |= (b & 0x1F) << shift
+                shift += 5
+                if b < 0x20:
+                    break
+            delta = ~(value >> 1) if value & 1 else value >> 1
+            if axis == 0:
+                lat += delta
+            else:
+                lon += delta
+        points.append((lat / 1e5, lon / 1e5))
+    return points
+
+
+class Drive:
+    """Positions along a plan, in the irregular rhythm of a phone: one every 1 to 5 seconds. Rows: t, lat, lon, km/h, tag."""
+
+    def __init__(self, seed=7):
+        self.rng = random.Random(seed)
+        self.rows = []
+        self.t = 0.0
+        self.at = None
+
+    def gap(self):
+        return self.rng.uniform(1.0, 5.0)
+
+    def put(self, point, kmh, tag=""):
+        self.rows.append((round(self.t, 1), round(point[0], 6), round(point[1], 6), round(kmh, 1), tag))
+        self.at = point
+
+    def along(self, line, kmh, slow_end_m=0.0, tag=""):
+        """Drives a line at [kmh], slower for the last [slow_end_m]."""
+        total = sum(metres(a, b) for a, b in zip(line, line[1:]))
+        done, i, part = 0.0, 0, 0.0
+        first = True
+        while True:
+            speed = kmh if total - done > slow_end_m else max(20.0, kmh * 0.4)
+            step = speed / 3.6 * self.gap()
+            dt = step / (speed / 3.6)
+            # Walk the line by [step] metres.
+            left = step
+            while i < len(line) - 1:
+                seg = metres(line[i], line[i + 1])
+                rest = seg * (1 - part)
+                if left < rest:
+                    part += left / seg if seg else 1
+                    break
+                left -= rest
+                i, part = i + 1, 0.0
+            done += step
+            self.t += dt
+            if i >= len(line) - 1:
+                self.put(line[-1], speed * 0.3, tag if first else "")
+                return
+            a, b = line[i], line[i + 1]
+            self.put((a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part), speed + self.rng.uniform(-4, 4), tag if first else "")
+            first = False
+
+    def stand(self, seconds, tag=""):
+        end = self.t + seconds
+        centre = self.at
+        first = True
+        while self.t < end:
+            self.t += self.gap()
+            # A few metres of GPS noise.
+            noise = (self.rng.uniform(-4e-5, 4e-5), self.rng.uniform(-8e-5, 8e-5))
+            self.put((centre[0] + noise[0], centre[1] + noise[1]), 0.0, tag if first else "")
+            first = False
+        self.at = centre
+
+    def save(self, path):
+        with open(path, "w") as f:
+            f.write("t,lat,lon,kmh,tag\n")
+            for row in self.rows:
+                f.write(",".join(map(str, row)) + "\n")
+
+
+class Parked(threading.Thread):
+    """The phone in a parked car: a position now and then, because Android gives one only while an app asks."""
+
+    def __init__(self, point):
+        super().__init__(daemon=True)
+        self.point = point
+        self.stopped = False
+
+    def run(self):
+        rng = random.Random(3)
+        while not self.stopped:
+            try:
+                fix(*self.point)
+            except subprocess.TimeoutExpired:
+                pass
+            time.sleep(rng.uniform(1.0, 5.0))
+
+
+class Player(threading.Thread):
+    """Plays the rows of a drive at their times, and tells which tags have passed."""
+
+    def __init__(self, rows):
+        super().__init__(daemon=True)
+        self.rows = rows
+        self.passed = {}
+        self.where = None
+        self.history = []
+        self.lock = threading.Condition()
+        self.stopped = False
+
+    def run(self):
+        start = time.time()
+        for t, lat, lon, kmh, tag in self.rows:
+            while time.time() < start + t:
+                if self.stopped:
+                    return
+                time.sleep(0.05)
+            try:
+                fix(lat, lon, kmh)
+            except subprocess.TimeoutExpired:
+                pass
+            with self.lock:
+                self.where = (lat, lon)
+                self.history.append((time.time(), lat, lon))
+                if tag:
+                    self.passed[tag] = time.time()
+                self.lock.notify_all()
+        with self.lock:
+            self.passed["end"] = time.time()
+            self.lock.notify_all()
+
+    def wait(self, tag, seconds=1200):
+        with self.lock:
+            if not self.lock.wait_for(lambda: tag in self.passed, seconds):
+                raise Failed(f"the drive did not reach {tag}")
+            return self.passed[tag]
+
+
+# ---- The server and the slow line
+
+
+class Server:
+    def __init__(self, out):
+        self.data = os.path.join(out, "server-data")
+        self.log = os.path.join(out, "server.log")
+        self.process = None
+        self.seen_errors = 0
+
+    def start(self):
+        dist = os.environ.get("WALK_SERVER_DIST", os.path.join(ROOT, "server/build/install/server"))
+        self.process = subprocess.Popen(["node", os.path.join(HERE, "server.js"), dist, str(PORT), self.data, self.log], stdout=subprocess.PIPE, text=True)
+        line = self.process.stdout.readline()
+        if "server on" not in line:
+            raise Failed("the server did not start: " + line)
+
+    def call(self, path):
+        request = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/v1{path}", headers={"Authorization": f"Bearer {CODE}"})
+        return json.load(urllib.request.urlopen(request, timeout=30))
+
+    def plan_ids(self):
+        db = sqlite3.connect(os.path.join(self.data, "yabrp.db"), timeout=10)
+        try:
+            return [row[0] for row in db.execute("SELECT id FROM plan ORDER BY rowid")]
+        finally:
+            db.close()
+
+    def errors(self):
+        """New lines at the level ERROR since the last call."""
+        try:
+            lines = [line.rstrip() for line in open(self.log, errors="replace") if " ERROR " in line[:40]]
+        except FileNotFoundError:
+            return []
+        new = lines[self.seen_errors:]
+        self.seen_errors = len(lines)
+        return new
+
+    def stop(self):
+        if self.process:
+            self.process.terminate()
+
+
+class Line:
+    """tools/emulator/slow-line.py in front of the server and the map. Only this machine may pass, so the map stays blank."""
+
+    def __init__(self, out):
+        self.control = os.path.join(out, "line-control.txt")
+        self.log = os.path.join(out, "line.jsonl")
+        open(self.control, "w").close()
+        self.process = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools/emulator/slow-line.py"), str(LINE_PORT), self.control, self.log, "127.0.0.1"])
+        time.sleep(1)
+
+    def say(self, line):
+        with open(self.control, "a") as f:
+            f.write(line + "\n")
+
+    def refused(self):
+        """Hosts that the app asked for and the line refused: the real map and anything else outside."""
+        hosts = set()
+        try:
+            for line in open(self.log):
+                entry = json.loads(line)
+                req = entry.get("req", "")
+                if entry.get("kind") == "open" and "10.0.2.2" not in req and "127.0.0.1" not in req:
+                    hosts.add(req.split(" ")[1].split("/")[2] if "://" in req else req.split(" ")[1])
+        except FileNotFoundError:
+            pass
+        return sorted(hosts)
+
+    def stop(self):
+        self.process.terminate()
+
+
+# ---- One walk
+
+
+class Walk:
+    def __init__(self, job, out):
+        self.job, self.out = job, out
+        self.results = []
+        self.started = time.time()
+        self.crash_lines = 0
+        os.makedirs(os.path.join(out, "steps"), exist_ok=True)
+        self.server = Server(out)
+        self.line = None
+        self.soft = []
+
+    def check(self, ok, text):
+        """A check that does not stop the walk."""
+        if not ok:
+            self.soft.append(text)
+        return ok
+
+    def crashes(self):
+        lines = [line for line in adb("logcat", "-b", "crash", "-d", timeout=30).splitlines() if PACKAGE in line or "FATAL" in line]
+        anr = [line for line in adb("logcat", "-d", "-s", "ActivityManager:E", timeout=30).splitlines() if "ANR in " + PACKAGE in line]
+        found = lines + anr
+        new = found[self.crash_lines:]
+        self.crash_lines = len(found)
+        return new
+
+    def shot(self, name):
+        path = os.path.join(self.out, "steps", name + ".png")
+        with open(path, "wb") as f:
+            f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout)
+        return path
+
+    def step(self, name, action, stop_on_fail=True):
+        number = len(self.results) + 1
+        label = f"{number:02d}-{re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')}"
+        print(f"{time.strftime('%H:%M:%S')} step {number}: {name}", flush=True)
+        began = time.time()
+        self.soft = []
+        status, note = "pass", ""
+        try:
+            note = action() or ""
+        except Failed as e:
+            status, note = "fail", str(e)
+        except Exception as e:  # noqa: BLE001 - a step reports any error and the walk goes on to its summary
+            status, note = "fail", f"{type(e).__name__}: {e}"
+            traceback.print_exc()
+        if self.soft:
+            status = "fail"
+            note = "; ".join([note] + self.soft if note else self.soft)
+        crashed = self.crashes()
+        if crashed:
+            status, note = "fail", f"{note}; crash: {crashed[0][:200]}"
+        errors = self.server.errors()
+        if errors:
+            status, note = "fail", f"{note}; server error: {errors[0][:200]}"
+        try:
+            picture = self.shot(label)
+            screen = dump()
+            with open(os.path.join(self.out, "steps", label + ".xml"), "w") as f:
+                f.write(screen.xml)
+        except Exception as e:  # noqa: BLE001
+            picture = None
+            note += f"; no picture: {e}"
+        self.results.append({"step": name, "status": status, "seconds": round(time.time() - began, 1), "note": note.strip("; "), "picture": picture and os.path.relpath(picture, self.out)})
+        print(f"    {status} {note}", flush=True)
+        self.save()
+        if status == "fail" and stop_on_fail:
+            raise Failed(f"step {number} failed")
+
+    def save(self):
+        with open(os.path.join(self.out, "results.json"), "w") as f:
+            json.dump({"job": self.job, "seconds": round(time.time() - self.started), "steps": self.results}, f, indent=1)
+
+    # ---- Pieces of the walks
+
+    def prepare_phone(self):
+        sh("settings", "put", "system", "screen_off_timeout", "1800000")
+        sh("svc", "power", "stayon", "true")
+        sh("input", "keyevent", "KEYCODE_WAKEUP")
+        sh("wm", "dismiss-keyguard")
+        sh("settings", "put", "global", "http_proxy", f"10.0.2.2:{LINE_PORT}")
+        adb("logcat", "-c")
+        adb("logcat", "-b", "crash", "-c")
+        self.parked = Parked(START)
+        self.parked.start()
+
+    def install(self, apk, fresh=True):
+        if fresh:
+            adb("uninstall", PACKAGE)
+        adb("install", "-r", "-g", apk, timeout=300, check=True)
+
+    def open_app(self):
+        sh("am", "start", "-n", ACTIVITY)
+        time.sleep(2)
+
+    def setup(self):
+        """Server, code, car and the yes to the location, as a person does it the first time."""
+        self.open_app()
+        screen = wait_for("Server address", 90)
+        unstick(screen)
+        fields = wait_for("Access code", 10).fields()
+        if len(fields) < 2:
+            raise Failed(f"expected two fields, found {len(fields)}")
+        tap_xy(*fields[0].centre)
+        type_text(f"10.0.2.2:{PORT}")
+        tap_xy(*dump().fields()[1].centre)
+        type_text(CODE)
+        sh("input", "keyevent", "KEYCODE_BACK")
+        time.sleep(1)
+        need_tap("Connect", 20, exact=True)
+        wait_for("Choose your car", 60)
+        scroll_to("Volkswagen e-Golf 2019", 60)
+        tap("Volkswagen e-Golf 2019")
+        self.home()
+        return "connected, e-Golf chosen"
+
+    def home(self, seconds=60):
+        """Waits for the home screen and answers the questions on the way."""
+        end = time.time() + seconds
+        while time.time() < end:
+            screen = dump()
+            unstick(screen)
+            if screen.has("Your trip starts where you are", "For plans from where you are"):
+                tap("Continue", True, screen) or tap("Allow", True, screen)
+            elif screen.find("Allow", exact=True):
+                tap("Allow", True, screen)
+            elif screen.has("Where to?"):
+                return screen
+            time.sleep(1.5)
+        raise Failed("the home screen did not come")
+
+    def search(self, words, pick):
+        screen = wait_for("Close the search", 10)
+        if screen.fields():
+            tap_xy(*screen.fields()[0].centre)
+        time.sleep(0.5)
+        type_text(words)
+        sh("input", "keyevent", "KEYCODE_ENTER")
+        screen = wait_for(pick, 30)
+        node = screen.find(pick)
+        tap_xy(*node.centre)
+        time.sleep(1)
+
+    def set_battery(self, percent):
+        """The slider "Battery now" of the car card: a tap at its place, then the keys for the rest."""
+        screen = scroll_to("Battery now", 20)
+        bar = [n for n in screen.nodes if n.desc == "Battery now"]
+        if not bar:
+            raise Failed("no slider Battery now")
+        b = bar[0].bounds
+        x = b[0] + (b[2] - b[0]) * percent / 100
+        shown = None
+        # The thumb does not reach the ends of the bar, so a second or third tap corrects the first.
+        for _ in range(4):
+            tap_xy(int(x), (b[1] + b[3]) // 2)
+            time.sleep(0.7)
+            shown = self.battery_shown()
+            if shown is None or shown == percent:
+                break
+            x += (percent - shown) * (b[2] - b[0]) / 100
+        return shown
+
+    def battery_shown(self):
+        words = dump().all_words()
+        for i, w in enumerate(words):
+            if w == "Battery now" and i + 1 < len(words) and re.fullmatch(r"\d+%", words[i + 1]):
+                return int(words[i + 1][:-1])
+        return None
+
+    def plan(self, seconds=180):
+        need_tap("Plan", 20, exact=True)
+        end = time.time() + seconds
+        while time.time() < end:
+            screen = dump()
+            if screen.has("Your trip starts where you are"):
+                tap("Continue", True, screen)
+            if screen.has("Best plan", "Does not work"):
+                return screen
+            time.sleep(2)
+        raise Failed("no plan")
+
+    def finish(self):
+        self.save()
+        adb("logcat", "-d", timeout=60)
+        with open(os.path.join(self.out, "logcat.txt"), "w") as f:
+            f.write(adb("logcat", "-d", "-v", "threadtime", timeout=60))
+        if self.line:
+            refused = self.line.refused()
+            with open(os.path.join(self.out, "refused-hosts.txt"), "w") as f:
+                f.write("\n".join(refused) + "\n")
+        failed = [r for r in self.results if r["status"] != "pass"]
+        return 1 if failed or not self.results else 0
+
+
+# ---- Job 1: the update from the last release
+
+
+def job_update(w):
+    old = os.environ["WALK_OLD_APK"]
+    new = os.environ["WALK_NEW_APK"]
+    w.step("install the last release", lambda: (w.install(old), "installed " + version())[1])
+    w.step("set up the server and the car", w.setup)
+
+    def look():
+        need_tap("Settings", 10, exact=True)
+        need_tap("Appearance", 10)
+        need_tap("Light", 10, exact=True)
+        sh("input", "keyevent", "KEYCODE_BACK")
+        time.sleep(1)
+        screen = wait_for("Appearance", 10)
+        node = screen.find("Light", exact=True)
+        w.check(node is not None, "Appearance does not say Light")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        return "Appearance: Light"
+
+    w.step("choose the light look", look)
+
+    def save_trip():
+        tap("Where to?")
+        w.search("Trondheim", "Trondheim (fake)")
+        w.plan()
+        scroll_to("Save", 30)
+        tap("Save", True)
+        time.sleep(2)
+        return "saved"
+
+    w.step("plan a trip and save it", save_trip)
+    sh("input", "keyevent", "KEYCODE_BACK")
+    sh("input", "keyevent", "KEYCODE_BACK")
+    w.step("update to this build", lambda: (w.install(new, fresh=False), w.open_app(), "now " + version())[2])
+
+    def kept():
+        screen = w.home(60)
+        w.check(screen.has("Volkswagen e-Golf 2019"), "the car is gone")
+        w.check(screen.has("Saved trips"), "no saved trips")
+        tap("Saved trips", screen=screen)
+        screen = wait_for("Trondheim", 10)
+        sh("input", "keyevent", "KEYCODE_BACK")
+        time.sleep(1)
+        need_tap("Settings", 10, exact=True)
+        screen = wait_for("Appearance", 10)
+        w.check(screen.find("Light", exact=True) is not None, "the look is not Light any more")
+        screen = scroll_to("Server", 20)
+        w.check(screen.has(f"10.0.2.2:{PORT}"), "the server address is gone")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        return "car, saved trip, look and server kept"
+
+    w.step("server, car, settings and saved trip are kept", kept)
+
+    def plans_again():
+        screen = w.home(20)
+        tap("Saved trips", screen=screen)
+        need_tap("Trondheim", 10)
+        w.plan()
+        return "the saved trip plans with the new app"
+
+    w.step("the saved trip plans again", plans_again)
+
+
+def version():
+    out = sh("dumpsys", "package", PACKAGE)
+    name = re.search(r"versionName=(\S+)", out)
+    code = re.search(r"versionCode=(\d+)", out)
+    return f"{name and name[1]} ({code and code[1]})"
+
+
+# ---- Job 2: a drive with search, a charge stop and a stop at the shops
+
+
+def job_drive(w):
+    w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
+    state = {}
+
+    def plan():
+        screen = w.home(20)
+        tap("Where to?", screen=screen)
+        w.search("Trondheim", "Trondheim (fake)")
+        need_tap("Add stop", 10)
+        w.search("Shopping", "Shopping centre (fake)")
+        need_tap("More for stop 1", 10)
+        need_tap("Stay for", 10, exact=True)
+        time.sleep(1)
+        sh("input", "keyevent", "KEYCODE_BACK")
+        time.sleep(1)
+        shown = w.set_battery(START_BATTERY)
+        screen = w.plan()
+        w.check(screen.has("Best plan"), "the plan does not work")
+        ids = w.server.plan_ids()
+        plan = w.server.call(f"/plans/{ids[-1]}")["plan"]
+        state["plan"], state["ids"] = plan, ids
+        kinds = [s["kind"] for s in plan["stops"]]
+        w.check("charger" in kinds, f"no charge stop: {kinds}")
+        w.check(any(s["kind"] == "stop" and "Shopping" in s["name"] for s in plan["stops"]), "no stop at the shops")
+        with open(os.path.join(w.out, "plan.json"), "w") as f:
+            json.dump(plan, f, indent=1)
+        return f"battery {shown}%, stops: " + ", ".join(f"{s['name']} ({s['kind']}, {s.get('chargeMinutes', 0):.0f} min)" for s in plan["stops"])
+
+    w.step("plan with search, a charge stop and a stop at the shops", plan)
+
+    drive, events = make_drive(state["plan"])
+    drive.save(os.path.join(w.out, "positions.csv"))
+    print(f"    drive of {drive.t / 60:.1f} min, {len(drive.rows)} positions", flush=True)
+
+    def start():
+        need_tap("Start drive", 20, exact=True)
+        time.sleep(2)
+        screen = dump()
+        if screen.has("Your trip starts where you are"):
+            tap("Continue", True, screen)
+        w.parked.stopped = True
+        state["player"] = player = Player(drive.rows)
+        player.start()
+        screen = wait_for("Sound:", 30)
+        return "driving"
+
+    w.step("start the drive", start)
+    walk_drive(w, state["player"], events, state)
+
+
+def make_drive(plan):
+    """The positions of the walk: to the charger with a missed exit and back, a charge longer than planned, the shops, the destination."""
+    line = decode(plan["polyline"])
+    stops = plan["stops"]
+    # The index of each stop on the line, in order.
+    marks, i = [], 0
+    for stop in stops[1:]:
+        best = min(range(i, len(line)), key=lambda j: metres(line[j], (stop["lat"], stop["lon"])))
+        marks.append(best)
+        i = best
+    d = Drive()
+    d.put(line[0], 0.0, "start")
+    d.stand(4)
+    events = {}
+    begin = 0
+    for n, (stop, mark) in enumerate(zip(stops[1:], marks)):
+        leg = line[begin:mark + 1]
+        if n == 0 and len(leg) > 4:
+            # The missed exit: 800 m before the first stop the car leaves the road for 1.1 km, turns and comes back.
+            back = 0
+            acc = 0.0
+            for j in range(len(leg) - 1, 0, -1):
+                acc += metres(leg[j], leg[j - 1])
+                if acc > 800:
+                    back = j
+                    break
+            d.along(leg[:back + 1], 100)
+            a, b = leg[back - 1], leg[back]
+            k = metres(a, b) or 1
+            north, east = (b[0] - a[0]) / k, (b[1] - a[1]) / k
+            # Sideways from the road, to the right.
+            side = (-east * math.cos(math.radians(b[0])), north / math.cos(math.radians(b[0])))
+            out = [(b[0] + side[0] * s, b[1] + side[1] * s) for s in range(0, 1101, 100)]
+            d.along(out, 80, tag="missed")
+            d.stand(3)
+            d.rows[-1] = d.rows[-1][:4] + ("off",)
+            d.along(list(reversed(out)), 80, tag="turned")
+            d.along(leg[back:], 100, slow_end_m=300, tag="back")
+        else:
+            d.along(leg, 100, slow_end_m=300, tag=f"leg{n}")
+        kind = "arrive" if n == len(marks) - 1 else stop["kind"]
+        if kind == "charger":
+            planned = stop.get("chargeMinutes", 0) * 60
+            d.stand(4, "charger")
+            # Without values for a minute longer than planned, then with values.
+            d.stand(max(planned, 60) + 60, "")
+            d.stand(60, "values")
+            events["charge_s"] = planned
+        elif kind == "stop":
+            d.stand(30, "shops")
+        else:
+            d.stand(30, "destination")
+        begin = mark
+    return d, events
+
+
+def walk_drive(w, player, events, state):
+    def missed():
+        player.wait("off")
+        screen = None
+        end = time.time() + 30
+        while time.time() < end:
+            screen = dump()
+            if screen.has("Off the planned road", "Off the road of the plan", "Drive to the road", "Way back"):
+                return "the app sees the car off the road"
+            time.sleep(1)
+        raise Failed("no sign of the missed exit: " + ", ".join(screen.all_words()[:12]))
+
+    w.step("missed exit", missed, stop_on_fail=False)
+
+    def back():
+        player.wait("back")
+        end = time.time() + 60
+        while time.time() < end:
+            screen = dump()
+            if not screen.has("Off the planned road", "Off the road of the plan"):
+                break
+            time.sleep(2)
+        else:
+            raise Failed("still off the road 60 s after the car came back")
+        new = [i for i in w.server.plan_ids() if i not in state["ids"]]
+        if not new:
+            return "back on the road, without a new plan"
+        replan = w.server.call(f"/plans/{new[-1]}")["plan"]
+        first = decode(replan["polyline"])[0]
+        with player.lock:
+            near = min(metres(first, (lat, lon)) for _, lat, lon in player.history[-200:])
+        w.check(near < 300, f"the new road begins {near:.0f} m from the car")
+        state["ids"] = w.server.plan_ids()
+        return f"back on the road; {len(new)} new plan(s), the newest begins {near:.0f} m from a position of the car"
+
+    w.step("back on the road", back, stop_on_fail=False)
+
+    def charger():
+        player.wait("charger")
+        screen = wait_for("Charge to", 40, "Charging", "The car charges here")
+        return "at the charger: " + ", ".join(t for t in screen.all_words() if "Charge" in t or "%" in t)[:200]
+
+    w.step("arrival at the charger with a low battery", charger, stop_on_fail=False)
+
+    def no_values():
+        planned = events.get("charge_s", 0)
+        seen = 0
+        while "values" not in player.passed:
+            screen = dump()
+            seen += 1
+            bad = [t for t in FALSE_PAGES if screen.has(t)]
+            if bad:
+                raise Failed(f"a false page while charging without values: {bad[0]}")
+            time.sleep(8)
+        return f"no false page in {seen} looks, {planned / 60:.0f} min planned and a minute more"
+
+    w.step("charge without values, longer than planned", no_values, stop_on_fail=False)
+
+    def values():
+        player.wait("values")
+        # The battery row is in the sheet of the drive, below the facts.
+        scroll_to("Battery one higher", 20)
+        for _ in range(8):
+            tap("Battery one higher")
+            time.sleep(5)
+        screen = dump()
+        w.check(screen.has("typed by you", "You"), "the battery does not say that it is typed")
+        return "typed 8 points more: " + ", ".join(t for t in screen.all_words() if "%" in t)[:160]
+
+    w.step("charge with values typed by the driver (no fake dongle)", values, stop_on_fail=False)
+
+    def shops():
+        player.wait("shops")
+        time.sleep(15)
+        screen = dump()
+        w.check(not screen.has("Off the planned road"), "off the road at the shops")
+        return "at the shops: " + ", ".join(screen.all_words()[:8])[:200]
+
+    w.step("drive on to the shops", shops, stop_on_fail=False)
+
+    def destination():
+        player.wait("destination")
+        wait_for("You have arrived", 40, "Arrived")
+        return "arrived"
+
+    w.step("destination", destination)
+
+    def end():
+        player.wait("end")
+        if not tap("End drive", True):
+            sh("am", "start", "-a", "android.intent.action.VIEW", "-d", "'geo.action:?act=exit_navigation'", PACKAGE)
+        time.sleep(3)
+        screen = dump()
+        w.check(not screen.has("Sound:"), "the drive did not end")
+        return "drive ended"
+
+    w.step("end the drive", end)
+
+
+JOBS = {"update": job_update, "drive": job_drive}
+
+
+def main(job, out):
+    os.makedirs(out, exist_ok=True)
+    w = Walk(job, out)
+    code = 1
+    try:
+        w.server.start()
+        w.line = Line(out)
+        w.prepare_phone()
+        JOBS[job](w)
+    except Failed as e:
+        print(f"stopped: {e}", flush=True)
+    finally:
+        code = w.finish()
+        if w.line:
+            w.line.stop()
+        w.server.stop()
+    subprocess.run([sys.executable, os.path.join(HERE, "sheet.py"), out])
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1], sys.argv[2]))

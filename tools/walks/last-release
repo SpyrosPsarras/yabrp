@@ -1,0 +1,5 @@
+#!/bin/sh
+# The newest version tag before this commit: the app that users have now. usage: tools/walks/last-release
+set -eu
+self=$(git describe --tags --exact-match HEAD 2>/dev/null || true)
+git tag --merged HEAD --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | grep -vxF "${self:-none}" | head -n 1
