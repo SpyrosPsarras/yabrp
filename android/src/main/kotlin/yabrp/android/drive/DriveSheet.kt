@@ -161,7 +161,7 @@ private fun Trouble(live: DriveState) {
     }
     UrgencyLine(live)
     if (live.demo) DemoPause()
-    if ((live.atCharger || live.arrived) && !live.demo && driving.dongle.chosen != null && !whileCharging) Message("Unplug the dongle\n$UNPLUG")
+    if (!live.demo && driving.dongle.chosen != null && unplugs(dongle, whileCharging, live.atCharger)) Message("Unplug the dongle\n$UNPLUG")
     if (live.noGps) Message("No GPS\nThe numbers wait for the next position.")
     // On a ferry the car is off, so silence is normal. At a charger the driver wants to know why. Without a chosen dongle there is nothing to retry.
     val quiet = live.demo || live.atPort || driving.dongle.chosen == null
@@ -346,7 +346,7 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             // Battery and power are the largest, then the minutes. An old value shows its age, never an old kW.
             val kw = chargeKw(sample, nowS())?.takeIf { live.charging }
             // With a fresh kW the battery comes from the same reading, as in the notification.
-            val battery = sample?.soc?.takeIf { kw != null } ?: status.batteryPercent
+            val battery = live.batteryNow(sample, nowS())
             Trouble(live)
             Between {
                 Text(percent(battery), color = c.text, style = BIG)
@@ -416,9 +416,11 @@ fun BatteryPill(live: DriveState) {
     val status = live.status ?: return
     val c = LocalColours.current
     val source = batterySource(status, live.typed)
-    Pill(Modifier.semantics(mergeDescendants = true) { contentDescription = "Battery now ${percent(status.batteryPercent)}, $source" }) {
+    val sample by LocalContext.current.driving.dongle.sample.collectAsState()
+    val battery = percent(live.batteryNow(sample, nowS()))
+    Pill(Modifier.semantics(mergeDescendants = true) { contentDescription = "Battery now $battery, $source" }) {
         Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.charge, 24.dp)
-        Text(percent(status.batteryPercent), color = c.text, style = Type.title)
+        Text(battery, color = c.text, style = Type.title)
         Box(Modifier.padding(start = 2.dp).background(if (status.batteryLive && !live.typed) c.charge else c.muted, CircleShape).padding(4.dp))
     }
 }

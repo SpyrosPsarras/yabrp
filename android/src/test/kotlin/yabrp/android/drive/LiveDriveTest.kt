@@ -256,6 +256,30 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `more battery that saved no time is asked about again after 30 minutes or 3 points, and not before`() {
+        replan = { 200 to json.encodeToString(newPlan(it) { new -> new.copy(totals = PlanTotals(170_000.0, 900.0, 0.0, 900.0)) }) }
+        fun asked() = server.asked.count { "why=surplus" in it.line }
+        var utc = 1_000.0
+        fun drive(from: Int, to: Int, more: Double) = (from..to).forEach { i ->
+            utc += 8
+            at(i * 0.2).let { drive.add(LiveSample(utc, 45 - i * 0.2 * 0.46875 + more, speed = 90.0, lat = it.lat, lon = it.lon)) }
+            main.idle()
+        }
+        drive.start(roadPlan(chargerKm = 60, endKm = 170, start = 45.0))
+        drive(0, 20, 30.0)
+        waitFor { asked() == 1 && !it.seeking }
+        // The surplus ends and comes back, so for the tracker it is a new one.
+        drive(21, 60, 0.0)
+        assertTrue(state.status!!.notices.isEmpty())
+        drive(61, 100, 30.0)
+        assertEquals(NoticeKind.SURPLUS, state.status!!.notices.single().kind)
+        assertEquals("the same surplus as before", 1, asked())
+        drive(101, 140, 0.0)
+        drive(141, 180, 36.0)
+        waitFor { asked() == 2 }
+    }
+
+    @Test
     fun `off the road it follows a new one without a question`() {
         val beside = encodePolyline(List(40) { at(20.0 + it, eastKm = 3.0) })
         // Not faster than the first one, so more battery than planned is no question either.

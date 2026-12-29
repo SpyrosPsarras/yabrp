@@ -51,6 +51,12 @@ class Dongle private constructor(private val context: Context) {
         _sample.value = sample
     }
 
+    /** The same for what the reader says. */
+    @VisibleForTesting
+    internal fun show(state: DongleState) {
+        _state.value = state
+    }
+
     /** Says if the car moves, from GPS during a trip. Null without a trip. The dongle's thread calls it a few times a second. */
     @Volatile var movement: () -> Boolean? = { null }
 

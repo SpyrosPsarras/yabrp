@@ -42,6 +42,23 @@ import kotlin.math.roundToInt
 /** The reader stopped at a DC charge, and a tap on Read may allow it (design 11.7, rule 7). */
 val DongleState.asksToReadCharge get() = this is DongleState.Stopped && reason == StopReason.FAST_CHARGING
 
+/** No answer is what a car says that is off. */
+private val OFF = setOf(StopReason.CAR_OFF, StopReason.CAR_OFF_OR_CHARGING)
+
+/**
+ * Whether the driver has to unplug the dongle before leaving the locked car: at an AC charge, and when the car went off at a charger.
+ * Never while yabrp offers to read a charge or reads it, because that needs the dongle in the car.
+ */
+fun unplugs(dongle: DongleState, whileCharging: Boolean, atCharger: Boolean) =
+    !whileCharging && dongle is DongleState.Stopped && (dongle.reason == StopReason.AC_CHARGING || atCharger && dongle.reason in OFF)
+
+/** Null when nothing new says anything: the drive ended at a charger, and what the note said there still counts. */
+internal fun unplugNote(dongle: DongleState, whileCharging: Boolean, atCharger: Boolean?): Boolean? =
+    if (atCharger == null && !whileCharging && dongle is DongleState.Stopped && dongle.reason != StopReason.AC_CHARGING) null else unplugs(dongle, whileCharging, atCharger == true)
+
+/** With a fresh reading of a charge it is the number that comes with the kW, so that no two numbers are on the screen. */
+fun DriveState.batteryNow(sample: LiveSample?, nowS: Double) = sample?.soc?.takeIf { charging && chargeKw(sample, nowS) != null } ?: status!!.batteryPercent
+
 /** A charge symbol, a few words and Read. The button sits below, so large text never squeezes it. */
 @Composable
 fun ReadCharge(read: () -> Unit) = CardBox {

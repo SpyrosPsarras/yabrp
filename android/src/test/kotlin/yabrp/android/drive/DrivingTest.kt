@@ -311,50 +311,42 @@ class DrivingTest {
     }
 
     @Test
-    fun `with a dongle in the car every charge stop and the end of a drive say to unplug it`() {
+    fun `the note to unplug the dongle comes at an AC charge and when the car goes off at a charger, and never beside Read`() {
         allow()
         fun unplug() = notes.allNotifications.filter { it.extras.getCharSequence("android.text").toString() == "Unplug the dongle when you leave the car locked and charging." }.size
+        fun says(state: yabrp.android.obd.DongleState) { driving.dongle.show(state); wait(1.0) }
+        fun stopped(reason: yabrp.android.obd.StopReason) = says(yabrp.android.obd.DongleState.Stopped(reason, ""))
         fun stand(km: Double) { driving.live.add(at(km).let { yabrp.shared.api.LiveSample(System.currentTimeMillis() / 1000.0, lat = it.lat, lon = it.lon, speed = 0.0) }); wait(1.0) }
-        demoUntil(DemoKind.NORMAL, roadPlan()) { it.atCharger }
         driving.dongle.choose(yabrp.android.obd.PairedDongle("vLinker MC", "00:00:00:00:00:01"))
-        driving.end()
-        wait(1.0)
-        assertEquals("a demo moves no car", 0, unplug())
-
         driving.begin(roadPlan(), activity = null)
         goTo(98.0)
-        assertEquals("not on the road", 0, unplug())
+        stopped(yabrp.android.obd.StopReason.CAR_OFF)
+        assertEquals("off, but not at a charger", 0, unplug())
+        says(yabrp.android.obd.DongleState.Reading)
         stand(100.0)
         assertTrue("$state", state.atCharger)
-        assertEquals(1, unplug())
+        assertEquals("the car is on", 0, unplug())
+        stopped(yabrp.android.obd.StopReason.FAST_CHARGING)
+        assertEquals("yabrp offers to read", 0, unplug())
+        for (reason in listOf(yabrp.android.obd.StopReason.CAR_OFF, yabrp.android.obd.StopReason.CAR_OFF_OR_CHARGING, yabrp.android.obd.StopReason.AC_CHARGING)) {
+            stopped(reason)
+            assertEquals("$reason", 1, unplug())
+            says(yabrp.android.obd.DongleState.Reading)
+            assertEquals("it reads", 0, unplug())
+        }
+        stopped(yabrp.android.obd.StopReason.AC_CHARGING)
         driving.dongle.readWhileCharging(true)
         wait(1.0)
         assertEquals("switched on at the charger, so the note goes at once", 0, unplug())
         driving.dongle.readWhileCharging(false)
-        wait(1.0)
+        // Switched on it tried to read, so the state is another one now.
+        stopped(yabrp.android.obd.StopReason.AC_CHARGING)
         assertEquals(1, unplug())
-        goTo(101.0)
-        assertEquals("it drives on", 0, unplug())
+        stopped(yabrp.android.obd.StopReason.CAR_OFF)
         driving.end()
         wait(1.0)
-        assertEquals("the drive is over", 1, unplug())
-
-        driving.dongle.readWhileCharging(true)
-        driving.begin(roadPlan(), activity = null)
-        goTo(98.0)
-        stand(100.0)
-        driving.end()
-        wait(1.0)
-        assertEquals("it reads while charging, so the dongle may stay", 0, unplug())
-        driving.dongle.readWhileCharging(false)
-
+        assertEquals("the car is still off at the charger", 1, unplug())
         driving.dongle.choose(null)
-        driving.begin(roadPlan(), activity = null)
-        goTo(1.0)
-        assertEquals(0, unplug())
-        driving.end()
-        wait(1.0)
-        assertEquals("no dongle, no word", 0, unplug())
     }
 
     @Test

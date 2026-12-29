@@ -165,7 +165,7 @@ fun DongleSettings() {
             else -> Text(text, Modifier.padding(top = 4.dp, bottom = 6.dp), c.muted, style = Type.small)
         }
         ReadWhileCharging()
-        if (!whileCharging) Note(UNPLUG)
+        if (!whileCharging && !state.asksToReadCharge && charge == null) Note(UNPLUG)
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             WideButton("Try now", Modifier.weight(1f), enabled = state != DongleState.Checking && state != DongleState.Reading) { dongle.retry() }
             WideButton("Remove", Modifier.weight(1f)) { dongle.choose(null); chosen = null }

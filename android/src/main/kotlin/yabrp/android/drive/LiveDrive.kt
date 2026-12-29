@@ -34,6 +34,7 @@ import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -58,6 +59,10 @@ private const val OFFER_S = 30
 
 /** After a failed call to the server. */
 private const val AGAIN_S = 60.0
+
+/** So long a plan for more battery that brought nothing counts, unless the battery changed by so much against the plan. */
+private const val SURPLUS_AGAIN_S = 1_800.0
+private const val SURPLUS_POINTS = 3.0
 private const val LONGEST_AGAIN_S = 900.0
 private const val NEAR_CHARGER_M = 3_000.0
 
@@ -192,6 +197,9 @@ class LiveDrive(
     private val known = mutableSetOf<Triple<NoticeKind, Int?, Double>>()
 
     /** The warnings that the server has an answer for, or not to ask again before that time. */
+    /** When a plan for more battery than planned brought nothing, and how much more it was. Each of them costs data. */
+    private var nothingNew: Pair<Double, Double>? = null
+    private val LiveStatus.more get() = batteryPercent - expectedPercent
     private val asked = mutableMapOf<Triple<NoticeKind, Int?, Double>, Double>()
     private var stoodAt = 0
     private var time = 0.0
@@ -240,6 +248,7 @@ class LiveDrive(
         forecast = forecastChange(null, null)
         ignored.clear()
         known.clear()
+        nothingNew = null
         asked.clear()
         nearby = beside(response.plan)
         nearbyUntil = -1.0
@@ -326,6 +335,7 @@ class LiveDrive(
             thinkS = min(thinkS * 2, LONGEST_THINK_S)
             mutable.update { it.copy(offer = null) }
         }
+        if (notice.kind == NoticeKind.SURPLUS && nothingNew?.let { (since, more) -> time - since < SURPLUS_AGAIN_S && abs(status.more - more) < SURPLUS_POINTS } == true) return
         if (time >= (asked[notice.key] ?: 0.0)) seek(notice.kind, if (notice.kind == NoticeKind.SURPLUS) PlanWhy.SURPLUS else PlanWhy.LOW, notice.key)
     }
 
@@ -406,6 +416,7 @@ class LiveDrive(
             // The trip ended, or it has another plan now.
             if (state.value.plan !== plan) return@launch mutable.update { it.copy(seeking = false) }
             val good = offer != null && (kind != NoticeKind.SURPLUS || offer.savedMinutes >= WORTH_MINUTES)
+            if (kind == NoticeKind.SURPLUS) nothingNew = if (good) null else time to old.status.more
             mutable.update { it.copy(seeking = false, offer = if (good) offer else it.offer, message = message ?: it.message) }
             if (now && good) return@launch accept()
             // More battery than planned is no question when nothing gets faster.
