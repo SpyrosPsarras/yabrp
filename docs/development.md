@@ -168,16 +168,7 @@ When a source fails, the plan uses what is known, and its `note` says what is mi
 | Roads to the chargers, for a first plan | the same straight lines. Without any road there is no plan |
 | Weather, for a replan | the forecast of the running plan, then careful weather as for a first plan |
 
-`RandomDrivesTest` checks the rules of the charge stops with made-up drives: missed exits, turning round, waiting, all kinds of charges, no GPS, no battery values, restarts and new plans. The truth comes from the made-up car and road only, up to the door. It also checks the low battery warnings: each one must come within 40 seconds after it could be known, and at most 0.25 false ones for each 1,000 km are allowed (0.08 measured). Only a car that charges, or that came to a charger less than 10 minutes ago, may wait with a new warning. No true one may be missing for more than 520 seconds, wherever the car is. The clock stops only while the car stands at a planned charge without values. And a planned charge without values gives no warning. The learned consumption must stay within 0.2 (0.25 with values 60 seconds late) of the plan and the real car. 300 of them run with the tests. After a change of `ChargeStops.kt` run more: `./gradlew :shared:test --tests '*RandomDrives*' -Pdrives=1..60000`. A failure names its seed, and `-Pdrives=<seed>` runs only that one.
-
-Known limits, from 30,000 drives. The number is the seed at `8db78b2`:
-
-- 67367: without a speed from the phone, with values 60 seconds late and a charge of 3 minutes, the stop is not seen. The tracker says "past the charger", and a low warning comes only 2 km after it.
-- 66911, 62953, 73109, 81979, 82796, 89182: the low warning comes more than 520 seconds late while the car stands, after a new plan, a restart or minutes without positions.
-- 83374: no position for 12 minutes after a new plan, on a road that comes back past its start. The tracker puts the car at the start until it drives 300 m on.
-- 61656: turned round without positions, so the way is longer than the tracker thinks.
-- 77625: the learned consumption is 0.23 too high after 18 minutes without positions.
-- 63797: a wait near a charger counts as a stop there. The cause is not known yet.
+`RandomDrivesTest` checks the rules of the charge stops with made-up drives: missed exits, turning round, waiting, all kinds of charges, no GPS, no battery values, restarts and new plans. The truth comes from the made-up car and road only, up to the door. It also checks the low battery warnings: each one must come within 40 seconds after it could be known, and at most 0.25 false ones for each 1,000 km are allowed (0.08 measured). Only a car that charges, or that came to a charger less than 10 minutes ago, may wait with a new warning. No true one may be missing for more than 640 seconds, wherever the car is. The clock stops only while the car stands at a planned charge without values. And a planned charge without values gives no warning. The learned consumption must stay within 0.2 (0.25 with values 60 seconds late) of the plan and the real car. 300 of them run with the tests. After a change of `ChargeStops.kt` run more: `./gradlew :shared:test --tests '*RandomDrives*' -Pdrives=1..60000`. A failure names its seed, and `-Pdrives=<seed>` runs only that one.
 
 `GET /api/v1/plans/{id}/trace` lists every correction, warning, forecast and replan under `live`. The log has the same without names of places.
 

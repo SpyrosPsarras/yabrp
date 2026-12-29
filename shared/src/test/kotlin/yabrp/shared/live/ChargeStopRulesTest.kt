@@ -592,4 +592,69 @@ class ChargeStopRulesTest {
         for (s in 5..700 step 5) t.feed(1040.0 + s, 20.0, if (s == 500) 14.0 else 18.0, 0.0)
         assertTrue(t.low())
     }
+
+    /** Seed 67367: the last place is 100 m before the charger, the phone tells no speed, and the charge is short. */
+    @Test
+    fun `a stop of three minutes is seen without speeds`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        repeat(8) { t.feed(1000.0 + it * 5, 19.205 + it * 0.1, 18.4, null) }
+        for (s in 5..160 step 5) t.feed(1040.0 + s, if (s == 90) 20.01 else 20.0, 18.0, null)
+        assertEquals(StopVisit.UNSURE, t.status().visits[1])
+    }
+
+    /** The car stands 5 minutes before it counts as "at another charger". They belong to the 10 minutes. */
+    @Test
+    fun `a stand beside the charger is quiet for 10 minutes from its beginning`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 19.4, 18.3, 60.0)
+        for (s in 5..660 step 5) t.feed(1000.0 + s, 19.5, 18.2, 0.0)
+        assertTrue(t.low())
+    }
+
+    @Test
+    fun `a silent queue 300 m after a charge is no charger`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 40.0))
+        t.feed(1000.0, 19.9, 20.0, 90.0)
+        repeat(21) { t.feed(1005.0 + it * 30, 20.0, 20.0 + it * 0.4, 0.0) }
+        repeat(6) { t.feed(1610.0 + it * 5, 20.05 + it * 0.05, 28.0, 36.0) }
+        repeat(60) { t.feed(1640.0 + it * 5, 20.3, null, 0.0) }
+        assertTrue(t.low(), "${t.status()}")
+    }
+
+    @Test
+    fun `a jump of the position does not end a slow charge after its first 10 minutes`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 19.8, 18.0, 30.0)
+        for (s in 5..1_500 step 5) {
+            t.feed(1000.0 + s, if (s < 1_300) 19.8 else 20.0, null)
+            if (s % 60 == 5) t.feed(1002.0 + s, null, 18.0, charging = 1)
+            if (s > 10) assertFalse(t.low(), "after $s s")
+        }
+    }
+
+    /** Seed 61656. */
+    @Test
+    fun `a way round without positions is in the battery when the car is found again`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        for (i in 0..64) t.feed(1000.0 + i * 5, i * 0.125, 28.0 - i * 0.0625, 90.0)
+        // 10 km in 400 s, and only 4 of them forward.
+        for (i in 1..80) t.feed(1320.0 + i * 5, null, 24.0 - i * 0.0625)
+        t.feed(1725.0, 12.0, 19.0, 90.0)
+        for (i in 1..4) t.feed(1725.0 + i * 5, 12.0 + i * 0.125, 19.0 - i * 0.0625, 90.0)
+        assertEquals(15.0, t.status().stops.first().arrivalPercent, 0.7)
+    }
+
+    /** Seed 77625. */
+    @Test
+    fun `a way back of less than a kilometre does not make the car look thirsty`() {
+        val t = TripTracker(plan(chargerKm = 40, endKm = 60, start = 60.0))
+        var utc = 1000.0
+        var used = 0.0
+        fun drive(from: Double, to: Double) = generateSequence(from) { it + if (to > from) 0.1 else -0.1 }.takeWhile { if (to > from) it <= to else it >= to }.forEach { t.feed(utc, it, 60.0 - used, 72.0); utc += 5; used += 0.047 }
+        drive(0.0, 10.0)
+        val before = t.status().correction.driving
+        drive(9.9, 9.1)
+        drive(9.2, 14.0)
+        assertEquals(before, t.status().correction.driving, 0.05)
+    }
 }
