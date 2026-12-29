@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import yabrp.android.CardBox
+import yabrp.android.Info
 import yabrp.android.LocalColours
 import yabrp.android.Note
 import yabrp.android.R
@@ -45,6 +46,8 @@ data class ChargeQuestion(
     val batteryPercent: Double,
     /** What the plan had for leaving. It is only a suggestion. */
     val plannedPercent: Double,
+    /** The car stood near this charger, so perhaps it charged at another one. */
+    val near: Boolean = false,
 ) {
     val suggestion get() = plannedPercent.roundToInt().coerceIn(0, 100)
 
@@ -59,8 +62,11 @@ fun AskCharge(question: ChargeQuestion) {
     val driving = LocalContext.current.driving
     var to by rememberSaveable(question.charger) { mutableIntStateOf(question.suggestion) }
     CardBox {
-        Text("Did you charge? To how much?", color = c.text, style = Type.large)
-        Note("At ${question.charger.substringBefore(',')}. Until you answer, yabrp counts with ${percent(question.batteryPercent)}, as if you did not charge.")
+        val place = question.charger.substringBefore(',')
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (question.near) "Charged near $place?" else "Charged at $place?", Modifier.weight(1f), c.text, style = Type.large)
+            Info("Until you answer, yabrp counts with ${percent(question.batteryPercent)}, as if you did not charge.")
+        }
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             RoundButton(R.drawable.ic_minus, "Charged one percent less") { to = (to - 1).coerceAtLeast(0) }
             Text("$to%", Modifier.weight(1f), c.text, textAlign = TextAlign.Center, style = Type.title)
@@ -73,7 +79,7 @@ fun AskCharge(question: ChargeQuestion) {
 
 /** In the car: yes with the number of the plan, or another number on a page of its own. An alert has room for two buttons. */
 fun chargeAlert(id: Int, question: ChargeQuestion, driving: Driving, other: () -> Unit): Alert =
-    Alert.Builder(id, CarText.create("Did you charge to ${question.suggestion}%?"), 25_000).setSubtitle(CarText.create("Until you answer, yabrp counts with ${percent(question.batteryPercent)}"))
+    Alert.Builder(id, CarText.create("Did you charge${if (question.near) " near there" else ""} to ${question.suggestion}%?"), 25_000).setSubtitle(CarText.create("Until you answer, yabrp counts with ${percent(question.batteryPercent)}"))
         .addAction(button("Yes") { driving.charged(question.suggestion) }).addAction(button("Other", other)).build()
 
 /** The titles stay the same, so a tap counts as a refresh and not as another screen. */

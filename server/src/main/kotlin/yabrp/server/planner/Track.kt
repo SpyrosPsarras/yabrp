@@ -4,6 +4,7 @@ import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.nearest
 import yabrp.shared.plan.Correction
 import yabrp.shared.plan.Preferences
+import yabrp.shared.plan.RoadNumber
 import yabrp.shared.plan.Turn
 import kotlin.math.ceil
 import kotlin.math.max
@@ -206,4 +207,11 @@ internal fun turns(route: Route, names: List<String>): List<Turn> {
         } + Turn(passed, "Arrive at ${names.getOrNull(i) ?: "the stop"}", "arrive")
     }
     return if (turns.all { it.type == "arrive" }) emptyList() else turns
+}
+
+/** The road numbers along the drawn line. Empty when the source tells none. */
+internal fun roads(route: Route): List<RoadNumber> {
+    var passed = 0.0
+    val all = route.legs.flatMap { it.steps }.map { step -> RoadNumber(passed, step.road).also { passed += step.points.zipWithNext(::distanceM).sum() } }
+    return all.filterIndexed { i, it -> i == 0 || it.number != all[i - 1].number }.takeIf { some -> some.any { it.number != null } }.orEmpty()
 }

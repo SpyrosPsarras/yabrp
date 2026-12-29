@@ -22,6 +22,8 @@ dependencies {
     implementation(libs.ktor.serialization.json)
     implementation(libs.ktor.server.status.pages)
     implementation(libs.ktor.server.body.limit)
+    implementation(libs.ktor.server.compression)
+    implementation(libs.ktor.server.conditional.headers)
     implementation(libs.sqlite.jdbc)
     runtimeOnly(libs.logback)
 

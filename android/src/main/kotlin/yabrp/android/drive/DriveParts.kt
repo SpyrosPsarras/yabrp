@@ -37,7 +37,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -64,17 +67,33 @@ import yabrp.android.obd.Dongle
 import yabrp.android.obd.DongleState
 import yabrp.android.percent
 import yabrp.shared.api.PlanResponse
+import kotlin.math.roundToInt
 
 private const val FRESH_MS = 120_000L
 
-/** Where a battery % comes from, in plain words. */
-fun carBatteryText(value: CarBattery, nowMs: Long): String {
-    val age = nowMs - value.atMs
-    val old = if (age > FRESH_MS) " ${duration(age / 60_000.0)} ago" else " just now"
-    return if (value.live) "Read from the car$old" else "What yabrp worked out during the drive,$old"
+/** The age of a value, only when it is old: "5 min". */
+private fun age(value: CarBattery, nowMs: Long) = (nowMs - value.atMs).takeIf { it > FRESH_MS }?.let { duration(it / 60_000.0) }
+
+/** Where the number of the slider comes from: a sign, one word, and the whole sentence for a screen reader. */
+fun batterySource(state: AppState, nowMs: Long): Triple<Int, String, String> {
+    val car = state.carBattery
+    val old = car?.let { age(it, nowMs) }
+    return when {
+        state.batteryTyped || car == null -> Triple(R.drawable.ic_sliders_horizontal, "You", "Battery set by you")
+        car.live -> Triple(R.drawable.ic_car, listOfNotNull("Car", old).joinToString(" · "), "Battery read from the car" + old?.let { ", $it ago" }.orEmpty())
+        else -> Triple(R.drawable.ic_route, listOfNotNull("Estimate", old).joinToString(" · "), "Battery worked out during the drive" + old?.let { ", $it ago" }.orEmpty())
+    }
 }
 
-/** Under the battery slider: where the number comes from, and the value of the car when the user typed another one. */
+/** The value of the car, offered when the user typed another one. */
+fun batteryOffer(state: AppState, nowMs: Long): Pair<String, String>? {
+    val car = state.carBattery?.takeIf { state.batteryTyped && it.percent.roundToInt() != state.battery } ?: return null
+    val old = age(car, nowMs)
+    val from = if (car.live) "read from the car" else "worked out during the drive"
+    return listOfNotNull(percent(car.percent), old).joinToString(" · ") to "Use ${percent(car.percent)}, $from" + old?.let { ", $it ago" }.orEmpty()
+}
+
+/** Under the battery slider: where the number comes from, and one chip with the value of the car when the user typed another one. */
 @Composable
 fun StartBattery(state: AppState, model: Model) {
     val c = LocalColours.current
@@ -85,16 +104,24 @@ fun StartBattery(state: AppState, model: Model) {
             delay(30_000)
         }
     }
-    val car = state.carBattery
     val dongle = LocalContext.current.driving.dongle.chosen != null
-    // Without a dongle there is nothing to explain: the number is what the user sets.
-    if (car == null && !dongle) return
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (state.batteryTyped) "Set by you" else car?.let { carBatteryText(it, now) } ?: "Not read from the car yet", Modifier.weight(1f), c.muted, style = Type.small)
-        if (state.batteryTyped && car != null) Text(
-            "Use ${percent(car.percent)}, ${carBatteryText(car, now).replaceFirstChar(Char::lowercase)}",
-            Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = model::useCarBattery).heightIn(44.dp).wrapContentHeight().padding(horizontal = 8.dp), c.accent, style = Type.small,
-        )
+    // Without a dongle or a drive there is nothing to explain: the number is what the user sets.
+    if (state.carBattery == null && !dongle) return
+    val (icon, word, said) = batterySource(state, now)
+    Row(Modifier.fillMaxWidth().testTag("start battery"), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = said }, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Sign(icon, c.muted, 16.dp)
+            Text(word, color = c.muted, style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        batteryOffer(state, now)?.let { (text, use) ->
+            Row(
+                Modifier.heightIn(44.dp).clip(CircleShape).background(c.control).clickable(role = Role.Button, onClick = model::useCarBattery).semantics { contentDescription = use }.padding(horizontal = 12.dp),
+                Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+            ) {
+                Sign(R.drawable.ic_car, c.accent, 16.dp)
+                Text(text, color = c.accent, style = Type.small, maxLines = 1, softWrap = false)
+            }
+        }
     }
 }
 
@@ -106,6 +133,7 @@ fun DongleSettings() {
     val dongle = context.driving.dongle
     var refused by remember { mutableStateOf(false) }
     val state by dongle.state.collectAsState()
+    val whileCharging by dongle.readWhileCharging.collectAsState()
     var allowed by remember { mutableStateOf(dongle.mayConnect) }
     var chosen by remember { mutableStateOf(dongle.chosen) }
     var paired by remember { mutableStateOf(dongle.paired()) }
@@ -118,21 +146,34 @@ fun DongleSettings() {
     val name = chosen
     if (name != null) return CardBox {
         Text(name, color = c.text, style = Type.strong)
+        val sample by dongle.sample.collectAsState()
+        // Without a drive this is where a charge shows: "72% · 38 kW", or its age.
+        val charge = chargeLine(sample, nowS()).takeIf { state == DongleState.Reading }
         val text = when (val now = state) {
             DongleState.Checking -> "Asking the car"
             DongleState.Reading -> "Reads the battery"
-            is DongleState.Stopped -> now.reason.text
+            is DongleState.Stopped -> now.reason.short
             DongleState.Idle -> "Not tried yet"
         }
-        Text(text, Modifier.padding(top = 4.dp, bottom = 10.dp), c.muted, style = Type.small)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            state.asksToReadCharge -> ReadCharge(dongle::readCharge)
+            charge != null -> Row(Modifier.padding(vertical = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Sign(R.drawable.ic_battery_charging, c.charge, 28.dp)
+                Text(charge, color = c.text, style = Type.title)
+            }
+            state is DongleState.Stopped -> Row(Modifier.padding(top = 4.dp, bottom = 6.dp)) { Note(text, (state as DongleState.Stopped).reason.text) }
+            else -> Text(text, Modifier.padding(top = 4.dp, bottom = 6.dp), c.muted, style = Type.small)
+        }
+        ReadWhileCharging()
+        if (!whileCharging && !state.asksToReadCharge && charge == null) Note(UNPLUG)
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             WideButton("Try now", Modifier.weight(1f), enabled = state != DongleState.Checking && state != DongleState.Reading) { dongle.retry() }
             WideButton("Remove", Modifier.weight(1f)) { dongle.choose(null); chosen = null }
         }
     }
     CardBox {
         Text("A Vgate vLinker MC+ reads the battery while the car is on.", Modifier.padding(bottom = 6.dp), c.text, style = Type.text)
-        Note("Unplug it when you leave the car locked and charging.")
+        if (!whileCharging) Note(UNPLUG)
         // Vgate's guide: vLinker MC-Android is the Classic side, vLinker MC-IOS the Low Energy side.
         if (allowed) Note("Pair it in Android's Bluetooth settings first: \"vLinker MC-Android\" or \"vLinker MC\", code 1234.")
     }

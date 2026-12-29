@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import androidx.annotation.MainThread
+import androidx.annotation.VisibleForTesting
 import androidx.car.app.connection.CarConnection
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
@@ -36,6 +37,26 @@ class Dongle private constructor(private val context: Context) {
     private val _sample = MutableStateFlow<LiveSample?>(null)
     val sample: StateFlow<LiveSample?> = _sample.asStateFlow()
 
+    /** See [DongleReader.readWhileCharging]. Kept over a restart. */
+    private val _readWhileCharging = MutableStateFlow(prefs.getBoolean(WHILE_CHARGING, false))
+    val readWhileCharging: StateFlow<Boolean> = _readWhileCharging.asStateFlow()
+
+    /** After a tap on Read, while that reading lasts: "Always" turns [readWhileCharging] on. */
+    private val _offersAlways = MutableStateFlow(false)
+    val offersAlways: StateFlow<Boolean> = _offersAlways.asStateFlow()
+
+    /** For tests of the screens: a sample as if the dongle read it. */
+    @VisibleForTesting
+    internal fun show(sample: LiveSample) {
+        _sample.value = sample
+    }
+
+    /** The same for what the reader says. */
+    @VisibleForTesting
+    internal fun show(state: DongleState) {
+        _state.value = state
+    }
+
     /** Says if the car moves, from GPS during a trip. Null without a trip. The dongle's thread calls it a few times a second. */
     @Volatile var movement: () -> Boolean? = { null }
 
@@ -50,6 +71,7 @@ class Dongle private constructor(private val context: Context) {
         movement = { movement() },
         onState = {
             if (it == DongleState.Checking) ownSample = null
+            if (it is DongleState.Stopped) _offersAlways.value = false
             _state.value = it
         },
         onSample = {
@@ -59,6 +81,7 @@ class Dongle private constructor(private val context: Context) {
     )
 
     init {
+        reader.readWhileCharging = _readWhileCharging.value
         CarConnection(context).type.observeForever { reader.carScreen(it != CarConnection.CONNECTION_TYPE_NOT_CONNECTED) }
     }
 
@@ -70,6 +93,22 @@ class Dongle private constructor(private val context: Context) {
     /** Call it only for a tap. */
     fun retry(extent: Extent = Extent.READ) {
         thread(name = "dongle") { reader.retry(extent) }
+    }
+
+    /** Call it only for a tap on Read, during a DC charge. */
+    fun readCharge() {
+        _offersAlways.value = !_readWhileCharging.value
+        thread(name = "dongle") { reader.readCharge() }
+    }
+
+    /** Call it only for a tap. Turned on while the car charges, it reads at once. */
+    fun readWhileCharging(on: Boolean) {
+        prefs.edit(commit = true) { putBoolean(WHILE_CHARGING, on) }
+        _readWhileCharging.value = on
+        _offersAlways.value = false
+        reader.readWhileCharging = on
+        val reason = (state.value as? DongleState.Stopped)?.reason
+        if (on && (reason == StopReason.AC_CHARGING || reason == StopReason.FAST_CHARGING)) retry()
     }
 
     fun stop() = reader.stop()
@@ -112,6 +151,7 @@ class Dongle private constructor(private val context: Context) {
 
     companion object {
         private const val HOLD_OFF = "hold_off"
+        private const val WHILE_CHARGING = "read_while_charging"
         private const val NAME = "name"
         private const val ADDRESS = "address"
 

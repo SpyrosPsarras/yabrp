@@ -52,7 +52,7 @@ data class SharedStop(
 )
 
 @Serializable
-data class SharedCharger(val name: String, val network: String?, val powerKw: Double, val attribution: String)
+data class SharedCharger(val name: String, val network: String?, val powerKw: Double, val attribution: String, val powerKnown: Boolean = true)
 
 @Serializable
 data class SharedBattery(val distanceM: Double, val percent: Double)

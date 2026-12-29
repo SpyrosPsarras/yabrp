@@ -18,6 +18,7 @@ LABEL org.opencontainers.image.source=https://github.com/SpyrosPsarras/yabrp org
 COPY --from=build /src/server/build/install/server /app
 COPY --from=build /native /app/native
 COPY LICENSE NOTICE /app/
+COPY server/src/main/resources/vehicles/open-ev-data-LICENCE.md /app/
 # A new volume takes over this owner.
 COPY --from=build --chown=1000:1000 /data /data
 ENV PATH=/app/bin:/opt/java/openjdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \

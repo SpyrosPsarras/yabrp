@@ -99,4 +99,20 @@ class CarSettingsApiTest {
         assertContains(reply.text, "15.5 kWh/100 km")
         assertEquals(400, send("$car/shown", """{"whPerKm":15.5}""").status.value)
     }
+
+    @Test
+    fun `an app that does not know the learned charging keeps it, and a reset is one that says so`() = server {
+        val learned = yabrp.shared.car.ChargeLearned(factor = 0.8, charges = 5)
+        suspend fun put(body: String) = Json.decodeFromString<CarSettings>(client.put("$car/settings") { contentType(ContentType.Application.Json); setBody(body) }.bodyAsText())
+        save(CarSettings(charge = learned, changedMs = 100))
+
+        // Version 7 of the app.
+        val old = put("""{"automatic":false,"referenceWhPerKm":210.0,"changedMs":200}""")
+        assertEquals(CarSettings(automatic = false, referenceWhPerKm = 210.0, charge = learned, changedMs = 200), old)
+
+        // The app of today: what it changes elsewhere keeps it, and its reset is on the wire.
+        assertEquals(learned, Json.decodeFromString<CarSettings>(save(old.copy(usableKwh = 30.0, changedMs = 300)).bodyAsText()).charge)
+        assertEquals(null, Json.decodeFromString<CarSettings>(save(old.forgetCharge(400)).bodyAsText()).charge)
+        assertEquals(null, put("""{"automatic":true,"changedMs":500}""").charge)
+    }
 }

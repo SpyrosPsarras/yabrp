@@ -22,4 +22,6 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // See RandomDrivesTest.
+    providers.gradleProperty("drives").orNull?.let { systemProperty("drives", it) }
 }

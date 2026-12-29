@@ -46,6 +46,8 @@ fun VehicleProfile.with(values: CarValues) = copy(
     referenceWhPerKm = values.referenceWhPerKm ?: referenceWhPerKm,
     usableKwh = values.usableKwh ?: usableKwh,
     healthPercent = if (values.usableKwh != null) 100.0 else healthPercent,
+    dcKw = dcKw * (values.chargeFactor ?: 1.0),
+    chargeCurve = chargeCurve?.map { it.copy(kw = it.kw * (values.chargeFactor ?: 1.0)) },
 )
 
 @Serializable
@@ -63,4 +65,6 @@ enum class ValueOrigin {
     /** What the dataset says. Nobody of yabrp has checked it. */
     @SerialName("open-ev-data") OPEN_EV_DATA,
     @SerialName("estimate") ESTIMATE,
+    /** The user typed it for an own car. */
+    @SerialName("own") OWN,
 }

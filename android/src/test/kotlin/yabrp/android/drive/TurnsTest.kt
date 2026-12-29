@@ -1,5 +1,6 @@
 package yabrp.android.drive
 
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -53,5 +54,32 @@ class TurnsTest {
 
         assertNull(next.turn)
         assertNull(words)
+    }
+
+    @Test
+    fun `no turn behind the charger before the car was there`() {
+        // From the first real drive: a roundabout, 280 m to the charger, back over the same road, and 150 m after the roundabout the next turn.
+        fun p(north: Double, east: Double) = LatLon(60 + north / 111_195, 10 + east / 55_597)
+        val line = listOf(p(0.0, 0.0), p(1_000.0, 0.0), p(1_000.0, 280.0), p(1_000.0, 0.0), p(1_150.0, 0.0), p(1_150.0, 3_000.0))
+        val turns = listOf(
+            Turn(0.0, "Drive north", "depart"), Turn(1_000.0, "At the roundabout, take the first exit", "roundabout"), Turn(1_280.0, "Arrive at Charger", "arrive"),
+            Turn(1_280.0, "Drive west", "depart"), Turn(1_560.0, "At the roundabout, take the second exit", "roundabout"), Turn(1_710.0, "Turn right", "turn"), Turn(4_710.0, "Arrive at End", "arrive"),
+        )
+        val stops = roadPlan().plan.stops.zip(listOf(line[0], line[2], line.last())) { stop, at -> stop.copy(lat = at.lat, lon = at.lon) }
+        val plan = Plan(PlanStatus.OK, stops = stops, polyline = encodePolyline(line), turns = turns)
+        val guide = TurnGuide(plan)
+        val said = mutableListOf<String>()
+        var utc = 0.0
+        fun at(north: Double, east: Double, stop: Int?) = guide.at(p(north, east), 10.0.let { utc += it; utc }, stop).let { (next, words) -> words?.let(said::add); next }
+        for (m in 0..1_000 step 50) at(m.toDouble(), 0.0, 1)
+        for (m in 0..280 step 20) {
+            val next = at(1_000.0, m.toDouble(), 1)
+            assertEquals("$m m after the roundabout", "arrive", next.turn!!.type)
+            assertEquals(280.0 - m, next.metres, 3.0)
+            assertNull(next.then)
+        }
+        assertTrue("$said", said.none { "second exit" in it || "right" in it || "west" in it })
+        // The car was there, so now the way out counts.
+        assertEquals("At the roundabout, take the second exit", at(1_000.0, 200.0, null).turn!!.text)
     }
 }

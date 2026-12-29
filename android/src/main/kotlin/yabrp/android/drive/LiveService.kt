@@ -17,14 +17,17 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import yabrp.android.CarService
 import yabrp.android.MainActivity
 import yabrp.android.R
 import yabrp.android.TAG
 import yabrp.android.percent
+import yabrp.shared.api.LiveSample
 import yabrp.shared.api.Notice
 import yabrp.shared.api.NoticeKind
 import kotlin.math.roundToInt
@@ -44,7 +47,9 @@ class LiveService : Service() {
     override fun onCreate() {
         running = this
         scope.launch {
-            combine(driving.live.state, driving.dongle.sample, driving.turn) { state, sample, turn -> ongoingText(state, sample?.soc, turn) to turn?.run { this.turn to noted(metres) } }.distinctUntilChanged()
+            // The ticks give an old charge value its age.
+            val ticks = flow { while (true) { emit(Unit); delay(30_000) } }
+            combine(driving.live.state, driving.dongle.sample, driving.turn, ticks) { state, sample, turn, _ -> ongoingText(state, sample, turn) to turn?.run { this.turn to noted(metres) } }.distinctUntilChanged()
                 .collect { if (types != 0) NotificationManagerCompat.from(this@LiveService).notifyIfAllowed(ID, ongoing(this@LiveService)) }
         }
     }
@@ -89,11 +94,11 @@ class LiveService : Service() {
 
         fun ongoing(context: Context): Notification {
             val state = context.driving.live.state.value
-            val (title, text) = ongoingText(state, context.driving.dongle.sample.value?.soc, context.driving.turn.value)
+            val (title, text) = ongoingText(state, context.driving.dongle.sample.value, context.driving.turn.value)
             channels(context)
             val stop = PendingIntent.getService(context, 0, Intent(context, LiveService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
             return NotificationCompat.Builder(context, ONGOING).setSmallIcon(R.drawable.ic_navigate).setContentTitle(title).setContentText(text)
-                .setContentIntent(openPhone(context)).setOngoing(true).setSilent(true).setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .setContentIntent(openPhone(context)).setOngoing(true).setSilent(true).setShowWhen(false).setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .addAction(0, if (state.running) "End drive" else "Stop", stop).apply { ongoingPart(state)?.let { setProgress(100, it, false) } }
                 .apply { context.driving.turn.value?.let { turn -> turnFor(context, this, turn) } }.build()
         }
@@ -126,14 +131,16 @@ fun ongoingPart(state: DriveState): Int? {
     return (if (state.atCharger) status.batteryPercent else status.distanceM / whole.coerceAtLeast(1.0) * 100).roundToInt().coerceIn(0, 100)
 }
 
-/** The next turn comes first, because the driver reads it here when another app is in front. */
-fun ongoingText(state: DriveState, soc: Double?, turn: NextTurn? = null): Pair<String, String> {
-    if (!state.running) return (soc?.let { "Battery ${percent(it)}, live" } ?: "Reading the battery") to "yabrp reads the car while it is on"
+/** The next turn comes first, because the driver reads it here when another app is in front. During a charge "72% · 38 kW · 18 min" does. */
+fun ongoingText(state: DriveState, sample: LiveSample?, turn: NextTurn? = null, nowS: Double = System.currentTimeMillis() / 1000.0): Pair<String, String> {
+    val charge = chargeLine(sample, nowS, state.takeIf { it.charging }?.chargeMinutesLeft())
+    if (!state.running) return (charge ?: sample?.soc?.let { "Battery ${percent(it)}, live" } ?: "Reading the battery") to "yabrp reads the car while it is on"
     val facts = facts(state)
     val demo = if (state.demo) "Demo. " else ""
     val battery = "Battery ${facts.battery}, ${facts.source}"
     val next = listOf(facts.next, facts.distance, facts.arrival).filter { it != "" }.joinToString(", ")
-    val way = turn?.turn?.let { "${far(turn.metres)}: ${it.text}" } ?: return "$demo$battery" to next
+    if (charge != null && state.atCharger) return "$demo$charge" to next
+    val way = turn?.turn?.takeUnless { state.atPort || state.atCharger || state.arrived }?.let { "${far(turn.metres)}: ${it.text}" } ?: return "$demo$battery" to next
     return "$demo$way" to "Battery ${facts.battery}. $next"
 }
 
@@ -198,6 +205,9 @@ class Notifier(private val context: Context) {
         }
     }
 
+    /** The car stands now, or the drive is over, and the dongle is still in the car. */
+    fun unplug(now: Boolean) = if (now) post(DONGLE_ID, NEWS, UNPLUG_SHORT, UNPLUG) else NotificationManagerCompat.from(context).cancel(DONGLE_ID)
+
     private fun post(id: Int, channel: String, title: String, text: String) {
         channels(context)
         val urgent = channel == WARNINGS
@@ -216,5 +226,6 @@ class Notifier(private val context: Context) {
     private companion object {
         const val WARNING_ID = 2
         const val LOST_ID = 3
+        const val DONGLE_ID = 4
     }
 }

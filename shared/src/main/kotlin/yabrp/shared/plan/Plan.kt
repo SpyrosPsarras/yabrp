@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class Plan(
     val status: PlanStatus,
-    /** The error code of design 8.6. Only for [PlanStatus.ERROR]. */
+    /** The name of a [yabrp.shared.api.ErrorCode]. Only for [PlanStatus.ERROR]. */
     val code: String? = null,
     /** Why the plan is not ok, for the user. */
     val reason: String? = null,
@@ -36,6 +36,8 @@ data class Plan(
     val slower: SpeedTip? = null,
     /** Where to turn, when the route source may tell. Google's may not (design F12). */
     val turns: List<Turn> = emptyList(),
+    /** The numbers of the roads, each from where it begins. */
+    val roads: List<RoadNumber> = emptyList(),
 )
 
 /** With [maxSpeedKmh] as the maximum speed of the preferences the whole trip is faster, because the car charges less. */
@@ -53,7 +55,21 @@ data class Turn(
     val modifier: String? = null,
     val exit: Int? = null,
     val lanes: List<TurnLane> = emptyList(),
+    /** The number of the road after the turn, as on its signs: "E 6". */
+    val road: String? = null,
+    /** Its name, when it has no number. */
+    val street: String? = null,
+    /** The first place on the sign. */
+    val toward: String? = null,
+    /** The number of a motorway exit. */
+    val exitNumber: String? = null,
+    /** Through a roundabout: how far the car turns in all. 0 is straight on, 90 to the right. */
+    val angle: Int? = null,
 )
+
+/** From [lineM] metres along the drawn line the road has this number. Null when it has none. */
+@Serializable
+data class RoadNumber(val lineM: Double, val number: String?)
 
 @Serializable
 data class TurnLane(val directions: List<String>, val good: Boolean)
@@ -97,7 +113,20 @@ data class PlanStop(
     val minimumPercent: Double? = null,
     /** On the drive to this stop. Its distance and time include them. */
     val ferries: List<PlanFerry> = emptyList(),
+    /**
+     * Metres in a straight line from the user's place to [charger], where the car charges during the stay. Then the stop is that
+     * charger, with the user's name, and [chargeMinutes] and [waitMinutes] are the stay and the walk both ways. Null at the place itself.
+     */
+    val walkM: Int? = null,
+    /** The time the user wants to spend at the place. Null without one. */
+    val stayMinutes: Double? = null,
+    /** Chargers a short walk from a stop of the user that the car could use during a stay, the best first. */
+    val chargersNear: List<NearbyCharger> = emptyList(),
 )
+
+/** A charger [metres] in a straight line from a stop of the user. */
+@Serializable
+data class NearbyCharger(val charger: PlanCharger, val metres: Int)
 
 /** A ferry or a car train. Nobody knows its timetable here, and the battery stays as it is on board. */
 @Serializable
@@ -130,7 +159,20 @@ data class PlanCharger(
     val plugs: Int? = null,
     /** Which of them are free. Null when nobody knows, or when it is too old. */
     val now: PlugsNow? = null,
+    /** When somebody last changed the entry of the station at the source. An old one can have the wrong place. Null when the source does not say. */
+    val changedMs: Long? = null,
+    /** False when nobody knows the power. Then [powerKw] is a guess for the arrival times. Show "?" and not the number. yabrp never picks such a charger. */
+    val powerKnown: Boolean = true,
+    /** What is a short walk away, the nearest first. Empty when the server has no places for this country. */
+    val near: List<Amenity> = emptyList(),
 )
+
+/**
+ * The nearest place of one [kind] within a short walk, [metres] in a straight line. The kinds are "food", "toilets", "shop" and
+ * "playground". A newer server can have more, so a text and not an enum.
+ */
+@Serializable
+data class Amenity(val kind: String, val metres: Int)
 
 /** What the source knew at [atMs] about [known] plugs. Those that are neither free nor broken are in use. */
 @Serializable

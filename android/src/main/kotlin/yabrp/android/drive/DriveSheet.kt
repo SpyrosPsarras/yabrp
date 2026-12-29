@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,12 +33,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -60,19 +65,23 @@ import yabrp.android.Sound
 import yabrp.android.Stand
 import yabrp.android.Type
 import yabrp.android.WideButton
+import yabrp.android.asStop
+import yabrp.android.chargesNear
 import yabrp.android.clock
 import yabrp.android.difference
 import yabrp.android.duration
 import yabrp.android.fullName
 import yabrp.android.kilometres
 import yabrp.android.obd.DongleState
+import yabrp.android.obd.StopReason
 import yabrp.android.percent
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
 import kotlin.math.roundToInt
 
-private val BIG = Type.title.copy(fontSize = 40.sp, lineHeight = 46.sp)
+private val ROW = Type.title.copy(fontSize = 30.sp, lineHeight = 38.sp)
 private val HEAD = Type.title.copy(fontSize = 24.sp, lineHeight = 30.sp)
+private val BIG = Type.title.copy(fontSize = 36.sp, lineHeight = 42.sp)
 
 /** The sheet of a drive: on the way, a question, or at the charger. In the order of docs/ui.md. */
 fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): SheetPage = when {
@@ -89,7 +98,10 @@ fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): Sheet
     else -> SheetPage(
         "drive", first = Stand.LOW,
         head = { OnTheWay(live) },
-        summary = { Trouble(live) },
+        summary = {
+            Trouble(live)
+            live.goal()?.let { NotHere(it.stop, live) }
+        },
         body = { Rest(live, sound, model) },
     )
 }
@@ -106,16 +118,14 @@ private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
     if (live.looksForRoad) return@Column Grey()
     val minutes = live.minutesToNext()
     val now = System.currentTimeMillis()
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(duration(minutes), Modifier.weight(1f), c.text, style = BIG)
+    Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
+    Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
+        // The card has the name when the charger is near. Then its plugs are here.
+        Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = HEAD, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (live.demo) Badge("Demo")
-    }
-    Text("${clock(now + (minutes * 60_000).toLong(), now)} · ${kilometres(facts.roadM)}", color = c.muted, style = Type.title)
-    Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Sign(facts.icon, if (stop.charger != null) c.charge else c.text)
-        Text(stop.charger?.network ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = Type.large, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, description = "Battery on arrival")
-        Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = Type.large)
+        Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
+        Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW)
     }
     facts.then?.takeIf { it.startsWith(FERRY_FIRST) || live.atPort }?.let { Text(it, Modifier.padding(top = 6.dp), c.text, style = Type.text) }
 }
@@ -126,6 +136,21 @@ private fun Slower(text: String, modifier: Modifier = Modifier) = Row(
 ) {
     Sign(R.drawable.ic_turtle, LocalColours.current.bad)
     Text(text, color = LocalColours.current.text, style = Type.strong)
+}
+
+/** Side by side and each one whole: "02:52", "1 h 38 min", "147 km". With large text long ones get as small as the room needs. */
+@Composable
+fun Numbers(values: List<String>) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val needed = values.sumOf { measurer.measure(it, ROW, maxLines = 1).size.width } + (values.size - 1) * with(density) { 12.dp.toPx() }
+    val share = minOf(1f, constraints.maxWidth / needed)
+    // In real sizes, because Android makes large letters grow less than small ones.
+    val size = with(density) { ROW.fontSize.toPx() } / density.density * share
+    CompositionLocalProvider(LocalDensity provides Density(density.density, 1f)) {
+        val style = ROW.copy(fontSize = size.sp, lineHeight = (size * 1.27f).sp)
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { for (value in values) Text(value, color = LocalColours.current.text, style = style, maxLines = 1) }
+    }
 }
 
 /** Stands in for numbers that are on their way. */
@@ -139,22 +164,30 @@ private fun Grey() = Column(Modifier.semantics { contentDescription = "Looking f
 private fun Trouble(live: DriveState) {
     val driving = LocalContext.current.driving
     val dongle by driving.dongle.state.collectAsState()
+    val whileCharging by driving.dongle.readWhileCharging.collectAsState()
+    val sample by driving.dongle.sample.collectAsState()
     val away by driving.turnedAway.collectAsState()
     val waits by driving.waits.collectAsState()
     val charge by driving.chargeQuestion.collectAsState()
     charge?.let { AskCharge(it) }
     // A tap that does nothing needs a reason, and the passenger a way on.
-    if (away || waits != null) Message(listOfNotNull(waits?.let { "$it waits until the car stands." }, "While the car moves there is only the drive.").joinToString(" ")) {
-        WideButton("I am not driving") { driving.passenger.value = true }
+    if (away || waits != null) Message((waits?.let { "$it: when parked" } ?: "Locked while driving") + "\nWhile the car moves there is only the drive, because the phone can be in the hand of the driver. A passenger can open everything.") {
+        WideButton("Passenger") { driving.passenger.value = true }
     }
-    live.message?.let { text -> Message(text) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
+    live.message?.let { text -> Message(text.replaceFirst(". ", ".\n")) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
+    live.status?.passedChargeStop?.takeIf { !live.asks }?.let { index ->
+        Message("Passed ${chargerName(live.plan!!.plan.stops[index])}") { WideButton(if (live.seeking) "Looking" else "Way back", main = true, enabled = !live.seeking) { driving.live.backToCharger() } }
+    }
     UrgencyLine(live)
     if (live.demo) DemoPause()
-    if (live.noGps) Note("No GPS signal. The numbers wait for the next position.")
-    // At a charger and on a ferry the car is off, so silence is normal. Without a chosen dongle there is nothing to retry.
-    val quiet = live.demo || live.atCharger || live.atPort || driving.dongle.chosen == null
-    if (!quiet && dongle == DongleState.Checking) Note("Asking the car for the battery")
-    (dongle as? DongleState.Stopped)?.takeIf { !quiet }?.let { stopped -> Message(stopped.reason.text) { WideButton("Retry") { driving.dongle.retry() } } }
+    if (!live.demo && driving.dongle.chosen != null && unplugs(dongle, whileCharging, readsCharge(dongle, sample), live.stand)) Message("$UNPLUG_SHORT\n$UNPLUG")
+    if (live.noGps) Message("No GPS\nThe numbers wait for the next position.")
+    // On a ferry the car is off, so silence is normal. At a charger the driver wants to know why. Without a chosen dongle there is nothing to retry.
+    val quiet = live.demo || live.atPort || driving.dongle.chosen == null
+    if (!quiet && dongle == DongleState.Checking) Note("Reading the battery")
+    // Also at a charger, because that is where it happens.
+    if (!live.demo) ChargeCard()
+    (dongle as? DongleState.Stopped)?.takeIf { !quiet && !dongle.asksToReadCharge && it.reason != StopReason.AC_CHARGING }?.let { stopped -> Message("${stopped.reason.short}\n${stopped.reason.text}") { WideButton("Retry") { driving.dongle.retry() } } }
 }
 
 /** What the driver finds when the sheet goes up. */
@@ -183,7 +216,7 @@ private fun ColumnScope.Rest(live: DriveState, sound: Sound, model: Model) {
 }
 
 /** The way to it is worked out when the driver taps, and comes as a question. */
-fun OtherWay.asStop() = Stop(stop.lat, stop.lon, stop.name, chargeHere = true)
+fun OtherWay.asStop() = stop.asStop()
 
 @Composable
 private fun StopsAhead(live: DriveState, model: Model) {
@@ -269,6 +302,8 @@ private fun questionPage(live: DriveState): SheetPage {
         },
         foot = {
             val driving = LocalContext.current.driving
+            // First, because at a charger it is the most likely answer. Accept and Ignore stay where they always are.
+            if (live.mayCharge) WideButton("Charging", Modifier.heightIn(56.dp).semantics { contentDescription = "The car charges here" }, icon = R.drawable.ic_zap, tap = driving.live::charges)
             WideButton("Accept", Modifier.heightIn(56.dp), main = true, enabled = offer != null, tap = driving.live::accept)
             WideButton("Ignore", Modifier.heightIn(56.dp), tap = driving.live::ignore)
             if (live.demo) DemoPause()
@@ -321,24 +356,25 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             val c = LocalColours.current
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Sign(R.drawable.ic_zap, c.charge, 28.dp)
-                Text(if (live.charging) "Charging" else driveTitle(live), Modifier.weight(1f).semantics { heading() }, c.text, style = Type.title.copy(fontSize = 28.sp, lineHeight = 34.sp))
+                Text(if (live.charging) "Charging" else driveTitle(live), Modifier.weight(1f).semantics { heading() }, c.text, style = Type.title)
                 if (live.demo) Badge("Demo")
             }
         },
         summary = {
             val c = LocalColours.current
             val left = live.chargeMinutesLeft()
+            val sample by LocalContext.current.driving.dongle.sample.collectAsState()
+            // Battery and power are the largest, then the minutes. An old value shows its age, never an old kW.
+            val kw = chargeKw(sample, nowS())?.takeIf { live.charging }
+            // With a fresh kW the battery comes from the same reading, as in the notification.
+            val battery = live.batteryNow(sample, nowS())
             Trouble(live)
             Between {
-                Text(percent(status.batteryPercent), color = c.text, style = HEAD)
-                Text(if (left < 0.5) "Ready to go" else if (live.charging) "about ${duration(left)} left" else "${duration(left)} planned", color = c.text, style = Type.large)
+                Text(percent(battery), color = c.text, style = BIG)
+                Text(kw ?: sourceWord(status, live.typed), if (kw == null) Modifier.semantics { contentDescription = batterySource(status, live.typed) } else Modifier, c.text, style = if (kw == null) Type.text else BIG)
             }
-            ChargeBar(status.batteryPercent, target)
-            Between {
-                Text(batterySource(status, live.typed), color = c.muted, style = Type.small)
-                Text("Charge to ${percent(target)}", color = c.text, style = Type.strong)
-            }
-            live.ahead.getOrNull(1)?.let { Note("Next: ${it.name.substringBefore(',')}, ${kilometres(it.distanceM)}. The view changes when you drive away.") }
+            ChargeBar(battery, target)
+            Text(if (left < 0.5) "Ready to go" else "${duration(left)} to ${percent(target)}", color = c.text, style = Type.large)
         },
         body = {
             val driving = LocalContext.current.driving
@@ -346,11 +382,35 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             CardBox {
                 Text(fullName(stop), color = c.text, style = Type.strong)
                 Text(listOfNotNull("${stop.charger?.powerKw?.roundToInt()} kW", yabrp.android.plugs(stop.charger?.plugs)).joinToString(", "), Modifier.padding(top = 4.dp, bottom = 10.dp), c.muted, style = Type.small)
-                WideButton(if (live.seeking) "Looking for a charger" else "Use another charger", icon = R.drawable.ic_replace, enabled = !live.seeking) { stop.charger?.let { driving.live.without(it.id) } }
+                NotHere(stop, live)
+                WideButton(if (live.seeking) "Looking for a charger" else "Plan without this charger", icon = R.drawable.ic_replace, enabled = !live.seeking) { stop.charger?.let { driving.live.without(it.id) } }
             }
             Rest(live, sound, model)
         },
     )
+}
+
+/** The way out when a charger is not where the map says, or does not work: the ones around it, with one tap, also while the car moves. */
+@Composable
+private fun NotHere(stop: PlanStop, live: DriveState) {
+    val driving = LocalContext.current.driving
+    val elsewhere by driving.elsewhere.collectAsState()
+    val other = elsewhere?.takeIf { it.missing.charger?.id == stop.charger?.id }
+    // Nobody looks for a small button when the car stands, and nobody needs a large one while it moves.
+    val stands = (live.speedKmh ?: 0.0) < STANDS_KMH
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
+        val high = Modifier.weight(1f).heightIn(if (stands) 64.dp else 48.dp)
+        if (other == null) WideButton("Others", high.semantics { contentDescription = "The charger is not here, show others near it" }, icon = R.drawable.ic_replace) { driving.notHere(stop) }
+        else WideButton("Back", high.semantics { contentDescription = "Back, keep this charger" }, icon = R.drawable.ic_back) { driving.stay() }
+        WideButton("Skip", high.semantics { contentDescription = "Skip this stop and leave without a charge" }, icon = R.drawable.ic_ban) { driving.goOn(live.ahead.firstOrNull()?.index) }
+    }
+    if (other == null) return
+    Heading("Other chargers near")
+    if (other.found == null) Note("Looking for chargers")
+    other.problem?.let { Message(it) }
+    if (!other.found.isNullOrEmpty()) ListBox(other.found.map { one ->
+        { Item(R.drawable.ic_zap, one.charger.name.substringBefore(','), value = glance(one.besideM), second = plugsAndPower(one.charger)) { driving.goTo(one) } }
+    })
 }
 
 /** The battery now, and with stripes the part that is not needed. */
@@ -379,9 +439,11 @@ fun BatteryPill(live: DriveState) {
     val status = live.status ?: return
     val c = LocalColours.current
     val source = batterySource(status, live.typed)
-    Pill(Modifier.semantics(mergeDescendants = true) { contentDescription = "Battery now ${percent(status.batteryPercent)}, $source" }) {
+    val sample by LocalContext.current.driving.dongle.sample.collectAsState()
+    val battery = percent(live.batteryNow(sample, nowS()))
+    Pill(Modifier.semantics(mergeDescendants = true) { contentDescription = "Battery now $battery, $source" }) {
         Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.charge, 24.dp)
-        Text(percent(status.batteryPercent), color = c.text, style = Type.title)
+        Text(battery, color = c.text, style = Type.title)
         Box(Modifier.padding(start = 2.dp).background(if (status.batteryLive && !live.typed) c.charge else c.muted, CircleShape).padding(4.dp))
     }
 }

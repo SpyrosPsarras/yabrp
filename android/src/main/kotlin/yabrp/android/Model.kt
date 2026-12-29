@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import yabrp.android.drive.DriveRecord
+import yabrp.shared.api.CarNumbers
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.Network
@@ -24,6 +25,7 @@ import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.nearest
+import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.car.CarSettings
 import yabrp.shared.car.CarValues
@@ -81,6 +83,8 @@ data class StopWish(
     val leaveAt: Long? = null,
     /** Minutes. */
     val stay: Int? = null,
+    /** Charging a short walk away during the stay. */
+    val chargeNear: ChargeNear? = null,
 ) {
     val empty get() = this == NONE
 
@@ -105,9 +109,11 @@ data class Finder(
     /** Empty means every network. */
     val networks: Set<String> = emptySet(),
     val minPlugs: Int = 1,
+    /** Only chargers with something to eat a short walk away. */
+    val food: Boolean = false,
 ) {
     /** The chargers that pass the filters. One with an unknown number of plugs counts as 1. */
-    val shown get() = found?.filter { (networks.isEmpty() || it.charger.network in networks) && (it.charger.plugs ?: 1) >= minPlugs }
+    val shown get() = found?.filter { (networks.isEmpty() || it.charger.network in networks) && (it.charger.plugs ?: 1) >= minPlugs && (!food || it.charger.near.any { near -> near.kind == "food" }) }
 
     /** The networks to choose from, those with the most chargers here first. */
     val choices get() = found.orEmpty().mapNotNull { it.charger.network }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
@@ -193,7 +199,11 @@ data class AppState(
     val spotFrom: Screen = Screen.HOME,
     val searchFrom: Screen = Screen.FORM,
     val sound: Sound = Sound.ON,
+    /** The user lets yabrp read and send the location (design 10.3). Null means never asked. */
+    val location: Boolean? = null,
     val northUp: Boolean = false,
+    /** A drive replans without asking the driver. Off by default. */
+    val autoReplan: Boolean = false,
     /** The server does not take the access code any more. */
     val codeRefused: Boolean = false,
     /** Home, Work and bookmarks by their names. */
@@ -247,9 +257,9 @@ data class AppState(
     /** The place of the trip that is the stop [index] of the shown plan. Null for a charger that the planner chose. */
     fun placeOf(index: Int): Int? {
         val stop = shownStops.getOrNull(index) ?: return null
-        stop.charger?.let { charger -> return stops.indexOfFirst { it?.charger?.id == charger.id }.takeIf { it >= 0 } }
+        stop.charger?.takeIf { !stop.chargesNear }?.let { charger -> return stops.indexOfFirst { it?.charger?.id == charger.id }.takeIf { it >= 0 } }
         // The trip can already have chargers that this plan does not know.
-        val nth = shownStops.take(index).count { it.charger == null }
+        val nth = shownStops.take(index).count { it.charger == null || it.chargesNear }
         return stops.indices.filter { stops[it]?.charger == null }.getOrNull(nth)
     }
 
@@ -297,7 +307,7 @@ class Model(
     private val expand: (String) -> List<String>,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK, map = MapKind.entries.find { it.name == store["map"] } ?: MapKind.OSM, sound = Sound.entries.find { it.name == store["sound"] } ?: Sound.ON))
+    private val mutable = MutableStateFlow(start().copy(look = Look.entries.find { it.name == store["look"] } ?: Look.DARK, map = MapKind.entries.find { it.name == store["map"] } ?: MapKind.OSM, sound = Sound.entries.find { it.name == store["sound"] } ?: Sound.ON, location = store["location"]?.toBooleanStrictOrNull()))
     val state: StateFlow<AppState> = mutable
     private var job: Job? = null
     private var waitingShare: String? = null
@@ -397,7 +407,7 @@ class Model(
             screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle),
             preferences = read<Preferences>("preferences") ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
             places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
-            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
+            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, autoReplan = store["auto replan"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
         return if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }
     }
@@ -445,7 +455,7 @@ class Model(
 
     /** The form shows the trip of the plan, without the chargers that yabrp chose. */
     private fun AppState.withPlan(response: PlanResponse, saved: List<Place?>?): AppState {
-        val places = saved ?: response.plan.stops.filter { it.charger == null }.map { if (it.name == HERE.label) HERE else Place(it.name, it.lat, it.lon) }
+        val places = saved ?: response.plan.stops.filter { it.charger == null || it.chargesNear }.map { if (it.name == HERE.label) HERE else Place(it.name, it.lat, it.lon) }
         val battery = response.plan.stops.firstOrNull()?.departurePercent?.roundToInt()
         return copy(plan = response, stops = if (places.size < 2) stops else places, battery = battery ?: this.battery)
     }
@@ -566,6 +576,25 @@ class Model(
         waitingShare?.let { waitingShare = null; share(it) }
     }
 
+    /** Makes an own car, or changes the one with [vehicleId], and chooses it. */
+    fun saveCar(vehicleId: String?, numbers: CarNumbers, done: () -> Unit) = work("Saving the car") {
+        val car = if (vehicleId == null) client().addCar(numbers) else client().changeCar(vehicleId, numbers)
+        val vehicles = client().vehicles()
+        set { copy(vehicles = vehicles) }
+        chooseCar(car)
+        done()
+    }
+
+    /** Old plans keep a copy of the car on the server. */
+    fun deleteCar(vehicleId: String, done: () -> Unit) = work("Deleting the car") {
+        client().deleteCar(vehicleId)
+        val vehicles = client().vehicles()
+        store["car $vehicleId"] = null
+        if (state.value.vehicle?.id == vehicleId) store["vehicle"] = null
+        set { if (vehicle?.id == vehicleId) copy(vehicles = vehicles, vehicle = null, car = CarSettings()) else copy(vehicles = vehicles) }
+        done()
+    }
+
     fun openForm() = set { copy(screen = Screen.FORM, error = null, notice = null) }
 
     fun openSearch(index: Int) = set { copy(screen = Screen.SEARCH, searchFrom = screen, searchFor = index, searchText = "", results = null, error = null, notice = null) }
@@ -643,6 +672,12 @@ class Model(
 
     fun carBattery(value: CarBattery) = set { copy(carBattery = value, battery = if (batteryTyped) battery else value.percent.roundToInt()) }
 
+    /** The estimate of a running drive, or null when it cannot be true any more: at a charge stop, or after the drive. A value read from the car stays. */
+    fun carEstimate(percent: Double?) {
+        if (percent != null) return carBattery(CarBattery(percent, live = false, atMs = now()))
+        if (state.value.carBattery?.live == false) set { copy(carBattery = null) }
+    }
+
     fun useCarBattery() = set { copy(batteryTyped = false, battery = carBattery?.percent?.roundToInt() ?: battery) }
 
     /** The position of the phone, for a list of what is near. */
@@ -681,7 +716,7 @@ class Model(
                 val wish = it.wish.takeIf { _ -> i in 1 until last } ?: StopWish()
                 Stop(
                     it.lat ?: here!!.first, it.lon ?: here!!.second, it.label, it.placeId, chargeHere = it.charger != null && i in 1 until last,
-                    wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(),
+                    wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(), wish.chargeNear,
                 )
             }
             show(now, planned(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues)))
@@ -703,10 +738,15 @@ class Model(
         work("Checking this plan", SLOW) {
             val request = PlanRequest(
                 stops.mapIndexed { i, it ->
-                    val wish = now.placeOf(i)?.let { at -> now.stops[at]?.wish }?.takeIf { i in 1 until stops.lastIndex } ?: StopWish()
+                    val place = now.placeOf(i)?.let { at -> now.stops[at] }
+                    val wish = place?.wish?.takeIf { i in 1 until stops.lastIndex } ?: StopWish()
+                    // The place itself, and the charger near it that this plan used.
+                    val near = it.charger?.takeIf { _ -> it.chargesNear }
                     Stop(
-                        it.lat, it.lon, it.name, chargeHere = it.charger != null, minArrivalPercent = wish.arrive?.toDouble(), chargeToPercent = wish.chargeTo?.toDouble(),
+                        place?.lat?.takeIf { near != null } ?: it.lat, place?.lon?.takeIf { near != null } ?: it.lon, it.name, chargeHere = it.charger != null && near == null,
+                        minArrivalPercent = wish.arrive?.toDouble(), chargeToPercent = wish.chargeTo?.toDouble(),
                         leaveAt = wish.leaveAt?.let(Instant::fromEpochMilliseconds), stayMinutes = wish.stay?.toDouble(),
+                        chargeNear = near?.let { c -> ChargeNear(c.id, c.plug) } ?: wish.chargeNear,
                     )
                 },
                 stops.first().departurePercent ?: now.battery.toDouble(),
@@ -959,6 +999,11 @@ class Model(
         if (state.value.known.isEmpty()) scope.launch { runCatching { client().networks() }.onSuccess { set { copy(known = it) } } }
     }
 
+    fun setAutoReplan(on: Boolean) {
+        store["auto replan"] = "yes".takeIf { on }
+        set { copy(autoReplan = on) }
+    }
+
     fun setNorthUp(on: Boolean) {
         store["north up"] = "yes".takeIf { on }
         set { copy(northUp = on) }
@@ -969,6 +1014,12 @@ class Model(
     fun setSound(sound: Sound) {
         store["sound"] = sound.name
         set { copy(sound = sound) }
+    }
+
+    /** No ends a running drive, see Driving. */
+    fun setLocation(allowed: Boolean) {
+        store["location"] = allowed.toString()
+        set { copy(location = allowed) }
     }
 
     fun openNavigation() = set { copy(screen = Screen.NAVIGATION) }

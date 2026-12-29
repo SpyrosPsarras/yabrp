@@ -1,5 +1,6 @@
 package yabrp.server.api
 
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -32,11 +33,14 @@ import yabrp.server.planner.Weather
 import yabrp.server.planner.WeatherSource
 import yabrp.server.plans.PlanTrace
 import yabrp.shared.api.ApiError
+import yabrp.shared.api.DriveDetails
+import yabrp.shared.api.DriveSummary
 import yabrp.shared.api.LatestSample
 import yabrp.shared.api.LiveReply
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.TelemetryReply
+import yabrp.shared.car.CarSettings
 import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.distanceM
 import yabrp.shared.live.StepKind
@@ -193,6 +197,16 @@ class LiveApiTest {
     }
 
     @Test
+    fun `back to a stop of the trip is that stop, and not one more`() = server {
+        val made = plan()
+        val here = decodePolyline(made.plan.polyline).let { it[it.size / 5] }
+        val lunch = made.plan.stops.single { it.name == "Lunch" }
+        val back = post("/plans/${made.id}/replan", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":80,"via":{"lat":${lunch.lat},"lon":${lunch.lon},"label":"Lunch"}}""").read<PlanResponse>()
+        assertEquals(PlanStatus.OK, back.plan.status, back.plan.reason)
+        assertEquals(1, back.plan.stops.count { it.name == "Lunch" }, "${back.plan.stops.map { it.name }}")
+    }
+
+    @Test
     fun `leaving the route asks for a replan, and the new plan starts from there`() = server {
         val made = plan()
         val line = decodePolyline(made.plan.polyline)
@@ -221,7 +235,7 @@ class LiveApiTest {
                 return Route(waypoints, legs)
             }
 
-            override suspend fun landing(here: LatLon, headingDeg: Double?, next: LatLon) = if (distanceM(here, water) < 3_000) Landing("A - B", port, 900.0) else null
+            override suspend fun landing(here: LatLon, headingDeg: Double?, next: LatLon) = if (distanceM(here, water) < 3_000) Landing(if (headingDeg == null) "A - B" else "", port, 900.0) else null
         }
         server(sea) {
             fun body(stop: LatLon) = """{"stops":[{"lat":${stop.lat},"lon":${stop.lon}},{"lat":60.9,"lon":10.75}],"startBatteryPercent":80,"vehicleId":"vw-e-golf-2019"}"""
@@ -232,7 +246,8 @@ class LiveApiTest {
                 assertTrue(plan.plan.startsOnShip)
                 assertEquals(port.lon, plan.plan.stops.first().lon, 1e-6)
                 assertEquals(80.0, plan.plan.stops.first().departurePercent)
-                assertTrue("A - B" in plan.plan.note!! && "15 minutes" in plan.plan.note!!, plan.plan.note)
+                // Many ferries on the map have no name.
+                assertTrue((if (plan === made) "the ferry A - B. " else "on a ferry. ") in plan.plan.note!! && "15 minutes" in plan.plan.note!!, plan.plan.note)
                 val request = client.get("/api/v1/plans/${plan.id}/trace").read<PlanTrace>().request
                 assertEquals(now.epochSecond + 900.0, request.departure!!.epochSeconds.toDouble(), 5.0)
             }
@@ -317,6 +332,44 @@ class LiveApiTest {
     }
 
     @Test
+    fun `the server keeps each drive with what the plan expected, and forgets it on request`() = server {
+        assertEquals("[]", client.get("/api/v1/drives").bodyAsText())
+        val made = plan()
+        val line = decodePolyline(made.plan.polyline)
+        live(made.id, sample(line.first(), 90))
+        now = now.plusSeconds(600)
+        val there = live(made.id, sample(line[line.size / 3], 80)).read<LiveReply>().status
+
+        val drive = client.get("/api/v1/drives").read<List<DriveSummary>>().single()
+        assertEquals(made.id, drive.id)
+        assertEquals("Oslo" to "Lillehammer", drive.from to drive.to)
+        assertEquals(90.0 to there.batteryPercent, drive.startPercent to drive.endPercent)
+        assertEquals(there.expectedPercent, drive.endExpectedPercent)
+        val points = client.get("/api/v1/drives/${made.id}").read<DriveDetails>().points
+        assertEquals(2, points.size)
+        assertTrue(points.last().metres > 10_000, "${points.last()}")
+
+        assertEquals(204, client.delete("/api/v1/drives/${made.id}").status.value)
+        assertEquals(404, client.get("/api/v1/drives/${made.id}").status.value)
+        assertEquals(404, client.delete("/api/v1/drives/${made.id}").status.value)
+        assertEquals(204, client.delete("/api/v1/drives").status.value)
+    }
+
+    @Test
+    fun `a slow fast charge of a car that tells its power makes the curve slower`() = server {
+        plan()
+        val t = now.epochSecond - 600
+        // 19 kW from 20%, half of what the curve of the e-Golf gives.
+        val charge = (0..12).joinToString { """{"utc":${t + it * 30},"soc":${20 + it * 0.5},"power":-19,"is_charging":1,"is_dcfc":1}""" }
+        post("/telemetry", "[$charge]")
+        assertNull(client.get("/api/v1/vehicles/vw-e-golf-2019/settings").read<CarSettings>().charge)
+        post("/telemetry", """[{"utc":${t + 420},"soc":26,"is_charging":0}]""")
+        val learned = client.get("/api/v1/vehicles/vw-e-golf-2019/settings").read<CarSettings>()
+        assertEquals(0.95, learned.charge!!.factor, 1e-9)
+        assertEquals(0.95, learned.values().chargeFactor!!, 1e-9)
+    }
+
+    @Test
     fun `the log shows corrections and replans and no places`() {
         val output = ByteArrayOutputStream()
         val out = System.out
@@ -343,5 +396,22 @@ class LiveApiTest {
         assertTrue(lines.any { "replan" in it && ids[1] in it })
         val text = ids.fold(lines.joinToString("\n")) { all, id -> all.replace(id, "") }
         for (place in listOf("59.9", "60.0", "10.7", "10.8", "Oslo", "Lunch", "Lillehammer", "Hamar")) assertFalse(place in text, "$place in $text")
+    }
+
+    @Test
+    fun `forgetting a drive takes all samples that came with it, and none from before`() = server {
+        fun samples() = database.read { db -> db.createStatement().use { it.executeQuery("SELECT COUNT(*) FROM sample").use { row -> row.next(); row.getInt(1) } } }
+        assertEquals(1, post("/telemetry", """[{"utc":${now.epochSecond - 3600},"soc":95}]""").read<TelemetryReply>().accepted)
+        val made = plan()
+        val home = decodePolyline(made.plan.polyline).first()
+        // Three minutes at once, as after a time without a signal.
+        val batch = (1..3).map { now = now.plusSeconds(60); sample(home, 90) }
+        live(made.id, *batch.toTypedArray())
+        now = now.plusSeconds(60)
+        live(made.id, sample(home, 90))
+        assertEquals(5, samples())
+        val drive = client.get("/api/v1/drives").read<List<DriveSummary>>().single()
+        assertEquals(204, client.delete("/api/v1/drives/${drive.id}").status.value)
+        assertEquals(1, samples(), "the one from before the plan")
     }
 }

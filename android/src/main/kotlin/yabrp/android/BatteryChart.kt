@@ -33,15 +33,16 @@ fun BatteryChart(state: AppState) {
     BatteryLine(line, (state.planned?.preferences ?: state.preferences).minArrivalChargerPercent)
 }
 
-/** [floor] is a dashed line. Null draws none. */
+/** [floor] is a dashed line. Null draws none. [planned] is a thin dashed line of what a plan expected. */
 @Composable
-fun BatteryLine(line: List<BatteryPoint>, floor: Double?) {
+fun BatteryLine(line: List<BatteryPoint>, floor: Double?, planned: List<BatteryPoint> = emptyList()) {
     val c = LocalColours.current
     val text = rememberTextMeasurer()
     if (line.size < 2) return
     val label = "Battery from ${percent(line.first().percent)} to ${percent(line.last().percent)}, lowest ${percent(line.minOf { it.percent })}"
     Canvas(Modifier.fillMaxWidth().height(170.dp).semantics { contentDescription = label }) {
-        val left = 38.dp.toPx()
+        // Room for "100%", also with large text.
+        val left = maxOf(38.dp.toPx(), text.measure("100%", Type.tiny).size.width + 8.dp.toPx())
         val bottom = size.height - 22.dp.toPx()
         val top = 8.dp.toPx()
         val right = size.width - 4.dp.toPx()
@@ -64,5 +65,9 @@ fun BatteryLine(line: List<BatteryPoint>, floor: Double?) {
         val under = Path().apply { addPath(curve); lineTo(right, bottom); lineTo(left, bottom); close() }
         drawPath(under, c.charge, alpha = 0.16f)
         drawPath(curve, c.charge, style = Stroke(2.5.dp.toPx(), join = StrokeJoin.Round))
+        if (planned.size >= 2) {
+            val plan = Path().apply { planned.forEachIndexed { i, p -> if (i == 0) moveTo(x(p.distanceM), y(p.percent)) else lineTo(x(p.distanceM), y(p.percent)) } }
+            drawPath(plan, c.text, alpha = 0.7f, style = Stroke(1.5.dp.toPx(), join = StrokeJoin.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))))
+        }
     }
 }

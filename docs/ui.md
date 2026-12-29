@@ -38,6 +38,7 @@ Back, the back gesture and Escape go one step back.
 - **Tags and labels.** A plan that is not the best one says why somebody could want it: Fewer stops, Saves energy, Less charging, Shorter. On the map it has a pale label with the difference, "+4 min", and a tap chooses it. A label never covers another pin. Without a free place there is none, and the Alternatives page still has the plan.
 - **D**: alternatives with other chargers are estimates. They show `~` and the badge Estimate, and the map keeps the road of the first plan as a dotted line. The way with or without a ferry is worked out in full, with its own name and road.
 - **Stops.** One card per stop. Charger: power and time of arrival, network, name, then battery "34% to 75%" and minutes. Between the cards: driving time and distance to the next stop.
+- **Charging during a stay.** The place keeps its card, with battery "28% to 100%", the stay, and a row ⚡ 135 kW · footprints 350 m. Its page has Charge nearby: As planned, No charge, and the chargers near it, with the rules behind the info button. A place without a stay and with chargers near it has a chip ⚡ with their number.
 - **Ferry.** A step of its own between two parts of the drive: ports, time to be there, boarding and time at sea, the battery that stays the same on board, and a reminder to check the timetable. The summary shows ferry time apart from driving. On the map the crossing is a dotted line with a ship.
 - **Map.** One line for the road. A label at each stop: battery at the start and the destination, minutes at a charger. The open stop has the accent colour.
 - **Battery.** Always whole percent. The line chart has distance below and a dashed line at the lowest arrival. **D**: ABRP's website showed us only the table. We put a chart above it.
@@ -57,7 +58,7 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 
 | Page | Holds |
 |---|---|
-| Vehicle | Car, what is on the car now (roof box, trailer or own), consumption and usable battery, speed compared with the limit, maximum speed |
+| Vehicle | The chosen car (a tap opens the list of all cars and New own car), the dongle with its switch, what is on the car now (roof box, trailer or own), consumption and usable battery, speed compared with the limit, maximum speed |
 | Charging | Networks (Favorite, Prefer, None, Avoid), excluded chargers, minimum charger power, plugs at a station, charge limit, extra time per stop, lowest battery at a charger and at the destination |
 | Routing | Charge stops, weather: the forecast or own numbers to try |
 | Appearance | Dark, Light, Device. In the app also Day and night, and the map |

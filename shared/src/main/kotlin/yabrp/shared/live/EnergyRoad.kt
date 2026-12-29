@@ -46,6 +46,10 @@ internal class EnergyRoad(profile: EnergyProfile) {
     private val roll = sums(profile.rollWh)
     private val hill = sums(profile.hillWh)
     private val heat = sums(profile.heatWh)
+    private val descent = sums(profile.hillWh.map { max(0, -it) })
+
+    /** What the descents from the start to here gave back. */
+    fun descentWh(toM: Double) = read(along, descent, toM)
 
     fun distanceAt(lineM: Double) = read(line, along, lineM)
 

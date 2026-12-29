@@ -73,6 +73,9 @@ class CatalogueTest {
     fun `the licence of the data comes with the server`() {
         assertTrue("CDLA" in catalogue[1].source!!)
         assertTrue("Community Data License Agreement - Permissive - Version 2.0" in CatalogueTest::class.java.getResource("/vehicles/open-ev-data-LICENCE.md")!!.readText())
+        // The image has NOTICE, and the text where NOTICE says.
+        assertTrue("in /app/open-ev-data-LICENCE.md" in java.io.File("../NOTICE").readText())
+        assertTrue("COPY server/src/main/resources/vehicles/open-ev-data-LICENCE.md /app/\n" in java.io.File("../Dockerfile").readText())
     }
 
     @Test

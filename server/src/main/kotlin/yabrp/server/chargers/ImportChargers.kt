@@ -146,13 +146,13 @@ private suspend fun import(country: String, importer: ChargerImporter, store: Ch
     val chargers = importer.chargers(country)
     check(chargers.isNotEmpty()) { "The source has no chargers for $country" }
     withContext(Dispatchers.IO) { store.replace(country, chargers, importer.asOf ?: Instant.now()) }
-    return "$country: ${chargers.size} stations, ${chargers.count { it.connectors.isNotEmpty() }} with a known plug and power"
+    return "$country: ${chargers.size} stations, ${chargers.count { it.usable }} with a known plug and power"
 }
 
 interface ChargerImporter {
     /**
      * The stations that the public can use. A connector without a known power is left out, because any guess would give
-     * a wrong charge time. A station that has only such connectors comes with an empty list.
+     * a wrong charge time. A station that has only such connectors comes with an empty list. OpenStreetMap keeps the fast ones, marked.
      */
     suspend fun chargers(country: String): List<Charger>
 

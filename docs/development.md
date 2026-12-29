@@ -40,6 +40,28 @@ The Google cache (`google-cache.db`, design 9.1) does not use these migrations. 
 
 GitHub's machines are slower than most, so no test of the app may wait for a time. `MainThread.kt` has what a test needs instead: `Calls` knows how many answers of a server are on their way, and `MainThread` is the one queue that the app has too. With Robolectric, `wait()` of `DrivingTest.kt` lets every answer arrive before it moves the clock of the test. Where the order matters, the small server of the test holds its answer until the test lets it go.
 
+### A slow mobile network
+
+`Line` in `android/src/test/.../slow` is a proxy on localhost that behaves like a mobile network: both ways limited, the round trips of TCP and TLS, lost segments sent again, gaps without a signal, and a change of network in the middle of an answer. All connections share one queue each way, so map tiles and a plan take the line from each other. It does not slow down after a loss as TCP does, so real answers on a weak line can be a bit slower.
+
+| Network | Down | Up | Round trip | Lost |
+|---|---|---|---|---|
+| N0 fast | 50 Mbit/s | 20 Mbit/s | 20 ms | 0 |
+| N1 good 3G | 3 Mbit/s | 1 Mbit/s | 100 ms | 0 |
+| N2 plain 3G | 384 kbit/s | 128 kbit/s | 200 ms | 1% |
+| N3 weak | 100 kbit/s | 50 kbit/s | 500 ms | 3% |
+| N4 gaps | N2 with 20 to 120 s without anything | | | |
+| N5 change | another network in the middle of an answer | | | |
+
+`SlowNetworkTest` runs in CI: the order of answers on a slow line, and a change of network. `SlowNetworkMeasure` measures each call of the app against a server with the made-up world, on each network, and writes `build/slow-network.md`. It takes about 40 minutes:
+
+```sh
+touch build/slow-measure.on
+./gradlew :server:installDist :android:testDebugUnitTest --tests '*SlowNetworkMeasure*'
+```
+
+A call knows the network it began on. When Android says that the phone uses another one, `networkChanged` ends the calls of the old network at once, because their connection may never answer again, and the drive asks for its new road again.
+
 ## Run a server for tests
 
 ```sh
@@ -63,7 +85,7 @@ The free servers have limits. The road server takes one request a second and 100
 
 ### The page in a browser
 
-`webtest/` tests the page in Chromium, at a computer size and a phone size, against a server with `YABRP_SOURCES=fake`, a made-up access code and made-up chargers east of 9.6°. It needs Node 24 and a built server, and no network: Leaflet comes from `node_modules`, the map pictures are empty, and a request to anywhere else fails the test, as does an error in the console. CI runs it in the job `web`, and keeps the pictures of each test.
+`webtest/` tests the page in Chromium, at a computer size and a phone size, each against its own server with `YABRP_SOURCES=fake`, a made-up access code, made-up chargers east of 9.6° (one of them without a known power) and made-up places beside some of them. The tests send drives and a charge through the API. The phone also gets twice the text, dark and light, and a test fails when a text is cut or a control has no name. It needs Node 24 and a built server, and no network: Leaflet comes from `node_modules`, the map pictures are empty, and a request to anywhere else fails the test, as does an error in the console. CI runs it in the job `web`, and keeps the pictures of each test.
 
 ```sh
 ./gradlew :server:installDist
@@ -75,6 +97,8 @@ cd webtest && npm ci && npx playwright install chromium && npx playwright test
 ## The dongle
 
 `yabrp.android.obd` reads an e-Golf 2019 through a Vgate vLinker MC+. `DongleReader` holds the safety rules of design 11.7. Nothing else may send a request to the car.
+
+A DC charge is read only after a tap on Read, every 30 seconds, until the charge ends (design 11.7, rule 7). AC charging is not read. The switch "Read battery while charging" on the dongle's card changes that: DC every 30 seconds and AC every 60 seconds, without a tap, and no reminder to unplug the dongle. It is for a car without an active alarm, dongle always plugged in, no problem known (one car). It is off by default, `readWhileCharging` in `Dongle.kt` keeps it, and `DongleReader` applies it. The question, the switch and the charge line "72% · 38 kW · 18 min" of the charge page, the dongle's card and the notification are in `drive/ReadCharge.kt`.
 
 A debug build has the page Dongle test in the settings. It connects, sends one check or reads one round, and gives text to copy. That text is a recording. To make it a test:
 
@@ -100,6 +124,31 @@ After a real drive the app compares the whole drive with its plan, at the real s
 
 `POST /api/v1/vehicles/{id}/shown` works out the number from the average on the display. A slow average has stops and short cold trips in it, which the model does not know, so it is unsure. The answer suggests a change only when it is 1.5 doubts away, and then a number between the two. 155 Wh/km without a speed gives 203 with a doubt of 37, so the 190 stays.
 
+## Drives and charges on the server
+
+`History.kt` in `yabrp.server.plans` keeps what the car told, without any position. It is in the database, so also in `yabrp backup`.
+
+| Table | Holds | Kept |
+|---|---|---|
+| `sample` | Every live sample of `/telemetry`, `/abrp` and `/plans/{id}/live`: battery, power, speed, charging, battery temperature. One a minute, and each change of the charging or of a battery point | 30 days, at most 50,000 |
+| `drive`, `drive_point` | Each drive of a plan and its replans: where on the road, the battery, what the plan in use expected there. A point each 500 m, battery point or 10 minutes | a year, at most 500 drives of 2,000 points |
+
+`GET /api/v1/drives` lists them, `GET /api/v1/drives/{id}` gives the points, `DELETE /api/v1/drives/{id}` forgets one with its samples, `DELETE /api/v1/drives` forgets all drives and samples. The web page shows them under Settings, Your drives. The app keeps its own drives, and since this version also what the plan expected (`DrivePoint.expected`).
+
+**The charge curve.** When a charge ends, `chargeSeen` compares the measured power with the curve of the profile, and `CarSettings.learnCharge` moves one factor on the power of the whole curve. The car tells power out of its battery, so the curve counts with its losses (0.92 for the e-Golf).
+
+| Rule | Number |
+|---|---|
+| A charge counts | DC, at least 5 minutes and 3 battery points below 80%, at least 5 kW, no gap over 3 minutes, battery 15 °C or warmer when the car tells it |
+| One charge | 10% doubt, for chargers that share their power. Kalman filter as for the consumption, never surer than 3% |
+| Slower | at most 5% a charge |
+| Faster | at most 2% a charge, and only when the charge before was faster too. One wrong value never makes the curve faster |
+| Limits | 50 to 110% of the profile |
+
+It learns for the car of the newest plan. The e-Golf over the dongle tells nothing while it charges unless the driver taps Read or turns on "Read battery while charging" (11.7). Until then only a car that sends power through `/telemetry` or `/abrp` teaches it. A real charge gave 3.18 kWh in the first 5 minutes from about 17%, at a 50 kW charger. Taken as energy into the battery, that is 1.04 times the e-Golf curve, so alone it changes nothing (`ChargeLessonsTest`).
+
+**Replan by itself.** Settings, Routing, Replan while driving. Off by default. `LiveDrive.autoReplan` tells it, and the replan logic asks it.
+
 ## Cars
 
 `yabrp.server.vehicles.catalogue` has the e-Golf, made by hand, and the cars of `vehicles/open-ev-data.json`. `tools/cars/build.py` makes that file from a release of [open-ev-data](https://github.com/open-ev-data/open-ev-data-dataset) (CDLA-Permissive-2.0) and prints what it left out. The dataset has cars from 2023 on, only what a maker publishes, and mistakes. So the script keeps the cars that are sold in Europe, gives them the European plugs, and leaves out cars without a WLTP range, a weight or fast charging, and those with an impossible range.
@@ -111,6 +160,10 @@ After a real drive the app compares the whole drive with its plan, at the real s
 3. The result stays between 1.30 and 1.45 times the WLTP consumption. The e-Golf has 1.37. Without the lower limit a streamlined car comes out too good.
 
 The method knows one car only, the e-Golf. Every car that somebody has measured makes it better.
+
+### Own cars
+
+The user can make an own car, from a car of the catalogue or empty, in the vehicle settings of the app and the page. `POST /api/v1/vehicles` makes one from `CarNumbers`, `PUT` and `DELETE /api/v1/vehicles/{id}` change and delete it. They are in the table `own_car`, so the backup has them, and the catalogue lists them first with `own`. A number that differs from the start has the origin `own`. The rest comes from the start car, or is guessed as for the cars of open-ev-data. A saved plan keeps a copy of its car, so it still opens and replans after its car is deleted. Deleting a car also deletes its settings.
 
 ## Speed
 
@@ -142,7 +195,7 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Limits of the driving factor | 0.7 to 1.6 |
 | Speed | the mean against the plan, 0.65 to 1.25, weighed by the planned air drag, so a street says less than a motorway. The planned speed counts like 20 km at 90 km/h and fades over 20 km. Below 65% of the planned speed is a jam and does not count |
 | Nothing learned | while charging, after 2 minutes within 100 m, off the route, in a gap over 5 minutes that is much longer than the drive |
-| Wrong battery value | 5 points or more from the estimate. Three in a row that agree count as true |
+| Wrong battery value | 5 points or more from the estimate. Three in a row that agree count as true. While the car charges or stands at its charge stop, two higher ones are enough, because reading can start late in a charge |
 | Low warning | starts below the minimum + 3 points, when that is also 3 points below the plan, or below the minimum itself. The arrival must be lower than that by its own doubt, which shrinks as the trip goes on. Ends 2 points above the limit |
 | Low on the way | the same for the lowest place before the stop, and it comes first: a good arrival after a pass says nothing about its top. Leaving the route does not end a low warning |
 | Doubt | below the minimum it delays a warning by 0.05 points per km that is left, at least 0.5. That is a third of what slowing down from 110 to 80 km/h still saves |
@@ -152,6 +205,14 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Off the route | two positions more than 1 km away. Ends within 500 m |
 | Without any battery value | the model goes on from the start battery of the plan. A car that stands and is silent is switched off and needs nothing |
 | A charge stop without a battery value | no charge, until the driver or the car says so. The car may have waited for a free charger. The warnings use the lower value |
+| Charge stops | `ChargeStops.kt` keeps one state for each: open, unsure, charged or skipped. The way into a charger is often the way out too, so while a stop is open the car can only be on the road before it |
+| Charged | only from an observation: the car says that it charges, its measured battery goes up by 5 points during the visit (two values in a row), or the driver says so. Never because the battery is better than the model |
+| Flags of the car | the position and the values of the car come in separate samples, so a missing flag says nothing. "Charging" and "parked" count until the car moves, drives, says the opposite, or is silent for 5 minutes |
+| Leaving | more than 200 m from the charger and from where the car stood. A queue on the road near a charger where it was is no visit |
+| Unsure | it stood there: 2 minutes within 200 m of it or 5 minutes within 1 km, with a position at least every minute and no speed above 7 km/h. Or nobody saw it: more than 5 minutes without a position, or a restart. Without a battery value the app then asks once |
+| Skipped | the driver goes on without it, or the car is 2 km away on the road out that is not the road in. Nearer than that it looks for the charger (`pastChargeStop`): a new road leads back to it |
+| The forecast | adds the planned charge only at open stops. Everywhere else it goes on from the battery of now. While the car stands at a charger no new low warning starts, but one that is on stays |
+| The phone and the server | the phone sends its states with the samples, because a restarted server knows none |
 | Typed value | counts like the best value of the car and teaches at once, also at a stop. A drive with only typed values teaches the car too, from the first value on. A stop over 30 minutes or at a planned charger begins a new stretch. More than 10 points off, it only sets the battery |
 | Ferry | on board nothing is learned and no warning starts, also when the ship is far from the straight line of the plan. Who has used more than 2 points since the port is not on board. A replan on board starts at the other port, at the time the ship gets there |
 
@@ -170,6 +231,8 @@ When a source fails, the plan uses what is known, and its `note` says what is mi
 | Roads to the chargers, for a first plan | the same straight lines. Without any road there is no plan |
 | Weather, for a replan | the forecast of the running plan, then careful weather as for a first plan |
 
+`RandomDrivesTest` checks the rules of the charge stops with made-up drives: missed exits, turning round, waiting, all kinds of charges, no GPS, no battery values, restarts and new plans. The truth comes from the made-up car and road only, up to the door. It also checks the low battery warnings: each one must come within 40 seconds after it could be known, and at most 0.25 false ones for each 1,000 km are allowed (0.07 measured). Only a car that stands at a charger now may wait with a new warning. The learned consumption must stay within 0.2 of the plan and the real car. 300 of them run with the tests. After a change of `ChargeStops.kt` run more: `./gradlew :shared:test --tests '*RandomDrives*' -Pdrives=1..60000`. A failure names its seed, and `-Pdrives=<seed>` runs only that one.
+
 `GET /api/v1/plans/{id}/trace` lists every correction, warning, forecast and replan under `live`. The log has the same without names of places.
 
 The simulator is in the tests, `yabrp.server.simulator`. It drives plans with its own physics and sensor faults and prints tables. With a copy of the dev data folder in `server/build/sim-data` it also drives from Oslo to Trondheim and Bergen.
@@ -178,7 +241,7 @@ The simulator is in the tests, `yabrp.server.simulator`. It drives plans with it
 mkdir -p server/build/sim-data
 cp -r ~/.local/share/yabrp-dev/dev-cache ~/.local/share/yabrp-dev/yabrp.db server/build/sim-data/
 python3 scripts/sim-tunnels.py
-cp -r ~/.local/share/yabrp-dev/structures server/build/sim-data/
+cp -r ~/.local/share/yabrp-dev/files server/build/sim-data/
 ./gradlew :server:test --tests '*SimulatedDrives*' -i
 ```
 
@@ -236,7 +299,7 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 | `LiveService.kt` | The foreground service and the notifications |
 | `DrivePanel.kt`, `DriveParts.kt` | The phone |
 | `CarDrive.kt` | The car |
-| `Permissions.kt` | Asks for the location and the notifications, each with its reason |
+| `Permissions.kt` | Asks for the user's yes to the location (design 10.3), then for Android's permissions for the location and the notifications, each with its reason. Without the yes yabrp reads no position and sends no values of the dongle outside a drive |
 | `DongleTest.kt` | The page Dongle test in the settings of test builds |
 
 Without a Google key the button says Start drive, and the trip runs without turns. With a key it says Navigate, and trip and guidance start and end together.
@@ -251,7 +314,7 @@ Without a Google key the button says Start drive, and the trip runs without turn
 YABRP_TEST_SERVER=http://127.0.0.1:8099 ./gradlew :android:testDebugUnitTest --tests '*RealServerTest*' --rerun -i
 ```
 
-yabrp does not ask a car that charges, so the dongle is silent at a charger. `TripTracker` then keeps the battery as it was. When the car has left the charger by 500 m and there is still no value, the app asks "Did you charge? To how much?" (`unseenCharge`), and takes off what the road since the charger needs. After charging, Continue asks the dongle again.
+yabrp does not ask a car that charges, unless the driver allows it (11.7 rule 7), so the dongle is often silent at a charger. `TripTracker` then keeps the battery as it was. When the car has left the charger by 500 m and there is still no value, the app asks "Did you charge? To how much?" (`unseenCharge`), and takes off what the road since the charger needs. After charging, Continue asks the dongle again.
 
 ## Maps and turns without a Google key (prototype)
 
@@ -260,11 +323,32 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 | File | Holds |
 |---|---|
 | `LibreMap.kt` | MapLibre with the free maps of OpenFreeMap. The Vulkan build, because the OpenGL one shows no labels on our emulator. While the map follows the car, the car is a view on top of it, because the map draws a moved marker some frames after a moved camera |
+| `Glide.kt` | The arrow between two positions: along the road with the last speed, or straight on with its direction, slower before a sharp turn that the car may not take, and never backwards. `SmoothTest` plays made-up positions in the rhythms of a phone, frame by frame, and writes its numbers to `android/build/smooth-*.md` |
 | `assets/map-night.json` | Our night look for it |
 | `WebMap.kt`, `assets/webmap.js` | Google's website in a WebView. The script reads where the map pictures are and draws the route above them. The app moves the map only by touch, because each load brings back Google's "open the app?" page. The user answers Google's questions, never the app |
 | `OsrmTurns.kt` (server), `drive/Turns.kt` | The turns of the road server, in words, with lanes, and Android's voice. After leaving the road the drive asks for a new plan by itself |
 
+While a yabrp screen shows, on the phone or in the car, Android gives a position each second, for the arrow. The trip, the turns and the samples to the server keep one each 5 seconds, as their rules expect (`Gps.kt`). The map draws at most 30 frames a second, and none while nothing moves. Its zoom changes in steps of the speed, a few km/h past each edge, because a zoom that moves all the time loads the same place at each level of the tiles.
+
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
+
+## Charging during a stay
+
+`StayCharge.kt` in `yabrp.server.planner`. A stop of the user without "charge here" and with a stay can charge at a charger a short walk away, while the user is there. The car drives to the charger, not to the door. The plan stop keeps the name of the place and gets `charger`, `walkM` (straight line), `stayMinutes` and `chargersNear` (up to 6, the best first). `Stop.chargeNear` in the request: null is automatic, `{}` is no, a charger ID (and plug) is that charger, also when the trip needs nothing.
+
+| Rule | Number |
+|---|---|
+| Stay | 20 minutes or more, from `stayMinutes` or `leaveAt`. Less leaves too little time between the walks |
+| Distance | 600 m in a straight line, about 10 minutes on foot |
+| Walk | 80 m a minute on ways 1.3 times the straight line, both ways. It adds to the stop, so the user keeps the whole stay at the place |
+| Chargers | the filters of the user, as on the road: plugs, power, plugs at the station, excluded chargers, avoided networks. Only a known power. AC counts, each plug kind of a station counts by itself |
+| Which | the first that reaches the battery % in the time, in this order: walks within 100 m are the same, then more plugs, then the slower one. Free plugs do not count |
+| When | only when it makes the trip faster by more than a minute. Then as much as the stay allows, up to the maximum charge. No overhead per stop |
+| The arrival at the charger | must keep the minimum of the stop |
+| Alternatives | charge at the charger of the plan or not at all |
+| Replan | keeps the charger that the plan chose (`stopsAhead` in `Plans.kt`), also while it charges. Without it (`without`), the place stays and another charger may come |
+
+The app and the page show the place with ⚡ power · walk, and on the stop the choice. A stop without a stay shows ⚡ and the number of chargers near it.
 
 ## Free plugs
 
