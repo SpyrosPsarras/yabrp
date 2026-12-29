@@ -40,6 +40,28 @@ The Google cache (`google-cache.db`, design 9.1) does not use these migrations. 
 
 GitHub's machines are slower than most, so no test of the app may wait for a time. `MainThread.kt` has what a test needs instead: `Calls` knows how many answers of a server are on their way, and `MainThread` is the one queue that the app has too. With Robolectric, `wait()` of `DrivingTest.kt` lets every answer arrive before it moves the clock of the test. Where the order matters, the small server of the test holds its answer until the test lets it go.
 
+### A slow mobile network
+
+`Line` in `android/src/test/.../slow` is a proxy on localhost that behaves like a mobile network: both ways limited, the round trips of TCP and TLS, lost segments sent again, gaps without a signal, and a change of network in the middle of an answer. All connections share one queue each way, so map tiles and a plan take the line from each other. It does not slow down after a loss as TCP does, so real answers on a weak line can be a bit slower.
+
+| Network | Down | Up | Round trip | Lost |
+|---|---|---|---|---|
+| N0 fast | 50 Mbit/s | 20 Mbit/s | 20 ms | 0 |
+| N1 good 3G | 3 Mbit/s | 1 Mbit/s | 100 ms | 0 |
+| N2 plain 3G | 384 kbit/s | 128 kbit/s | 200 ms | 1% |
+| N3 weak | 100 kbit/s | 50 kbit/s | 500 ms | 3% |
+| N4 gaps | N2 with 20 to 120 s without anything | | | |
+| N5 change | another network in the middle of an answer | | | |
+
+`SlowNetworkTest` runs in CI: the order of answers on a slow line, and a change of network. `SlowNetworkMeasure` measures each call of the app against a server with the made-up world, on each network, and writes `build/slow-network.md`. It takes about 40 minutes:
+
+```sh
+touch build/slow-measure.on
+./gradlew :server:installDist :android:testDebugUnitTest --tests '*SlowNetworkMeasure*'
+```
+
+A call knows the network it began on. When Android says that the phone uses another one, `networkChanged` ends the calls of the old network at once, because their connection may never answer again, and the drive asks for its new road again.
+
 ## Run a server for tests
 
 ```sh
