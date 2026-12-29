@@ -109,7 +109,7 @@ def slider(screen):
     label = screen.find("Battery now", exact=True)
     if not label:
         return None
-    below = [n for n in screen.nodes if n.bounds[1] >= label.bounds[3] - 2 and n.kind in ("SeekBar", "View") and n.bounds[2] - n.bounds[0] > 300 and n.bounds[3] - n.bounds[1] < 200]
+    below = [n for n in screen.nodes if n.bounds[1] >= label.bounds[3] - 2 and n.kind in ("SeekBar", "View") and n.bounds[2] - n.bounds[0] > 300 and 50 < n.bounds[3] - n.bounds[1] < 200]
     return min(below, key=lambda n: n.bounds[1]) if below else None
 
 
@@ -154,9 +154,12 @@ def scroll_to(text, seconds=40, up=True, find=None):
     while time.time() < end:
         screen = dump()
         node = find(screen)
+        lists = sorted((n for n in screen.nodes if n.scrollable and n.kind != "HorizontalScrollView"), key=lambda n: (n.bounds[3] - n.bounds[1]) * (n.bounds[2] - n.bounds[0]))
         if node:
             x, y = node.centre
-            if 0 < x < size[0] and 0 < y < size[1] - 40:
+            # Inside a list it must be well inside, or the tap goes to what lies over its edge.
+            box = next((n.bounds for n in reversed(lists) if n.bounds[1] <= node.bounds[1] < n.bounds[3]), [0, 0, size[0], size[1] - 40])
+            if 0 < x < size[0] and box[1] + 20 < y < box[3] - 20 and node.bounds[3] <= box[3] + 2:
                 return screen
             if x >= size[0]:
                 # In a row that scrolls to the side.
@@ -164,7 +167,6 @@ def scroll_to(text, seconds=40, up=True, find=None):
                 time.sleep(1)
                 continue
         handle = screen.find("Height of the panel", exact=True)
-        lists = sorted((n for n in screen.nodes if n.scrollable and n.kind != "HorizontalScrollView"), key=lambda n: (n.bounds[3] - n.bounds[1]) * (n.bounds[2] - n.bounds[0]))
         if handle and not pulled:
             # The sheet first goes up to its full height.
             x, y = handle.centre
@@ -652,7 +654,7 @@ def job_update(w):
         tap("Where to?")
         w.search("Trondheim", "Trondheim (fake)")
         w.plan()
-        scroll_to("Save", 30)
+        scroll_to("Save", 90)
         tap("Save", True)
         time.sleep(2)
         return "saved"
