@@ -299,7 +299,7 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 |---|---|
 | `LiveDrive.kt` | The trip: `TripTracker`, warnings, replan. Plain Kotlin, one thread, no Android |
 | `DriveText.kt` | Every text about the drive, and the advice for a replan without a server |
-| `Outbox.kt` | Samples on their way to the server. They wait in the file `outbox` until the server wants them |
+| `Outbox.kt` | Samples on their way to the server. They wait in the file `outbox` until the server has confirmed them. A new file is written beside it and takes its place in one step |
 | `Pauses.kt` | After a new plan that brought nothing, the next one waits 1, 2, 4, 8, then 15 minutes, unless the battery rises, the car charges, the driver taps or the network is back. A new road also asks again 1, 2, 4 km from the place of the refusal, and once when the car is on the road of an answer that did not fit. While the car drives, a new road waits at most 90 s or 2 km, because an answer is about 28 KB and the driver has no turns. A new road that the car took and left again is no refusal |
 | `Driving.kt` | Joins GPS, dongle, guidance, service and demo |
 | `LiveService.kt` | The foreground service and the notifications |

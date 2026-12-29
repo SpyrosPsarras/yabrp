@@ -137,4 +137,23 @@ class OutboxTest {
             assertEquals("", file.readText())
         }
     }
+
+    @Test
+    fun `a write that fails keeps no position after a No, and the next one writes all again`() {
+        val file = folder.root.resolve("outbox")
+        val outbox = Outbox(file)
+        outbox.fill(2)
+        // A full disk: nothing can be written beside the file or into it.
+        val full = File("$file.new").apply { mkdir(); resolve("x").writeText("") }
+        file.setWritable(false)
+        assumeFalse("root writes anyway", file.canWrite())
+        outbox.forgetPositions()
+        assertFalse(file.exists() && "lat" in file.readText())
+        outbox.add("p1", LiveSample(1_010.0, 70.0))
+        full.deleteRecursively()
+        file.setWritable(true)
+        outbox.add("p1", LiveSample(1_011.0, 69.0))
+        assertEquals(listOf(1_000.0, 1_001.0, 1_010.0, 1_011.0), samples(file).map { it.utc })
+        assertTrue(samples(file).all { it.lat == null })
+    }
 }
