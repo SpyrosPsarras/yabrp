@@ -19,6 +19,7 @@ import threading
 import time
 import traceback
 import urllib.request
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -56,7 +57,9 @@ def sh(*args, timeout=60):
 
 
 class Node:
-    def __init__(self, attrs):
+    def __init__(self, attrs, box=None, row=None):
+        # The nearest list around it that scrolls up and down, and the one that scrolls to the side.
+        self.box, self.row = box, row
         self.text = attrs.get("text", "")
         self.desc = attrs.get("content-desc", "")
         self.kind = attrs.get("class", "").split(".")[-1]
@@ -76,7 +79,27 @@ class Node:
 class Screen:
     def __init__(self, xml):
         self.xml = xml
-        self.nodes = [Node(dict(re.findall(r'([\w-]+)="([^"]*)"', m))) for m in re.findall(r"<node [^>]*>", xml)]
+        self.nodes = []
+        try:
+            root = ET.fromstring(xml)
+        except ET.ParseError:
+            return
+
+        def walk(element, box, row):
+            for child in element:
+                if child.tag != "node":
+                    continue
+                node = Node(child.attrib, box, row)
+                self.nodes.append(node)
+                if node.scrollable:
+                    if node.kind == "HorizontalScrollView":
+                        walk(child, box, node.bounds)
+                    else:
+                        walk(child, node.bounds, row)
+                else:
+                    walk(child, box, row)
+
+        walk(root, None, None)
 
     def all_words(self):
         return [n.words for n in self.nodes if n.words]
@@ -121,12 +144,15 @@ def slider(screen):
 TRACE = []
 
 
-def trace(name):
+def trace(name, screen=None):
     """A picture between steps, to see what a step did."""
     if TRACE:
-        path = os.path.join(TRACE[0], f"trace-{len(os.listdir(TRACE[0])):03d}-{name}")
+        path = os.path.join(TRACE[0], f"{len(os.listdir(TRACE[0])):03d}-{name}")
         with open(path + ".png", "wb") as f:
             f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout)
+        if screen:
+            with open(path + ".xml", "w") as f:
+                f.write(screen.xml)
 
 
 def tap_xy(x, y):
@@ -162,27 +188,30 @@ def type_text(text):
 
 
 def scroll_to(text, seconds=40, up=True, find=None):
-    """Swipes the sheet or list until the text shows, first one way, then back. [find] can pick another node of the screen."""
+    """Swipes the sheet, a list or a row until the text shows, first one way, then back. [find] can pick another node of the screen."""
     end = time.time() + seconds
-    size = screen_size()
     pulled, last = False, None
     find = find or (lambda screen: screen.find(text))
     while time.time() < end:
         screen = dump()
+        size = screen_size()
         node = find(screen)
-        lists = sorted((n for n in screen.nodes if n.scrollable and n.kind != "HorizontalScrollView"), key=lambda n: (n.bounds[3] - n.bounds[1]) * (n.bounds[2] - n.bounds[0]))
+        trace("scroll", screen)
         if node:
             x, y = node.centre
-            # Inside a list it must be well inside, or the tap goes to what lies over its edge.
-            box = next((n.bounds for n in reversed(lists) if n.bounds[1] <= node.bounds[1] < n.bounds[3]), [0, 0, size[0], size[1] - 40])
-            if 0 < x < size[0] and box[1] + 20 < y < box[3] - 20 and node.bounds[3] <= box[3] + 2:
+            box = node.box or [0, 0, size[0], size[1] - 40]
+            row = node.row or [0, 0, size[0], size[1]]
+            # Well inside its list, or the tap goes to what lies over the edge.
+            down_ok = box[1] + 10 < y < box[3] - 10 and node.bounds[3] <= box[3] + 2
+            side_ok = row[0] < x < row[2] and node.bounds[2] <= row[2] + 2 and node.bounds[2] > node.bounds[0]
+            if down_ok and side_ok:
                 return screen
-            if x >= size[0]:
-                # In a row that scrolls to the side.
-                sh("input", "swipe", str(int(size[0] * 0.8)), str(y), str(int(size[0] * 0.2)), str(y), "400")
+            if down_ok:
+                ry = (row[1] + row[3]) // 2
+                sh("input", "swipe", str(row[0] + (row[2] - row[0]) * 4 // 5), str(ry), str(row[0] + (row[2] - row[0]) // 5), str(ry), "400")
                 time.sleep(1)
                 continue
-        trace("scroll")
+        lists = sorted((n for n in screen.nodes if n.scrollable and n.kind != "HorizontalScrollView"), key=lambda n: (n.bounds[3] - n.bounds[1]) * (n.bounds[2] - n.bounds[0]))
         handle = screen.find("Height of the panel", exact=True)
         if handle and not pulled:
             # The sheet first goes up to its full height.
@@ -192,7 +221,7 @@ def scroll_to(text, seconds=40, up=True, find=None):
         else:
             if screen.xml == last:
                 up = not up
-            b = lists[-1].bounds if lists else [0, int(size[1] * 0.2), size[0], int(size[1] * 0.9)]
+            b = (node.box if node and node.box else None) or (lists[-1].bounds if lists else [0, int(size[1] * 0.2), size[0], int(size[1] * 0.9)])
             x = (b[0] + b[2]) // 2
             top, bottom = b[1] + (b[3] - b[1]) // 3, b[3] - (b[3] - b[1]) // 3
             sh("input", "swipe", str(x), str(bottom if up else top), str(x), str(top if up else bottom), "500")
