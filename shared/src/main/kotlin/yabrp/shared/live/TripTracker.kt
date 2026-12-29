@@ -100,7 +100,7 @@ private const val FRESH_S = 120.0
 private const val JUMP_POINTS = 5.0
 private const val SURE = 3
 
-/** While it charges, a higher value is no surprise, so one repeat is enough. */
+/** While it charges, a higher value is no surprise, so two of them are enough. A fast charge gives more than [JUMP_POINTS] between two values. */
 private const val SURE_AT_CHARGER = 2
 
 /** The driver reads the dashboard right. A typed value this far from the estimate means that the estimate was wrong, not the car. */
@@ -344,14 +344,15 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         }
         val open = stops.open
         if (position != null) move(position, sample.speed)
+        stops.tell(utc, sample.isCharging?.let { it == 1 }, sample.isParked?.let { it == 1 }, sample.speed)
         val typed = battery != null && sample.source == "manual"
         if (battery != null && !typed) carTells = true
         // The model says what the battery does on the road, so the state of the car comes first.
         standing = stops.isStanding
         if (standing) drivingSince = utc
-        val good = battery != null && !typed && believe(battery, charges = stops.isVisiting || sample.isCharging == 1 && !((sample.speed ?: 0.0) > WALKING_KMH))
+        val good = battery != null && !typed && believe(battery, charges = stops.isVisiting)
         if (typed || good) stops.battery(battery!! - road.descentWh(along) / fullWh * 100, typed)
-        stops.observe(utc, sample.isCharging == 1, sample.isParked == 1, sample.speed)
+        stops.observe()
         standing = stops.isStanding
         if (stops.open != open) arrived()
         when {
@@ -465,7 +466,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     }
 
     private fun believe(value: Double, charges: Boolean): Boolean {
-        if (guessed) {
+        // Before its first value there is only the plan, and what the car says while it charges is better.
+        if (guessed || charges && soc == null) {
             odd.clear()
             soc = value
             if (roadSoc == null) roadSoc = value
@@ -477,9 +479,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val doubt = doubtNow(if (standing || off || aboard) 0.0 else road.between(markM, along).drivingWh(speed))
         if (abs(value - expected) > max(JUMP_POINTS, 4 * doubt)) {
             odd += value
-            val enough = if (charges && value > expected) SURE_AT_CHARGER else SURE
-            val last = odd.takeLast(enough)
-            if (last.size < enough || last.max() - last.min() > JUMP_POINTS) {
+            val rises = charges && odd.takeLast(SURE_AT_CHARGER).let { it.size == SURE_AT_CHARGER && it.all { value -> value > expected } }
+            val last = odd.takeLast(SURE)
+            if (!rises && (last.size < SURE || last.max() - last.min() > JUMP_POINTS)) {
                 step(StepKind.REJECTED, "the car says ${text(value)}, expected ${text(expected)}")
                 return false
             }

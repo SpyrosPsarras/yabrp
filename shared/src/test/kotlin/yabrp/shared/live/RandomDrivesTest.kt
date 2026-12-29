@@ -170,6 +170,19 @@ class RandomDrivesTest {
 
         /** The car tells its battery so many seconds late. */
         private val late = listOf(0, 0, 0, 20, 20, 60).random(noise)
+        /** As the phone does it: the position in one sample, and what the dongle reads in another one, in a charge only each 30 or 60 seconds. */
+        private val apart = noise.nextBoolean()
+        private val dongleS = if (apart) listOf(5, 30, 60).random(noise) else 5
+        private var charges = false
+
+        /** The car has said "charging" or "parked", so it also says when that ends. */
+        private var tellsFlags = false
+        private var saysChargesUtc = -1e9
+        private var wasLow = false
+        private var speedKnownBefore = false
+        private var givenBefore = 0.0
+        private var inQueues = 0.0
+        private var heatedUnseen = 0.0
         private val told = ArrayDeque<Double>()
 
         /** The car or the app repeats what it knew last, until it is read again. */
@@ -232,36 +245,52 @@ class RandomDrivesTest {
         )
 
         private fun sample(kmh: Double, charging: Boolean? = null, parked: Boolean = false) {
-            val toldBefore = told.firstOrNull() ?: percent
             told.addLast(oldValue ?: percent)
             while (told.size > late / 5 + 1) told.removeFirst()
             val gps = utc >= noGpsUntil
             val stuck = utc < frozenUntil
-            val value = utc >= noValuesUntil
+            val dongle = utc >= noValuesUntil
+            val value = dongle && (!charges || utc.toInt() % dongleS == 0)
+            val speedKnown = speedTold && (gps || !apart)
             val place = (if (stuck) frozen else here).latLon()
             fun shake() = random.nextDouble(-10.0, 10.0) / 111_195
             // A dashboard swings between two numbers, and now and then a dongle talks nonsense.
             val nonsense = noise.nextInt(250) == 0
             val shown = if (nonsense) noise.nextInt(101).toDouble() else (told.first() + noise.nextDouble(-0.6, 0.6)).roundToInt().toDouble().coerceIn(0.0, 100.0)
-            val lies = lie > 0 && speedTold && kmh > 10
+            val lies = lie > 0 && speedKnown && speedKnownBefore && kmh > 10
+            speedKnownBefore = speedKnown && kmh > 10
             if (lie > 0) lie--
-            tracker.add(
-                LiveSample(
-                    utc, shown.takeIf { value }, lat = (place.lat + shake()).takeIf { gps }, lon = (place.lon + shake()).takeIf { gps }, speed = kmh.takeIf { speedTold },
-                    isCharging = if (lies && lie % 2 == 0) 1 else charging?.let { if (it) 1 else 0 }, isParked = if (parked || lies) 1 else null,
-                ),
-            )
+            val position = LiveSample(utc, lat = (place.lat + shake()).takeIf { gps }, lon = (place.lon + shake()).takeIf { gps }, speed = kmh.takeIf { speedKnown })
+            if ((charging == true || parked) && (value || !apart)) tellsFlags = true
+            fun flag(on: Boolean) = if (on) 1 else if (tellsFlags) 0 else null
+            val car = LiveSample(utc, shown.takeIf { value }, isCharging = flag(lies && lie % 2 == 0 || charging == true), isParked = flag(parked || lies))
+            if (kmh > 0) saysChargesUtc = -1e9
+            fun send(sample: LiveSample) {
+                tracker.add(sample)
+                val low = tracker.status().notices.any { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }
+                if (low && !wasLow && utc - saysChargesUtc <= 60) fail("MIDDLE: a new low warning while the car says that it charges")
+                wasLow = low
+            }
+            if (apart) {
+                val first = noise.nextBoolean()
+                if (first) send(position.copy(utc = utc - 2))
+                if (value) send(car)
+                if (!first) send(position)
+            } else send(car.copy(lat = position.lat, lon = position.lon, speed = position.speed))
+            // Nobody plugs in two seconds after driving.
+            if (charging == true && (value || !apart) && stoodFor > 5) saysChargesUtc = utc
             counts.samples++
             if (trace && counts.samples % 4 == 0) tracker.status().run {
                 println("RANDOM T %.0f s, car %.2f km %.1f%% %.0f km/h, gps $gps stuck $stuck value ${shown.takeIf { value }} | at %.0f battery %.1f live $batteryLive factor %.2f $visits past $pastChargeStop off $offRoute ${stops.map { (it.arrivalPercent * 10).toInt() / 10.0 }} ${notices.map { it.kind }} ${tracker.unseenCharge}".format(utc - 1e6, kmDriven, percent, kmh, distanceM, batteryPercent, correction.driving))
             }
             // While it charges, a higher value is no surprise, so two of them are enough.
-            goodValues = if (charging == true && value && !nonsense) goodValues + 1 else 0
-            tracker.status().batteryPercent.let { if (goodValues >= 2 && it < min(toldBefore, told.first()) - 7) fail("LATE: it charges with %.1f, and the tracker says $it".format(told.first())) }
+            goodValues = if (charging == true && value && !nonsense) goodValues + 1 else if (charging == true && dongle && !value) goodValues else 0
+            tracker.status().batteryPercent.let { if (value && goodValues >= 2 && it < min(givenBefore, told.first()) - 7) fail("LATE: it charges with %.1f, and the tracker says $it".format(told.first())) }
+            if (value) givenBefore = told.first()
             val seen = gps && !stuck
             if (seen) kmWithoutPlace = 0.0
-            valuesInRow = if (value) valuesInRow + 1 else 0
-            if (value) kmWithoutValue = 0.0
+            valuesInRow = if (value) valuesInRow + 1 else if (dongle) valuesInRow else 0
+            if (value) { kmWithoutValue = 0.0; heatedUnseen = 0.0 }
             // One value alone can be nonsense, so a surprise needs three.
             if (valuesInRow >= 3) valueKnown = true
             // Without a speed a few metres look like standing. An old position of the same place is as good as a new one.
@@ -274,6 +303,7 @@ class RandomDrivesTest {
                 val away = here.to(charger(n))
                 // Two minutes within 200 m, or five within 1 km, is a stop there, with the last seconds before it. A repeated position without a speed looks the same.
                 val stands = stoodSeen >= 95 && away < 0.22 || stoodSeen >= 275 && away < 1.05 || parked && seen && away < 1.05 || charging == true && away < 1.05
+                if (charging == true && value && seen && away < 0.2) seenThere += n
                 val looks = stuck && (!speedTold || stoodFor >= 95) && frozen.to(charger(n)) < 1.05
                 if (stands || looks || !gps && away < 1.05) settledAllowed += n
                 if (seen && stoodSeen >= 130 && away < 0.22) seenThere += n
@@ -340,9 +370,11 @@ class RandomDrivesTest {
             // What an honest tracker cannot know: half a point of rounding, the values that are late, the road since the last value, and a
             // consumption that it has not learned yet. The design adds 0.05 points a km while it waits for a sure estimate.
             val sure = min(1.0, knownKm / 25)
-            fun unsure(km: Double) = 1.5 + abs(told.first() - percent) + kmWithoutValue * 0.47 * 0.35 + km * 0.05 + (1 - sure) * km * WH_PER_KM * abs(factor - 1) / 320
+            fun unsure(km: Double) = 1.5 + heatedUnseen + abs(told.first() - percent) + kmWithoutValue * 0.47 * 0.35 + km * 0.05 + (1 - sure) * km * WH_PER_KM * abs(factor - 1) / 320
             // Past the charger and without a position, nobody knows how far the way back is by now.
-            val lost = if (truth.any { (n, state) -> state == Truth.EITHER && n in beyond }) kmWithoutPlace else 0.0
+            var lost = if (truth.any { (n, state) -> state == Truth.EITHER && n in beyond }) kmWithoutPlace else 0.0
+            // And where the road out is the road in, a tracker can think that the car is still on its way there.
+            for ((n, state) in truth) if (state == Truth.EITHER && next > shape.chargers[n]) lost = max(lost, metresTo(shape.chargers[n], n) - here.to(charger(n)))
             val need = arrivals.all { (arrives, km) -> arrives < MINIMUM - unsure(km) - lost }
             // Without a position nobody knows how far it is, and then the tracker is careful. A charge that nobody saw is not in its battery.
             val fine = valueKnown && arrivals.all { (arrives, km) -> arrives > MINIMUM + 5 + unsure(km) + kmWithoutPlace * 0.47 }
@@ -350,7 +382,7 @@ class RandomDrivesTest {
             // Without a speed, an old position looks the same, and so does no position for a minute.
             if (kmh == 0.0) stoodUtc = utc
             val old = !speedTold && utc < frozenUntil && truth.keys.any { frozen.to(charger(it)) < 1.05 }
-            val quiet = old || (kmh == 0.0 || !speedTold && utc < noGpsUntil && utc - stoodUtc <= 60) && truth.any { (n, state) -> state != Truth.AHEAD && here.to(charger(n)) < 1.8 }
+            val quiet = old || (kmh == 0.0 || (!speedTold || apart) && utc < noGpsUntil && utc - stoodUtc <= 60) && truth.any { (n, state) -> state != Truth.AHEAD && here.to(charger(n)).let { if (kmh == 0.0) it < 0.25 || state == Truth.EITHER && it < 1.05 else state != Truth.AHEAD && it < 1.8 } }
             if (need && valueKnown && (value || seen)) {
                 counts.needed++
                 val since = needSince ?: utc.also { needSince = it }
@@ -381,7 +413,7 @@ class RandomDrivesTest {
             } else {
                 event("answer yes")
                 val now = tracker.afterCharge(leftWith.getValue(n))
-                val used = (kmDriven - leftAt.getValue(n)) * 0.47 * abs(factor - 1)
+                val used = (kmDriven - leftAt.getValue(n)) * 0.47 * abs(factor - 1) + inQueues
                 if (abs(now - percent) > 2.5 + used + kmWithoutValue * 0.47 * 0.4 + kmWithoutPlace * 0.7) fail("ASKS: after the answer it has $now")
                 tracker.answer(charged = true)
                 tracker.add(LiveSample(utc, now, source = "manual"))
@@ -416,7 +448,8 @@ class RandomDrivesTest {
             repeat(seconds / 5) {
                 utc += 5
                 stoodFor += 5
-                percent = min(97.0, percent + pointsPerMinute / 12)
+                percent = (percent + pointsPerMinute / 12).coerceIn(0.0, 97.0)
+                heatedUnseen += max(0.0, -pointsPerMinute / 12)
                 if (pointsPerMinute > 0 && utc < noValuesUntil) valueKnown = false
                 sample(0.0, charging, parked)
             }
@@ -445,6 +478,7 @@ class RandomDrivesTest {
             }
             if (utc < noValuesUntil) valueKnown = false
             freshAt = utc
+            wasLow = false
             newsAt = utc
             asks = false
             answered.clear()
@@ -462,6 +496,7 @@ class RandomDrivesTest {
             answered.clear()
             valueKnown = true
             freshAt = utc
+            wasLow = false
             newsAt = utc
             expected = Double.MAX_VALUE
             along = 0.0
@@ -544,6 +579,7 @@ class RandomDrivesTest {
             val clean = utc >= noValuesUntil && utc >= noGpsUntil && utc >= frozenUntil
             val before = percent
             charged[n] = 0.0
+            charges = true
             // Two chargers side by side, and the last position is an old one: nobody can tell which one it was.
             if (utc < noGpsUntil || utc < frozenUntil) noPlace += n
             if (utc < noGpsUntil || utc < frozenUntil) mixedUp += shape.chargers.indices.filter { it != n && charger(it).to(charger(n)) < 1.05 }
@@ -556,11 +592,12 @@ class RandomDrivesTest {
                 oldValue = null
             }
             stand(minutes * 60 - silent, rate, true.takeIf { kind == 1 }, parked = kind == 4)
+            charges = false
             val points = percent - before
             charged[n] = points
             if (utc < noValuesUntil) valueKnown = false
             // It takes two minutes to see that the car stands, and then 5 points and the delay of the values.
-            val shows = points - rate * (2.5 + late / 60.0) >= 7
+            val shows = points - rate * (2.5 + (late + if (dongleS > 5) 3 * dongleS else 0) / 60.0) >= 7
             if (!clean || kind != 1 && !shows) hidden += n
             val state = tracker.status().visits[stopOf[n]]
             if (state == StopVisit.CHARGED) counts.seenCharges++ else if (n !in hidden) fail("RULE B: a charge of %.0f points with values is $state".format(points))
@@ -606,6 +643,15 @@ class RandomDrivesTest {
                 atCharger(n)
                 beyond += n
                 follow(out)
+                // A queue on the road near the charger, with the heating on. Nobody charges there.
+                if (noise.nextInt(5) == 0) {
+                    val km = min(noise.nextDouble(0.1, 1.0), here.to(shape.road[next]) * 0.9)
+                    drive(toward(shape.road[next], km), 40.0)
+                    event("queue for a while")
+                    val before = percent
+                    stand(noise.nextInt(300, 2_400), -0.3)
+                    inQueues += before - percent
+                }
             }
             follow(shape.road.lastIndex)
             ended()
