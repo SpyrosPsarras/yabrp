@@ -318,8 +318,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         scope.launch {
             // Null without a real drive. True when the car stands at a charger or at the destination.
             var before: Boolean? = null
-            live.state.map { if (it.running && !it.demo) it.atCharger || it.arrived else null }.distinctUntilChanged().collect { stands ->
-                if (stands == true || stands == null && before != null) { if (dongle.chosen != null && !dongle.readWhileCharging.value) notifier.unplug(true) } else if (stands == false) notifier.unplug(false)
+            // Who switches on reading during a charge leaves the dongle in, so the note goes away at once.
+            combine(live.state.map { if (it.running && !it.demo) it.atCharger || it.arrived else null }, dongle.readWhileCharging) { stands, always -> stands to always }.distinctUntilChanged().collect { (stands, always) ->
+                if (stands == false || always) notifier.unplug(false) else if ((stands == true || before != null) && dongle.chosen != null) notifier.unplug(true)
                 before = stands
             }
         }
