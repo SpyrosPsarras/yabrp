@@ -77,6 +77,9 @@ class YabrpClient(private val server: String, private val code: String, private 
     suspend fun live(planId: String, request: LiveRequest, gzip: Boolean = false): LiveReply = call("plans/$planId/live", json.encodeToString(request), gzip = gzip)
     suspend fun replan(planId: String, request: ReplanRequest, why: PlanWhy): PlanResponse = call("plans/$planId/replan?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
 
+    /** Forgets a drive with its samples. */
+    suspend fun forgetDrive(id: String): Unit = call("drives/$id", method = "DELETE")
+
     /** Samples outside a trip. */
     suspend fun telemetry(samples: List<LiveSample>): TelemetryReply = call("telemetry", json.encodeToString(samples))
 

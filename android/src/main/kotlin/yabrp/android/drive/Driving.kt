@@ -50,6 +50,9 @@ import kotlin.math.roundToInt
 
 val Context.driving get() = (applicationContext as App).driving
 
+/** Samples go to the server this often. Each call wakes the radio of the phone (docs/measuring.md). */
+internal const val FLUSH_MS = 30_000L
+
 /** So long the screen stays on when the car stands. */
 private const val SCREEN_MS = 10 * 60_000L
 
@@ -62,6 +65,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     val dongle = Dongle.of(app)
     val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { wishes to carValues } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) }, { app.model.state.value.autoReplan }, Outbox(File(app.filesDir, "outbox")))
     private val gps = Gps(app) { sample, accuracyM ->
+        // A battery test plays its own positions and keeps GPS on only for what it costs.
+        if (replaying) return@Gps
         add(sample)
         if (oneMoreTry.now(dongle.state.value, sample, accuracyM)) dongle.retry()
     }
@@ -267,6 +272,35 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** A demo drive exists only in builds for tests. */
     val canDemo = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
+    /** A yabrp screen shows on the phone or in the car. */
+    val shows get() = visible > 0
+
+    /** Builds for tests: the true battery use of docs/measuring.md. */
+    val batteryTest by lazy { BatteryTest(app, this, scope) }
+    private var replay: Job? = null
+    val replaying get() = replay?.isActive == true
+
+    /** For the battery test: says [words] whatever the setting of the sound. */
+    fun speak(words: String) = voice.say(words, warning = true)
+
+    /**
+     * Builds for tests: a real drive of [response], with samples to the server and GPS on, but the positions come from [seconds], at
+     * the rate that the app asks GPS for. [each] hears of every second. The drive does not go into the user's drives.
+     */
+    fun replay(response: PlanResponse, seconds: List<DriveSecond>, each: (DriveSecond) -> Unit) {
+        if (!canDemo) return
+        begin(response, activity = null, guided = false)
+        if (!live.state.value.running) return
+        replay = scope.launch {
+            val start = android.os.SystemClock.elapsedRealtime()
+            for (second in seconds) {
+                delay(start + second.t * 1000L - android.os.SystemClock.elapsedRealtime())
+                each(second)
+                if (second.t % GPS_EVERY_S == 0) add(LiveSample(utc(), speed = second.kmh, lat = second.lat, lon = second.lon, source = "obd"))
+            }
+        }
+    }
+
     init {
         watchNetwork()
         dongle.movement = { gps.moving }
@@ -344,7 +378,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             busy.collectLatest { (running, reads) ->
                 keepAlive(running, reads)
                 while (running || reads) {
-                    delay(30_000)
+                    delay(FLUSH_MS)
                     live.flush()
                 }
                 live.flush()
@@ -390,7 +424,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
 
     /** The driver tapped Navigate or Start drive. Google's terms need an [activity]. */
-    fun begin(response: PlanResponse, activity: Activity?) {
+    fun begin(response: PlanResponse, activity: Activity?, guided: Boolean = true) {
         yielded.value = false
         passenger.value = false
         if (autoDrive) return demo(response, DemoKind.NORMAL, 5)
@@ -410,7 +444,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             gps.start()
             dongle.open()
         }
-        if (googleGuides(app.model.state.value.mapKey)) Guidance.start(app, response, activity)
+        if (guided && googleGuides(app.model.state.value.mapKey)) Guidance.start(app, response, activity)
     }
 
     /** Drives the plan [times] faster than a real car. The dongle stays out of it, and the server gets no samples. */
@@ -461,7 +495,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     private fun cleanUp() {
         // shortcut: a drive is written when it ends, so one that Android or an empty phone cuts off is lost. Write it on the way when that happens to somebody.
-        recorder.finish()?.let(app.model::keepDrive)
+        recorder.finish()?.takeIf { replay == null }?.let(app.model::keepDrive)
+        replay?.cancel()
+        replay = null
         demo?.cancel()
         demo = null
         gps.stop()

@@ -11,7 +11,10 @@ import androidx.core.location.LocationManagerCompat
 import androidx.core.location.LocationRequestCompat
 import yabrp.shared.api.LiveSample
 
-private const val EVERY_MS = 5_000L
+internal const val EVERY_MS = 5_000L
+
+/** The battery test plays its positions at this rate. */
+const val GPS_EVERY_S = (EVERY_MS / 1000).toInt()
 
 /** A worse position can be on another road. */
 private const val WORST_ACCURACY_M = 200f
