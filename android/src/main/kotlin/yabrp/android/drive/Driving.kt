@@ -226,6 +226,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     fun notHere(stop: PlanStop) {
         val vehicle = app.model.state.value.vehicle?.id ?: return
+        if (offline.value) {
+            elsewhere.value = Elsewhere(stop, emptyList(), "Offline\nWithout a network yabrp cannot look for others.")
+            return
+        }
         elsewhere.value = Elsewhere(stop)
         scope.launch {
             // A bit slower is fine, but not a plug for the night.

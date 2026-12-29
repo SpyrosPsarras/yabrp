@@ -52,6 +52,18 @@ class OthersTest {
     }
 
     @Test
+    fun `without a network Others says so at once`() {
+        near()
+        compose.runOnUiThread { app.driving.offline.value = true }
+        compose.onNodeWithText("Others").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Looking for chargers").assertDoesNotExist()
+        compose.onNodeWithText("Skip").assertExists()
+        assertEquals("Offline", app.driving.elsewhere.value!!.problem!!.lines().first())
+        compose.runOnUiThread { app.driving.offline.value = false }
+    }
+
+    @Test
     fun `Skip and a way back stay after Others found nothing`() {
         near()
         compose.onNodeWithText("Others").performClick()
