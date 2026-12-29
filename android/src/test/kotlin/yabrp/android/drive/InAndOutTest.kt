@@ -82,6 +82,7 @@ class InAndOutTest {
         assertEquals("an old server only has the sentence", "Hamlet", sign(Turn(0.0, "Take the exit on the right toward Hamlet", "off ramp")))
         assertEquals("E 6", sign(Turn(0.0, "Turn right onto E 6", "turn")))
         assertEquals("the number is on the shield already", null, sign(Turn(0.0, "Turn right onto E 6", "turn", road = "E 6")))
+        assertEquals("in the car too", listOf("Bear right", "Turn right", "E 6"), listOf(Turn(0.0, "Bear right toward the charger Net", "turn"), Turn(0.0, "Turn right. The charger Net is 100 metres after it", "turn"), Turn(0.0, "x", "turn", road = "E 6")).map { yabrp.android.cue(it) })
         assertEquals("Storgata", sign(Turn(0.0, "x", "turn", street = "Storgata")))
     }
 

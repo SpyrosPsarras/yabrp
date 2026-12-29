@@ -153,14 +153,14 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
             },
         )
         val ahead = state.ahead.firstOrNull()
-        // The car cuts this line off, so the number comes first.
+        // The car cuts this line off, so it is short. A warning is more important than the arrival.
         val next = if (ahead != null && state.aboard == null) "${percent(max(0.0, ahead.arrivalPercent))} at ${car.next}" else car.next
         if (turn != null && !atStop) {
             // The card above has the turn, so everything goes here.
             val text = "$next. ${car.title}" + if (state.running) ". ${car.text}" else ""
             template.setDestinationTravelEstimate(estimate(turn.distanceToNextDestinationMeters, turn.timeToNextDestinationSeconds, text))
         } else if (ahead != null && !atStop && state.aboard == null) {
-            template.setDestinationTravelEstimate(estimate(facts(state).roadM.toInt(), (state.minutesToNext() * 60).toInt(), if (own != null) "$next. ${car.title}. ${car.text}" else next))
+            template.setDestinationTravelEstimate(estimate(facts(state).roadM.toInt(), (state.minutesToNext() * 60).toInt(), if (own != null && (state.low != null || state.asks)) car.title else next))
         }
         return template.build()
     }

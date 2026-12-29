@@ -412,7 +412,7 @@ fun carManeuver(turn: Turn): Int {
 }
 
 /** What stands on the sign, because the car has room for one line. */
-fun cue(turn: Turn) = listOfNotNull(turn.exitNumber?.let { "Exit $it" }, turn.road, yabrp.android.drive.sign(turn)).joinToString(" ").ifEmpty { turn.text }
+fun cue(turn: Turn) = listOfNotNull(turn.exitNumber?.let { "Exit $it" }, turn.road, yabrp.android.drive.sign(turn)).joinToString(" ").ifEmpty { turn.text.substringBefore(" toward the charger ").substringBefore(". ") }
 
 /** PROTOTYPE. A turn of the road server, for the car. */
 fun carStep(turn: Turn): Step {
