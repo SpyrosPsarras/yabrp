@@ -450,11 +450,11 @@ fun BatteryPill(live: DriveState) {
 
 /** No internet. The phone goes on by itself, only a new plan has to wait. */
 @Composable
-fun OfflinePill() {
+fun OfflinePill(text: String = "Offline") {
     val c = LocalColours.current
     Pill(Modifier.semantics(mergeDescendants = true) { }) {
         Box(Modifier.size(10.dp).background(c.bad, CircleShape))
-        Text("Offline", color = c.text, style = Type.strong)
+        Text(text, color = c.text, style = Type.strong)
     }
 }
 

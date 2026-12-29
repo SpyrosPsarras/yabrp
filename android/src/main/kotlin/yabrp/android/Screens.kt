@@ -252,7 +252,7 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
         // Google draws its own card at the top.
         if (!google) Between { BatteryPill(live); SpeedPill(live) }
         // The drive goes on, so it is a sign and not a warning.
-        if (LocalContext.current.driving.offline.collectAsState().value) OfflinePill()
+        if (LocalContext.current.driving.offline.collectAsState().value) OfflinePill() else if (slowNetwork.collectAsState(false).value) OfflinePill("Slow network")
     }
     Column(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = side(covered.bottom) + 12.dp), Arrangement.spacedBy(8.dp), Alignment.End) {
         if (google) BatteryPill(live)

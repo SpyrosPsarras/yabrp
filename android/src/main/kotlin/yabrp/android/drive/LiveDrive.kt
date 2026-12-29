@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import yabrp.android.NETWORK_CHANGED
+import yabrp.android.SLOW_NETWORK
 import yabrp.android.ServerException
 import yabrp.android.YabrpClient
 import yabrp.android.asStop
@@ -445,7 +446,7 @@ class LiveDrive(
                 if (answer == null && kind == null) message = TOO_LATE
                 if (answer != null && problem == null) offer(plan.plan, answer, kind, wish) else null
             } catch (e: ServerException) {
-                if (kind == null) message = if (e.code == "UNREACHABLE") "No connection to your server. The old plan stays." else e.message
+                if (kind == null) message = if (e.code == "UNREACHABLE") "${if (e.message?.startsWith(SLOW_NETWORK) == true) SLOW_NETWORK else "No connection to your server."} The old plan stays." else e.message
                 null
             }
             // No plan works from here. A few minutes later one may.

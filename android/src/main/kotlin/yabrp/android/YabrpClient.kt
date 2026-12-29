@@ -1,10 +1,18 @@
 package yabrp.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.Json
 import yabrp.shared.api.ApiError
@@ -68,6 +76,18 @@ fun networkChanged(now: Any?) {
 
 const val NETWORK_CHANGED = "NETWORK_CHANGED"
 
+/** The start of the message of a read timeout, after the connection was made. */
+const val SLOW_NETWORK = "Slow network."
+
+/** So long a call may take before the screen says that the network is slow. A plan on N2 takes about 5 s. */
+private const val SLOW_MS = 8_000L
+
+private val waitingLong = MutableStateFlow(0)
+private val timedOut = MutableStateFlow(false)
+
+/** A call has waited for 8 s, or the last one ran out of time and none came through since. The drive goes on, so it is a sign. */
+val slowNetwork: Flow<Boolean> = combine(waitingLong, timedOut) { waiting, out -> waiting > 0 || out }
+
 /** [message] is for the user. [code] is UNREACHABLE, NETWORK_CHANGED, NOT_YABRP or a code of the server. */
 class ServerException(val code: String, message: String) : Exception(message)
 
@@ -109,12 +129,26 @@ class YabrpClient(private val server: String, private val code: String, private 
 
     private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000, method: String = "POST"): T {
         val waiting = Pending(onNetwork ?: NO_NETWORK).also(pending::add)
+        val long = CoroutineScope(Dispatchers.Default).launch {
+            delay(SLOW_MS)
+            waitingLong.update { it + 1 }
+            try { awaitCancellation() } finally { waitingLong.update { it - 1 } }
+        }
         val (status, text) = try {
             val sent = CoroutineScope(network).async { send(path, body, timeoutMs, method, waiting) }
             select<Pair<Int, String>?> { sent.onAwait { it }; waiting.gone.onAwait { null } } ?: throw ServerException(NETWORK_CHANGED, "The phone changed its network.\nAsk again.")
+        } catch (e: ServerException) {
+            if (e.message?.startsWith(SLOW_NETWORK) == true) timedOut.value = true
+            throw e
+        } catch (e: CancellationException) {
+            // Nobody waits for the answer any more, for example a plan that a new one replaced. It must not take the line from that one.
+            waiting.connection?.disconnect()
+            throw e
         } finally {
             pending.remove(waiting)
+            long.cancel()
         }
+        timedOut.value = false
         refused(status == 401)
         if (status == 204 && T::class == Unit::class) return Unit as T
         if (status == 401) throw ServerException("UNAUTHORIZED", if (code.isEmpty()) "This server needs its access code.\n$FIND_CODE" else "This is not the access code of your server.\nCompare it letter by letter. Capitals and lines do not matter. $FIND_CODE")
@@ -152,7 +186,7 @@ class YabrpClient(private val server: String, private val code: String, private 
             val stream = if (status < 400) connection.inputStream else connection.errorStream
             return status to stream?.use { it.readBytes().decodeToString() }.orEmpty()
         } catch (e: IOException) {
-            if (connected && e is SocketTimeoutException) throw ServerException("UNREACHABLE", "Slow network.\nYour server at ${name()} did not answer in time.")
+            if (connected && e is SocketTimeoutException) throw ServerException("UNREACHABLE", "$SLOW_NETWORK\nYour server at ${name()} did not answer in time.")
             throw unreachable()
         } finally {
             connection.disconnect()

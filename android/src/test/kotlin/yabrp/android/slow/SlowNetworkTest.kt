@@ -1,7 +1,13 @@
 package yabrp.android.slow
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -19,6 +25,7 @@ import yabrp.android.drive.kmOf
 import yabrp.android.drive.roadPlan
 import yabrp.android.network
 import yabrp.android.networkChanged
+import yabrp.android.slowNetwork
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
@@ -117,5 +124,32 @@ class SlowNetworkTest {
         val ahead = backend.asked.filter { "why=replan" in it.line }.map { json.decodeFromString<ReplanRequest>(it.body).aheadM }
         // 29 s at 100 km/h, as before the first answer. A lead learned from that instant answer would be 20 s, 556 m.
         assertTrue("$ahead", ahead.size >= 2 && ahead.last() >= 800.0)
+    }
+
+    /** The app drops a plan that a newer one replaced. Its download must not go on and take the slow line from the new one. */
+    @Test
+    fun `a dropped plan lets go of the line`() {
+        val client = YabrpClient(line.url, "")
+        val job = CoroutineScope(SupervisorJob() + main).launch { runCatching { client.replan("p1", ReplanRequest(60.0, 10.0, 80.0), PlanWhy.REPLAN) } }
+        main.until({ backend.asked.isNotEmpty() }) { backend.asked }
+        assertTrue(line.links.any { it.open })
+        job.cancel()
+        // The server still holds its answer. Without a disconnect the connection waits for it.
+        val closed = (1..300).any { main.run(); Thread.sleep(100); line.links.none { it.open } }
+        gate("replan").countDown()
+        assertTrue("the dropped call still holds its connection", closed)
+    }
+
+    /** The drive goes on with what it has, and a small sign says why nothing new comes. */
+    @Test
+    fun `a call that waits long shows the slow sign, and its answer ends it`() {
+        val client = YabrpClient(line.url, "")
+        runBlocking {
+            val call = CoroutineScope(Dispatchers.IO).async { runCatching { client.replan("p1", ReplanRequest(60.0, 10.0, 80.0), PlanWhy.REPLAN) } }
+            withTimeout(60_000) { slowNetwork.first { it } }
+            gate("replan").countDown()
+            assertTrue(call.await().isSuccess)
+            withTimeout(60_000) { slowNetwork.first { !it } }
+        }
     }
 }

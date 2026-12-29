@@ -123,6 +123,11 @@ class Line(toPort: Int, net: Net, seed: Long = 1, private val tlsRtts: Int = 1) 
         var readyAt = Double.MAX_VALUE
         @Volatile
         private var ended = false
+        @Volatile
+        private var phoneClosed = false
+
+        /** The phone still holds this connection. */
+        val open get() = !ended && !phoneClosed
         private val server = Socket(InetAddress.getLoopbackAddress(), toPort)
         private val toClient = Delivery(client, down)
         private val toServer = Delivery(server, up)
@@ -145,7 +150,10 @@ class Line(toPort: Int, net: Net, seed: Long = 1, private val tlsRtts: Int = 1) 
             val buffer = ByteArray(SEGMENT)
             while (!ended) {
                 val n = try { input.read(buffer) } catch (_: IOException) { -1 }
-                if (n < 0) return@thread pipe.put(this, EOF)
+                if (n < 0) {
+                    if (from === client) phoneClosed = true
+                    return@thread pipe.put(this, EOF)
+                }
                 if (pipe === this@Line.up && firstUp) {
                     firstUp = false
                     requests += String(buffer, 0, n).substringBefore('\r')
