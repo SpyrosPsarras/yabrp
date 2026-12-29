@@ -501,20 +501,20 @@ class Walk:
         self.open_app()
         screen = wait_for("Server address", 90)
         unstick(screen)
-        fields = wait_for("Access code", 10).fields()
+        tap_xy(*screen.fields()[0].centre)
+        type_text(f"10.0.2.2:{PORT}")
+        # The keyboard covers the second field.
+        sh("input", "keyevent", "KEYCODE_BACK")
+        time.sleep(1)
+        fields = scroll_to("Access code", 10).fields()
         if len(fields) < 2:
             raise Failed(f"expected two fields, found {len(fields)}")
-        tap_xy(*fields[0].centre)
-        type_text(f"10.0.2.2:{PORT}")
-        tap_xy(*dump().fields()[1].centre)
+        tap_xy(*fields[-1].centre)
         type_text(CODE)
         sh("input", "keyevent", "KEYCODE_BACK")
         time.sleep(1)
         need_tap("Connect", 20, exact=True)
-        wait_for("Choose your car", 60)
-        scroll_to("Volkswagen e-Golf 2019", 60)
-        tap("Volkswagen e-Golf 2019")
-        self.home()
+        self.home(90)
         return "connected, e-Golf chosen"
 
     def home(self, seconds=60):
@@ -525,6 +525,9 @@ class Walk:
             unstick(screen)
             if screen.has("Your trip starts where you are", "For plans from where you are"):
                 tap("Continue", True, screen) or tap("Allow", True, screen)
+            elif screen.has("Choose your car"):
+                scroll_to("Volkswagen e-Golf 2019", 60)
+                tap("Volkswagen e-Golf 2019")
             elif screen.find("Allow", exact=True):
                 tap("Allow", True, screen)
             elif screen.has("Where to?"):
