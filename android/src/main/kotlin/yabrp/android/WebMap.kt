@@ -42,6 +42,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import yabrp.android.drive.Fix
 
 /** What webmap.js says about the page. Pixels are those of the page. [z], [x], [y] name the picture at [l], [t] that is [w] wide. */
 @Serializable
@@ -208,7 +209,8 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
                 }
                 scene.others.forEach { line(it, hex(c.muted), 4) }
                 if (scene.rest.isNotEmpty()) line(scene.rest, hex(c.muted), 6)
-                if (scene.road.isNotEmpty()) line(scene.road, hex(c.route), 6, if (scene.estimate) 11 else 0)
+                if (scene.parts.isNotEmpty()) for (odd in listOf(1, 0)) scene.parts.filterIndexed { i, _ -> i % 2 == odd }.forEach { line(it, hex(if (odd == 1) c.routeNext else c.route), if (odd == 1) 8 else 4) }
+                else if (scene.road.isNotEmpty()) line(scene.road, hex(c.route), 6, if (scene.estimate) 11 else 0)
                 scene.failed.forEach { line(it, hex(c.bad), 6) }
                 scene.crossings.forEach { line(listOf(it.from, it.to), hex(c.route), 4, 9) }
             }
@@ -226,7 +228,8 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
         call("scene($json)")
     }
 
-    override fun car(position: Pair<Double, Double>?, follow: Boolean) {
+    override fun car(fix: Fix?, follow: Boolean) {
+        val position = fix?.let { it.lat to it.lon }
         car = position
         if (following && !follow) aim = null
         following = follow
@@ -344,8 +347,14 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
         }
     }
 
+    private var hidden = false
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (!hidden) wake()
+    }
+
+    private fun wake() {
         web.onResume()
         post(steps)
     }
@@ -354,6 +363,13 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
         super.onDetachedFromWindow()
         removeCallbacks(steps)
         web.onPause()
+    }
+
+    override fun seen(on: Boolean) {
+        if (hidden != on) return
+        hidden = !on
+        removeCallbacks(steps)
+        if (on && isAttachedToWindow) wake() else web.onPause()
     }
 
     // ---- Our own fingers. The car sends no touches, and only a touch moves the page without a new load.

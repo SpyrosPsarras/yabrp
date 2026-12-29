@@ -37,7 +37,7 @@ class YabrpClientTest {
         TinyServer { 200 to """{"id":"p1","plan":{"status":"notfound","reason":"Too far"}}""" }.use { server ->
             val request = PlanRequest(listOf(Stop(59.91, 10.75, "Oslo"), Stop(63.43, 10.4, "Trondheim")), 80.0, "car")
             assertEquals(PlanStatus.NOTFOUND, runBlocking { YabrpClient(server.url, "").plan(request) }.plan.status)
-            assertEquals("POST /api/v1/plans HTTP/1.1", server.asked.single().line)
+            assertEquals("POST /api/v1/plans?why=start HTTP/1.1", server.asked.single().line)
             assertEquals(request, Json.decodeFromString<PlanRequest>(server.asked.single().body))
         }
     }

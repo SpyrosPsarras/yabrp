@@ -12,7 +12,7 @@ import java.util.Locale
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
-private const val CHANGES = "yabrp kept only public toilets, places to eat, hotels and speed cameras, and of a building only one corner."
+private const val CHANGES = "yabrp kept only public toilets, places to eat, food shops, playgrounds, hotels and speed cameras, and of a building or an area only one corner."
 private const val LONGEST_NAME = 100
 private const val PLACES_FORMAT = 1
 private const val MAX_PLACES_BYTES = 8_000_000
@@ -20,7 +20,8 @@ private const val MAX_UNPACKED_BYTES = 32_000_000
 private const val LICENCE = "ODbL 1.0"
 private const val LICENCE_URL = "https://opendatacommons.org/licenses/odbl/1-0/"
 
-enum class PlaceKind { TOILETS, RESTAURANT, CAFE, FAST_FOOD, HOTEL, SPEED_CAMERA }
+/** New kinds go at the end. A yabrp server leaves out kinds that it does not know. */
+enum class PlaceKind { TOILETS, RESTAURANT, CAFE, FAST_FOOD, HOTEL, SPEED_CAMERA, SHOP, PLAYGROUND }
 
 /** [maxSpeed] and [direction] are only of a speed camera, as they are in OpenStreetMap. Most cameras have no direction. */
 data class OsmPlace(val kind: PlaceKind, val lat: Double, val lon: Double, val name: String? = null, val maxSpeed: String? = null, val direction: String? = null)

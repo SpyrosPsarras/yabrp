@@ -3,6 +3,10 @@ package yabrp.android.drive
 import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
+import androidx.car.app.model.MessageTemplate
+import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.Header
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.Alert
@@ -26,6 +30,7 @@ import yabrp.android.CarMap
 import yabrp.android.DARK
 import yabrp.android.Drive
 import yabrp.android.Guidance
+import yabrp.android.row
 import yabrp.android.button
 import yabrp.android.carStep
 import yabrp.android.distance
@@ -51,12 +56,13 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
     init {
         lifecycleScope.launch {
             // The car counts how often a screen changes, so it changes only when the text does.
-            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning, state.rerouting, state.arrived) } } }
+            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning, state.rerouting, state.arrived, state.goal()?.let { goal -> goal.where() }, state.missed, state.status?.passedChargeStop) } } }
                 .distinctUntilChanged().collect { invalidate() }
         }
         // shortcut: a new screen for each 10 m near a turn. A real car counts them, so that needs a look.
         lifecycleScope.launch { driving.turn.map { it?.run { turn to rounded(metres) } }.distinctUntilChanged().collect { invalidate() } }
-        lifecycleScope.launch { driving.live.state.map { it.position }.distinctUntilChanged().collect(map::car) }
+        // Every position of GPS, so that the arrow moves at every frame.
+        lifecycleScope.launch { driving.place.collect(map::car) }
         lifecycleScope.launch { driving.live.state.distinctUntilChanged { a, b -> a.sceneKey() == b.sceneKey() }.collect { map.drive(it.takeIf { state -> state.running }) } }
         lifecycleScope.launch { driving.live.state.map { state -> Triple(state.news?.run { Triple(kind, stopIndex, sinceUtc) }, state.offer?.response?.id, state.urgency?.level) }.distinctUntilChanged().collect { warn() } }
         lifecycleScope.launch { driving.live.state.map { it.message }.distinctUntilChanged().collect { it?.let(::tell) } }
@@ -117,23 +123,32 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val arrived = state.running && state.arrived
         val atStop = turns.arrived || arrived || state.running && state.atCharger
         val yielded = driving.yielded.value
+        val goal = state.goal()?.takeIf { state.running && !state.asks }
         val actions = ActionStrip.Builder()
+        // First, so that it never comes to where Replan was a moment ago.
+        if (goal != null && !atStop) actions.addAction(button("Skip") { driving.goOn(goal.index) })
         if (arrived) Unit
-        else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn() })
+        else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn(state.ahead.firstOrNull()?.index) })
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
+        else if (state.status?.passedChargeStop != null && !state.asks) actions.addAction(button("Way back") { driving.live.backToCharger() })
+        else if (goal != null) actions.addAction(button("Others") { driving.notHere(goal.stop); screenManager.push(ElsewhereScreen(carContext)) })
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
+        // The strip has room for four. At a charger there are no turns to give back.
+        if (state.mayCharge) actions.addAction(button("Charging") { driving.live.charges() })
         if (state.asks) actions.addAction(button("Ignore") { driving.live.ignore() })
         // The alert goes away after a while, and the question stays.
         val charge = driving.chargeQuestion.value
         if (charge != null && !state.asks && !yielded) actions.addAction(button("Charged?") { screenManager.push(ChargeScreen(carContext, charge)) })
-        if (yielded) actions.addAction(button("Give turns") { driving.takeTurns() })
+        if (yielded && !state.mayCharge) actions.addAction(button("Give turns") { driving.takeTurns() })
         actions.addAction(button(if (arrived) "Done" else "End") { driving.end() })
         val own = driving.turn.value?.takeIf { it.turn != null && !atStop && !(state.running && state.atPort) }
         val template = NavigationTemplate.Builder().setBackgroundColor(CARD_GROUND).setActionStrip(actions.build()).setMapActionStrip(mapActions(carContext, map))
         val facts = MessageInfo.Builder(car.title).apply { if (car.text.isNotEmpty()) setText(car.text) }.build()
         template.setNavigationInfo(
             when {
-                own != null -> RoutingInfo.Builder().setCurrentStep(carStep(own.turn!!), distance(rounded(own.metres))).apply { own.then?.let { setNextStep(carStep(it)) } }.build()
+                goal != null && (own == null || own.turn!!.type == "arrive") ->
+                    MessageInfo.Builder(if (state.missed) "Turn back, ${goal.where()}" else goal.where()).setText("${chargerName(goal.stop)}, ${plugsAndPower(goal.stop.charger!!)}").build()
+                own != null -> RoutingInfo.Builder().setCurrentStep(carStep(carTurn(own)), distance(rounded(own.metres))).apply { own.then?.takeUnless { it.type == "arrive" }?.let { setNextStep(carStep(it)) } }.build()
                 yielded && !state.asks -> MessageInfo.Builder("Another app gives the turns").setText(car.title).build()
                 atStop || !turns.running && state.running -> facts
                 turns.message != null -> MessageInfo.Builder(turns.message).build()
@@ -142,14 +157,14 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
             },
         )
         val ahead = state.ahead.firstOrNull()
-        // The car cuts this line off, so the number comes first.
+        // The car cuts this line off, so it is short. A warning is more important than the arrival.
         val next = if (ahead != null && state.aboard == null) "${percent(max(0.0, ahead.arrivalPercent))} at ${car.next}" else car.next
         if (turn != null && !atStop) {
             // The card above has the turn, so everything goes here.
             val text = "$next. ${car.title}" + if (state.running) ". ${car.text}" else ""
             template.setDestinationTravelEstimate(estimate(turn.distanceToNextDestinationMeters, turn.timeToNextDestinationSeconds, text))
         } else if (ahead != null && !atStop && state.aboard == null) {
-            template.setDestinationTravelEstimate(estimate(facts(state).roadM.toInt(), (state.minutesToNext() * 60).toInt(), if (own != null) "$next. ${car.title}. ${car.text}" else next))
+            template.setDestinationTravelEstimate(estimate(facts(state).roadM.toInt(), (state.minutesToNext() * 60).toInt(), if (own != null && (state.low != null || state.asks)) car.title else next))
         }
         return template.build()
     }
@@ -204,11 +219,34 @@ fun carText(state: DriveState): CarText {
         else CarText("Wait for the ferry $name".trim(), "Check when it leaves. The battery stays at ${facts.battery} on board", facts.next)
     }
     // Nobody may read that the car charges as long as only the plan says so.
-    val left = if (state.charging) "Charging, ${facts.battery}, about ${duration(state.chargeMinutesLeft())} left" else "At the charger, ${facts.arrival.replaceFirstChar(Char::lowercase).removeSuffix(" here")}"
+    val left = if (state.charging) "Charging, ${facts.battery}, about ${duration(state.chargeMinutesLeft())} left" else "Arrived, ${facts.arrival.replaceFirstChar(Char::lowercase).removeSuffix(" here")}"
     // The car stands at the charger, so that comes first, and the question is about what comes after.
     if (atCharger && state.asks) return CarText(left, "${questionTitle(state)}. ${questionText(state)}", facts.next)
     val title = if (state.asks) questionTitle(state) else if (atCharger) left else state.low?.let(::headline) ?: battery
     val ferry = facts.then?.takeIf { it.startsWith(FERRY_FIRST) }
     val text = listOfNotNull(if (state.asks) questionText(state) else null, if (state.guess && !state.asks && !state.atCharger) "No turns yet, the road is a guess" else if (state.toRoad && !state.asks) TO_ROAD else null, if (state.news == null && !(atCharger && !state.charging)) arrival else battery, state.slowerText()?.takeIf { state.low != null }, ferry ?: reason.takeIf { state.low == null }, atCharger.takeIf { it }?.let { reachText(state) }).filter { it != "" }.joinToString(". ")
     return CarText(title, text, facts.next)
+}
+
+/** The chargers around one that is not there. A tap goes to one at once. */
+class ElsewhereScreen(carContext: CarContext) : Screen(carContext) {
+    private val driving = carContext.driving
+
+    init { lifecycleScope.launch { driving.elsewhere.drop(1).collect { invalidate() } } }
+
+    override fun onGetTemplate(): Template {
+        val header = Header.Builder().setTitle("Other chargers near").setStartHeaderAction(Action.BACK).build()
+        val now = driving.elsewhere.value
+        now?.problem?.let { return MessageTemplate.Builder(it).setHeader(header).addAction(button("Back") { finish() }).build() }
+        val found = now?.found ?: return ListTemplate.Builder().setLoading(true).setHeader(header).build()
+        val rows = found.map { one ->
+            row(one.charger.name.substringBefore(','), "${(one.besideM / 10).toInt() * 10} m from there, ${one.charger.powerKw.toInt()} kW", yabrp.android.plugs(one.charger.plugs)).setOnClickListener { driving.goTo(one); finish() }.build()
+        }
+        return ListTemplate.Builder().setSingleList(ItemList.Builder().apply { rows.forEach(::addItem) }.build()).setHeader(header).build()
+    }
+}
+
+/** Far from the turn only the road counts, and no lanes. */
+private fun carTurn(next: NextTurn) = next.turn!!.let { turn ->
+    if (next.far) yabrp.shared.plan.Turn(turn.lineM, next.follow?.let { "Follow $it" } ?: "Straight on", "straight", "straight") else if (next.metres > 2_000) turn.copy(lanes = emptyList()) else turn
 }

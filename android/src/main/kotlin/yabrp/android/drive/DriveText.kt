@@ -2,6 +2,7 @@ package yabrp.android.drive
 
 import androidx.annotation.DrawableRes
 import yabrp.android.R
+import yabrp.android.chargesNear
 import yabrp.android.duration
 import yabrp.android.kilometres
 import yabrp.android.percent
@@ -12,11 +13,16 @@ import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.nearest
+import yabrp.shared.geo.eastM
+import yabrp.shared.geo.northM
+import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Correction
 import yabrp.shared.plan.EnergyProfile
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.StopKind
+import kotlin.math.atan2
+import kotlin.math.roundToInt
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -67,25 +73,65 @@ val DriveState.atCharger get() = ahead.firstOrNull()?.let { it.distanceM < AT_ST
 /** At the charger, and the car or the driver says that it charges. */
 val DriveState.charging get() = atCharger && filling
 
+/** The battery is low at a charger and nothing says that it charges. A slow charge without a dongle looks like that, so the driver can say it. */
+val DriveState.mayCharge get() = asks && low != null && atCharger && !charging
+
 /** After two tries without a road the screen stays calm and says what is known, also while yabrp tries again. */
 val DriveState.looksForRoad get() = rerouting && noRoad < 2 && !guess && !toRoad
 val DriveState.foundNoRoad get() = noRoad >= 2 && !guess && !toRoad
 
 const val NO_ROAD = "No new road yet"
 const val TO_ROAD = "Drive to the road"
+/** Until the checks 5 and 6 on the owner's car have passed (issue 16). */
+const val UNPLUG_SHORT = "Unplug dongle"
+const val UNPLUG = "Unplug the dongle when you leave the car locked and charging."
 const val NO_TURNS = "No turns yet"
 const val GUESSED = "The road service did not answer, so the road is a guess. yabrp asks again."
 const val ON_WATER = "On the water? yabrp goes on when you land."
 
+/** The charger to stop at now. [metres] is the straight way, and [turnDeg] where it is as the driver sees it: 0 is ahead, 90 to the right. */
+data class Goal(val stop: PlanStop, val index: Int, val metres: Double, val turnDeg: Double?)
+
+/** So near the card, the map and the voice are about the charger. */
+private const val NEAR_M = 1_000.0
+
+/** The way back to a charger that the car has driven past can be longer. */
+private const val BACK_M = 3_000.0
+
+/** The next charge stop, on the way there. Null when it is far, and when the car stands there already. */
+fun DriveState.goal(): Goal? {
+    val past = status?.pastChargeStop == true
+    val withinM = if (past) BACK_M else NEAR_M
+    val here = position ?: return null
+    val next = ahead.firstOrNull()?.takeIf { chargesAt(it) && it.index == status?.chargeStop } ?: return null
+    if (atCharger || arrived || aboard != null) return null
+    val stop = plan!!.plan.stops[next.index]
+    val place = LatLon(stop.lat, stop.lon)
+    val metres = distanceM(here, place).takeIf { it <= withinM } ?: return null
+    return Goal(stop, next.index, metres, headingDeg?.let { (Math.toDegrees(atan2(eastM(here, place), northM(here, place))) - it).mod(360.0) })
+}
+
+val DriveState.missed get() = status?.pastChargeStop == true
+
+/** "240 m ahead to the right". */
+fun Goal.where(): String {
+    val far = if (metres >= 950) "1 km" else "${(metres / 10).roundToInt() * 10} m"
+    val side = when (((turnDeg ?: return far) / 45).roundToInt() % 8) { 0 -> "ahead"; 1 -> "ahead to the right"; 2 -> "to the right"; 3 -> "behind you to the right"; 4 -> "behind you"; 5 -> "behind you to the left"; 6 -> "to the left"; else -> "ahead to the left" }
+    return "$far $side"
+}
+
+/** "Recharge, 4 plugs, 150 kW". */
+fun chargerFacts(stop: PlanStop) = stop.charger?.run { listOfNotNull(network?.takeIf { it !in stop.name }, yabrp.android.plugs(plugs), "${powerKw.roundToInt()} kW").joinToString(", ") }.orEmpty()
+
 /** The minutes from here to each stop ahead: driving to it, and then charging and waiting there. */
 fun legs(plan: Plan, status: LiveStatus, passed: Int = 0): List<Pair<Double, Double>> {
-    val extra = plan.totals?.let { all -> (all.totalMinutes - all.driveMinutes - all.chargeMinutes - plan.stops.sumOf { it.waitMinutes }) / plan.stops.count { it.charger != null }.coerceAtLeast(1) } ?: 0.0
+    val extra = plan.totals?.let { all -> (all.totalMinutes - all.driveMinutes - all.chargeMinutes - plan.stops.sumOf { it.waitMinutes }) / plan.stops.count { it.charger != null && !it.chargesNear }.coerceAtLeast(1) } ?: 0.0
     var before = 0.0
     return status.stops.filter { it.index > passed }.map { ahead ->
         val stop = plan.stops[ahead.index]
         val share = if (stop.distanceM > 0) ((ahead.distanceM - before) / stop.distanceM).coerceIn(0.0, 1.0) else 0.0
         before = ahead.distanceM
-        stop.driveMinutes * share / status.correction.speed to stop.chargeMinutes + stop.waitMinutes + if (stop.charger != null) extra else 0.0
+        stop.driveMinutes * share / status.correction.speed to stop.chargeMinutes + stop.waitMinutes + if (stop.charger != null && !stop.chargesNear) extra else 0.0
     }
 }
 
@@ -103,6 +149,9 @@ fun DriveState.chargeMinutesLeft(): Double {
 
 /** "Stay under 80 km/h to arrive with 12%". */
 fun DriveState.slowerText() = status?.slower?.let { "Stay under ${it.maxKmh} km/h to arrive with ${percent(it.arrivalPercent)}" }
+
+/** The same in one word, as under the battery slider. */
+fun sourceWord(status: LiveStatus, typed: Boolean = false) = (if (typed) "You" else if (status.batteryLive || status.batteryAgeS != null) "Car" else "Estimate").let { word -> status.batteryAgeS?.takeIf { it >= 60 }?.let { "$word · ${duration(it / 60.0)}" } ?: word }
 
 fun batterySource(status: LiveStatus?, typed: Boolean = false): String {
     val age = status?.batteryAgeS

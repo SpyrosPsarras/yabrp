@@ -1,5 +1,7 @@
 package yabrp.shared.car
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.max
@@ -35,6 +37,14 @@ private const val BATTERY_MIN_POINTS = 20.0
 private const val BATTERY_MOST_PER_DRIVE = 0.03
 private const val BATTERY_SUREST = 0.02
 
+/** The charge curve of a profile is a guess. One good charge is right to the next share: chargers that share power, warm or cool cells. */
+private const val CHARGE_PRIOR = 0.1
+private const val CHARGE_DOUBT = 0.1
+private const val CHARGE_SUREST = 0.03
+private const val CHARGE_MOST_SLOWER = 0.05
+private const val CHARGE_MOST_FASTER = 0.02
+val CHARGE_FACTORS = 0.5..1.1
+
 /** The numbers of a car that the user can change, and their limits. */
 @Serializable
 data class CarFacts(val referenceWhPerKm: Double, val usableKwh: Double, val grossKwh: Double) {
@@ -45,6 +55,7 @@ data class CarFacts(val referenceWhPerKm: Double, val usableKwh: Double, val gro
     fun problem(values: CarValues): String? = when {
         values.referenceWhPerKm?.let { it in references } == false -> "The consumption must be ${kwh(references.start)} to ${kwh(references.endInclusive)} kWh/100 km"
         values.usableKwh?.let { it in batteries } == false -> "The usable battery must be ${round(batteries.start)} to ${round(batteries.endInclusive)} kWh"
+        values.chargeFactor?.let { it in CHARGE_FACTORS } == false -> "The charging speed must be 50 to 110% of the profile"
         else -> null
     }
 
@@ -59,6 +70,8 @@ data class CarValues(
     /** At a steady 110 km/h, flat, 20 °C, no wind. */
     val referenceWhPerKm: Double? = null,
     val usableKwh: Double? = null,
+    /** Times the power of the charge curve of the profile. */
+    val chargeFactor: Double? = null,
 )
 
 /** What one drive says about the car, from the stretches where the car told its battery %. */
@@ -103,7 +116,20 @@ data class Learned(
     val before: Learned? = null,
 )
 
+/** How fast the car charged, against the curve of its profile. The server learns it from charges with measured power. */
+@Serializable
+data class ChargeLearned(
+    val factor: Double = 1.0,
+    val spread: Double = CHARGE_PRIOR,
+    val charges: Int = 0,
+    val sinceMs: Long = 0,
+    val lastMs: Long = 0,
+    /** What the last charge showed, so that a faster curve needs two charges that agree. */
+    val lastSeen: Double? = null,
+)
+
 /** The consumption and the battery of the user's car. The phone and the web page share them through the server. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class CarSettings(
     /** The consumption follows what the drives teach. Otherwise [referenceWhPerKm] counts. */
@@ -113,10 +139,13 @@ data class CarSettings(
     /** The user's own number. It counts in both modes. */
     val usableKwh: Double? = null,
     val learned: Learned? = null,
+    /** Counts in both modes, as the battery. Always on the wire: null is a reset, and an app that does not know the field leaves it out. */
+    @EncodeDefault
+    val charge: ChargeLearned? = null,
     /** When somebody or a drive changed it. The newest one wins. */
     val changedMs: Long = 0,
 ) {
-    fun values() = CarValues(if (automatic) learned?.referenceWhPerKm else referenceWhPerKm, usableKwh ?: learned?.usableKwh?.takeIf { automatic })
+    fun values() = CarValues(if (automatic) learned?.referenceWhPerKm else referenceWhPerKm, usableKwh ?: learned?.usableKwh?.takeIf { automatic }, charge?.factor?.takeIf { it != 1.0 })
 
     fun newer(other: CarSettings) = if (other.changedMs > changedMs) other else this
 
@@ -124,6 +153,22 @@ data class CarSettings(
     fun undo(nowMs: Long) = copy(learned = learned?.before, changedMs = nowMs)
 
     fun forget(nowMs: Long) = copy(learned = null, changedMs = nowMs)
+
+    fun forgetCharge(nowMs: Long) = copy(charge = null, changedMs = nowMs)
+
+    /**
+     * After a charge that went [seen] times as fast as the curve of the profile. A Kalman filter as for the consumption, at most 5% slower
+     * a charge. Faster only by 2%, and only when the charge before was faster too, so that one wrong value never makes it faster.
+     */
+    fun learnCharge(seen: Double, nowMs: Long): CarSettings {
+        val old = charge ?: ChargeLearned(sinceMs = nowMs)
+        val gain = old.spread.pow(2) / (old.spread.pow(2) + CHARGE_DOUBT.pow(2))
+        val alone = seen > old.factor && (old.lastSeen ?: 0.0) <= old.factor
+        val step = if (alone) 0.0 else (gain * (seen / old.factor - 1)).coerceIn(-CHARGE_MOST_SLOWER, CHARGE_MOST_FASTER)
+        val spread = if (alone) old.spread else max(CHARGE_SUREST, old.spread * sqrt(1 - gain))
+        val factor = (old.factor * (1 + step)).coerceIn(CHARGE_FACTORS)
+        return copy(charge = old.copy(factor = factor, spread = spread, charges = old.charges + 1, lastMs = nowMs, lastSeen = seen), changedMs = nowMs)
+    }
 
     /**
      * After a real drive whose plan had [reference] and [batteryKwh]. The new number is between the old one and the one of the drive,

@@ -111,4 +111,13 @@ class NobilStreamTest {
         assertEquals(clock.toEpochMilli(), stream.see("NOR_00002")[0]!!.atMs)
         assertTrue(keys.size >= 2)
     }
+
+    @Test
+    fun `a look while a station comes and goes finds it whole or not at all`() {
+        val stream = NobilStream(http, KEY)
+        val (come, go) = message("NOR_00001", "a", "AVAILABLE") to message("NOR_00001", "a", "REMOVED")
+        val talking = kotlin.concurrent.thread { repeat(150_000) { stream.hear(come); stream.hear(go) } }
+        while (talking.isAlive) stream.snapshot()?.let { assertEquals(it.plugs.keys, it.stationTimes.keys) }
+        assertNull(stream.snapshot())
+    }
 }

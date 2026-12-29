@@ -18,7 +18,7 @@ android {
         manifestPlaceholders["appName"] = providers.gradleProperty("appName").getOrElse("@string/app_name")
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
+        versionCode = 8
         versionName = "0.1"
     }
 
@@ -72,6 +72,7 @@ dependencies {
     "carTestImplementation"(libs.car.app.automotive)
     implementation(libs.navigation.sdk)
     implementation(libs.maplibre)
+    debugImplementation(libs.okhttp)
     coreLibraryDesugaring(libs.desugar)
 
     testImplementation(libs.junit4)

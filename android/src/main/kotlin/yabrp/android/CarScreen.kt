@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import yabrp.android.drive.DriveScreen
 import yabrp.android.drive.DriveState
+import yabrp.android.drive.Fix
 import yabrp.android.drive.atCharger
 import yabrp.android.drive.driveGoal
 import yabrp.android.drive.driveScene
@@ -79,7 +80,6 @@ import yabrp.android.drive.minutesToNext
 import yabrp.android.drive.rounded
 import yabrp.android.drive.turnBitmap
 import yabrp.shared.api.PlanResponse
-import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.Turn
 
 class CarService : CarAppService() {
@@ -294,7 +294,7 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         // An old plan must not stand here as if it were the answer.
         if (error != null && (response == null || state.changed)) {
             if (HERE in state.stops && !(carContext.applicationContext as App).mayLocate) return askLocation { model.plan() }
-            val text = if (state.codeRefused) "Your server has a new access code. Type it in yabrp on your phone. $LOOK_LATER" else error
+            val text = if (state.codeRefused) "Your server has a new access code. Type it in yabrp on your phone. $LOOK_LATER" else error.substringBefore('\n')
             return MessageTemplate.Builder(text).setHeader(header("No plan to $goal")).addAction(button("Try again") { model.plan() }).addAction(button("Back") { finish() }).build()
         }
         if (response == null || response.plan.stops.isEmpty()) {
@@ -411,11 +411,14 @@ fun carManeuver(turn: Turn): Int {
     }
 }
 
+/** What stands on the sign, because the car has room for one line. */
+fun cue(turn: Turn) = listOfNotNull(turn.exitNumber?.let { "Exit $it" }, turn.road, yabrp.android.drive.sign(turn)).joinToString(" ").ifEmpty { turn.text.substringBefore(" toward the charger ").substringBefore(". ") }
+
 /** PROTOTYPE. A turn of the road server, for the car. */
 fun carStep(turn: Turn): Step {
     fun icon(picture: android.graphics.Bitmap) = CarIcon.Builder(IconCompat.createWithBitmap(picture)).build()
     val type = carManeuver(turn)
-    val step = Step.Builder(turn.text).setManeuver(Maneuver.Builder(type).apply { if (type == Maneuver.TYPE_ROUNDABOUT_ENTER_AND_EXIT_CCW) setRoundaboutExitNumber(turn.exit!!) }.setIcon(icon(turnBitmap(turn, 128, android.graphics.Color.WHITE))).build())
+    val step = Step.Builder(cue(turn)).setManeuver(Maneuver.Builder(type).apply { if (type == Maneuver.TYPE_ROUNDABOUT_ENTER_AND_EXIT_CCW) setRoundaboutExitNumber(turn.exit!!) }.setIcon(icon(turnBitmap(turn, 128, android.graphics.Color.WHITE))).build())
     if (turn.lanes.size > 1) {
         turn.lanes.forEach { lane ->
             step.addLane(Lane.Builder().apply { lane.directions.ifEmpty { listOf("straight") }.forEach { addDirection(LaneDirection.create(carLane(it), lane.good)) } }.build())
@@ -454,6 +457,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     private var stable: Rect? = null
     private var following = false
     private var car: Pair<Double, Double>? = null
+    private var fix: Fix? = null
 
     /** The drive that the map shows, null for the plan. */
     private var live: DriveState? = null
@@ -555,7 +559,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         draw()
     }
 
-    private fun shown() = only ?: live?.let { driveScene(it, numbers = true) } ?: model.state.value.plan?.let { scene(it.plan, numbers = true) } ?: around ?: Scene()
+    private fun shown() = only ?: live?.let { driveScene(it, numbers = true, next = carContext.driving.turn.value) } ?: model.state.value.plan?.let { scene(it.plan, numbers = true) } ?: around ?: Scene()
 
     /** With nothing to show, Europe and not the whole world. */
     private fun places() = shown().points.ifEmpty { listOf(36.0 to -8.0, 70.0 to 28.0) }
@@ -577,11 +581,13 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         draw()
     }
 
-    /** The car on the sketch. Google's map draws it by itself. */
-    fun car(position: LatLon?) {
+    /** Each position of GPS. Google's map draws the car by itself. */
+    fun car(position: Fix?) {
+        keyless?.pace = live?.let { (it.speedKmh ?: 0.0) to carContext.driving.turn.value?.takeIf { turn -> turn.turn != null }?.metres }
+        fix = position
         car = position?.let { it.lat to it.lon }
         sketch?.car = car
-        keyless?.car(car, following)
+        keyless?.car(position, following)
     }
 
     fun follow(on: Boolean) {
@@ -591,7 +597,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     @SuppressLint("MissingPermission") // Guidance runs only with the permission.
     fun camera() {
-        keyless?.let { if (following && car != null) it.car(car, true) else { it.car(car, false); it.fit(places()) } }
+        keyless?.let { if (following && fix != null) it.car(fix, true) else { it.car(fix, false); it.fit(places()) } }
         val ready = map ?: return
         val size = container ?: return
         if (following) ready.followMyLocation(GoogleMap.CameraPerspective.TILTED)

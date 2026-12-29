@@ -5,6 +5,8 @@ import android.app.TimePickerDialog
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -55,14 +59,17 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import yabrp.android.drive.DongleSettings
+import yabrp.android.drive.BatteryTestPage
 import yabrp.android.drive.DongleTest
+import yabrp.android.drive.LOCATION_CONSENT
+import yabrp.android.drive.askLocation
 import yabrp.android.drive.driving
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.FixedWeather
 
 /** Pages above the map. OPTIONS and PLACE come from the bottom, the others fill the screen. */
 enum class Page(val title: String) {
-    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE_TEST("Dongle test"),
+    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CARS("Choose car"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE_TEST("Dongle test"), BATTERY_TEST("Battery test"), OWN_CAR("Own car"),
 }
 
 /** The open pages, so that Back goes to the page before. */
@@ -79,19 +86,27 @@ class PageStack(start: List<String> = emptyList()) {
     fun close() = names.clear()
 }
 
+/** A low page leaves the top of the screen free. */
+private val Page.low get() = this == Page.OPTIONS || this == Page.PLACE
+
+/** The open page covers all of a screen of [widthDp]. */
+fun PageStack.hidesAll(widthDp: Int) = top.let { it != null && !it.low } && widthDp <= PAGE_DP
+
+private const val PAGE_DP = 480
+
 val PAGES = listSaver<PageStack, String>({ it.names.toList() }, { PageStack(it) })
 
 @Composable
 fun Pages(pages: PageStack, state: AppState, model: Model) {
     val page = pages.top ?: return
     BackHandler { pages.back() }
-    val low = page == Page.OPTIONS || page == Page.PLACE
+    val low = page.low
     val last = state.stops.lastIndex
     val title = if (page != Page.PLACE) page.title else when (pages.place) { 0 -> "Start"; last -> "Destination"; else -> "Stop ${pages.place}" }
     Box(Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { pages.close() } }) {
         val shape = if (low) RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp) else RoundedCornerShape(0.dp)
         Column(
-            Modifier.align(if (low) Alignment.BottomCenter else Alignment.TopEnd).widthIn(max = 480.dp).fillMaxWidth().then(if (low) Modifier else Modifier.fillMaxHeight())
+            Modifier.align(if (low) Alignment.BottomCenter else Alignment.TopEnd).widthIn(max = PAGE_DP.dp).fillMaxWidth().then(if (low) Modifier else Modifier.fillMaxHeight())
                 .clip(shape).background(LocalColours.current.panel).pointerInput(Unit) { detectTapGestures { } }.then(if (low) Modifier.navigationBarsPadding() else Modifier.safeDrawingPadding()).imePadding(),
         ) {
             Box(Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp)) {
@@ -122,7 +137,9 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             ))
             Heading("Sound during a drive")
             Segments("Sound", Sound.entries.map { it to it.label }, state.sound, model::setSound)
-            if (LocalContext.current.driving.canDemo) ListBox(listOf({ Item(R.drawable.ic_plug_zap, "Dongle test") { pages.open(Page.DONGLE_TEST) } }))
+            Heading("Your location", LOCATION_CONSENT)
+            Segments("Your location", listOf(true to "Allow", false to "No"), state.location == true, askLocation(model))
+            if (LocalContext.current.driving.canDemo) ListBox(listOf({ Item(R.drawable.ic_plug_zap, "Dongle test") { pages.open(Page.DONGLE_TEST) } }, { Item(R.drawable.ic_zap, "Battery test") { pages.open(Page.BATTERY_TEST) } }))
             ListBox(listOf(
                 { Item(R.drawable.ic_server, "Server", value = state.server.substringAfter("://")) { pages.close(); model.openSetup() } },
                 { Item(R.drawable.ic_info, "About and data") { pages.open(Page.ABOUT) } },
@@ -130,11 +147,11 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         }
 
         Page.VEHICLE -> {
-            Heading("Your car")
-            Cars(state, model)
+            state.error?.let { Message(it, bad = true) }
+            ListBox(listOf({ Item(R.drawable.ic_car, state.vehicle?.name ?: "Choose car", value = if (state.vehicle?.own == true) "Own" else "") { pages.open(Page.CARS) } }))
+            DongleSettings()
             Loads(state, model)
             CarNumbers(state, model)
-            DongleSettings()
             Heading("How you drive")
             CardBox {
                 SlideRow("Speed, 100% = the speed limit", wishes.speedPercent.roundToInt(), 70..130) { model.prefer { copy(speedPercent = it.toDouble()) } }
@@ -142,6 +159,14 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
                     model.prefer { copy(maxSpeedKmh = if (it == NO_LIMIT) null else it.toDouble()) }
                 }
             }
+        }
+
+        Page.CARS -> {
+            ListBox(listOfNotNull(
+                state.vehicle?.takeIf { it.own }?.let { own -> { Item(R.drawable.ic_settings, "Change ${own.name}") { pages.open(Page.OWN_CAR, OwnCarStart.CHANGE.ordinal) } } },
+                { Item(R.drawable.ic_add, "New own car") { pages.open(Page.OWN_CAR, OwnCarStart.CHOSEN.ordinal) } },
+            ))
+            Cars(state, model) { pages.back() }
         }
 
         Page.CHARGING -> {
@@ -166,8 +191,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.NETWORKS -> {
             LaunchedEffect(Unit) { model.loadNetworks() }
             val names = (wishes.favoriteNetworks + wishes.preferredNetworks + wishes.avoidedNetworks + state.networks).distinctBy { it.lowercase() }
-            Note("Favorite is worth a short detour. Prefer wins when two are close. Avoid counts twice the charging time.")
-            if (names.isEmpty()) Note("Networks from your plans appear here. You can also add one by name.")
+            Note("Favorite, Prefer, Avoid", "Favorite is worth a short detour. Prefer wins when two are close. Avoid counts twice the charging time.")
+            if (names.isEmpty()) Note("None yet", "Networks from your plans appear here. You can also add one by name.")
             names.forEach { name -> CardBox { Text(name, Modifier.padding(bottom = 10.dp), LocalColours.current.text, style = Type.strong); NetworkChoice(name, state, model) } }
             Heading("Add a network")
             var name by rememberSaveable { mutableStateOf("") }
@@ -185,23 +210,24 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         }
 
         Page.ROUTING -> {
-            Heading("Charge stops")
+            Heading("Charge stops", "Optimal is the shortest total time. Fewer and Fewest accept a longer trip to stop less often.")
             Stops(state, model)
-            Note("Optimal is the shortest total time. Fewer and Fewest accept a longer trip to stop less often.")
             Heading("Ferries")
             Ferries(state, model)
             if (state.canAvoid) { Heading("Avoid on route"); Avoid(state, model) }
             Heading("Weather")
             Weather(state, model)
+            Heading("Replan while driving", "When the next stop gets too low, yabrp asks before it plans again. By itself it takes the new plan and says so. After a charge that yabrp did not see, it still asks.")
+            Segments("Replan while driving", listOf(false to "Ask me", true to "By itself"), state.autoReplan, model::setAutoReplan)
         }
 
         Page.EXCLUDED -> {
-            if (state.excluded.isEmpty()) Note("To leave out a charger, open it in a plan and tap \"Never use this charger\".")
+            if (state.excluded.isEmpty()) Note("None", "To leave out a charger, open it in a plan and tap \"Never use this charger\".")
             else ListBox(state.excluded.map { (id, name) -> { Item(R.drawable.ic_ban, name, end = R.drawable.ic_close) { model.allow(id) } } })
         }
 
         Page.SAVED -> {
-            if (state.places.isEmpty() && state.trips.isEmpty()) Note("Press long on the map to save a place, or tap Save under a plan.")
+            if (state.places.isEmpty() && state.trips.isEmpty()) Note("None yet", "Press long on the map to save a place, or tap Save under a plan.")
             if (state.trips.isNotEmpty()) {
                 Heading("Trips")
                 ListBox(state.trips.map { trip -> { Item(R.drawable.ic_route, trip.name, end = R.drawable.ic_trash_2, more = "Forget ${trip.name}" to { model.forgetTrip(trip.name) }) { pages.close(); model.openTrip(trip) } } })
@@ -220,11 +246,18 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 
         Page.DONGLE_TEST -> DongleTest()
 
+        Page.BATTERY_TEST -> BatteryTestPage()
+
+        Page.OWN_CAR -> OwnCar(state, model, OwnCarStart.entries[pages.place], { pages.back(); pages.open(Page.OWN_CAR, OwnCarStart.EMPTY.ordinal) }) {
+            // Back to the page of the car, which shows the new one.
+            while (pages.top == Page.OWN_CAR || pages.top == Page.CARS) pages.back()
+        }
+
         Page.LOOK -> {
+            Heading("Look", "Day and night is dark from sunset to sunrise. Device follows the setting of your phone.")
             Segments("Appearance", Look.entries.map { it to it.label }, state.look, model::setLook)
-            Note("Day and night is dark from sunset to sunrise. Device follows the setting of your phone.")
+            Heading("Map", "OpenStreetMap needs no key and has our night look. Google key is the official map. Google website is a test.")
             Segments("Map", MapKind.entries.map { it to it.label }, state.map, model::setMap)
-            Note("OpenStreetMap needs no key and has our night look. Google key is the official map. Google website is a test.")
         }
 
         Page.ABOUT -> {
@@ -301,18 +334,29 @@ private fun Weather(state: AppState, model: Model) {
         SlideRow("Wind", wish.headWindMs.roundToInt(), -20..20, text = { if (it == 0) "None" else if (it > 0) "$it m/s against you" else "${-it} m/s behind you" }) { model.prefer { copy(weather = wish.copy(headWindMs = it.toDouble())) } }
     }
     Segments("Road", listOf(false to "Dry", true to "Rain"), wish.rain) { model.prefer { copy(weather = wish.copy(rain = it)) } }
-    Note("For planning only. During a drive yabrp uses the forecast.")
+    Note("For planning only", "During a drive yabrp uses the forecast.")
+}
+
+/** A busy phone can tell only where a fast swipe came down and where it left. Compose takes that for a tap. */
+private fun Modifier.clearTaps() = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, PointerEventPass.Initial)
+        do {
+            val changes = awaitPointerEvent(PointerEventPass.Initial).changes
+            changes.forEach { if (it.id == down.id && it.changedToUp() && (it.position - down.position).getDistance() > viewConfiguration.touchSlop) it.consume() }
+        } while (changes.any { it.pressed })
+    }
 }
 
 @Composable
-private fun Cars(state: AppState, model: Model) {
+private fun Cars(state: AppState, model: Model, chosen: () -> Unit = {}) {
     state.error?.let { Message(it, bad = true) }
     if (state.vehicles.isEmpty()) {
-        Note(state.busy ?: "There is no car to choose from. Check the connection to your server.")
+        Note(state.busy ?: "No cars. Check the server.")
         if (state.busy == null) WideButton("Try again", tap = model::loadCars)
     } else ListBox(state.vehicles.map { car ->
-        { Item(R.drawable.ic_car, car.name, Modifier.semantics { selected = car.id == state.vehicle?.id }, end = R.drawable.ic_check.takeIf { car.id == state.vehicle?.id }) { model.chooseCar(car) } }
-    })
+        { Item(R.drawable.ic_car, car.name, Modifier.semantics { selected = car.id == state.vehicle?.id }, value = if (car.own) "Own" else "", end = R.drawable.ic_check.takeIf { car.id == state.vehicle?.id }) { model.chooseCar(car); chosen() } }
+    }, Modifier.clearTaps())
 }
 
 @Composable
@@ -374,12 +418,12 @@ fun SetupScreen(state: AppState, model: Model) {
         model.connect(server, code)
     }
     FirstPage(if (state.connected) "Server" else "Welcome to yabrp", if (state.connected) ({ model.back() }) else null) {
-        Text("yabrp plans trips on your own yabrp server. Type its address and its access code. You need them only once.", color = LocalColours.current.text, style = Type.text)
+        Note("Your yabrp server, once", "yabrp plans trips on your own yabrp server. Type its address and its access code. You need them only once.")
         state.error?.let { Message(it, bad = true) }
         state.notice?.let { Message(it) }
         OutlinedTextField(
             server, { server = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Server address") },
-            placeholder = { Text("192.168.1.10:8080") }, supportingText = { Text("Outside your home network it must start with https://") },
+            placeholder = { Text("192.168.1.10:8080") }, supportingText = { Text("Away from home: https://") },
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
         )
         CodeField(code, { code = it }) { connect() }
@@ -391,7 +435,7 @@ fun SetupScreen(state: AppState, model: Model) {
 /** It is no secret from its owner, who reads it from another screen, so it shows what one types. */
 @Composable
 private fun CodeField(code: String, change: (String) -> Unit, done: () -> Unit) = OutlinedTextField(
-    code, change, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Access code") }, placeholder = { Text("abcd-efgh-jkmn") }, supportingText = { Text(FIND_CODE) },
+    code, change, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Access code") }, placeholder = { Text("abcd-efgh-jkmn") }, trailingIcon = { Info(FIND_CODE) },
     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { done() },
 )
 
@@ -406,7 +450,6 @@ fun NewCode(state: AppState, model: Model) {
     CardBox {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Your server has a new access code", color = LocalColours.current.text, style = Type.strong)
-            Note("It does not take the old one any more. Type the new one, and everything goes on.")
             CodeField(code, { code = it }, send)
             if (tried) state.error?.let { Message(it, bad = true) }
             WideButton(if (state.busy != null) "${state.busy}" else "Use this code", main = true, enabled = code.isNotBlank() && state.busy == null, tap = send)

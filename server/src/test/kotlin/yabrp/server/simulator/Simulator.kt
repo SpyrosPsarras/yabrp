@@ -146,21 +146,21 @@ class Simulator(private val world: World, private val trip: Trip, private val sh
             val reply = plans.live(made.id, LiveRequest(waiting.toList()))!!
             waiting.clear()
             last = reply
-            factors += reply.status.correction.driving
-            for (notice in reply.status.notices) {
+            factors += reply.status!!.correction.driving
+            for (notice in reply.status!!.notices) {
                 val name = notice.kind.name.lowercase() + if (notice.canSkip) " (can skip)" else ""
                 if (notices.lastOrNull() != name) notices += name
             }
             // Just before a stop the warning can already be about the next leg.
-            val low = reply.status.notices.any { (it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY) && it.stopIndex == legStop }
+            val low = reply.status!!.notices.any { (it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY) && it.stopIndex == legStop }
             if (low && !warned) {
-                val stop = reply.status.notices.first { it.kind != NoticeKind.SURPLUS && it.stopIndex != null }.stopIndex
-                warnings += Warning(reply.status.stops.first { it.index == stop }.distanceM / 1000, 0.0)
+                val stop = reply.status!!.notices.first { it.kind != NoticeKind.SURPLUS && it.stopIndex != null }.stopIndex
+                warnings += Warning(reply.status!!.stops.first { it.index == stop }.distanceM / 1000, 0.0)
                 warnedAt = at
             }
             if (low) warnings.last().kmOn = (at - warnedAt) / 1000
             warned = low
-            if (reply.ended.isNotEmpty() && reply.status.notices.isEmpty()) notices += "ended"
+            if (reply.ended.isNotEmpty() && reply.status!!.notices.isEmpty()) notices += "ended"
         }
 
         suspend fun tick(place: LatLon, charging: Boolean = false) {
@@ -169,7 +169,7 @@ class Simulator(private val world: World, private val trip: Trip, private val sh
         }
 
         fun guess(share: Double, stop: Int): Guess {
-            val status = last!!.status
+            val status = last!!.status!!
             // What the model says without any correction, also after a replan.
             val restPlanned = road.modelPercent(status.distanceM, road.stopsM[stop])
             val usedPlanned = road.modelPercent(road.stopsM[stop - 1], status.distanceM)
@@ -224,8 +224,8 @@ class Simulator(private val world: World, private val trip: Trip, private val sh
                 side += car.drive(60.0, 0.0, 300.0)
                 tick(away())
             }
-            check(last!!.status.replan) { "Nobody asked for a replan" }
-            made = plans.replan(made.id, ReplanRequest(away().lat, away().lon, last!!.status.batteryPercent, last!!.status.correction, last!!.profileVersion))!!
+            check(last!!.status!!.replan) { "Nobody asked for a replan" }
+            made = plans.replan(made.id, ReplanRequest(away().lat, away().lon, last!!.status!!.batteryPercent, last!!.status!!.correction, last!!.profileVersion))!!
             check(made.plan.status == PlanStatus.OK) { "${made.plan.status} ${made.plan.reason}" }
             road = SimulatedRoad(made.plan, world::heights)
             at = 0.0

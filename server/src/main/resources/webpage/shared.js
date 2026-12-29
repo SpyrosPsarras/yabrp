@@ -26,9 +26,9 @@ function decode(line) {
 function stopCard(stop) {
   const { charger } = stop
   return h('li', {},
-    h('b', {}, stop.name), charger && h('p', { class: 'small' }, [charger.network !== stop.name && charger.network, `${Math.round(charger.powerKw)} kW`].filter(Boolean).join(', ')),
+    h('b', {}, stop.name), charger && h('p', { class: 'small' }, [charger.network !== stop.name && charger.network, charger.powerKnown === false ? '? kW' : `${Math.round(charger.powerKw)} kW`].filter(Boolean).join(', ')),
     h('p', { class: 'small' }, [stop.arriveMs && `Arrives ${clock(stop.arriveMs)}`, stop.leaveMs && `leaves ${clock(stop.leaveMs)}`].filter(Boolean).join(', ')),
-    h('p', { class: 'small muted' }, [stop.arrivalPercent != null && `Battery ${stop.arrivalPercent}% on arrival`, charger && `${minutes(stop.chargeMinutes)} charging to ${stop.departurePercent}%`].filter(Boolean).join(', ')))
+    h('p', { class: 'small muted' }, [stop.arrivalPercent != null && `Battery ${stop.arrivalPercent}% on arrival`, charger && `${charger.powerKnown === false ? '~' : ''}${minutes(stop.chargeMinutes)} charging to ${stop.departurePercent}%`].filter(Boolean).join(', ')))
 }
 
 function show(plan) {
@@ -40,7 +40,7 @@ function show(plan) {
     h('p', { class: 'note' }, `This link ends on ${clock(plan.expiresMs)}.`),
     h('p', { class: 'note' }, 'Data: ', plan.sources.join('. ')))
   const map = L.map('map', { zoomControl: false }).setView([62, 10], 5)
-  // The panel covers the bottom on a phone, and the credit must stay visible.
+  // The panel covers the bottom on a phone, and the credit at the top must stay visible without covering a stop.
   const wide = innerWidth > 800
   if (!wide) map.attributionControl.setPosition('topleft')
   map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>')
@@ -54,7 +54,7 @@ function show(plan) {
     }
     L.circleMarker([stop.lat, stop.lon], { radius: 8, weight: 3, color: '#fff', fillColor: stop.charger ? '#0c746b' : colour, fillOpacity: 1 }).bindTooltip(h('span', {}, stop.name)).addTo(map)
   })
-  map.fitBounds(L.latLngBounds([...lines.flat(), ...plan.stops.map(stop => [stop.lat, stop.lon])]), { paddingTopLeft: [wide ? 440 : 20, 20], paddingBottomRight: [20, wide ? 20 : innerHeight * .55 + 20] })
+  map.fitBounds(L.latLngBounds([...lines.flat(), ...plan.stops.map(stop => [stop.lat, stop.lon])]), { paddingTopLeft: [wide ? 440 : 20, wide ? 20 : 70], paddingBottomRight: [20, wide ? 20 : innerHeight * .55 + 20], animate: false })
 }
 
 const secret = location.hash.slice(1)

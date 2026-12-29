@@ -31,8 +31,15 @@ Measured on 28 December 2026 with NO, SE, DK, FI, NL, DE, FR, LT and GR, `-Xmx38
 | | Measured | In the manifest |
 |---|---|---|
 | Memory, highest | 750 MiB | 800 MiB requested, 1 GiB limit |
-| Disk | 16 MB | 3 GiB, because the places of a country will need 1.4 GB for some minutes |
+| Disk | 16 MB | 3 GiB, enough for the places of Norway, see below |
 | Processor | 2 min 12 s in the first 7 minutes, in an earlier run | 100m requested, no limit |
+
+### Places
+
+Toilets, food, shops, playgrounds, hotels and speed cameras are off. `YABRP_DATA_PLACES=1` turns them on for all countries of the list. Then the server loads the whole map of each country, one after the other, and deletes it again. Before you turn it on:
+
+- Make the volume larger than the largest map. Norway is 1.4 GB. [Geofabrik](https://download.geofabrik.de/) shows the size of the others.
+- Give it more memory. Reading the map was only measured with `-Xmx512m`, without the other work of the server. The limit of 1 GiB is not tested for it.
 
 ## Schedule
 
@@ -42,6 +49,7 @@ The program does this itself, so there is no CronJob.
 |---|---|---|
 | Chargers | day | 6 hours |
 | Tunnels, bridges, ferries | 30 days | 2 hours, and it goes on where it stopped |
+| Places, when they are on | 30 days | 1 day |
 | Free plugs | 5 minutes, only in memory | 5 minutes |
 
 Only one copy may run. Two would ask the free sources twice and hand out different files. So an update stops the server for some seconds. A yabrp server keeps its old files in that time.

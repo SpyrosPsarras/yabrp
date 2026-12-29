@@ -65,20 +65,21 @@ class TurnsTest {
             Turn(0.0, "Drive north", "depart"), Turn(1_000.0, "At the roundabout, take the first exit", "roundabout"), Turn(1_280.0, "Arrive at Charger", "arrive"),
             Turn(1_280.0, "Drive west", "depart"), Turn(1_560.0, "At the roundabout, take the second exit", "roundabout"), Turn(1_710.0, "Turn right", "turn"), Turn(4_710.0, "Arrive at End", "arrive"),
         )
-        val plan = Plan(PlanStatus.OK, polyline = encodePolyline(line), turns = turns)
+        val stops = roadPlan().plan.stops.zip(listOf(line[0], line[2], line.last())) { stop, at -> stop.copy(lat = at.lat, lon = at.lon) }
+        val plan = Plan(PlanStatus.OK, stops = stops, polyline = encodePolyline(line), turns = turns)
         val guide = TurnGuide(plan)
         val said = mutableListOf<String>()
         var utc = 0.0
-        fun at(north: Double, east: Double, endM: Double) = guide.at(p(north, east), 10.0.let { utc += it; utc }, endM).let { (next, words) -> words?.let(said::add); next }
-        for (m in 0..1_000 step 50) at(m.toDouble(), 0.0, 1_280.0)
+        fun at(north: Double, east: Double, stop: Int?) = guide.at(p(north, east), 10.0.let { utc += it; utc }, stop).let { (next, words) -> words?.let(said::add); next }
+        for (m in 0..1_000 step 50) at(m.toDouble(), 0.0, 1)
         for (m in 0..280 step 20) {
-            val next = at(1_000.0, m.toDouble(), 1_280.0)
-            assertEquals("$m m after the roundabout", "Arrive at Charger", next.turn!!.text)
+            val next = at(1_000.0, m.toDouble(), 1)
+            assertEquals("$m m after the roundabout", "arrive", next.turn!!.type)
             assertEquals(280.0 - m, next.metres, 3.0)
             assertNull(next.then)
         }
         assertTrue("$said", said.none { "second exit" in it || "right" in it || "west" in it })
         // The car was there, so now the way out counts.
-        assertEquals("At the roundabout, take the second exit", at(1_000.0, 200.0, Double.MAX_VALUE).turn!!.text)
+        assertEquals("At the roundabout, take the second exit", at(1_000.0, 200.0, null).turn!!.text)
     }
 }

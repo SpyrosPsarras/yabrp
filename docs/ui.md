@@ -38,6 +38,7 @@ Back, the back gesture and Escape go one step back.
 - **Tags and labels.** A plan that is not the best one says why somebody could want it: Fewer stops, Saves energy, Less charging, Shorter. On the map it has a pale label with the difference, "+4 min", and a tap chooses it. A label never covers another pin. Without a free place there is none, and the Alternatives page still has the plan.
 - **D**: alternatives with other chargers are estimates. They show `~` and the badge Estimate, and the map keeps the road of the first plan as a dotted line. The way with or without a ferry is worked out in full, with its own name and road.
 - **Stops.** One card per stop. Charger: power and time of arrival, network, name, then battery "34% to 75%" and minutes. Between the cards: driving time and distance to the next stop.
+- **Charging during a stay.** The place keeps its card, with battery "28% to 100%", the stay, and a row ⚡ 135 kW · footprints 350 m. Its page has Charge nearby: As planned, No charge, and the chargers near it, with the rules behind the info button. A place without a stay and with chargers near it has a chip ⚡ with their number.
 - **Ferry.** A step of its own between two parts of the drive: ports, time to be there, boarding and time at sea, the battery that stays the same on board, and a reminder to check the timetable. The summary shows ferry time apart from driving. On the map the crossing is a dotted line with a ship.
 - **Map.** One line for the road. A label at each stop: battery at the start and the destination, minutes at a charger. The open stop has the accent colour.
 - **Battery.** Always whole percent. The line chart has distance below and a dashed line at the lowest arrival. **D**: ABRP's website showed us only the table. We put a chart above it.
@@ -57,7 +58,7 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 
 | Page | Holds |
 |---|---|
-| Vehicle | Car, what is on the car now (roof box, trailer or own), consumption and usable battery, speed compared with the limit, maximum speed |
+| Vehicle | The chosen car (a tap opens the list of all cars and New own car), the dongle with its switch, what is on the car now (roof box, trailer or own), consumption and usable battery, speed compared with the limit, maximum speed |
 | Charging | Networks (Favorite, Prefer, None, Avoid), excluded chargers, minimum charger power, plugs at a station, charge limit, extra time per stop, lowest battery at a charger and at the destination |
 | Routing | Charge stops, weather: the forecast or own numbers to try |
 | Appearance | Dark, Light, Device. In the app also Day and night, and the map |
@@ -84,7 +85,7 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 
 This is what ABRP's app does, and yabrp follows it. What is still missing is in abrp-parity.md.
 
-**On the way.** The map fills the screen, tilted, with the car in the lower third at every speed. The camera follows the car, and the car is drawn on top at a fixed place, so it cannot run away from the picture. Only the road ahead is drawn. From top to bottom:
+**On the way.** The map fills the screen, tilted, with the car low in the free part, at about four fifths, so that most of the picture is the road ahead. Faster, the map tilts more and looks further. The camera follows the car, and the car is drawn on top at a fixed place, so it cannot run away from the picture. Only the road ahead is drawn. From top to bottom:
 
 1. Turn banner: arrow, distance, road signs, exit number. When they matter: lanes, and a darker second row with the turn after this one. Bright when the turn is close, dark when it is far.
 2. Battery now in a pill at the left. Speed limit with own speed at the right.
@@ -103,7 +104,7 @@ Pulled up, the sheet has the stops, the battery with - and +, Add stop, Share, S
 
 **Charging.** Starts by itself at the charger. It says "At the charger" and the planned target, and "Charging" only when the car or a typed battery value shows it. The banner goes away. The sheet shows battery now, minutes left, a bar with the target, and a button to end. The map shows the rest of the trip: the part that the battery reaches now in the road colour with its kilometres, the rest grey, and the percent at the destination. Both change while the car charges. Pulled up: Change charger, the next stops, Search along the route.
 
-**Landscape.** Banner and sheet in a column at the left, a bit over 40% wide. Battery at the upper right, buttons and speed at the lower right.
+**Landscape.** One column at the left, a third of the width and at most 360: the turn card on top, smaller than in portrait, and the low sheet at the bottom, pulled up for more. The map has all the rest from top to bottom, with battery and speed at its top and the buttons at its lower right. The car is low in the middle of that part.
 
 **D**, where yabrp does it differently on purpose:
 

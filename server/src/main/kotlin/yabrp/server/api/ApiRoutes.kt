@@ -1,6 +1,7 @@
 package yabrp.server.api
 
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.createRouteScopedPlugin
@@ -9,9 +10,10 @@ import io.ktor.server.plugins.PayloadTooLargeException
 import io.ktor.server.plugins.bodylimit.RequestBodyLimit
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.contentType
-import io.ktor.server.request.receiveText
+import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.RoutingContext
 import io.ktor.server.routing.delete
@@ -42,6 +44,7 @@ import yabrp.server.google.MAX_PLACES
 import yabrp.server.google.PlaceSearch
 import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.google.withoutMessage
+import yabrp.server.places.Amenities
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
@@ -51,20 +54,27 @@ import yabrp.server.planner.along
 import yabrp.server.planner.otherRoad
 import yabrp.server.planner.shown
 import yabrp.server.plans.CarSettingsStore
+import yabrp.server.plans.History
 import yabrp.server.plans.NoLiveTrip
 import yabrp.server.plans.Plans
 import yabrp.server.plans.Telemetry
 import yabrp.server.share.LinkStore
 import yabrp.server.share.nameOf
 import yabrp.server.share.shared
+import yabrp.server.tag
+import yabrp.server.vehicles.CarProblem
+import yabrp.server.vehicles.OwnCars
 import yabrp.server.vehicles.catalogue
 import yabrp.server.vehicles.details
+import yabrp.server.vehicles.numbers
 import yabrp.server.visitor
 import yabrp.shared.api.ApiError
+import yabrp.shared.api.CarNumbers
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.Position
+import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.RoadReply
 import yabrp.shared.api.RoadRequest
@@ -82,12 +92,18 @@ import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.facts
+import yabrp.shared.plan.VehicleProfile
 import yabrp.shared.plan.with
+import java.io.IOException
 import java.time.Instant
+import java.util.zip.GZIPInputStream
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 private const val MAX_BODY_BYTES = 100_000L
+
+/** A body in gzip may grow to this, and not to a bomb. */
+private const val MAX_UNZIPPED_BYTES = 1_000_000
 private const val MAX_SEARCH_TEXT = 200
 private const val MAX_AHEAD_MS = 86_400_000L
 private const val MAX_CHARGERS = 300
@@ -105,7 +121,7 @@ private fun badRequest(message: String) = RequestException(HttpStatusCode.BadReq
 
 private fun notFound(what: String) = RequestException(HttpStatusCode.NotFound, ApiError("NOT_FOUND", "$what does not exist"))
 
-private fun RoutingContext.car() = catalogue.find { it.id == call.parameters["id"] } ?: throw notFound("This car")
+private fun summary(car: VehicleProfile, own: Boolean) = VehicleSummary(car.id, car.name, car.facts, car.numbers(), own)
 
 /** Every failed request answers with an [ApiError], and never with the inside of the server. */
 fun Application.installErrorReplies() {
@@ -113,6 +129,7 @@ fun Application.installErrorReplies() {
     install(StatusPages) {
         exception<RequestException> { call, e -> call.respond(e.status, e.error) }
         exception<SourceException> { call, e -> call.respond(HttpStatusCode.BadGateway, ApiError(e.code, e.message.orEmpty())) }
+        exception<CarProblem> { call, e -> call.respond(HttpStatusCode.BadRequest, ApiError("BAD_REQUEST", e.message.orEmpty())) }
         exception<NoLiveTrip> { call, e -> call.respond(HttpStatusCode.Conflict, ApiError("NO_LIVE", e.message.orEmpty())) }
         exception<PayloadTooLargeException> { call, _ ->
             call.respond(HttpStatusCode.PayloadTooLarge, ApiError("BAD_REQUEST", "The request is too large"))
@@ -128,7 +145,10 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant) {
+fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetry: Telemetry, history: History, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant, amenities: Amenities? = null) {
+    suspend fun find(id: String?) = id?.let { withContext(Dispatchers.IO) { own.find(it) } }
+    suspend fun RoutingContext.car() = find(call.parameters["id"]) ?: throw notFound("This car")
+
     // Outside of the code: only what is behind one link.
     get("/shared/plan") {
         val secret = call.request.headers["Authorization"].orEmpty().removePrefix("Bearer ")
@@ -165,16 +185,30 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             val age = imported?.let { (Instant.now().epochSecond - it.epochSecond).coerceAtLeast(0) }
             call.respond(Status(VERSION, sourcesName, count, age, androidKey, (near as? RoadChargers)?.loading().orEmpty()))
         }
-        get("/vehicles/catalogue") { call.respond(catalogue.map { VehicleSummary(it.id, it.name, it.facts) }) }
-        get("/vehicles/{id}") { call.respond(details(car())) }
+        // The own cars come first.
+        get("/vehicles/catalogue") { tagged(withContext(Dispatchers.IO) { own.all() }.map { summary(it, true) } + catalogue.map { summary(it, false) }) }
+        post("/vehicles") {
+            val numbers = read<CarNumbers>()
+            call.respond(summary(withContext(Dispatchers.IO) { own.add(numbers) }, true))
+        }
+        put("/vehicles/{id}") {
+            val numbers = read<CarNumbers>()
+            call.respond(summary(withContext(Dispatchers.IO) { own.change(call.parameters["id"]!!, numbers) } ?: throw notFound("This own car"), true))
+        }
+        delete("/vehicles/{id}") {
+            if (!withContext(Dispatchers.IO) { own.delete(call.parameters["id"]!!) }) throw notFound("This own car")
+            call.respond(HttpStatusCode.NoContent)
+        }
+        get("/vehicles/{id}") { tagged(details(car())) }
         get("/vehicles/{id}/settings") { call.respond(cars.get(car().id)) }
         put("/vehicles/{id}/settings") {
             val car = car()
-            val settings = decode<CarSettings>(json())
+            val body = json()
+            val settings = decode<CarSettings>(body)
             for (values in listOf(CarValues(settings.referenceWhPerKm, settings.usableKwh), settings.values())) car.facts.problem(values)?.let { throw badRequest(it) }
             // A clock that is far ahead must not lock everybody out.
             if (settings.changedMs > System.currentTimeMillis() + MAX_AHEAD_MS) throw badRequest("The clock of this device is wrong")
-            call.respond(cars.put(car.id, settings))
+            call.respond(cars.put(car.id, settings, knowsCharge = "charge" in (body as JsonObject)))
         }
         post("/vehicles/{id}/shown") {
             val average = read<ShownAverage>()
@@ -190,13 +224,13 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             val found = places.search(text).take(MAX_PLACES)
             // A new server starts to load where its user searches first. Later the road says it better.
             if (near is RoadChargers && found.isNotEmpty() && chargers.countries().isEmpty() && near.loading().isEmpty()) near.prepare(listOf(found.first().position))
-            call.respond(found.map { SearchResult(it.address, it.position.lat, it.position.lon, it.placeId) })
+            call.respond(found.map { SearchResult(it.address, it.position.lat, it.position.lon, it.placeId, it.kind) })
         }
         post("/plans") {
             val request = read<PlanRequest>()
-            val vehicle = catalogue.find { it.id == request.vehicleId } ?: throw badRequest("The server does not know this car")
+            val vehicle = find(request.vehicleId) ?: throw badRequest("The server does not know this car")
             vehicle.facts.problem(request.car)?.let { throw badRequest(it) }
-            call.respond(plans.create(request, vehicle.with(request.car)))
+            call.respond(plans.create(request, vehicle.with(request.car), why = why()))
         }
         post("/places/at") {
             val here = read<Position>()
@@ -220,18 +254,19 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
         }
         post("/chargers") {
             val search = read<ChargerSearch>()
-            val vehicle = catalogue.find { it.id == search.vehicleId } ?: throw badRequest("The server does not know this car")
+            val vehicle = find(search.vehicleId) ?: throw badRequest("The server does not know this car")
             val line = line(search.line)
             val found = withTimeoutOrNull(minOf(timeLimit, SEARCH_LIMIT)) {
                 val chargers = near.near(line, search.withinM)
                 withContext(Dispatchers.Default) {
                     // In parts, so that it can stop between them.
-                    chargers.chunked(200).flatMap { ensureActive(); vehicle.along(line, it, search.minKw, MAX_CHARGERS) }
+                    chargers.chunked(200).flatMap { ensureActive(); vehicle.along(line, it, search.minKw, MAX_CHARGERS, search.unknownPower) }
                 }
             } ?: throw SourceException(SOURCE_UNAVAILABLE, "The search took too long. Search along a shorter road")
-            call.respond(found.sortedBy { it.besideM }.take(MAX_CHARGERS).sortedWith(compareBy({ it.alongM }, { it.besideM })))
+            val shown = found.sortedBy { it.besideM }.take(MAX_CHARGERS).sortedWith(compareBy({ it.alongM }, { it.besideM }))
+            call.respond(amenities?.addTo(shown) ?: shown)
         }
-        get("/networks") { call.respond(chargers.networks()) }
+        get("/networks") { tagged(chargers.networks()) }
         get("/plans/{id}") { call.respond(plans.find(call.parameters["id"]!!) ?: throw notFound("This plan")) }
         get("/plans/{id}/trace") { call.respond(plans.trace(call.parameters["id"]!!) ?: throw notFound("This plan")) }
         get("/plans/{id}/plugs") {
@@ -264,13 +299,25 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, telemetry: Telemetry, 
             call.respond(plans.live(call.parameters["id"]!!, request) ?: throw notFound("This plan"))
         }
         post("/plans/{id}/replan") {
-            call.respond(plans.replan(call.parameters["id"]!!, read<ReplanRequest>()) ?: throw notFound("This plan"))
+            call.respond(plans.replan(call.parameters["id"]!!, read<ReplanRequest>(), why()) ?: throw notFound("This plan"))
         }
         post("/telemetry") {
             val body = json()
             call.respond(telemetry.add(decode<List<LiveSample>>(body), unknownFields(body)))
         }
-        get("/telemetry/latest") { call.respond(telemetry.latest() ?: throw notFound("A battery value")) }
+        // Nothing yet is no error. A browser shows each 404 as one.
+        get("/telemetry/latest") { telemetry.latest()?.let { call.respond(it) } ?: call.respond(HttpStatusCode.NoContent) }
+        get("/drives") { call.respond(withContext(Dispatchers.IO) { history.drives() }) }
+        get("/drives/{id}") { call.respond(withContext(Dispatchers.IO) { history.drive(call.parameters["id"]!!) } ?: throw notFound("This drive")) }
+        delete("/drives/{id}") {
+            if (!withContext(Dispatchers.IO) { history.forget(call.parameters["id"]!!) }) throw notFound("This drive")
+            call.respond(HttpStatusCode.NoContent)
+        }
+        // Every drive and every live sample.
+        delete("/drives") {
+            withContext(Dispatchers.IO) { history.forgetAll() }
+            call.respond(HttpStatusCode.NoContent)
+        }
     }
 }
 
@@ -295,17 +342,40 @@ private val sampleFields = LiveSample.serializer().descriptor.elementNames.toSet
 
 private fun unknownFields(samples: JsonElement?) = (samples as? JsonArray).orEmpty().sumOf { sample -> (sample as? JsonObject)?.keys.orEmpty().count { it !in sampleFields } }
 
+/** Anything else counts as not said, so that nothing foreign gets into the log. */
+private fun RoutingContext.why() = call.request.queryParameters["why"]?.let { said -> PlanWhy.entries.find { it.name.lowercase() == said } }
+
 private suspend inline fun <reified T> RoutingContext.read(): T = decode(json(), Json)
+
+private val everyField = Json { encodeDefaults = true }
+
+/** For lists that seldom change. A browser that has the answer asks with its tag and hears only "not modified". */
+private suspend inline fun <reified T> RoutingContext.tagged(value: T) {
+    val text = everyField.encodeToString(value)
+    call.response.header(HttpHeaders.ETag, "W/\"${tag(text.toByteArray())}\"")
+    call.respondText(text, ContentType.Application.Json)
+}
 
 private suspend fun RoutingContext.json(): JsonElement {
     // A web page of someone else can post plain text to this machine, but the browser stops JSON.
     if (!call.request.contentType().match(ContentType.Application.Json)) throw badRequest("The request must be application/json")
-    val text = call.receiveText()
+    val body = call.receive<ByteArray>()
+    val text = if (call.request.headers[HttpHeaders.ContentEncoding].equals("gzip", ignoreCase = true)) unzip(body) else body.decodeToString()
     return try {
         Json.parseToJsonElement(text)
     } catch (_: SerializationException) {
         throw badRequest("The request is not the JSON that this call needs")
     }
+}
+
+private fun unzip(body: ByteArray): String {
+    val text = try {
+        GZIPInputStream(body.inputStream()).use { it.readNBytes(MAX_UNZIPPED_BYTES + 1) }
+    } catch (_: IOException) {
+        throw badRequest("The request is not the gzip that it says")
+    }
+    if (text.size > MAX_UNZIPPED_BYTES) throw RequestException(HttpStatusCode.PayloadTooLarge, ApiError("BAD_REQUEST", "The request is too large"))
+    return text.decodeToString()
 }
 
 private inline fun <reified T> decode(body: JsonElement, json: Json = lenient): T {

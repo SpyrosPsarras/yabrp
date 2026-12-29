@@ -100,8 +100,7 @@ class SharedPlugs(private val shared: SharedFiles, override val countries: Set<S
     private val newest = ConcurrentHashMap<String, Snapshot>()
 
     override fun snapshot(): Snapshot? = newest.values.toList().takeIf { it.isNotEmpty() }?.let { all ->
-        // A station has the time of its country.
-        Snapshot(all.minOf { it.at }, all.flatMap { it.plugs.entries }.associate { it.key to it.value }, byStation = true, stationTimes = all.flatMap { one -> one.plugs.keys.map { it to one.at } }.toMap())
+        Snapshot(all.minOf { it.at }, all.flatMap { it.plugs.entries }.associate { it.key to it.value }, byStation = true, stationTimes = all.flatMap { one -> one.plugs.keys.map { it to one.stationAt(it) } }.toMap())
     }
 
     suspend fun run(wanted: suspend () -> Set<String>) {

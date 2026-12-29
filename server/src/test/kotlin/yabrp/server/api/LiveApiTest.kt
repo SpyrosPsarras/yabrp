@@ -1,5 +1,6 @@
 package yabrp.server.api
 
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -32,11 +33,14 @@ import yabrp.server.planner.Weather
 import yabrp.server.planner.WeatherSource
 import yabrp.server.plans.PlanTrace
 import yabrp.shared.api.ApiError
+import yabrp.shared.api.DriveDetails
+import yabrp.shared.api.DriveSummary
 import yabrp.shared.api.LatestSample
 import yabrp.shared.api.LiveReply
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.TelemetryReply
+import yabrp.shared.car.CarSettings
 import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.distanceM
 import yabrp.shared.live.StepKind
@@ -105,10 +109,10 @@ class LiveApiTest {
         val reply = live(made.id, sample(line.first(), 88, ""","tyres":"new","is_charging":0,"power":12.5""")).read<LiveReply>()
 
         assertEquals(made.id, reply.planId)
-        assertEquals(88.0, reply.status.batteryPercent)
-        assertEquals(90.0, reply.status.expectedPercent)
-        assertEquals(made.plan.stops.drop(1).map { it.name }, reply.status.stops.map { it.name })
-        val next = reply.status.stops.first()
+        assertEquals(88.0, reply.status!!.batteryPercent)
+        assertEquals(90.0, reply.status!!.expectedPercent)
+        assertEquals(made.plan.stops.drop(1).map { it.name }, reply.status!!.stops.map { it.name })
+        val next = reply.status!!.stops.first()
         assertEquals(next.plannedPercent - 2, next.arrivalPercent, 0.2)
         assertEquals(0, reply.droppedSamples)
         assertNull(reply.profile)
@@ -128,7 +132,7 @@ class LiveApiTest {
         assertEquals(409, refused.status.value)
         assertEquals("NO_LIVE", refused.read<ApiError>().code)
         assertEquals(400, post("/plans/${made.id}/live", "{}").status.value)
-        assertEquals(400, live(made.id, *Array(201) { """{"soc":50}""" }).status.value)
+        assertEquals(400, live(made.id, *Array(1_001) { """{"soc":50}""" }).status.value)
         assertEquals(400, post("/plans/${made.id}/replan", """{"lat":95.0,"lon":10.0,"batteryPercent":50}""").status.value)
         now = now.plusSeconds(25 * 3600)
         assertEquals(409, live(made.id).status.value)
@@ -149,7 +153,7 @@ class LiveApiTest {
         assertEquals(asked + 1, weatherCalls)
         assertEquals(1, first.profileVersion)
         assertTrue(first.profile!!.airWh.sum() > made.plan.profile!!.airWh.sum())
-        assertTrue(first.status.why!!.weather < -1, "${first.status.why}")
+        assertTrue(first.status!!.why!!.weather < -1, "${first.status!!.why}")
 
         now = now.plusSeconds(60)
         assertNull(live(made.id, sample(line[2], 90), version = 1).read<LiveReply>().profile)
@@ -181,7 +185,7 @@ class LiveApiTest {
         val (late, lateNames) = names(line[line.size * 4 / 5])
         assertEquals(listOf("Lillehammer"), lateNames.drop(1))
         // The new plan can go on live.
-        val status = live(late.id, sample(line[line.size * 4 / 5], 80)).read<LiveReply>().status
+        val status = live(late.id, sample(line[line.size * 4 / 5], 80)).read<LiveReply>().status!!
         assertEquals(1.2, status.correction.driving, 0.01)
 
         val trace = client.get("/api/v1/plans/${late.id}/trace").read<PlanTrace>()
@@ -190,6 +194,16 @@ class LiveApiTest {
         val steps = client.get("/api/v1/plans/${made.id}/trace").read<PlanTrace>().live
         assertEquals(2, steps.count { it.kind == StepKind.REPLAN })
         assertContains(steps.last { it.kind == StepKind.REPLAN }.detail, late.id)
+    }
+
+    @Test
+    fun `back to a stop of the trip is that stop, and not one more`() = server {
+        val made = plan()
+        val here = decodePolyline(made.plan.polyline).let { it[it.size / 5] }
+        val lunch = made.plan.stops.single { it.name == "Lunch" }
+        val back = post("/plans/${made.id}/replan", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":80,"via":{"lat":${lunch.lat},"lon":${lunch.lon},"label":"Lunch"}}""").read<PlanResponse>()
+        assertEquals(PlanStatus.OK, back.plan.status, back.plan.reason)
+        assertEquals(1, back.plan.stops.count { it.name == "Lunch" }, "${back.plan.stops.map { it.name }}")
     }
 
     @Test
@@ -202,13 +216,13 @@ class LiveApiTest {
         val first = sample(away, 87)
         now = now.plusSeconds(5)
         val reply = live(made.id, first, sample(away, 87)).read<LiveReply>()
-        assertTrue(reply.status.offRoute && reply.status.replan)
-        assertEquals(NoticeKind.OFF_ROUTE, reply.status.notices.single().kind)
+        assertTrue(reply.status!!.offRoute && reply.status!!.replan)
+        assertEquals(NoticeKind.OFF_ROUTE, reply.status!!.notices.single().kind)
 
         val rest = post("/plans/${made.id}/replan", """{"lat":${away.lat},"lon":${away.lon},"batteryPercent":87}""").read<PlanResponse>()
         assertEquals(PlanStatus.OK, rest.plan.status, rest.plan.reason)
         assertTrue("Lunch" in rest.plan.stops.map { it.name })
-        assertFalse(live(rest.id, sample(away, 87)).read<LiveReply>().status.offRoute)
+        assertFalse(live(rest.id, sample(away, 87)).read<LiveReply>().status!!.offRoute)
     }
 
     @Test
@@ -239,13 +253,13 @@ class LiveApiTest {
             }
             repeat(12) { i ->
                 now = now.plusSeconds(60)
-                val status = live(again.id, sample(water.copy(lon = water.lon + i * 0.008), 80)).read<LiveReply>().status
+                val status = live(again.id, sample(water.copy(lon = water.lon + i * 0.008), 80)).read<LiveReply>().status!!
                 assertTrue(!status.offRoute && !status.replan && status.notices.isEmpty(), "minute $i $status")
                 assertEquals(80.0, status.batteryPercent)
             }
             // The car drives off the ship.
             now = now.plusSeconds(120)
-            assertFalse(live(again.id, sample(LatLon(60.12, 10.75), 80)).read<LiveReply>().status.onFerry)
+            assertFalse(live(again.id, sample(LatLon(60.12, 10.75), 80)).read<LiveReply>().status!!.onFerry)
             assertFalse(post("/plans", body(LatLon(60.1, 10.76))).read<PlanResponse>().plan.startsOnShip)
         }
     }
@@ -276,7 +290,7 @@ class LiveApiTest {
             now = now.plusSeconds(3600)
             // Half way, and 5 km beside the straight line.
             val here = ship(0.5).let { it.copy(lon = it.lon + 0.09) }
-            val status = live(made.id, sample(here, 80)).read<LiveReply>().status
+            val status = live(made.id, sample(here, 80)).read<LiveReply>().status!!
             assertTrue(status.onFerry && !status.offRoute && !status.replan, "$status")
 
             val rest = post("/plans/${made.id}/replan", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":80}""").read<PlanResponse>()
@@ -288,13 +302,13 @@ class LiveApiTest {
             assertEquals(now.epochSecond + 3600.0, request.departure!!.epochSeconds.toDouble(), 300.0)
             // Still at sea, and the new plan is quiet.
             now = now.plusSeconds(60)
-            assertFalse(live(rest.id, sample(here, 80), sample(here, 80)).read<LiveReply>().status.replan)
+            assertFalse(live(rest.id, sample(here, 80), sample(here, 80)).read<LiveReply>().status!!.replan)
         }
     }
 
     @Test
     fun `telemetry keeps the newest battery value`() = server {
-        assertEquals(404, client.get("/api/v1/telemetry/latest").status.value)
+        assertEquals(204, client.get("/api/v1/telemetry/latest").status.value)
         val t = now.epochSecond
         val reply = post("/telemetry", """[{"utc":$t,"soc":61.5,"lat":60.0,"lon":10.0,"note":"x"},{"utc":${t - 60},"soc":70},{"soc":130},{"utc":${t - 5},"power":3}]""").read<TelemetryReply>()
         assertEquals(TelemetryReply(accepted = 3, dropped = 1), reply)
@@ -315,6 +329,44 @@ class LiveApiTest {
         // A clock that is far ahead must not block the real values.
         post("/telemetry", """[{"utc":${t + 999_999},"soc":10}]""")
         assertEquals(59.0, client.get("/api/v1/telemetry/latest").read<LatestSample>().sample.soc)
+    }
+
+    @Test
+    fun `the server keeps each drive with what the plan expected, and forgets it on request`() = server {
+        assertEquals("[]", client.get("/api/v1/drives").bodyAsText())
+        val made = plan()
+        val line = decodePolyline(made.plan.polyline)
+        live(made.id, sample(line.first(), 90))
+        now = now.plusSeconds(600)
+        val there = live(made.id, sample(line[line.size / 3], 80)).read<LiveReply>().status!!
+
+        val drive = client.get("/api/v1/drives").read<List<DriveSummary>>().single()
+        assertEquals(made.id, drive.id)
+        assertEquals("Oslo" to "Lillehammer", drive.from to drive.to)
+        assertEquals(90.0 to there.batteryPercent, drive.startPercent to drive.endPercent)
+        assertEquals(there.expectedPercent, drive.endExpectedPercent)
+        val points = client.get("/api/v1/drives/${made.id}").read<DriveDetails>().points
+        assertEquals(2, points.size)
+        assertTrue(points.last().metres > 10_000, "${points.last()}")
+
+        assertEquals(204, client.delete("/api/v1/drives/${made.id}").status.value)
+        assertEquals(404, client.get("/api/v1/drives/${made.id}").status.value)
+        assertEquals(404, client.delete("/api/v1/drives/${made.id}").status.value)
+        assertEquals(204, client.delete("/api/v1/drives").status.value)
+    }
+
+    @Test
+    fun `a slow fast charge of a car that tells its power makes the curve slower`() = server {
+        plan()
+        val t = now.epochSecond - 600
+        // 19 kW from 20%, half of what the curve of the e-Golf gives.
+        val charge = (0..12).joinToString { """{"utc":${t + it * 30},"soc":${20 + it * 0.5},"power":-19,"is_charging":1,"is_dcfc":1}""" }
+        post("/telemetry", "[$charge]")
+        assertNull(client.get("/api/v1/vehicles/vw-e-golf-2019/settings").read<CarSettings>().charge)
+        post("/telemetry", """[{"utc":${t + 420},"soc":26,"is_charging":0}]""")
+        val learned = client.get("/api/v1/vehicles/vw-e-golf-2019/settings").read<CarSettings>()
+        assertEquals(0.95, learned.charge!!.factor, 1e-9)
+        assertEquals(0.95, learned.values().chargeFactor!!, 1e-9)
     }
 
     @Test
@@ -344,5 +396,22 @@ class LiveApiTest {
         assertTrue(lines.any { "replan" in it && ids[1] in it })
         val text = ids.fold(lines.joinToString("\n")) { all, id -> all.replace(id, "") }
         for (place in listOf("59.9", "60.0", "10.7", "10.8", "Oslo", "Lunch", "Lillehammer", "Hamar")) assertFalse(place in text, "$place in $text")
+    }
+
+    @Test
+    fun `forgetting a drive takes all samples that came with it, and none from before`() = server {
+        fun samples() = database.read { db -> db.createStatement().use { it.executeQuery("SELECT COUNT(*) FROM sample").use { row -> row.next(); row.getInt(1) } } }
+        assertEquals(1, post("/telemetry", """[{"utc":${now.epochSecond - 3600},"soc":95}]""").read<TelemetryReply>().accepted)
+        val made = plan()
+        val home = decodePolyline(made.plan.polyline).first()
+        // Three minutes at once, as after a time without a signal.
+        val batch = (1..3).map { now = now.plusSeconds(60); sample(home, 90) }
+        live(made.id, *batch.toTypedArray())
+        now = now.plusSeconds(60)
+        live(made.id, sample(home, 90))
+        assertEquals(5, samples())
+        val drive = client.get("/api/v1/drives").read<List<DriveSummary>>().single()
+        assertEquals(204, client.delete("/api/v1/drives/${drive.id}").status.value)
+        assertEquals(1, samples(), "the one from before the plan")
     }
 }

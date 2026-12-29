@@ -145,13 +145,13 @@ class DriveTextTest {
     }
 
     @Test
-    fun `at the charger the map shows the reach, and the car that drives is not charging`() {
+    fun `at the charger the map shows only the charger, and the car that drives is not charging`() {
         val state = state(DemoKind.NORMAL, 99.9).copy(speedKmh = 0.0)
         assertTrue(state.atCharger)
         val scene = driveScene(state)
-        assertTrue("the rest is grey", scene.rest.size > 1)
-        assertEquals("the battery at the end without charging", "6%", scene.pins.last().text)
-        assertTrue(scene.pins.map { it.text }.toString(), scene.pins.any { it.text.endsWith(" km") })
+        assertTrue("the next part comes when it drives on", scene.road.isEmpty() && scene.rest.isEmpty())
+        assertTrue(scene.pins.single().charge)
+        assertTrue(driveScene(state.copy(speedKmh = 80.0, passed = 1)).road.size > 1)
         assertFalse(state.copy(speedKmh = 80.0).atCharger)
         assertEquals("End", facts(state.copy(speedKmh = 80.0, passed = 1)).next)
     }
@@ -197,6 +197,15 @@ class DriveTextTest {
         // 100 km take 67 minutes.
         assertEquals(32.0, state.minutesToNext(), 1.0)
         assertEquals(32.0 + 30 + 53.3, minutesLeft(state.plan!!.plan, state.status!!), 1.5)
+    }
+
+    @Test
+    fun `charging near a place takes no time beside the stay, and has the name of the place`() {
+        fun left(plan: yabrp.shared.plan.Plan) = legs(plan, state(DemoKind.NORMAL, 52.0).status!!).sumOf { it.second }
+        fun yabrp.shared.plan.Plan.with5Minutes() = copy(totals = yabrp.shared.plan.PlanTotals(180_000.0, stops.sumOf { it.driveMinutes }, stops.sumOf { it.chargeMinutes }, stops.sumOf { it.driveMinutes + it.chargeMinutes + it.waitMinutes } + 5))
+        assertEquals("30 of charging and 5 to plug in", 35.0, left(roadPlan().plan.with5Minutes()), 0.01)
+        assertEquals("30 of charging and 40 more of the stay", 70.0, left(nearPlan().plan.with5Minutes()), 0.01)
+        assertEquals("Mall", chargerName(nearPlan().plan.stops[1]))
     }
 
     @Test

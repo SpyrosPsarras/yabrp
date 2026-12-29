@@ -38,7 +38,7 @@ object Calls : CoroutineDispatcher() {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(HANGS_S)
         while (open > 0) {
             val left = TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime())
-            if (left <= 0) throw AssertionError("$open calls got no answer")
+            if (left <= 0) throw AssertionError("$open calls got no answer: " + Thread.getAllStackTraces().values.filter { stack -> stack.any { "YabrpClient" in it.className } }.joinToString("\n---\n") { it.take(25).joinToString("\n") })
             lock.wait(left)
         }
     }

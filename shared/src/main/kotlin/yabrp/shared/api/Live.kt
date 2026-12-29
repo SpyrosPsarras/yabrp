@@ -38,7 +38,7 @@ data class LiveSample(
     val source: String? = null,
 )
 
-/** The samples since the last call, oldest first, at most [MAX_SAMPLES]. */
+/** The samples since the last call, oldest first, at most [MAX_SAMPLES], or [OLD_MAX_SAMPLES] to a server whose reply has no [LiveReply.nextS]. */
 @Serializable
 data class LiveRequest(
     val samples: List<LiveSample>,
@@ -46,20 +46,24 @@ data class LiveRequest(
     val profileVersion: Int = 0,
     /** What the caller knows about the charge stops, from [LiveStatus.visits]. A server that was restarted does not. */
     val visits: Map<Int, StopVisit> = emptyMap(),
+    /** False when the caller works out the [LiveStatus] itself, so the reply leaves it out. An old server sends it anyway. */
+    val status: Boolean = true,
 ) {
     init {
         require(samples.size <= MAX_SAMPLES) { "Send at most $MAX_SAMPLES samples in one call" }
     }
 
     companion object {
-        const val MAX_SAMPLES = 200
+        const val MAX_SAMPLES = 1_000
+        const val OLD_MAX_SAMPLES = 200
     }
 }
 
 @Serializable
 data class LiveReply(
     val planId: String,
-    val status: LiveStatus,
+    /** Null when the caller asked without it. */
+    val status: LiveStatus? = null,
     /** Warnings that ended since the last call. */
     val ended: List<Notice>,
     /** Samples without any use: older than the last one, or with impossible values. */
@@ -67,6 +71,11 @@ data class LiveReply(
     val profileVersion: Int,
     /** The road with newer weather. Null when the caller has this version. */
     val profile: EnergyProfile? = null,
+    /**
+     * The samples may wait so many seconds, until the next forecast is due. Such a server also takes [LiveRequest.MAX_SAMPLES] and a body
+     * in gzip. Null from an old server.
+     */
+    val nextS: Int? = null,
 )
 
 /** The trip as it stands. The phone computes the same without a signal. */
@@ -184,6 +193,24 @@ data class Notice(
     /** For the driver. */
     val text: String,
 )
+
+/** Who asked for a plan, for the log. It comes as ?why= in the address, because a server from before it refuses fields that it does not know. */
+@Serializable
+enum class PlanWhy(val byDriver: Boolean = false) {
+    /** The driver made the trip, or tapped "Plan again from here". */
+    START(true), REPLAN(true),
+    /** Another place to go to, a trip without this charger, or another charger in place of one that is not there. */
+    PLACE(true), CHARGER(true), OTHERS(true),
+    /** Accepted when the exit was behind the car already, so the same wish went out once more. */
+    LATE(true),
+    /** The two warnings of the battery. */
+    LOW, SURPLUS,
+    OFF_ROAD, PAST_CHARGER,
+    /** Beside the road of the plan for a few positions, too near to count as off the road. */
+    NO_TURNS,
+    /** The road of the plan is a guess. */
+    GUESS,
+}
 
 /** Plans the rest of a trip from here. */
 @Serializable

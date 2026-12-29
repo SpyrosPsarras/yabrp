@@ -74,12 +74,15 @@ class ImportPlacesTest {
         dense(
             Node(10, 60.5, 10.25, "amenity" to "toilets"), Node(12, 60.6, 10.3), Node(13, -33.5, -70.25, "amenity" to "restaurant", "name" to "Kafé Å", "toilets" to "yes"),
             Node(20, 61.0, 10.0, "highway" to "speed_camera", "maxspeed" to "80", "direction" to "forward"), Node(21, 61.0, 10.0, "amenity" to "toilets", "access" to "private"),
+            Node(30, 60.7, 10.4, "shop" to "supermarket", "name" to "Test Mat"), Node(31, 60.7, 10.4, "shop" to "car"),
         ),
         way(7, listOf(12, 10, 12), "tourism" to "hotel", "name" to "Test Hotel", "building" to "yes"), way(8, listOf(99, 10), "amenity" to "cafe"),
+        way(9, listOf(12, 10, 12), "leisure" to "playground"),
     )
     private val places = listOf(
         OsmPlace(PlaceKind.TOILETS, 60.5, 10.25), OsmPlace(PlaceKind.RESTAURANT, -33.5, -70.25, "Kafé Å"), OsmPlace(PlaceKind.TOILETS, -33.5, -70.25, "Kafé Å"),
-        OsmPlace(PlaceKind.SPEED_CAMERA, 61.0, 10.0, null, "80", "forward"), OsmPlace(PlaceKind.HOTEL, 60.6, 10.3, "Test Hotel"),
+        OsmPlace(PlaceKind.SPEED_CAMERA, 61.0, 10.0, null, "80", "forward"), OsmPlace(PlaceKind.SHOP, 60.7, 10.4, "Test Mat"), OsmPlace(PlaceKind.HOTEL, 60.6, 10.3, "Test Hotel"),
+        OsmPlace(PlaceKind.PLAYGROUND, 60.6, 10.3),
     )
     private val index = """{"features":[{"properties":{"id":"europe","urls":{"pbf":"https://maps.example/europe"}}},
         {"properties":{"id":"both","iso3166-1:alpha2":["NO","SE"],"urls":{"pbf":"https://maps.example/both"}}},
@@ -105,7 +108,7 @@ class ImportPlacesTest {
     @Test
     fun `an import keeps the places and deletes the map`() = runBlocking {
         val bytes = load()
-        assertContains(said.last(), "2 toilets, 1 restaurant, 1 hotel, 1 speed camera.")
+        assertContains(said.last(), "2 toilets, 1 restaurant, 1 hotel, 1 speed camera, 1 shop, 1 playground.")
         assertEquals(places.toSet(), readPlaces(bytes, "NO").toSet())
         assertEquals(emptyList(), files())
         assertContentEquals(bytes, load(), "the same places are the same file")
@@ -134,6 +137,14 @@ class ImportPlacesTest {
         assertEquals(places.toSet(), readPlaces(mine.find("places", "NO")!!.bytes, "NO").toSet())
         assertEquals(listOf("/v1/files.json", "/v1/places/NO.json.gz", "/v1/files.json"), asked)
         assertNull(sharedPlaceKeeper(mapOf("YABRP_CHARGER_SOURCE" to "osm"), http, mine), "nobody loads a map of gigabytes without asking")
+    }
+
+    @Test
+    fun `a yabrp server loads places only with the setting, and without a data server from the map itself`() = runBlocking {
+        assertNull(amenityKeeper(mapOf("YABRP_DATA_URL" to "http://data"), geofabrik, store(), dir))
+        val mine = store()
+        amenityKeeper(mapOf("YABRP_AMENITIES" to "1", "YABRP_CHARGER_SOURCE" to "own"), geofabrik, mine, dir)!!.makeDue(setOf("NO"))
+        assertEquals(places.toSet(), readPlaces(mine.find("places", "NO")!!.bytes, "NO").toSet())
     }
 
     @Test

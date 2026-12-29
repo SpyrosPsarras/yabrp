@@ -28,4 +28,38 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: gradle
-      - run: ./gradlew build
+      # Packing the release app while the tests start takes more than the 3 GB of a normal computer.
+      - run: ./gradlew build -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8"
+
+  # The planning page in a browser, against a server with the made-up world. See webtest/page.spec.js.
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: webtest/package-lock.json
+      - run: ./gradlew :server:installDist
+      - working-directory: webtest
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test
+      # The pictures of each test, to look at.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webtest-results
+          path: webtest/results
+          retention-days: 7

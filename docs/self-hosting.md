@@ -84,7 +84,7 @@ With `docker run`, the data is safe in the volume `yabrp_data`: run `docker pull
 
 ## Backup
 
-Everything of yours is in one database: your last 200 plans, with the places in them, and the numbers of your car. The first command writes a safe copy while the server runs, and the second one brings it into the folder where you are. Keep that file on another machine, and keep it private. Your settings are in `.env`, so copy that too.
+Everything of yours is in one database: your last 200 plans, with the places in them, your own cars and the numbers of your car. The first command writes a safe copy while the server runs, and the second one brings it into the folder where you are. Keep that file on another machine, and keep it private. Your settings are in `.env`, so copy that too.
 
 ```sh
 docker compose exec yabrp yabrp backup
@@ -99,7 +99,22 @@ docker compose run --rm -T --entrypoint sh yabrp -c "rm -f /data/yabrp.db-*; cat
 docker compose up -d
 ```
 
-The copy does not hold the access code, so a new machine has a new one. With `docker run`, copy it out with `docker cp yabrp:/data/backup.db .`.
+With `docker run`, this makes the copy:
+
+```sh
+docker exec yabrp yabrp backup
+docker cp yabrp:/data/backup.db .
+```
+
+And this puts it back, also on a new machine after the long command from above:
+
+```sh
+docker stop yabrp
+docker run --rm -i -v yabrp_data:/data --entrypoint sh ghcr.io/spyrospsarras/yabrp -c "rm -f /data/yabrp.db-*; cat > /data/yabrp.db" < backup.db
+docker start yabrp
+```
+
+The copy does not hold the access code, so a new machine has a new one.
 
 ## Use it away from home
 
@@ -132,6 +147,7 @@ You need none. Settings go into the file `.env` next to `compose.yaml`, one on e
 | `YABRP_TOKEN` | Your own access code, 12 characters or more. yabrp then makes none |
 | `YABRP_NOBIL_KEY`, `YABRP_OCM_KEY` | Better charger data, see below |
 | `YABRP_FREE_PLUGS=off` | Asks nobody which plugs are free. Without it, yabrp asks the open national feeds of the Netherlands, France, Finland and Lithuania, for the whole country and only when a plan goes there |
+| `YABRP_AMENITIES=1` | Food, toilets, shops and playgrounds near chargers, see below |
 | `YABRP_CHARGER_COUNTRIES` | Countries to load at the start and not with the first trip, for example `NO,SE` |
 | `YABRP_OSRM_URL`, `YABRP_PHOTON_URL` | Your own road server and place search, see below |
 | `YABRP_GOOGLE_SERVER_KEY` | Roads with traffic, heights and place search from Google, instead of the free services. Google wants a billing account. Then plans do not survive a restart, because Google does not allow storing its data |
@@ -156,9 +172,22 @@ None of them promises to be there tomorrow. For a trip now and then they are eno
 
 Chargers will later come from a shared yabrp data server. It has no address yet. Until then your server gets them from the sources in the table, without any setting. That Overpass server has Europe only at the address that yabrp uses. For the rest of the world, get a free [Open Charge Map key](https://openchargemap.org/site/develop/api) and set `YABRP_OCM_KEY`. A [NOBIL key](https://info.nobil.no/api) gives better data for Norway and Sweden. [data-server.md](data-server.md) has all charger settings.
 
-## Toilets, food, hotels and speed cameras
+## Food, toilets, shops and playgrounds near chargers
 
-These come from OpenStreetMap. No screen shows them yet.
+With `YABRP_AMENITIES=1` the charger's page and each list of chargers show the nearest place to eat, toilet, food shop and playground within 400 m, in a straight line, as icons with metres. The list of chargers can keep only those with food nearby. The places come from OpenStreetMap, for each country that your server has chargers for, once a month.
+
+Without a data server your server loads the whole map of the country from Geofabrik for that, one country after the other. Measured on 28 December 2026:
+
+| Country | Download | Read | File that stays | Most memory while reading |
+|---|---|---|---|---|
+| Norway | 1.4 GB in 2 to 13 minutes | 69 to 95 s | 345 kB | 33 MB |
+| Sweden | 1.1 GB in 2 to 12 minutes | 55 to 78 s | 639 kB | 49 MB |
+
+The memory is the most heap that was in use after a collection, in a reader with `-Xmx128m`. Both countries in the server take 12 MB more: 3 MB for the files and 9 MB to find places fast. So they fit in the 512 MB of the image.
+
+The whole server was measured once too, with `-Xmx512m`, the chargers of Norway and Sweden from OpenStreetMap, both maps read one after the other, and a plan from Trondheim to Malmö: 1,047 km, 10 charge stops, 19 seconds. The heap after a collection was at most 115 MB, and 48 MB at the end. The whole process used at most 787 MB of memory, within the 1 GB at the top of this page. The disk needs 1 GB more than the download, for a short time.
+
+You can also load them by hand, without the setting:
 
 ```sh
 docker compose exec yabrp yabrp import-places NO

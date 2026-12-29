@@ -9,7 +9,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import yabrp.server.planner.LatLon
 
 /** [placeId] is Google's, other sources have none. */
-data class Place(val address: String, val position: LatLon, val placeId: String?)
+data class Place(val address: String, val position: LatLon, val placeId: String?, val kind: String? = null)
 
 const val MAX_PLACES = 5
 
