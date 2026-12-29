@@ -1,5 +1,6 @@
 package yabrp.android.drive
 
+import kotlinx.coroutines.launch
 import android.Manifest
 import android.app.NotificationManager
 import android.content.Intent
@@ -415,8 +416,12 @@ class DrivingTest {
             settle()
             assertEquals("not the same one, and none that is much slower", listOf("Other 1"), driving.elsewhere.value!!.found!!.map { it.charger.name })
             asked.clear()
+            var questions = 0
+            val watch = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { driving.live.state.collect { if (it.offer != null) questions++ } }
             driving.goTo(driving.elsewhere.value!!.found!!.single())
             settle()
+            watch.cancel()
+            assertEquals("the driver chose, so there is no question, not for a moment", 0, questions)
             assertEquals("Other 1", asked.first { it.via != null }.via!!.label)
             assertEquals(setOf("Charger A"), asked.first { it.via != null }.without)
             assertFalse(state.asks)

@@ -368,8 +368,9 @@ class LiveDrive(
         refresh()
     }
 
-    fun accept() {
-        val offer = state.value.offer ?: return
+    fun accept() = accept(state.value.offer ?: return)
+
+    private fun accept(offer: Offer) {
         val old = state.value.plan ?: return
         if ((state.value.status?.distanceM ?: 0.0) > offer.untilM) {
             // The exit is behind the car. The same wish gets a new answer.
@@ -416,9 +417,13 @@ class LiveDrive(
             // The trip ended, or it has another plan now.
             if (state.value.plan !== plan) return@launch mutable.update { it.copy(seeking = false) }
             val good = offer != null && (kind != NoticeKind.SURPLUS || offer.savedMinutes >= WORTH_MINUTES)
+            // The driver chose already, so nothing may look like a question.
+            if (now && good) {
+                mutable.update { it.copy(seeking = false) }
+                return@launch accept(offer!!)
+            }
             if (kind == NoticeKind.SURPLUS) nothingNew = if (good) null else time to old.status.more
             mutable.update { it.copy(seeking = false, offer = if (good) offer else it.offer, message = message ?: it.message) }
-            if (now && good) return@launch accept()
             // More battery than planned is no question when nothing gets faster.
             if (kind == NoticeKind.SURPLUS && offer != null && !good) ignore() else refresh()
         }
