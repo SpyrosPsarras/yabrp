@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -99,8 +100,9 @@ fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): Sheet
         "drive", first = Stand.LOW,
         head = { OnTheWay(live) },
         summary = {
-            Trouble(live)
+            // First, because near the charger these two have to be in sight, also when there is something to say.
             live.goal()?.let { NotHere(it.stop, live) }
+            Trouble(live)
         },
         body = { Rest(live, sound, model) },
     )
@@ -108,7 +110,7 @@ fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): Sheet
 
 /** What the driver looks at: when, how far, and with how much battery. */
 @Composable
-private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
+private fun OnTheWay(live: DriveState) = SmallScreen { tight -> Column(Modifier.fillMaxWidth()) {
     val c = LocalColours.current
     val next = live.ahead.first()
     val stop = live.plan!!.plan.stops[next.index]
@@ -116,9 +118,11 @@ private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
     // Also after Ignore, as long as the battery does not last.
     if (live.low != null) live.slowerText()?.let { Slower(it, Modifier.padding(bottom = 8.dp)) }
     if (live.looksForRoad) return@Column Grey()
+    // On a low screen with large letters the buttons of the charger need the room, and the card says how far it is.
+    val gives = tight && live.goal() != null
     val minutes = live.minutesToNext()
     val now = System.currentTimeMillis()
-    Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
+    if (!gives) Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
     Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
         // The card has the name when the charger is near. Then its plugs are here.
@@ -129,6 +133,14 @@ private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
         Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW, maxLines = 1, softWrap = false)
     }
     facts.then?.takeIf { it.startsWith(FERRY_FIRST) || live.atPort }?.let { Text(it, Modifier.padding(top = 6.dp), c.text, style = Type.text) }
+} }
+
+/** [content] with true on a phone in landscape with large letters. They grow less there, as on the card above, or "350 kW" would be cut. */
+@Composable
+private fun SmallScreen(content: @Composable (Boolean) -> Unit) {
+    val density = LocalDensity.current
+    val tight = density.fontScale > 1.3f && LocalConfiguration.current.screenHeightDp < 480
+    if (!tight) content(false) else CompositionLocalProvider(LocalDensity provides Density(density.density, 1.3f)) { content(true) }
 }
 
 @Composable
@@ -399,12 +411,13 @@ private fun NotHere(stop: PlanStop, live: DriveState) {
     val other = elsewhere?.takeIf { it.missing.charger?.id == stop.charger?.id }
     // Nobody looks for a small button when the car stands, and nobody needs a large one while it moves.
     val stands = (live.speedKmh ?: 0.0) < STANDS_KMH
-    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
+    // In the narrow column the word needs all the room.
+    SmallScreen { tight -> Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
         val high = Modifier.weight(1f).heightIn(if (stands) 64.dp else 48.dp)
-        if (other == null) WideButton("Others", high.semantics { contentDescription = "The charger is not here, show others near it" }, icon = R.drawable.ic_replace) { driving.notHere(stop) }
-        else WideButton("Back", high.semantics { contentDescription = "Back, keep this charger" }, icon = R.drawable.ic_back) { driving.stay() }
-        WideButton("Skip", high.semantics { contentDescription = "Skip this stop and leave without a charge" }, icon = R.drawable.ic_ban) { driving.goOn(live.ahead.firstOrNull()?.index) }
-    }
+        if (other == null) WideButton("Others", high.semantics { contentDescription = "The charger is not here, show others near it" }, icon = R.drawable.ic_replace.takeUnless { tight }) { driving.notHere(stop) }
+        else WideButton("Back", high.semantics { contentDescription = "Back, keep this charger" }, icon = R.drawable.ic_back.takeUnless { tight }) { driving.stay() }
+        WideButton("Skip", high.semantics { contentDescription = "Skip this stop and leave without a charge" }, icon = R.drawable.ic_ban.takeUnless { tight }) { driving.goOn(live.ahead.firstOrNull()?.index) }
+    } }
     if (other == null) return
     Heading("Other chargers near")
     if (other.found == null) Note("Looking for chargers")

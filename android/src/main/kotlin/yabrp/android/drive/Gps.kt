@@ -10,6 +10,8 @@ import androidx.core.location.LocationListenerCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.core.location.LocationRequestCompat
 import yabrp.shared.api.LiveSample
+import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.distanceM
 
 private const val EVERY_MS = 5_000L
 
@@ -26,6 +28,43 @@ class Fix(val lat: Double, val lon: Double, val speedMps: Double? = null, val he
 private const val WORST_ACCURACY_M = 200f
 
 /**
+ * Compares the speed that the phone says with the way between its positions. It is wrong when no car can brake or speed up so fast, seen
+ * from the last position and also from one some seconds ago. One position that jumped is only wrong against one of the two.
+ */
+class SpeedCheck {
+    private val past = ArrayDeque<Pair<Long, LatLon>>()
+
+    /** [speedMps], or null when it cannot be true. */
+    fun believed(atMs: Long, place: LatLon, speedMps: Double?): Double? {
+        while (past.isNotEmpty() && atMs - past.first().first !in 0..LONGEST_MS) past.removeFirst()
+        val before = past.filter { atMs - it.first >= SHORTEST_MS }
+        past += atMs to place
+        if (speedMps == null || before.isEmpty()) return speedMps
+        fun off(then: Pair<Long, LatLon>): Int {
+            val seconds = (atMs - then.first) / 1000.0
+            val way = distanceM(then.second, place) / seconds
+            // No car drives that. The place jumped, as after a tunnel, and says nothing about the speed.
+            if (way > NO_CAR_MPS) return 0
+            val noise = NOISE_M / seconds
+            return if (speedMps > way + FASTER * seconds / 2 + noise) 1 else if (speedMps < way - BRAKES * seconds / 2 - noise) -1 else 0
+        }
+        val side = off(before.last())
+        return speedMps.takeIf { side == 0 || side != off(before.first()) }
+    }
+
+    private companion object {
+        const val SHORTEST_MS = 800L
+        const val LONGEST_MS = 6_500L
+
+        /** m/s² of a fast car, and of a hard brake. A harder one is still true against the last position. */
+        const val FASTER = 5.0
+        const val BRAKES = 8.0
+        const val NOISE_M = 8.0
+        const val NO_CAR_MPS = 70.0
+    }
+}
+
+/**
  * The position during a trip, every 5 seconds, with its accuracy in metres when Android knows it. While somebody sees the map, Android gives one
  * each second, and [onPlace] gets them all for the arrow on the map.
  */
@@ -35,6 +74,7 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
     private var source: String? = null
     private var seen = false
     private var sentAt = -100_000L
+    private var check = SpeedCheck()
 
     /** Every position, also those between two of the trip. */
     var onPlace: (Fix) -> Unit = {}
@@ -48,9 +88,8 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
     fun start() {
         if (listener != null) return
         val providers = manager.allProviders
-        // GPS itself, with the speed that it measures. Asked for a position each second while GPS gave one each 1 to 5 s, the fused
-        // provider of the emulator said 180 km/h and wrong directions for a car at 100.
-        val source = listOf(LocationManager.GPS_PROVIDER, "fused").firstOrNull { it in providers } ?: return
+        // Fused first: it also knows the way in towns and tunnels. That of the emulator can say 180 km/h for a car at 100, see [SpeedCheck].
+        val source = listOf("fused", LocationManager.GPS_PROVIDER).firstOrNull { it in providers } ?: return
         this.source = source
         val new = LocationListenerCompat(::fix)
         listener = new
@@ -76,15 +115,17 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
 
     private fun fix(location: Location) {
         if (listener == null || location.hasAccuracy() && location.accuracy > WORST_ACCURACY_M) return
-        speedKmh = location.speed * 3.6f
         val now = SystemClock.elapsedRealtime()
         fixAt = now
         val age = if (location.elapsedRealtimeNanos > 0) now - location.elapsedRealtimeNanos / 1_000_000 else 0
-        onPlace(Fix(location.latitude, location.longitude, location.speed.toDouble().takeIf { location.hasSpeed() }, location.bearing.toDouble().takeIf { location.hasBearing() }, age))
+        val speed = check.believed(now - age, LatLon(location.latitude, location.longitude), location.speed.toDouble().takeIf { location.hasSpeed() })
+        // Without a speed the last one stays.
+        if (speed != null) speedKmh = speed.toFloat() * 3.6f
+        onPlace(Fix(location.latitude, location.longitude, speed, location.bearing.toDouble().takeIf { location.hasBearing() }, age))
         // The trip, the turns and the server keep the rhythm that their rules were made for.
         if (now - sentAt < EVERY_MS - EARLY_MS) return
         sentAt = now
-        onFix(LiveSample(System.currentTimeMillis() / 1000.0, speed = speedKmh.toDouble().takeIf { location.hasSpeed() }, lat = location.latitude, lon = location.longitude, source = "obd"), if (location.hasAccuracy()) location.accuracy else null)
+        onFix(LiveSample(System.currentTimeMillis() / 1000.0, speed = speed?.times(3.6), lat = location.latitude, lon = location.longitude, source = "obd"), if (location.hasAccuracy()) location.accuracy else null)
     }
 
     @SuppressLint("MissingPermission")
@@ -93,5 +134,7 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
         listener = null
         fixAt = -100_000L
         sentAt = -100_000L
+        speedKmh = 0f
+        check = SpeedCheck()
     }
 }
