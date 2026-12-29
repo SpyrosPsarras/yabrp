@@ -33,12 +33,17 @@ import com.google.android.gms.maps.GoogleMap
 import com.google.android.gms.maps.MapView
 import com.google.android.libraries.navigation.NavigationView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import yabrp.android.drive.Fix
 import yabrp.shared.plan.Plan
 
-/** The whole trip, or the open stop, in the part of the map that [covered] leaves free. [again] goes up when the user asks to see the whole trip. */
+/**
+ * The whole trip, or the open stop, in the part of the map that [covered] leaves free. [again] goes up when the user asks to see the whole trip.
+ * During a drive [fixes] has every position of GPS, and the map takes them instead of [car].
+ */
 @Composable
-fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, kind: MapKind = MapKind.GOOGLE, follow: Boolean = false, long: ((Double, Double) -> Unit)? = null, move: () -> Unit = {}, drag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null, northUp: Boolean = false) {
-    if (kind != MapKind.GOOGLE) return KeylessTripMap(kind, scene, covered, again, modifier, car, tap, follow, long, move, drag, northUp)
+fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, kind: MapKind = MapKind.GOOGLE, follow: Boolean = false, long: ((Double, Double) -> Unit)? = null, move: () -> Unit = {}, drag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null, northUp: Boolean = false, pace: Pair<Double, Double?>? = null, fixes: StateFlow<Fix?>? = null) {
+    if (kind != MapKind.GOOGLE) return KeylessTripMap(kind, scene, covered, again, modifier, car, tap, follow, long, move, drag, northUp, pace, fixes)
     // Google shows an empty map for a key that it refuses, without telling the app.
     var silent by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -66,7 +71,7 @@ fun TripMap(scene: Scene, key: MapKey, covered: Rect, again: Int, modifier: Modi
 
 /** PROTOTYPE. The maps that need no key. */
 @Composable
-private fun KeylessTripMap(kind: MapKind, scene: Scene, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, follow: Boolean, long: ((Double, Double) -> Unit)?, move: () -> Unit, drag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)?, northUp: Boolean) = key(kind) {
+private fun KeylessTripMap(kind: MapKind, scene: Scene, covered: Rect, again: Int, modifier: Modifier, car: Pair<Double, Double>?, tap: ((Int) -> Unit)?, follow: Boolean, long: ((Double, Double) -> Unit)?, move: () -> Unit, drag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)?, northUp: Boolean, pace: Pair<Double, Double?>?, fixes: StateFlow<Fix?>?) = key(kind) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val dark = LocalColours.current.dark
@@ -78,8 +83,10 @@ private fun KeylessTripMap(kind: MapKind, scene: Scene, covered: Rect, again: In
     }
     LaunchedEffect(map, scene, dark) { map.show(scene, dark) }
     LaunchedEffect(map, covered) { map.cover(covered) }
-    SideEffect { map.onTap = tap; map.onLongPress = long; map.onMove = move; map.onDrag = drag; map.northUp = northUp }
-    LaunchedEffect(map, car, follow) { map.car(car, follow) }
+    SideEffect { map.onTap = tap; map.onLongPress = long; map.onMove = move; map.onDrag = drag; map.northUp = northUp; map.pace = pace }
+    LaunchedEffect(map, follow, fixes ?: car) {
+        if (fixes != null) fixes.collect { map.car(it, follow) } else map.car(car?.let { Fix(it.first, it.second) }, follow)
+    }
     LaunchedEffect(map, scene, covered, again, follow) {
         val open = scene.pins.filter { it.chosen }.map { it.lat to it.lon }
         if (!follow) map.fit(open.ifEmpty { scene.points })

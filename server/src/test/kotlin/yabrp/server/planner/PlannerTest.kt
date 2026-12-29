@@ -5,6 +5,7 @@ import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.Plan
+import yabrp.server.vehicles.catalogue
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.StopKind
@@ -660,5 +661,25 @@ class PlannerTest {
         // The example of Google's format description.
         val points = listOf(LatLon(38.5, -120.2), LatLon(40.7, -120.95), LatLon(43.252, -126.453))
         assertEquals("_p~iF~ps|U_ulLnnqC_mqNvxq`@", encodePolyline(points))
+    }
+
+    @Test
+    fun `a charger without a known power is only for the driver who picks it, and counts with 50 kW`() {
+        fun kind(known: Boolean) = charger("A", 120.0, 50.0).let { it.copy(connectors = it.connectors.map { plug -> plug.copy(powerKnown = known) }) }
+        val end = stop(230.0, "End")
+        assertEquals(PlanStatus.INVALID, plan(stop(0.0, "Start"), end, chargers = FakeChargers(kind(known = false))).status)
+
+        fun picked(known: Boolean) = plan(stop(0.0, "Start"), stop(120.0, "A", chargeHere = true), end, chargers = FakeChargers(kind(known)))
+        val (guess, real) = picked(false) to picked(true)
+        assertEquals(PlanStatus.OK, guess.status, guess.reason)
+        assertEquals(real.totals, guess.totals)
+        assertEquals(listOf(false, true), listOf(guess, real).map { it.stops[1].charger!!.powerKnown })
+    }
+
+    @Test
+    fun `a known fast plug goes before one without a power`() {
+        val both = charger("A", 120.0, 40.0).let { it.copy(connectors = it.connectors + Connector(Plug.CHADEMO, 50.0, 1, powerKnown = false)) }
+        val car = catalogue.first().let { it.copy(plugs = it.plugs + VehiclePlug.CHADEMO) }
+        assertEquals(40.0, car.plug(both, 0.0, emptySet(), unknown = true)!!.powerKw)
     }
 }

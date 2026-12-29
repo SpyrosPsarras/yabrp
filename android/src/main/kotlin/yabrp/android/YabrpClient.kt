@@ -1,10 +1,14 @@
 package yabrp.android
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.Json
 import yabrp.shared.api.ApiError
+import yabrp.shared.api.CarNumbers
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.RoadReply
@@ -15,6 +19,7 @@ import yabrp.shared.api.LiveReply
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
@@ -27,7 +32,9 @@ import yabrp.shared.car.CarSettings
 import yabrp.shared.plan.PlanRequest
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 // A newer server may send fields that this app does not know.
 val json = Json { ignoreUnknownKeys = true }
@@ -35,7 +42,36 @@ val json = Json { ignoreUnknownKeys = true }
 /** Where calls to the network wait for their answer. The tests put their own here, which knows when none is on its way. */
 internal var network: CoroutineDispatcher = Dispatchers.IO
 
-/** [message] is for the user. [code] is UNREACHABLE, NOT_YABRP or a code of the server. */
+/** The tests put one here that asks for gzip and unpacks it, as Android does by itself and Java does not. */
+internal var connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
+
+/** The default network of the phone, as ConnectivityManager names it. Null without one. */
+@Volatile
+private var onNetwork: Any? = null
+private val NO_NETWORK = Any()
+
+/** A call on its way, with the network that it began on. */
+private class Pending(val began: Any) {
+    val gone = CompletableDeferred<Unit>()
+    @Volatile
+    var connection: HttpURLConnection? = null
+}
+
+private val pending = ConcurrentHashMap.newKeySet<Pending>()
+
+/**
+ * The phone uses [now] from here on. A call that began on another network may never hear from it again and would wait for its whole
+ * timeout, up to 3 minutes for a plan, so it ends at once with [NETWORK_CHANGED].
+ */
+fun networkChanged(now: Any?) {
+    onNetwork = now
+    // The JDK does not let a read go when another thread disconnects in the middle of an answer, so the call does not wait for it.
+    pending.filter { it.began != (now ?: NO_NETWORK) }.forEach { it.gone.complete(Unit); it.connection?.disconnect() }
+}
+
+const val NETWORK_CHANGED = "NETWORK_CHANGED"
+
+/** [message] is for the user. [code] is UNREACHABLE, NETWORK_CHANGED, NOT_YABRP or a code of the server. */
 class ServerException(val code: String, message: String) : Exception(message)
 
 /** Where the user finds the code. The app and the page say the same. */
@@ -51,6 +87,11 @@ class YabrpClient(private val server: String, private val code: String, private 
     suspend fun carSettings(vehicleId: String, settings: CarSettings): CarSettings = call("vehicles/$vehicleId/settings", json.encodeToString(settings), method = "PUT")
     suspend fun shown(vehicleId: String, average: ShownAverage): ShownReply = call("vehicles/$vehicleId/shown", json.encodeToString(average))
 
+    /** Own cars. A new one gets its ID from the server. */
+    suspend fun addCar(numbers: CarNumbers): VehicleSummary = call("vehicles", json.encodeToString(numbers))
+    suspend fun changeCar(vehicleId: String, numbers: CarNumbers): VehicleSummary = call("vehicles/$vehicleId", json.encodeToString(numbers), method = "PUT")
+    suspend fun deleteCar(vehicleId: String): Unit = call("vehicles/$vehicleId", method = "DELETE")
+
     /** What is at this position. */
     suspend fun at(position: Position): SearchResult = call("places/at", json.encodeToString(position))
 
@@ -61,30 +102,39 @@ class YabrpClient(private val server: String, private val code: String, private 
     suspend fun networks(): List<Network> = call("networks")
 
     /** A plan can need several slow sources. */
-    suspend fun plan(request: PlanRequest): PlanResponse = call("plans", json.encodeToString(request), timeoutMs = 180_000)
+    suspend fun plan(request: PlanRequest, why: PlanWhy = PlanWhy.START): PlanResponse = call("plans?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
 
     suspend fun live(planId: String, request: LiveRequest): LiveReply = call("plans/$planId/live", json.encodeToString(request))
-    suspend fun replan(planId: String, request: ReplanRequest): PlanResponse = call("plans/$planId/replan", json.encodeToString(request), timeoutMs = 180_000)
+    suspend fun replan(planId: String, request: ReplanRequest, why: PlanWhy): PlanResponse = call("plans/$planId/replan?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
 
     /** Samples outside a trip. */
     suspend fun telemetry(samples: List<LiveSample>): TelemetryReply = call("telemetry", json.encodeToString(samples))
 
     private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000, method: String = "POST"): T {
-        val (status, text) = withContext(network) { send(path, body, timeoutMs, method) }
+        val waiting = Pending(onNetwork ?: NO_NETWORK).also(pending::add)
+        val (status, text) = try {
+            val sent = CoroutineScope(network).async { send(path, body, timeoutMs, method, waiting) }
+            select<Pair<Int, String>?> { sent.onAwait { it }; waiting.gone.onAwait { null } } ?: throw ServerException(NETWORK_CHANGED, "The phone changed its network.\nAsk again.")
+        } finally {
+            pending.remove(waiting)
+        }
         refused(status == 401)
-        if (status == 401) throw ServerException("UNAUTHORIZED", if (code.isEmpty()) "This server needs its access code. $FIND_CODE" else "This is not the access code of your server. Compare it letter by letter. Capitals and lines do not matter. $FIND_CODE")
-        if (status == 429 && "TOO_MANY_TRIES" in text) throw ServerException("TOO_MANY_TRIES", "This is not the access code of your server, and too many wrong ones came from this network. The right one works at once. $FIND_CODE")
+        if (status == 204 && T::class == Unit::class) return Unit as T
+        if (status == 401) throw ServerException("UNAUTHORIZED", if (code.isEmpty()) "This server needs its access code.\n$FIND_CODE" else "This is not the access code of your server.\nCompare it letter by letter. Capitals and lines do not matter. $FIND_CODE")
+        if (status == 429 && "TOO_MANY_TRIES" in text) throw ServerException("TOO_MANY_TRIES", "Too many wrong codes from this network.\nThe right one works at once. $FIND_CODE")
         val answer = runCatching { json.decodeFromString<T>(text) }
         if (status == 200 && answer.isSuccess) return answer.getOrThrow()
         val error = runCatching { json.decodeFromString<ApiError>(text) }.getOrNull()
         if (status == 200 || error == null) {
-            throw ServerException("NOT_YABRP", "Something answers at ${name()}, but it is not a yabrp server that this app understands (HTTP $status).")
+            throw ServerException("NOT_YABRP", "This is not a yabrp server.\nSomething answers at ${name()}, but not a yabrp server that this app understands (HTTP $status).")
         }
         throw ServerException(error.code, explain(error.code, error.message))
     }
 
-    private fun send(path: String, body: String?, timeoutMs: Int, method: String): Pair<Int, String> = try {
-        val connection = URL("$server/api/v1/$path").openConnection() as HttpURLConnection
+    private fun send(path: String, body: String?, timeoutMs: Int, method: String, waiting: Pending): Pair<Int, String> {
+        val connection = try { connect(URL("$server/api/v1/$path")) } catch (_: IOException) { throw unreachable() }
+        var connected = false
+        waiting.connection = connection
         try {
             // A redirect could carry the code to another server.
             connection.instanceFollowRedirects = false
@@ -92,21 +142,27 @@ class YabrpClient(private val server: String, private val code: String, private 
             connection.readTimeout = timeoutMs
             connection.setRequestProperty("Accept", "application/json")
             if (code.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer $code")
+            if (method == "DELETE") connection.requestMethod = method
             if (body != null) {
                 connection.requestMethod = method
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
-                connection.outputStream.use { it.write(body.toByteArray()) }
             }
+            connection.connect()
+            connected = true
+            if (body != null) connection.outputStream.use { it.write(body.toByteArray()) }
             val status = connection.responseCode
             val stream = if (status < 400) connection.inputStream else connection.errorStream
-            status to stream?.use { it.readBytes().decodeToString() }.orEmpty()
+            return status to stream?.use { it.readBytes().decodeToString() }.orEmpty()
+        } catch (e: IOException) {
+            if (connected && e is SocketTimeoutException) throw ServerException("UNREACHABLE", "Slow network.\nYour server at ${name()} did not answer in time.")
+            throw unreachable()
         } finally {
             connection.disconnect()
         }
-    } catch (_: IOException) {
-        throw ServerException("UNREACHABLE", "Cannot reach your server at ${name()}. Check that it runs and that this phone is on the right network.")
     }
+
+    private fun unreachable() = ServerException("UNREACHABLE", "Cannot reach your server.\nCheck that it runs at ${name()}, and that this phone is on the right network.")
 
     private fun name() = server.substringAfter("://")
 }

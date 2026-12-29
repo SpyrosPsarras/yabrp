@@ -44,6 +44,8 @@ data class LiveRequest(
     val samples: List<LiveSample>,
     /** The [LiveReply.profileVersion] the caller has. 0 is the profile of the plan. */
     val profileVersion: Int = 0,
+    /** What the caller knows about the charge stops, from [LiveStatus.visits]. A server that was restarted does not. */
+    val visits: Map<Int, StopVisit> = emptyMap(),
 ) {
     init {
         require(samples.size <= MAX_SAMPLES) { "Send at most $MAX_SAMPLES samples in one call" }
@@ -99,7 +101,28 @@ data class LiveStatus(
     val endPercent: Double? = null,
     /** How to get to the next stop with this battery. Null when there is no need for it, or no speed is slow enough. */
     val slower: SlowerAdvice? = null,
+    /** The charge stop ahead, by its place in the stops, as long as the car has not been there. */
+    val chargeStop: Int? = null,
+    /** Where the road to [chargeStop] ends, in metres of the plan as in [distanceM]. The road after it does not count before the car was there. */
+    val openEndM: Double? = null,
+    /** To [chargeStop] in a straight line. Null without a position. */
+    val chargeStopM: Double? = null,
+    /** The car has driven past [chargeStop] and is still near, so it looks for it or turns round. */
+    val pastChargeStop: Boolean = false,
+    /** What is known about each charge stop, by its place in the stops. */
+    val visits: Map<Int, StopVisit> = emptyMap(),
+    /** A charge stop that the car has left behind without a stop there. */
+    val passedChargeStop: Int? = null,
 )
+
+/** What is known about a charge stop. Only [CHARGED] says that the car has charged there. */
+@Serializable
+enum class StopVisit {
+    @SerialName("open") OPEN,
+    @SerialName("unsure") UNSURE,
+    @SerialName("charged") CHARGED,
+    @SerialName("skipped") SKIPPED,
+}
 
 /** With at most [maxKmh] the car gets to the next stop with [arrivalPercent]. */
 @Serializable
@@ -161,6 +184,24 @@ data class Notice(
     /** For the driver. */
     val text: String,
 )
+
+/** Who asked for a plan, for the log. It comes as ?why= in the address, because a server from before it refuses fields that it does not know. */
+@Serializable
+enum class PlanWhy(val byDriver: Boolean = false) {
+    /** The driver made the trip, or tapped "Plan again from here". */
+    START(true), REPLAN(true),
+    /** Another place to go to, a trip without this charger, or another charger in place of one that is not there. */
+    PLACE(true), CHARGER(true), OTHERS(true),
+    /** Accepted when the exit was behind the car already, so the same wish went out once more. */
+    LATE(true),
+    /** The two warnings of the battery. */
+    LOW, SURPLUS,
+    OFF_ROAD, PAST_CHARGER,
+    /** Beside the road of the plan for a few positions, too near to count as off the road. */
+    NO_TURNS,
+    /** The road of the plan is a guess. */
+    GUESS,
+}
 
 /** Plans the rest of a trip from here. */
 @Serializable

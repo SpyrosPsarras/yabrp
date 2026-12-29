@@ -28,7 +28,8 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: gradle
-      - run: ./gradlew build
+      # Packing the release app while the tests start takes more than the 3 GB of a normal computer.
+      - run: ./gradlew build -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8"
 
   # The planning page in a browser, against a server with the made-up world. See webtest/page.spec.js.
   web:

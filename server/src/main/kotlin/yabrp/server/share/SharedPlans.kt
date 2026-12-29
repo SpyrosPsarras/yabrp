@@ -84,7 +84,7 @@ internal fun shared(plan: Plan, name: String, startMs: Long, expiresMs: Long, ex
             arrivalPercent = stop.arrivalPercent?.whole(),
             departurePercent = if (origin && square != null) null else stop.departurePercent?.whole(),
             chargeMinutes = stop.chargeMinutes,
-            charger = stop.charger?.let { SharedCharger(it.name, it.network, it.powerKw, it.attribution) },
+            charger = stop.charger?.let { SharedCharger(it.name, it.network, it.powerKw, it.attribution, it.powerKnown) },
             ferries = stop.ferries.mapNotNull { it.name },
         )
     }

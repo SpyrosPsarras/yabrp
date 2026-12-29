@@ -55,3 +55,8 @@ fun roadPlan(chargerKm: Int = 100, endKm: Int = 180, start: Double = 90.0, other
         copy(airWh = airWh.still(), rollWh = rollWh.still(), heatWh = heatWh.still())
     }))
 }
+
+/** The same road, but the driver stays at a mall and the car charges a short walk from it. */
+fun nearPlan() = roadPlan().run {
+    copy(plan = plan.copy(stops = plan.stops.mapIndexed { i, it -> if (i == 1) it.copy(kind = StopKind.STOP, name = "Mall, Town", waitMinutes = 40.0, walkM = 350, stayMinutes = 65.0) else it }))
+}

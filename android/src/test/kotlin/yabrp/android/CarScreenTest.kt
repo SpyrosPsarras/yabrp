@@ -30,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import yabrp.android.drive.DriveScreen
+import yabrp.android.drive.LOCATION_ASK
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.VehicleSummary
 import yabrp.shared.plan.Plan
@@ -113,7 +114,11 @@ class CarScreenTest {
         assertEquals("not the old plan as if it were the answer", "Cannot reach your server", message().message.toString())
         assertEquals(listOf("Try again", "Back"), message().actions.map { it.title.toString() })
         state(asked.copy(stops = listOf(HERE, Place("Home", 60.79, 11.07)), error = "yabrp does not know where you are"))
-        assertTrue("without the permission the car asks for it", "location" in message().message.toString() && LOOK_LATER in message().message.toString())
+        assertTrue("first the yes of the user", LOCATION_ASK in message().message.toString() && LOOK_LATER in message().message.toString())
+        assertEquals(listOf("No", "Allow"), message().actions.map { it.title.toString() })
+        state(asked.copy(stops = listOf(HERE, Place("Home", 60.79, 11.07)), error = "yabrp does not know where you are", location = true))
+        assertEquals(listOf("Ask on the phone"), message().actions.map { it.title.toString() })
+        assertTrue("then the permission", "location" in message().message.toString())
         state(asked.copy(plan = null))
         assertTrue(message().actions.isNotEmpty())
         // The phone changed the trip, so Start drive would drive the wrong one.

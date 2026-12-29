@@ -27,6 +27,15 @@ class TripLinkTest {
     }
 
     @Test
+    fun `the choice of a charger near a stop goes with the link`() {
+        val near = trip.copy(stops = trip.stops.mapIndexed { i, it -> if (i == 1) it.copy(charger = null, chargeNear = yabrp.shared.plan.ChargeNear("osm:node/2", yabrp.shared.plan.VehiclePlug.TYPE2)) else it })
+        val read = readTrip(near.address("http://server"))!!
+        assertEquals(near, read)
+        assertEquals(yabrp.shared.plan.ChargeNear("osm:node/2", yabrp.shared.plan.VehiclePlug.TYPE2), read.stops[1].place(inside = true).wish.chargeNear)
+        assertEquals(yabrp.shared.plan.ChargeNear(), readTrip(code("""{"stops":[{"label":"A","lat":60,"lon":10},{"label":"M","lat":60.5,"lon":10,"chargeNear":{}},{"label":"B","lat":61,"lon":10}]}"""))!!.stops[1].place(inside = true).wish.chargeNear)
+    }
+
+    @Test
     fun `a link of the page with fields that this app does not know`() {
         val read = readTrip(code("""{"v":2,"stops":[{"label":"A","lat":60,"lon":10,"new":1},{"label":"B","lat":61,"lon":10}],"battery":80}"""))!!
         assertEquals(listOf("A", "B"), read.stops.map { it.label })

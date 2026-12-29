@@ -29,6 +29,14 @@ class CountryFileTest {
     }
 
     @Test
+    fun `a plug without a known power is in a list of its own, so an older server does not take the guess for the truth`() {
+        val station = full.copy(connectors = full.connectors.take(1) + Connector(Plug.CCS2, 50.0, 4, powerKnown = false))
+        val file = read(write(station))
+        assertEquals(1, file.chargers.single().connectors.size)
+        assertEquals(listOf(station), file.toChargers())
+    }
+
+    @Test
     fun `the file carries its source, licence and credit`() {
         val file = read(write(full))
 

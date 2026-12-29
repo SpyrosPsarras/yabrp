@@ -6,6 +6,7 @@ import yabrp.server.planner.LatLon
 import yabrp.server.planner.Route
 import yabrp.server.planner.RouteLeg
 import yabrp.server.planner.RouteStep
+import yabrp.server.planner.roads
 import yabrp.server.planner.turns
 import yabrp.shared.plan.Turn
 import yabrp.shared.plan.TurnLane
@@ -24,6 +25,30 @@ class OsrmTurnsTest {
         assertNull(read("""{"name":"Main Street","maneuver":{"type":"new name","modifier":"straight"}}"""))
         assertNull(read("""{"name":"Main Street","maneuver":{"type":"exit roundabout","modifier":"right","exit":2}}"""))
         assertNull(read("""{"name":"Main Street"}"""))
+    }
+
+    @Test
+    fun `the card gets what is on the sign`() {
+        val exit = read("""{"name":"","ref":"E 6","destinations":"180: Hurdal, Eidsvoll Verk","exits":"49","maneuver":{"type":"off ramp","modifier":"slight right"}}""")!!
+        assertEquals(listOf("180", "Hurdal", "49", null), listOf(exit.road, exit.toward, exit.exitNumber, exit.street))
+        val street = read("""{"name":"Main Street","maneuver":{"type":"turn","modifier":"left"}}""")!!
+        assertEquals(listOf(null, "Main Street", null), listOf(street.road, street.street, street.toward))
+        // In from the south, out to the west: three quarters around, and the road behind it counts.
+        fun json(text: String) = Json.parseToJsonElement(text).jsonObject
+        val round = turn(
+            json("""{"name":"Ring","ref":"162","maneuver":{"type":"roundabout","modifier":"right","exit":3,"bearing_before":0,"bearing_after":40}}"""),
+            json("""{"name":"","ref":"E 18; Ring 1","maneuver":{"type":"exit roundabout","modifier":"right","exit":3,"bearing_before":200,"bearing_after":270}}"""),
+        )!!
+        assertEquals(listOf("E 18", -90, 3), listOf(round.road, round.angle, round.exit))
+    }
+
+    @Test
+    fun `the road numbers begin where the road does`() {
+        val (a, b, c) = listOf(LatLon(60.0, 10.0), LatLon(60.01, 10.0), LatLon(60.03, 10.0))
+        fun route(vararg numbers: String?) = Route(listOf(a, b, c), listOf(RouteLeg(1.0, 1.0, 1.0, listOf(RouteStep(1.0, 1.0, listOf(a, b), road = numbers[0]), RouteStep(1.0, 1.0, listOf(b, c), road = numbers[1])))))
+        assertEquals(listOf(0 to "E 6", 1111 to "24"), roads(route("E 6", "24")).map { it.lineM.toInt() to it.number })
+        assertEquals(listOf(0 to "E 6"), roads(route("E 6", "E 6")).map { it.lineM.toInt() to it.number })
+        assertEquals(emptyList(), roads(route(null, null)))
     }
 
     @Test

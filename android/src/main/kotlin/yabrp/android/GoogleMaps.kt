@@ -29,7 +29,8 @@ fun GoogleMap.show(context: Context, scene: Scene, density: Float, dark: Boolean
     }
     if (scene.road.isNotEmpty()) {
         addPolyline(line(scene.road, c.routeEdge.toArgb(), 10f, 1f))
-        addPolyline(line(scene.road, c.route.toArgb(), 6f, 2f).apply { if (scene.estimate) pattern(listOf(Dot(), Gap(8 * density))) })
+        if (scene.parts.isNotEmpty()) scene.parts.forEachIndexed { i, part -> addPolyline(if (i % 2 == 1) line(part, c.routeNext.toArgb(), 8f, 2f) else line(part, c.route.toArgb(), 4f, 2.5f)) }
+        else addPolyline(line(scene.road, c.route.toArgb(), 6f, 2f).apply { if (scene.estimate) pattern(listOf(Dot(), Gap(8 * density))) })
         scene.failed.forEach { addPolyline(line(it, c.bad.toArgb(), 6f, 3f)) }
     }
     scene.crossings.forEach { sea ->

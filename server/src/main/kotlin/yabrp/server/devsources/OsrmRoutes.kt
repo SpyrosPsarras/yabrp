@@ -242,12 +242,12 @@ class OsrmRoutes(
     private fun leg(leg: JsonObject): RouteLeg {
         val limits = leg["annotation"]?.jsonObject?.let(::limits)
         var passed = 0.0
-        val steps = leg.getValue("steps").jsonArray.map { it.jsonObject }.filter { metres(it) > 0 }.map { step ->
+        val steps = leg.getValue("steps").jsonArray.map { it.jsonObject }.filter { metres(it) > 0 }.let { all -> all.mapIndexed { i, step -> step to all.getOrNull(i + 1) } }.map { (step, after) ->
             val from = passed
             passed += metres(step)
             val ferry = step.getValue("mode").jsonPrimitive.content == "ferry"
             val line = decodePolyline(step.getValue("geometry").jsonPrimitive.content)
-            RouteStep(metres(step), step.getValue("duration").jsonPrimitive.double * if (ferry) 1.0 else TIME_FACTOR, line, ferry, step["name"]?.jsonPrimitive?.content?.takeIf { ferry && it.isNotEmpty() }, turn = turn(step), pace = if (ferry) null else limits?.part(from, passed))
+            RouteStep(metres(step), step.getValue("duration").jsonPrimitive.double * if (ferry) 1.0 else TIME_FACTOR, line, ferry, step["name"]?.jsonPrimitive?.content?.takeIf { ferry && it.isNotEmpty() }, turn = turn(step, after), road = roadNumber(step), pace = if (ferry) null else limits?.part(from, passed))
         }
         val seconds = steps.sumOf { it.staticDurationS }
         return RouteLeg(metres(leg), seconds, seconds, steps)

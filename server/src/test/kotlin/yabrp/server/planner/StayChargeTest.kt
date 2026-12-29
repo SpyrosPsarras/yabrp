@@ -1,0 +1,181 @@
+package yabrp.server.planner
+
+import yabrp.shared.plan.ChargeNear
+import yabrp.shared.plan.ChargePoint
+import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.Preferences
+import yabrp.shared.plan.Stop
+import yabrp.shared.plan.StopKind
+import yabrp.shared.plan.VehiclePlug
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Charging during a stay, at a charger a short walk from a stop of the user. The car is [testCar] with 40 kW: 1 km is 0.5%,
+ * 1% takes 36 seconds at a fast charger and 144 at AC. A walk of 350 m takes 5.7 minutes each way.
+ */
+class StayChargeTest {
+    private val car = testCar.copy(dcKw = 40.0, chargeCurve = listOf(ChargePoint(0.0, 40.0), ChargePoint(100.0, 40.0)))
+    private val wishes = testLimits.copy(maxChargePercent = 100.0)
+    private val origin = stop(0.0, "Start")
+
+    // The car arrives with 65%. The rest needs 80% and 15% at the end.
+    private val mall = stop(50.0, "Mall").copy(stayMinutes = 65.0)
+    private val end = stop(210.0, "End")
+    private val mallCcs = charger("MallCCS", 50.0, 135.0, eastKm = 0.35)
+
+    // Arrival with 25%, a charge to 55% takes 18 minutes and the overhead 5.
+    private val road = charger("Road", 130.0, 150.0)
+
+    private fun ac(name: String, eastKm: Double, count: Int = 8) =
+        Charger("test:$name", name, at(50.0, eastKm), null, listOf(Connector(Plug.TYPE2, 11.0, count)), "test", "Test data", null)
+
+    private fun trip(vararg chargers: Charger, place: Stop = mall, to: Stop = end, start: Double = 90.0, preferences: Preferences = wishes) =
+        plan(origin, place, to, start = start, chargers = FakeChargers(*chargers), preferences = preferences, vehicle = car).also(::assertSafe)
+
+    /** Every arrival keeps its minimum, also the one at a charger near a stop. */
+    private fun assertSafe(plan: Plan) {
+        assertEquals(PlanStatus.OK, plan.status, plan.reason)
+        plan.stops.drop(1).forEach {
+            assertTrue(it.validStep && it.arrivalPercent!! >= it.minimumPercent!! - 1e-6, "${it.name} ${it.arrivalPercent}")
+        }
+    }
+
+    private fun walkMinutes(metres: Double) = 2 * metres * 1.3 / 80
+
+    @Test
+    fun `a long stay with a fast charger near it replaces a later charge stop`() {
+        val without = trip(road)
+        assertEquals(listOf("Start", "Mall", "Road", "End"), without.names)
+
+        val with = trip(road, mallCcs)
+        assertEquals(listOf("Start", "Mall", "End"), with.names)
+        val stop = with.stops[1]
+        assertEquals(StopKind.STOP, stop.kind)
+        assertEquals(mallCcs.id, stop.charger!!.id)
+        assertEquals(350, stop.walkM)
+        assertEquals(65.0, stop.stayMinutes!!, 1e-6)
+        assertEquals(mallCcs.position.lat, stop.lat, 1e-9)
+        assertEquals(mallCcs.position.lon, stop.lon, 1e-9)
+        // The car stands for the stay and the walk both ways, and charges as long as that lasts.
+        assertEquals(65 + walkMinutes(350.0), stop.chargeMinutes + stop.waitMinutes, 1e-6)
+        assertEquals(100.0, stop.departurePercent!!, 1e-6)
+        assertEquals(0.0, with.totals!!.chargeMinutes - stop.chargeMinutes, 1e-6)
+        // The stop at Road and its overhead are gone, the walk is not.
+        val saved = without.stops[2].chargeMinutes + 5 - walkMinutes(350.0)
+        assertEquals(saved, without.totals!!.totalMinutes - with.totals!!.totalMinutes, 0.2)
+        assertEquals(listOf(mallCcs.id), stop.chargersNear.map { it.charger.id })
+        // An alternative charges at the same place or not at all.
+        with.alternatives.forEach { assertTrue(it.stops[1].charger?.id in setOf(null, mallCcs.id)) }
+    }
+
+    @Test
+    fun `AC near the stop is enough when little energy is needed, and the shorter walk wins`() {
+        val chargers = arrayOf(ac("MallAC", 0.27), charger("MallFar", 50.0, 150.0, eastKm = 0.6).let { it.copy(connectors = it.connectors.map { c -> c.copy(count = 4) }) })
+        val plan = trip(*chargers, to = stop(170.0, "End"))
+        val stop = plan.stops[1]
+        assertEquals(listOf("Start", "Mall", "End"), plan.names)
+        assertEquals(VehiclePlug.TYPE2, stop.charger!!.plug)
+        assertEquals(270, stop.walkM)
+        assertEquals(listOf("MallAC", "MallFar"), stop.chargersNear.map { it.charger.name })
+    }
+
+    @Test
+    fun `the charger near a stop is the first that gets there in time, then a short walk, more plugs and a slow one`() {
+        val station = Charger("test:Both", "Both", at(50.0, 0.3), null, listOf(Connector(Plug.CCS2, 135.0, 2), Connector(Plug.TYPE2, 22.0, 2)), "test", "Test data", null)
+        val chargers = listOf(ac("Small", 0.32, count = 2), station, ac("Many", 0.35), charger("Far", 50.0, 150.0, eastKm = 0.55))
+        val place = at(50.0)
+        val stay = car.stayCharging(place, null, chargers, wishes) { _, metres -> Detour(metres * DETOUR_FACTOR, metres * DETOUR_FACTOR / DETOUR_MS, metres * 0.1) }!!
+        // Within 100 m the walk is the same, so the 8 plugs come first, then the slower ones.
+        assertEquals(listOf("Many" to VehiclePlug.TYPE2, "Small" to VehiclePlug.TYPE2, "Both" to VehiclePlug.TYPE2, "Both" to VehiclePlug.CCS2, "Far" to VehiclePlug.CCS2),
+            stay.shown.map { it.plugged.charger.name to it.plugged.plug })
+        val node = Node(StopKind.STOP, "Mall", place, 0, staySeconds = 65 * 60.0, stay = stay)
+        val levels = (5..100 step 5).map { it.toDouble() }
+        val options = stay.options(node, 40.0, 0.0, 65 * 60.0, 10.0, levels).associate { it.level to it.twin.during!!.plugged }
+        // AC at 10 kW adds about 31% in the stay and the walk, the fast plug of the station all that is left.
+        assertEquals("Many", options.getValue(65.0).charger.name)
+        assertEquals(VehiclePlug.CCS2, options.getValue(100.0).plug)
+        assertEquals("Both", options.getValue(100.0).charger.name)
+        // At the minimum the car cannot drive on to a charger. A short stay has no time, a full battery no room.
+        assertTrue(stay.options(node, 10.0, 0.0, 65 * 60.0, 10.0, levels).isEmpty())
+        assertTrue(stay.options(node, 40.0, 0.0, 19 * 60.0, 10.0, levels).isEmpty())
+        assertTrue(stay.options(node, 100.0, 0.0, 65 * 60.0, 10.0, levels).isEmpty())
+    }
+
+    @Test
+    fun `a short stay, a charger too far and one without a known power change nothing`() {
+        fun plain(plan: Plan) {
+            assertEquals(listOf("Start", "Mall", "Road", "End"), plan.names)
+            assertNull(plan.stops[1].charger)
+            assertNull(plan.stops[1].walkM)
+        }
+        val short = trip(road, mallCcs, place = mall.copy(stayMinutes = 10.0))
+        plain(short)
+        // The stop shows that it could charge with a longer stay.
+        assertEquals(listOf(mallCcs.id), short.stops[1].chargersNear.map { it.charger.id })
+
+        val far = trip(road, charger("Far", 50.0, 135.0, eastKm = 0.7))
+        plain(far)
+        assertTrue(far.stops[1].chargersNear.isEmpty())
+
+        plain(trip(road, mallCcs.copy(connectors = listOf(Connector(Plug.CCS2, ASSUMED_KW, 2, powerKnown = false)))))
+    }
+
+    @Test
+    fun `excluded and filtered chargers are never used near a stop`() {
+        fun plain(preferences: Preferences, charger: Charger = mallCcs) {
+            // Some filters leave out Road too, so the plan need not be valid.
+            val plan = plan(origin, mall, end, chargers = FakeChargers(road, charger), preferences = preferences, vehicle = car)
+            assertEquals(null, plan.stops[1].charger, "$preferences")
+            assertTrue(plan.stops[1].chargersNear.isEmpty())
+        }
+        plain(wishes.copy(excludedChargers = setOf(mallCcs.id)))
+        plain(wishes.copy(plugs = setOf(VehiclePlug.TYPE2)))
+        plain(wishes.copy(minPlugs = 3))
+        plain(wishes.copy(minChargerKw = 150.0))
+        plain(wishes.copy(avoidedNetworks = setOf("mallnet")), mallCcs.copy(network = "MallNet"))
+    }
+
+    @Test
+    fun `no means no, and a charger the user chose is used`() {
+        val no = trip(road, mallCcs, place = mall.copy(chargeNear = ChargeNear()))
+        assertEquals(listOf("Start", "Mall", "Road", "End"), no.names)
+        assertNull(no.stops[1].charger)
+        assertEquals(listOf(mallCcs.id), no.stops[1].chargersNear.map { it.charger.id })
+
+        // Nothing is needed on this short trip, and the user still wants to charge at the slow one.
+        val slow = ac("MallAC", 0.27)
+        val chosen = trip(mallCcs, slow, place = mall.copy(chargeNear = ChargeNear(slow.id)), to = stop(100.0, "End"))
+        assertEquals(slow.id, chosen.stops[1].charger!!.id)
+        assertTrue(chosen.stops[1].chargeMinutes > 0)
+        val automatic = trip(mallCcs, slow, to = stop(100.0, "End"))
+        assertNull(automatic.stops[1].charger)
+    }
+
+    @Test
+    fun `a battery that needs nothing or is full stays at a plain stop`() {
+        val short = trip(mallCcs, to = stop(120.0, "End"))
+        assertNull(short.stops[1].charger)
+        assertEquals(65.0, short.stops[1].waitMinutes, 1e-6)
+
+        // Above the maximum charge already, so the car charges at Road.
+        val near = charger("Near", 10.0, 135.0, eastKm = 0.35)
+        val full = trip(road, near, place = stop(10.0, "Mall").copy(stayMinutes = 65.0), to = stop(185.0, "End"), start = 95.0, preferences = testLimits)
+        assertEquals(listOf("Start", "Mall", "Road", "End"), full.names)
+        assertNull(full.stops[1].charger)
+    }
+
+    @Test
+    fun `two stays in one trip both charge`() {
+        val first = stop(50.0, "First").copy(stayMinutes = 65.0)
+        val second = stop(200.0, "Second").copy(stayMinutes = 60.0)
+        val chargers = FakeChargers(charger("A", 50.0, 135.0, eastKm = 0.3), charger("B", 200.0, 135.0, eastKm = -0.3))
+        val plan = plan(origin, first, second, stop(360.0, "End"), chargers = chargers, preferences = wishes, vehicle = car).also(::assertSafe)
+        assertEquals(listOf("Start", "First", "Second", "End"), plan.names)
+        assertEquals(listOf("test:A", "test:B"), plan.stops.subList(1, 3).map { it.charger!!.id })
+        assertEquals(listOf(300, 300), plan.stops.subList(1, 3).map { it.walkM })
+    }
+}

@@ -1,9 +1,12 @@
 package yabrp.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import yabrp.shared.api.ErrorCode
+import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
@@ -93,10 +96,24 @@ class PlanTextTest {
         assertEquals("No charger between km 210 and 340", problem(Plan(PlanStatus.INVALID, reason = "No charger between km 210 and 340"))!!.second)
         assertTrue(problem(Plan(PlanStatus.NOTFOUND))!!.second.isNotBlank())
         assertTrue("key" in problem(Plan(PlanStatus.ERROR, code = "GOOGLE_KEY_REJECTED"))!!.second)
-        assertTrue("charger" in problem(Plan(PlanStatus.ERROR, code = "CHARGER_DATA_EMPTY", reason = "x"))!!.second)
         assertTrue("log" in problem(Plan(PlanStatus.ERROR, code = "INTERNAL"))!!.second)
         assertTrue("did not answer" in problem(Plan(PlanStatus.ERROR, code = "SOURCE_UNAVAILABLE"))!!.second)
         assertTrue("SOMETHING_NEW" in problem(Plan(PlanStatus.ERROR, code = "SOMETHING_NEW"))!!.second)
+    }
+
+    @Test
+    fun `a search result says what sort of place it is`() {
+        assertEquals("City · Norway · 12 km", details(SearchResult("Trondheim, Norway", 63.4, 10.4, kind = "city"), "12 km"))
+        assertEquals("Norway", details(SearchResult("Trondheim, Norway", 63.4, 10.4), null))
+        assertNull(details(SearchResult("Trondheim", 63.4, 10.4), null))
+    }
+
+    @Test
+    fun `every code of the server has its own words`() {
+        val texts = ErrorCode.entries.associateWith { explain(it.name, null) }
+        texts.forEach { (code, text) -> assertFalse("$code has no words", code.name in text || "reported" in text) }
+        assertEquals("two codes share their words", texts.size, texts.values.toSet().size)
+        assertEquals("The server reported X.\nDetails: y", explain("X", "y"))
     }
 
     @Test
@@ -129,7 +146,7 @@ class PlanTextTest {
         val plan = Plan(PlanStatus.OK, stops = TRIP)
         assertNull(navigateBlocked(MapKey.READY, plan))
         assertTrue("Google key" in navigateBlocked(MapKey.NONE, plan)!!)
-        assertTrue("again" in navigateBlocked(MapKey.RESTART, plan)!!)
+        assertTrue("Restart" in navigateBlocked(MapKey.RESTART, plan)!!)
         assertTrue("plan" in navigateBlocked(MapKey.READY, Plan(PlanStatus.NOTFOUND))!!)
     }
 
@@ -174,6 +191,22 @@ class PlanTextTest {
         val totals = yabrp.shared.plan.PlanTotals(330_000.0, driveMinutes = 270.0, chargeMinutes = 27.6, totalMinutes = 302.6)
         val times = schedule(TRIP, totals, start).map { clock(it.first, start, zone) to clock(it.second, start, zone) }
         assertEquals(listOf("20:00" to "20:00", "21:35" to "22:07", "22:57" to "22:57", "Sun 01:02" to "Sun 01:02"), times)
+    }
+
+    @Test
+    fun `charging near a stop has no extra time, because the car is parked for the stay anyway`() {
+        val near = PlanCharger("test:a", "A", null, VehiclePlug.CCS2, 135.0, "Test")
+        val stops = listOf(
+            PlanStop(StopKind.ORIGIN, "Start", 60.0, 10.0, 0.0, 0.0, departurePercent = 90.0),
+            PlanStop(StopKind.STOP, "Mall", 60.5, 10.0, 50_000.0, 30.0, 60.0, 100.0, chargeMinutes = 20.0, waitMinutes = 56.4, charger = near, walkM = 350, stayMinutes = 65.0),
+            PlanStop(StopKind.CHARGER, "Road", 61.0, 10.0, 50_000.0, 30.0, 50.0, 80.0, chargeMinutes = 10.0, charger = near.copy(id = "test:b")),
+            PlanStop(StopKind.DESTINATION, "End", 61.5, 10.0, 50_000.0, 30.0, 50.0),
+        )
+        val totals = PlanTotals(150_000.0, driveMinutes = 90.0, chargeMinutes = 30.0, totalMinutes = 90 + 30 + 56.4 + 5)
+        val times = schedule(stops, totals, 0L).map { (it.first / 60_000.0) to (it.second / 60_000.0) }
+        assertEquals(30.0 + 76.4, times[1].second, 1e-3)
+        assertEquals(106.4 + 30 + 15, times[2].second, 1e-3)
+        assertTrue(stops[1].chargesNear && !stops[2].chargesNear)
     }
 
     @Test

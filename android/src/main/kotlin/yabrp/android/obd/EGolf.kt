@@ -38,6 +38,7 @@ const val DASHBOARD_FORMULA = "x 51 / 46 - 6.4"
 fun dashboardPercent(battery: Double): Double = ((battery * DASHBOARD_FACTOR + DASHBOARD_OFFSET) * 10).roundToInt().div(10.0).coerceIn(0.0, 100.0)
 
 const val MODE_ON = 1
+const val MODE_DC = 6
 private const val NEW_CAPACITY_AH = 111.0
 
 fun liveSample(utcMs: Long, mode: Int, values: Map<Value, Double>): LiveSample {
@@ -51,8 +52,8 @@ fun liveSample(utcMs: Long, mode: Int, values: Map<Value, Double>): LiveSample {
         power = if (voltage != null && current != null) voltage * current / 1000 else null,
         voltage = voltage,
         current = current,
-        isCharging = if (mode in listOf(3, 4, 6)) 1 else 0,
-        isDcfc = if (mode == 6) 1 else 0,
+        isCharging = if (mode in listOf(3, 4, MODE_DC)) 1 else 0,
+        isDcfc = if (mode == MODE_DC) 1 else 0,
         odometer = values[Value.ODOMETER],
         soh = values[Value.CAPACITY]?.let { it / NEW_CAPACITY_AH * 100 },
         battTemp = if (temperatures.isEmpty()) null else temperatures.average(),

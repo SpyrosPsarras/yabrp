@@ -1,5 +1,6 @@
 package yabrp.android.drive
 
+import kotlinx.coroutines.launch
 import android.Manifest
 import android.app.NotificationManager
 import android.content.Intent
@@ -20,6 +21,7 @@ import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -97,7 +99,10 @@ class DrivingTest {
         wait(1.0)
     }
 
-    private fun allow() = shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+    private fun allow() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+        app.model.setLocation(true)
+    }
 
     private fun goTo(km: Double) {
         val here = at(km)
@@ -120,8 +125,19 @@ class DrivingTest {
     }
 
     @Test
+    fun `without the yes of the user yabrp reads no location, also with the permission of Android`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        assertFalse(app.mayLocate || app.mayFollow)
+        driving.begin(roadPlan(), activity = null)
+        assertFalse(state.running)
+        app.model.setLocation(true)
+        assertTrue(app.mayLocate && app.mayFollow)
+    }
+
+    @Test
     fun `an approximate location is too little for a drive`() {
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        app.model.setLocation(true)
         driving.begin(roadPlan(), activity = null)
         assertFalse(state.running)
         assertTrue("precise" in state.message!!)
@@ -164,11 +180,32 @@ class DrivingTest {
         service.get().onStartCommand(Intent("yabrp.STOP"), 0, 2)
         wait(1.0)
         assertFalse(state.running)
+        assertNull("an estimate does not outlive its drive: the car may charge now", app.model.state.value.carBattery)
         assertTrue(shown.isStoppedBySelf)
         val place = driving.live.state.value
         goTo(2.0)
         assertEquals("GPS is off", place, driving.live.state.value)
         service.destroy()
+    }
+
+    @Test
+    fun `the map gets every position while somebody sees it, and the trip one each 5 seconds as before`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        driving.screenShows(phone = false)
+        val places = mutableListOf<Fix>()
+        val positions = mutableSetOf<yabrp.shared.geo.LatLon>()
+        for (second in 0 until 12) {
+            val here = at(second * 0.03)
+            for (provider in listOf("fused", "gps")) gps.simulateLocation(Location(provider).apply { latitude = here.lat; longitude = here.lon; accuracy = 5f; speed = 30f; bearing = 0f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+            wait(1.0)
+            driving.place.value?.let { if (places.lastOrNull() !== it) places += it }
+            state.position?.let { positions += it }
+        }
+        assertEquals("the map", 12, places.size)
+        assertEquals("speed and direction for the arrow", 30.0, places.last().speedMps!!, 0.01)
+        assertEquals("the trip, at 0, 5 and 10 s", 3, positions.size)
+        driving.screenHides()
     }
 
     @Test
@@ -294,6 +331,142 @@ class DrivingTest {
         assertTrue(LiveService.ongoing(app).extras.getCharSequence("android.title").toString().endsWith(" m: Turn right onto E 6"))
     }
 
+    @Test
+    fun `the note to unplug the dongle comes at an AC charge and when the car goes off at a charger, and never beside Read`() {
+        allow()
+        fun unplug() = notes.allNotifications.filter { it.extras.getCharSequence("android.text").toString() == "Unplug the dongle when you leave the car locked and charging." }.size
+        fun says(state: yabrp.android.obd.DongleState) { driving.dongle.show(state); wait(1.0) }
+        fun stopped(reason: yabrp.android.obd.StopReason) = says(yabrp.android.obd.DongleState.Stopped(reason, ""))
+        fun stand(km: Double) { driving.live.add(at(km).let { yabrp.shared.api.LiveSample(System.currentTimeMillis() / 1000.0, lat = it.lat, lon = it.lon, speed = 0.0) }); wait(1.0) }
+        driving.dongle.choose(yabrp.android.obd.PairedDongle("vLinker MC", "00:00:00:00:00:01"))
+        driving.begin(roadPlan(), activity = null)
+        goTo(98.0)
+        stopped(yabrp.android.obd.StopReason.CAR_OFF)
+        assertEquals("off, but not at a charger", 0, unplug())
+        says(yabrp.android.obd.DongleState.Reading)
+        stand(100.0)
+        assertTrue("$state", state.atCharger)
+        assertEquals("the car is on", 0, unplug())
+        stopped(yabrp.android.obd.StopReason.FAST_CHARGING)
+        assertEquals("yabrp offers to read", 0, unplug())
+        for (reason in listOf(yabrp.android.obd.StopReason.CAR_OFF, yabrp.android.obd.StopReason.CAR_OFF_OR_CHARGING, yabrp.android.obd.StopReason.AC_CHARGING)) {
+            stopped(reason)
+            assertEquals("$reason", 1, unplug())
+            says(yabrp.android.obd.DongleState.Reading)
+            assertEquals("it reads", 0, unplug())
+        }
+        stopped(yabrp.android.obd.StopReason.AC_CHARGING)
+        driving.dongle.readWhileCharging(true)
+        wait(1.0)
+        assertEquals("switched on at the charger, so the note goes at once", 0, unplug())
+        driving.dongle.readWhileCharging(false)
+        // Switched on it tried to read, so the state is another one now.
+        stopped(yabrp.android.obd.StopReason.AC_CHARGING)
+        assertEquals(1, unplug())
+        stopped(yabrp.android.obd.StopReason.CAR_OFF)
+        driving.end()
+        wait(1.0)
+        assertEquals("the car is still off at the charger", 1, unplug())
+
+        // At home the car is still on when the drive ends, and the plug comes after it.
+        driving.begin(roadPlan(), activity = null)
+        says(yabrp.android.obd.DongleState.Reading)
+        goTo(179.0)
+        assertEquals("on the road", 0, unplug())
+        stand(180.0)
+        assertTrue("$state", state.arrived)
+        assertEquals(1, unplug())
+        stopped(yabrp.android.obd.StopReason.FAST_CHARGING)
+        assertEquals("the destination is a fast charger, and yabrp offers to read", 0, unplug())
+        says(yabrp.android.obd.DongleState.Reading)
+        driving.end()
+        wait(1.0)
+        assertEquals("also after the drive", 1, unplug())
+        driving.dongle.readWhileCharging(true)
+        wait(1.0)
+        assertEquals("the switch is on", 0, unplug())
+        driving.dongle.readWhileCharging(false)
+        driving.dongle.choose(null)
+    }
+
+    @Test
+    fun `on a ferry the notification tells no turn of the road after it`() {
+        val plan = roadPlan(endKm = 240, ferry = 40..60).run { copy(plan = plan.copy(turns = listOf(Turn(70_000.0, "Turn right", "turn", "right")))) }
+        demoUntil(DemoKind.NORMAL, plan) { (it.status?.distanceM ?: 0.0) > 45_000 }
+        assertTrue(state.atPort)
+        val title = LiveService.ongoing(app).extras.getCharSequence("android.title").toString()
+        assertTrue(title, "Turn" !in title && "Battery" in title)
+    }
+
+    @Test
+    fun `Skip on the car screen leaves the charge stop out, and nothing leads back to it`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        along((0..12).map { at(99.0 + it * 0.08) })
+        val screen = car().second
+        fun tap(title: String) = (screen.onGetTemplate() as NavigationTemplate).actionStrip!!.actions.first { it.title.toString() == title }.onClickDelegate!!.sendClick(object : androidx.car.app.OnDoneCallback {})
+        assertEquals(1, state.status!!.chargeStop)
+        tap("Skip")
+        assertNull("the tracker knows it", state.status!!.chargeStop)
+        assertEquals("End", state.ahead.first().name)
+        along((1..15).map { at(100.0 + it * 0.1) })
+        assertFalse(state.missed)
+        assertNull(state.status!!.passedChargeStop)
+    }
+
+    /** A fix every second on this line of the plan. */
+    private fun along(points: List<yabrp.shared.geo.LatLon>, kmh: Double = 50.0) = points.forEach {
+        org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(driving, "add", org.robolectric.util.ReflectionHelpers.ClassParameter.from(yabrp.shared.api.LiveSample::class.java, yabrp.shared.api.LiveSample(++fixes, 40.0, speed = kmh, lat = it.lat, lon = it.lon)))
+        wait(1.0)
+    }
+    private var fixes = 5_000.0
+
+    @Test
+    fun `whoever drives past the charger hears it, and the way back is asked for at once`() {
+        allow()
+        val asked = java.util.concurrent.CopyOnWriteArrayList<yabrp.shared.api.ReplanRequest>()
+        yabrp.android.TinyServer { call ->
+            when {
+                "/replan" in call.line -> { asked += yabrp.android.json.decodeFromString<yabrp.shared.api.ReplanRequest>(call.body); 200 to yabrp.android.json.encodeToString(inAndOut().copy(id = "back")) }
+                "/chargers" in call.line -> 200 to yabrp.android.json.encodeToString(listOf(20.0 to 900.0, 150.0 to 480.0, 150.0 to 300.0).mapIndexed { i, (kw, far) -> yabrp.shared.api.FoundCharger(yabrp.shared.plan.PlanCharger(if (i == 2) "Charger A" else "c$i", "Other $i", "Net", yabrp.shared.plan.VehiclePlug.CCS2, kw, "", 4), 60.35, 10.0, 0.0, far) }.filter { it.charger.powerKw >= yabrp.android.json.decodeFromString<yabrp.shared.api.ChargerSearch>(call.body).minKw })
+                "/status" in call.line -> 200 to """{"version":"1","sources":"dev","chargers":10}"""
+                "/vehicles/catalogue" in call.line -> 200 to yabrp.android.json.encodeToString(listOf(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019")))
+                else -> 200 to call.body
+            }
+        }.use { server ->
+            app.model.connect(server.url, "x")
+            wait(1.0)
+            driving.begin(inAndOut(), activity = null)
+            // On the road that passes the charger the first time: near it, but not at it.
+            along(listOf(38.5, 38.7, 38.9).map { at(it) } + listOf(0.1, 0.3, 0.5).map { at(39.0, it) })
+            assertFalse("the road itself goes by", state.missed)
+            assertNotNull(state.goal())
+            along(listOf(at(39.2, 0.6), at(39.3, 0.5), at(39.2, 0.4), at(39.13, 0.4)))
+            assertFalse(state.missed)
+            // Straight on over the fields, past it.
+            along((1..6).map { at(39.12 - it * 0.1, 0.4) })
+            val back = asked.mapNotNull { it.via }
+            assertEquals("$asked", listOf("Charger A"), back.map { it.label }.distinct())
+            assertTrue(back.first().chargeHere)
+            assertEquals("no question", "back", state.plan!!.id)
+
+            // The charger is not there: one tap for the list, and one for another charger.
+            driving.notHere(state.plan!!.plan.stops[1])
+            settle()
+            assertEquals("not the same one, and none that is much slower", listOf("Other 1"), driving.elsewhere.value!!.found!!.map { it.charger.name })
+            asked.clear()
+            var questions = 0
+            val watch = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { driving.live.state.collect { if (it.offer != null) questions++ } }
+            driving.goTo(driving.elsewhere.value!!.found!!.single())
+            settle()
+            watch.cancel()
+            assertEquals("the driver chose, so there is no question, not for a moment", 0, questions)
+            assertEquals("Other 1", asked.first { it.via != null }.via!!.label)
+            assertEquals(setOf("Charger A"), asked.first { it.via != null }.without)
+            assertFalse(state.asks)
+        }
+    }
+
     // The car screen
 
     private fun car(): Pair<TestCarContext, DriveScreen> {
@@ -338,7 +511,7 @@ class DrivingTest {
         demoUntil(DemoKind.NORMAL, turning()) { (it.status?.distanceM ?: 0.0) > 5_000 }
         assertEquals(1, host.navigationStartedCount)
         val trip = host.tripsSent.last()
-        assertEquals("Turn right onto E 6", trip.steps.single().cue.toString())
+        assertEquals("the sign, and not a sentence", "E 6", trip.steps.single().cue.toString())
         assertEquals("Charger A", trip.destinations.single().name.toString())
         val note = LiveService.ongoing(app)
         assertEquals("navigation", note.category)
@@ -471,11 +644,11 @@ class DrivingTest {
         wait(2.0)
         driving.paused.value = true
         val target = yabrp.android.percent(state.plan!!.plan.stops[1].departurePercent!!)
-        assertEquals("At the charger, charge to $target", carText(state).title)
+        assertEquals("Arrived, charge to $target", carText(state).title)
         assertTrue(carText(state).text, "Battery" in carText(state).text)
         val offer = Offer(roadPlan(chargerKm = 60, endKm = 120).copy(id = "p2"), emptyList(), emptyList(), -12.0, untilM = 1e9, fromM = 0.0, sinceUtc = 0.0, null)
         val asked = carText(state.copy(offer = offer))
-        assertTrue(asked.title, asked.title.startsWith("At the charger, "))
+        assertTrue(asked.title, asked.title.startsWith("Arrived, "))
         assertEquals("12 min longer. Charge longer at the same chargers", asked.text)
         val now = state.status!!.batteryPercent.toInt()
         driving.live.type(now)

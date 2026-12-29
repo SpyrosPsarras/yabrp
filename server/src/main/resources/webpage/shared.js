@@ -26,9 +26,9 @@ function decode(line) {
 function stopCard(stop) {
   const { charger } = stop
   return h('li', {},
-    h('b', {}, stop.name), charger && h('p', { class: 'small' }, [charger.network !== stop.name && charger.network, `${Math.round(charger.powerKw)} kW`].filter(Boolean).join(', ')),
+    h('b', {}, stop.name), charger && h('p', { class: 'small' }, [charger.network !== stop.name && charger.network, charger.powerKnown === false ? '? kW' : `${Math.round(charger.powerKw)} kW`].filter(Boolean).join(', ')),
     h('p', { class: 'small' }, [stop.arriveMs && `Arrives ${clock(stop.arriveMs)}`, stop.leaveMs && `leaves ${clock(stop.leaveMs)}`].filter(Boolean).join(', ')),
-    h('p', { class: 'small muted' }, [stop.arrivalPercent != null && `Battery ${stop.arrivalPercent}% on arrival`, charger && `${minutes(stop.chargeMinutes)} charging to ${stop.departurePercent}%`].filter(Boolean).join(', ')))
+    h('p', { class: 'small muted' }, [stop.arrivalPercent != null && `Battery ${stop.arrivalPercent}% on arrival`, charger && `${charger.powerKnown === false ? '~' : ''}${minutes(stop.chargeMinutes)} charging to ${stop.departurePercent}%`].filter(Boolean).join(', ')))
 }
 
 function show(plan) {
