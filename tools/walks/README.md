@@ -14,7 +14,7 @@ It runs by hand (Actions, Walks, Run workflow), on a pull request with the label
 | `drive` | Plans with search, a stop at the shops and a charge stop, starts the drive, misses an exit and comes back, arrives at the charger with a low battery, charges without values for longer than planned, then with values, drives on to the shops and to the destination |
 | `big` | `drive` in landscape, with the largest letters of Android (font scale 2) |
 | `slow` | Plans on N3 of `docs/development.md` (100 kbit/s, 500 ms). When the app asks for a new road after the missed exit, the answer is cut halfway: the phone changes from Wi-Fi to mobile data and nothing passes for 25 s. The new road must arrive whole afterwards |
-| `demo` | The demo of debug builds at 1x, 5x, 20x and 100x. 8 s of each as frames 100 ms apart (`frames/<pace>/strip.png`). The screen must change in at least a quarter of them |
+| `demo` | The demo of debug builds at 1x, 5x, 20x and 100x. 6 s of each as frames 100 ms apart (`frames/<pace>/strip.png`). The screen must change in at least a quarter of them |
 | `interrupt` | On the way to the charge stop: screen off for 35 s, Settings in front for 35 s, then the app killed as Android does when it needs the memory, and opened again. The drive must go on with its battery and its next stop, and the charge stop must still be open when the car gets there |
 
 Each step checks what can fail: texts on the screen, no crash or ANR in logcat, no `ERROR` in the server log. It keeps a

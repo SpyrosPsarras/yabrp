@@ -45,13 +45,14 @@ jobs:
           key: walk-old-${{ steps.old.outputs.tag }}-1
       - if: steps.cache.outputs.cache-hit == 'true'
         run: mkdir -p ~/.android && cp walk-old/debug.keystore ~/.android/debug.keystore
-      - run: ./gradlew :server:installDist :android:assembleDebug
+      # Google's copy of Maven Central first, see ci.yml
+      - run: ./gradlew :server:installDist :android:assembleDebug -I .github/gradle/mirror.init.gradle.kts
       - if: steps.cache.outputs.cache-hit != 'true'
         env:
           TAG: ${{ steps.old.outputs.tag }}
         run: |
           git worktree add ../old "$TAG"
-          (cd ../old && ./gradlew :android:assembleDebug)
+          (cd ../old && ./gradlew :android:assembleDebug -I "$GITHUB_WORKSPACE/.github/gradle/mirror.init.gradle.kts")
           mkdir -p walk-old
           cp ../old/android/build/outputs/apk/debug/android-debug.apk walk-old/old.apk
           cp ~/.android/debug.keystore walk-old/debug.keystore

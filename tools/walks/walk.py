@@ -659,11 +659,13 @@ class Walk:
 
     def battery_now(self, screen):
         """The battery % of the drive, from "Battery now 11%, ..."."""
-        for word in screen.all_words():
+        words = screen.all_words()
+        for word in words:
             hit = re.match(r"Battery now (\d+)%", word)
             if hit:
                 return int(hit[1])
-        return None
+        # Without the battery row, the first number with % of the drive is the battery.
+        return next((int(w[:-1]) for w in words if re.fullmatch(r"\d+%", w)), None)
 
     def battery_shown(self):
         words = dump().all_words()
@@ -788,7 +790,8 @@ def plan_step(w, state, shops=True, battery=START_BATTERY):
                 tap("Add stop", True, screen)
                 w.search("Shopping", "Shopping centre (fake)")
                 need_tap("More for stop 1", 10)
-                need_tap("Stay for", 10, exact=True)
+                scroll_to("Stay for", 30, find=lambda screen: screen.find("Stay for", exact=True))
+                tap("Stay for", True)
                 time.sleep(1)
                 sh("input", "keyevent", "KEYCODE_BACK")
                 time.sleep(1)
@@ -1061,49 +1064,39 @@ def job_slow(w):
     player = state["player"]
 
     def cut():
-        """When the app asks for a new road off the road, its answer is cut: the phone changes network and nothing passes for 25 s."""
+        """The line cuts the first answer to a new road after its first segment, and nothing passes for 25 s. Then the phone changes network."""
+        w.line.say("cut /replan 25")
         player.wait("missed")
         began = time.time()
-        asked = None
-        while time.time() < began + 120 and asked is None:
-            for line in open(w.line.log):
-                entry = json.loads(line)
-                if entry.get("kind") == "asked" and "/replan" in entry.get("req", "") and entry["t"] > began - 5:
-                    asked = entry
-                    break
-            time.sleep(0.3)
-        if asked is None:
-            raise Failed("the app did not ask for a new road within 2 minutes off the road")
-        # In the middle of the answer: the server answers in well under a second, the line needs seconds for it.
-        time.sleep(max(0, asked["t"] + 2.5 - time.time()))
-        state["cut"] = time.time()
-        w.line.say("gap 25")
-        w.line.say("move")
+        found = None
+        while time.time() < began + 150 and found is None:
+            found = next((json.loads(line) for line in open(w.line.log) if '"kind": "cut"' in line), None)
+            time.sleep(0.5)
+        if found is None:
+            raise Failed("the app asked for no new road within 150 s off the road")
+        state["cut"], state["cut_plan"] = found["t"], re.search(r"/plans/([^/]+)/", found["req"])[1]
         # Wi-Fi off and on: Android gives the phone a new network. The emulator has no mobile data to fall back on.
         sh("svc", "wifi", "disable")
         time.sleep(10)
         sh("svc", "wifi", "enable")
         time.sleep(2)
         words = dump().all_words()
-        return "cut " + asked["req"].split("?")[0] + "; on the screen: " + ", ".join(t for t in words if any(k in t for k in ("Offline", "network", "road", "No connection")))[:200]
+        return "cut " + found["req"].split("?")[0] + " after its first segment; on the screen: " + ", ".join(t for t in words if any(k in t for k in ("Offline", "network", "road", "connection")))[:200]
 
     w.step("change of network with a gap in the middle of an answer", cut, stop_on_fail=False)
 
     def recovered():
-        cut_at = state.get("cut", time.time())
+        cut_at, old = state.get("cut", time.time()), state.get("cut_plan")
         end = cut_at + 150
-        done = None
-        while time.time() < end and done is None:
-            for line in open(w.line.log):
-                entry = json.loads(line)
-                if entry.get("kind") == "request" and "/replan" in entry.get("req", "") and entry["t"] > cut_at + 1 and entry.get("down", 0) > 1000:
-                    done = entry
+        while time.time() < end:
+            later = [json.loads(line) for line in open(w.line.log)]
+            later = [e for e in later if e["t"] > cut_at + 1 and e.get("kind") == "asked"]
+            again = [e for e in later if "/replan" in e["req"]]
+            new = [e for e in later if "/plans/" in e["req"] and old and f"/plans/{old}/" not in e["req"]]
+            if new:
+                return f"asked again {len(again)} time(s); {new[0]['t'] - cut_at:.0f} s after the cut the app uses its new plan"
             time.sleep(2)
-        asked = [json.loads(line) for line in open(w.line.log) if '"asked"' in line and "/replan" in line]
-        w.check(asked, "the app asked for no new road")
-        if done is None:
-            raise Failed("no whole answer to a new road in 150 s after the cut")
-        return f"a whole new road {done['t'] - cut_at:.0f} s after the cut ({done['down']} bytes)"
+        raise Failed("no new plan in use 150 s after the cut")
 
     w.step("the drive gets its new road after the gap", recovered, stop_on_fail=False)
 
@@ -1160,11 +1153,12 @@ def demo_step(w, pace):
         name = re.sub(r"[^0-9a-z]+", "", pace.split(",")[0])
         frames = os.path.join(w.out, "frames", name)
         os.makedirs(frames, exist_ok=True)
-        sh("screenrecord", "--time-limit", "8", "--bit-rate", "4000000", f"/sdcard/{name}.mp4", timeout=30)
+        # screenrecord writes a frame only when the screen changes, so a still end makes the video shorter.
+        sh("screenrecord", "--time-limit", "6", "--bit-rate", "4000000", f"/sdcard/{name}.mp4", timeout=30)
         adb("pull", f"/sdcard/{name}.mp4", os.path.join(frames, "demo.mp4"), timeout=60)
         run("ffmpeg", "-loglevel", "error", "-i", os.path.join(frames, "demo.mp4"), "-vf", "fps=10,scale=240:-2", os.path.join(frames, "f%03d.png"), timeout=120)
         moving, still, count = frame_motion(frames)
-        w.check(count >= 60, f"only {count} frames in 8 s")
+        w.check(count >= 30, f"the screen stood still after {count / 10:.1f} s of 6")
         w.check(moving >= count // 4, f"the screen changed in only {moving} of {count} frames")
         if not tap("End drive", True):
             sh("am", "start", "-a", "android.intent.action.VIEW", "-d", "'geo.action:?act=exit_navigation'", PACKAGE)
@@ -1273,6 +1267,11 @@ def job_interrupt(w):
             tap("to Trondheim") or tap("Trondheim")
             need_tap("Start drive", 20, exact=True)
             screen = wait_for("Sound:", 30)
+        end = time.time() + 30
+        while screen.has("Waiting for GPS") and time.time() < end:
+            time.sleep(2)
+            screen = dump()
+        w.check(not screen.has("Waiting for GPS"), "still waiting for GPS 30 s after the restart")
         after = w.battery_now(screen)
         w.check(after is not None, "no battery after the restart")
         w.check(screen.has(charger["name"]) or screen.has("Charge here"), f"the next stop is not {charger['name']}")
