@@ -210,6 +210,7 @@ class Line(toPort: Int, net: Net, seed: Long = 1, private val tlsRtts: Int = 1) 
         private val queues = LinkedHashMap<Link, ArrayDeque<ByteArray>>()
         private var last: Link? = null
         private var clockMs = 0.0
+        private var idle = true
         @Volatile
         private var stopped = false
 
@@ -239,6 +240,7 @@ class Line(toPort: Int, net: Net, seed: Long = 1, private val tlsRtts: Int = 1) 
                     return@synchronized Triple(pick.key, pick.value.removeFirst(), pick.value.size)
                 }
                 val soonest = queues.entries.filter { it.value.isNotEmpty() }.minOfOrNull { it.key.readyAt }
+                idle = true
                 lock.wait(if (soonest == null) 100 else max(1.0, minOf(soonest - t, 100.0)).toLong())
             }
             null
@@ -249,7 +251,9 @@ class Line(toPort: Int, net: Net, seed: Long = 1, private val tlsRtts: Int = 1) 
                 val (link, chunk, behind) = next() ?: break
                 val net = net
                 val sendMs = (chunk.size + HEADERS) * 8_000.0 / if (isDown) net.downBps else net.upBps
-                clockMs = signal(max(clockMs, now())) + sendMs
+                // A busy line goes on from its last segment, so a sleep that took longer on a busy machine costs no rate.
+                clockMs = signal(if (idle) max(clockMs, now()) else clockMs) + sendMs
+                idle = false
                 var arrive = clockMs + net.rttMs / 2.0
                 if (chunk !== EOF && lost()) {
                     // Sent again: a round trip later after three duplicate ACKs, or after a probe at the end of a burst.
