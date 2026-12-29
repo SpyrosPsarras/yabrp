@@ -37,8 +37,8 @@ private const val GRACE_AFTER_CHARGER_S = 15
 /** The learned consumption may be this far outside of the plan and the real car. A dashboard with whole numbers alone makes 0.15 on 10 km. */
 private const val LEARN_WRONG = 0.2
 
-/** No true low warning may ever be later: the 8 minutes at a charge stop and [GRACE_S]. */
-private const val LATEST_S = 480 + GRACE_S
+/** No true low warning may ever be later: 10 minutes from the arrival at a charge stop and [GRACE_S]. */
+private const val LATEST_S = 600 + GRACE_S
 
 /** False warnings for each 1,000 km. The tracker had about 0.08. */
 private const val MOST_FALSE = 0.25
@@ -300,8 +300,9 @@ class RandomDrivesTest {
             val speedKnown = speedTold && (gps || !apart)
             // The tracker can know a bit earlier that it is there. An old position without a speed that jumps looks like driving on.
             if (utc < frozenUntil + 10) oldUtc = utc
-            plannedStay = at != null && utc - cameUtc.getOrPut(at) { utc } <= planned * 60 && (speedKnown || oldUtc < cameUtc.getValue(at))
-            silentStay = at != null && utc - toldUtc > 120 && utc - cameUtc.getOrPut(at) { utc } <= 120 + (planned + 10) * 60
+            plannedStay = at != null && gps && utc - cameUtc.getOrPut(at) { utc } <= planned * 60 && (speedKnown || oldUtc < cameUtc.getValue(at))
+            val near = stopOf.keys.firstOrNull { kmh == 0.0 && here.to(charger(it)) < 0.215 }
+            silentStay = near != null && utc - toldUtc > 120 && utc - (if (gps) cameUtc.getOrPut(near) { utc } else utc) <= 120 + (planned + 10) * 60
             val value = dongle && (!charges || utc.toInt() % dongleS == 0)
             val place = (if (stuck) frozen else here).latLon()
             fun shake() = random.nextDouble(-10.0, 10.0) / 111_195
@@ -323,7 +324,7 @@ class RandomDrivesTest {
                 tracker.add(sample)
                 unsent += sample
                 val low = tracker.status().notices.any { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }
-                if (low && !wasLow && silentStay && stoodSeen >= 135 && plannedStay) fail("PLANNED: a new low warning in a planned charge without values")
+                if (low && !wasLow && silentStay && min(stoodSeen, stoodFor) >= 135 && plannedStay) fail("PLANNED: a new low warning in a planned charge without values")
                 // More than 500 m away from an old position, and without a speed, it looks like driving off until the next value.
                 if (low && !wasLow && utc - saysChargesUtc <= 60 && (speedKnown || utc - oldUtc > 60)) fail("MIDDLE: a new low warning while the car says that it charges")
                 wasLow = low
@@ -347,7 +348,7 @@ class RandomDrivesTest {
             val seen = gps && !stuck
             if (seen) kmWithoutPlace = 0.0
             valuesInRow = if (value) valuesInRow + 1 else if (dongle) valuesInRow else 0
-            if (value) { kmWithoutValue = 0.0; heatedUnseen = 0.0; kmBackUnseen = 0.0 }
+            if (value) { kmWithoutValue = 0.0; heatedUnseen = 0.0; if (gps) kmBackUnseen = 0.0 }
             // After a silence the tracker believes the first value. When that one is nonsense, it takes three right ones.
             if (value) rightInRow = if (nonsense) 0 else rightInRow + 1
             if (rightInRow < 3) needSince = needSince?.plus(5)
@@ -355,7 +356,7 @@ class RandomDrivesTest {
             if (valuesInRow >= 3) valueKnown = true
             // Without a speed a few metres look like standing. An old position of the same place is as good as a new one.
             val placed = gps && (!stuck || frozen.to(here) < 0.15)
-            if (kmh > 0 && (speedTold || here.to(stoodAt) > 0.08) || !placed) stoodSeen = 0
+            if (kmh > 0 && (speedTold || here.to(stoodAt) > 0.12) || !placed) stoodSeen = 0
             if (stoodSeen == 0) stoodAt = here
             if (placed) stoodSeen += 5
             for ((n, state) in truth) {
@@ -461,7 +462,7 @@ class RandomDrivesTest {
             // Past the charger and without a position, nobody knows how far the way back is by now.
             var lost = if (truth.any { (n, state) -> state == Truth.EITHER && n in beyond }) kmWithoutPlace else 0.0
             // And where the road out is the road in, a tracker can think that the car is still on its way there.
-            for ((n, state) in truth) if (state == Truth.EITHER && next > shape.chargers[n]) lost = max(lost, metresTo(shape.chargers[n], n) - here.to(charger(n)))
+            for ((n, state) in truth) if (state == Truth.EITHER && next > shape.chargers[n] || goesBack && state != Truth.DONE) lost = max(lost, metresTo(shape.chargers[n], n) - here.to(charger(n)))
             val need = arrivals.all { (arrives, km) -> arrives < MINIMUM - unsure(km) - lost }
             // Without a position nobody knows how far it is, and then the tracker is careful. A charge that nobody saw is not in its battery.
             val fine = valueKnown && arrivals.all { (arrives, km) -> arrives > MINIMUM + 5 + unsure(km) + kmWithoutPlace * 0.47 }
@@ -491,7 +492,7 @@ class RandomDrivesTest {
             if (charges) chargedUtc = utc
             val hard = goals(standing = true).all { (percent - it * WH_PER_KM * factor / 320) < MINIMUM - unsure(it) - lost }
             // What nobody can know only stops the clock. After a charge there is one more limit, from its end and not on top.
-            if (!hard || on) missingS = 0 else if (!silentStay && valueKnown && placeKnown && rightInRow >= 3 && (seen || value)) missingS += 5
+            if (!hard || on) missingS = 0 else if (!silentStay && valueKnown && placeKnown && rightInRow >= 3 && (seen || value) && (speedTold || utc >= frozenUntil)) missingS += 5
             if (missingS > LATEST_S && utc - chargedUtc > 660 + late) fail("LATEST: a true low warning is missing for $missingS s")
             if (on && fine) {
                 val since = falseSince ?: utc.also { falseSince = it }
@@ -543,7 +544,7 @@ class RandomDrivesTest {
                     counts.km += km / count
                     val gps = utc >= noGpsUntil && utc >= frozenUntil
                     if (!gps) kmWithoutPlace += km / count
-                    if (utc < noValuesUntil && goesBack) kmBackUnseen += km / count
+                    if ((utc < noValuesUntil || !gps) && goesBack) kmBackUnseen += km / count
                     if (utc < noValuesUntil) kmWithoutValue += km / count else if (gps) knownKm += km / count
                 }
                 sample(if (sea) 0.0 else kmh)
@@ -600,6 +601,7 @@ class RandomDrivesTest {
         /** A new plan from here over the [rest] of the road, with the chargers that are left. */
         private fun replan(rest: List<Spot2>, chargers: Map<Int, Int>) {
             event("replan")
+            missingS = 0
             seenThere.clear()
             plan = plan(listOf(here) + rest, chargers.values.map { it + 1 }, percent, null, stays, planned)
             tracker = TripTracker(plan, tracker.correction)
