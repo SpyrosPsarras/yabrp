@@ -278,6 +278,8 @@ test('shows the drives against the plan, and forgets one and all', async ({ page
   await expect(dialog.getByRole('heading', { level: 2 })).toContainText('2 drives')
   const first = dialog.getByRole('button', { name: /^Oslo \(fake\) to Lillehammer \(fake\)/ })
   await expect(first).toContainText('−3%')
+  // When the last values came.
+  await expect(first).toContainText(/\d\d:\d\d–\d\d:\d\d/)
   await picture(page, 'drives')
   await first.click()
   await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Oslo (fake) to Lillehammer (fake)')
@@ -304,6 +306,9 @@ test('learns the charging speed, and resets it', async ({ page, request }) => {
   await call(request, '/telemetry', charge)
   await before(page, [])
   await page.goto('/')
+  // The last value is half an hour old, as the phone sends them, and the button says so.
+  await expect(page.locator('[data-key="battery from the car"]')).toHaveText(/^50% · 3[01] min ago$/)
+  await picture(page, 'battery-age')
   await page.getByRole('button', { name: 'Vehicle settings' }).click()
   const speed = page.getByRole('dialog').getByText('95%', { exact: true })
   await speed.scrollIntoViewIfNeeded()

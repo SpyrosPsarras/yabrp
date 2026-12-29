@@ -543,7 +543,7 @@ async function openDrives() {
       : [subhead(drives.length ? count(drives.length, 'drive') : 'No drives yet', 'Each drive with the app, with its battery at the end against the plan. A demo is not. The server keeps a drive a year and the live values 30 days, without any position. They are in its backup.'),
         drives.length > 0 && h('div', { class: 'list' }, drives.map(drive => {
           const row = item('route', `${shortName(drive.from)} – ${shortName(drive.to)}`, against(drive.endPercent - drive.endExpectedPercent), () => openDrive(drive.id))
-          row.querySelector('.grow').append(h('span', { class: 'muted small', style: 'display: block' }, new Date(drive.startUtc * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })))
+          row.querySelector('.grow').append(h('span', { class: 'muted small', style: 'display: block' }, `${new Date(drive.startUtc * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}–${clock(drive.endUtc * 1000)}`))
           row.setAttribute('aria-label', `${shortName(drive.from)} to ${shortName(drive.to)}, ${when(drive.startUtc)}, ${againstText(drive.endPercent - drive.endExpectedPercent)}`)
           return row
         })),
@@ -554,7 +554,8 @@ async function openDrive(id) {
   const details = await api(`/drives/${encodeURIComponent(id)}`).catch(error => ({ failed: error.message }))
   openDialog(() => details.failed ? { title: 'Drive', side: true, content: message({ title: 'The drive is missing', text: details.failed }) } : {
     title: `${shortName(details.drive.from)} to ${shortName(details.drive.to)}`, side: true, content: [
-      h('p', { class: 'note' }, when(details.drive.startUtc)),
+      // The last values can come up to 30 minutes late, so the end says how old they are.
+      h('p', { class: 'note' }, `${when(details.drive.startUtc)}–${clock(details.drive.endUtc * 1000)}`),
       h('dl', { class: 'grid' }, [['Distance', km(details.drive.metres)], ['Battery', `${percent(details.drive.startPercent)} → ${percent(details.drive.endPercent)}`],
         ['Against the plan', against(details.drive.endPercent - details.drive.endExpectedPercent), againstText(details.drive.endPercent - details.drive.endExpectedPercent)]]
         .map(([name, value, said]) => h('div', {}, h('dt', {}, name), h('dd', {}, h('span', { 'aria-hidden': said ? 'true' : null }, value), said && h('span', { class: 'hidden' }, said))))),
@@ -895,14 +896,21 @@ const heading = text => h('h1', { tabindex: -1 }, text)
 const vehicleCard = () => card(
   h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, [carName() ?? 'Choose your car', load()?.name.toLowerCase()].filter(Boolean).join(', ')), round('settings', 'Vehicle settings', () => openDialog(kept.car ? vehiclePage : carPage()))),
   batterySlider('Battery now'),
-  fromCar && Math.round(fromCar.soc) !== kept.battery && withLabel(button('secondary', 'battery from the car', () => { kept.battery = Math.round(fromCar.soc); keep(); render(true) }, icon('car'),
-    `${percent(fromCar.soc)} · ${fromCar.age < 90 ? 'now' : minutes(fromCar.age / 60)}`), `Use ${percent(fromCar.soc)}, read from the car, ${fromCar.age < 90 ? 'just now' : `${minutes(fromCar.age / 60)} ago`}`))
+  fromCar && Math.round(fromCar.soc) !== kept.battery && (() => {
+    // The phone sends its values every 30 minutes, so the value is often that old.
+    const age = (Date.now() - fromCar.atMs) / 60000, ago = age < 1.5 ? 'just now' : `${minutes(age)} ago`
+    return withLabel(button('secondary', 'battery from the car', () => { kept.battery = Math.round(fromCar.soc); keep(); render(true) }, icon('car'), `${percent(fromCar.soc)} · ${ago}`), `Use ${percent(fromCar.soc)}, read from the car ${ago}`)
+  })())
 /** The battery that a phone or another tool has sent in the last hour. */
 let fromCar = null
 async function askCar() {
   const last = await api('/telemetry/latest').catch(() => null)
-  fromCar = last?.sample.soc != null && last.ageS < 3600 ? { soc: last.sample.soc, age: last.ageS } : null
+  fromCar = last?.sample.soc != null && last.ageS < 3600 ? { soc: last.sample.soc, atMs: Date.now() - last.ageS * 1000 } : null
 }
+setInterval(async () => {
+  await askCar()
+  if ((view === 'home' || view === 'edit') && !planning && !$('dialog').open) render(true)
+}, 5 * 60000)
 
 const views = {
   home: () => {
