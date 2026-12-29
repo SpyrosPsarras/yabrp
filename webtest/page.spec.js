@@ -414,8 +414,19 @@ for (const look of ['dark', 'light']) {
       expect(await unnamed(page), name).toEqual([])
     }
     await look_('home')
+    // The credit of the map folds into an (i) after five seconds, and the (i) brings it back.
+    const credit = page.locator('.leaflet-control-attribution'), creditButton = page.getByRole('button', { name: 'Map data' })
+    await expect(credit).toBeHidden({ timeout: 10_000 })
+    await expect(creditButton).toHaveAttribute('aria-expanded', 'false')
+    await creditButton.click()
+    await expect(credit).toBeVisible()
+    await picture(page, `${look}-credit`)
+    await creditButton.click()
+    await expect(credit).toBeHidden()
     await page.locator('[data-key="last trip"]').click()
     await look_('trip')
+    // Add stop on one line.
+    expect((await page.locator('[data-key="add"]').boundingBox()).height).toBeLessThan(60)
     await planButton(page).click()
     await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
     await page.locator('#handle').click()

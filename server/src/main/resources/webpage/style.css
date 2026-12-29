@@ -34,7 +34,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; touch-action:
 .round { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 24px; background: var(--control); flex: none; }
 .primary, .secondary { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 48px; padding: 8px 16px; border-radius: 24px; font-weight: 600; }
 .primary { background: var(--accent); color: var(--on-accent); } .secondary { background: var(--control); }
-.plain { display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 12px; border-radius: 12px; font-weight: 500; }
+.plain { display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 12px; border-radius: 12px; font-weight: 500; white-space: nowrap; }
 .field { display: flex; align-items: center; gap: 10px; min-width: 0; height: 48px; padding: 0 16px; border-radius: 24px; background: var(--card); color: var(--muted); text-align: left; }
 .field input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; color: var(--text); outline: none; }
 .field:focus-within { outline: 3px solid var(--accent); }
@@ -52,6 +52,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; touch-action:
 .pin.chosen { background: var(--accent); color: var(--on-accent); z-index: 1; } .pin.chosen::after { border-top-color: var(--accent); } .pin.chosen .icon { color: inherit; }
 .pin.other { background: var(--accent-soft); color: var(--on-accent-soft); } .pin.other::after { border-top-color: var(--accent-soft); }
 .grip-road { cursor: grab; }
+.leaflet-container .credit { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
 .leaflet-marker-icon:focus-visible { outline: none; } .leaflet-marker-icon:focus-visible .pin { outline: 3px solid var(--accent); }
 #tools { position: fixed; z-index: 900; right: var(--gap); top: var(--gap); display: grid; gap: 8px; }
 #tools .round { background: var(--card); box-shadow: var(--shadow); }
@@ -77,6 +78,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; touch-action:
   #head { position: relative; } #head h1 { touch-action: none; }
   .desk { display: none !important; }
   .leaflet-top .leaflet-control-attribution { margin: 8px 0 0 8px; border-radius: 8px; max-width: calc(100vw - 88px); }
+  .leaflet-top .credit { margin: 8px 0 0 8px; }
 }
 
 .card { background: var(--card); border-radius: var(--card-radius); padding: 14px; margin-bottom: 12px; }
