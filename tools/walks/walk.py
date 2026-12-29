@@ -104,6 +104,15 @@ def dump():
     return Screen("")
 
 
+def slider(screen):
+    """The slider below the words "Battery now"."""
+    label = screen.find("Battery now", exact=True)
+    if not label:
+        return None
+    below = [n for n in screen.nodes if n.bounds[1] >= label.bounds[3] - 2 and n.kind in ("SeekBar", "View") and n.bounds[2] - n.bounds[0] > 300 and n.bounds[3] - n.bounds[1] < 200]
+    return min(below, key=lambda n: n.bounds[1]) if below else None
+
+
 def tap_xy(x, y):
     sh("input", "tap", str(x), str(y))
 
@@ -136,28 +145,39 @@ def type_text(text):
     sh("input", "text", text.replace(" ", "%s"))
 
 
-def scroll_to(text, seconds=40, up=True):
-    """Swipes the sheet or list until the text shows."""
+def scroll_to(text, seconds=40, up=True, find=None):
+    """Swipes the sheet or list until the text shows, first one way, then back. [find] can pick another node of the screen."""
     end = time.time() + seconds
     size = screen_size()
-    pulled = False
+    pulled, last = False, None
+    find = find or (lambda screen: screen.find(text))
     while time.time() < end:
         screen = dump()
-        node = screen.find(text)
-        if node and node.bounds[3] < size[1] - 20:
-            return screen
+        node = find(screen)
+        if node:
+            x, y = node.centre
+            if 0 < x < size[0] and 0 < y < size[1] - 40:
+                return screen
+            if x >= size[0]:
+                # In a row that scrolls to the side.
+                sh("input", "swipe", str(int(size[0] * 0.8)), str(y), str(int(size[0] * 0.2)), str(y), "400")
+                time.sleep(1)
+                continue
         handle = screen.find("Height of the panel", exact=True)
-        lists = sorted((n for n in screen.nodes if n.scrollable), key=lambda n: (n.bounds[3] - n.bounds[1]) * (n.bounds[2] - n.bounds[0]))
-        if handle and not pulled and up:
+        lists = sorted((n for n in screen.nodes if n.scrollable and n.kind != "HorizontalScrollView"), key=lambda n: (n.bounds[3] - n.bounds[1]) * (n.bounds[2] - n.bounds[0]))
+        if handle and not pulled:
             # The sheet first goes up to its full height.
             x, y = handle.centre
             sh("input", "swipe", str(x), str(y), str(x), str(int(size[1] * 0.1)), "600")
             pulled = True
         else:
+            if screen.xml == last:
+                up = not up
             b = lists[-1].bounds if lists else [0, int(size[1] * 0.2), size[0], int(size[1] * 0.9)]
             x = (b[0] + b[2]) // 2
-            top, bottom = b[1] + (b[3] - b[1]) // 5, b[3] - (b[3] - b[1]) // 5
+            top, bottom = b[1] + (b[3] - b[1]) // 3, b[3] - (b[3] - b[1]) // 3
             sh("input", "swipe", str(x), str(bottom if up else top), str(x), str(top if up else bottom), "500")
+        last = screen.xml
         time.sleep(1)
     raise Failed(f"not found by scrolling: {text}")
 
@@ -559,11 +579,8 @@ class Walk:
 
     def set_battery(self, percent):
         """The slider "Battery now" of the car card: a tap at its place, then the keys for the rest."""
-        screen = scroll_to("Battery now", 20)
-        bar = [n for n in screen.nodes if n.desc == "Battery now"]
-        if not bar:
-            raise Failed("no slider Battery now")
-        b = bar[0].bounds
+        screen = scroll_to("Battery now", 30, find=slider)
+        b = slider(screen).bounds
         x = b[0] + (b[2] - b[0]) * percent / 100
         shown = None
         # The thumb does not reach the ends of the bar, so a second or third tap corrects the first.

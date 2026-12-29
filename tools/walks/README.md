@@ -1,0 +1,39 @@
+# Walks on emulated phones
+
+`.github/workflows/walks.yml` builds this commit and the app of the last release, then starts one job for each walk. Each job
+has its own emulator (API 34 without Google's apps, KVM), its own server with the made-up world of `webtest/server.js`, and
+`tools/emulator/slow-line.py` in front of both. The line lets only the runner itself pass, so the map stays blank and nothing
+reaches a real service. `walk.py` drives the app from outside with adb and UiAutomator, as a person would, and plays positions
+in the irregular rhythm of a phone: one every 1 to 5 seconds.
+
+It runs by hand (Actions, Walks, Run workflow), on a pull request with the label `walk`, and in `image.yml` before a release.
+
+| Job | What it does |
+|---|---|
+| `update` | Installs the app of the last release, sets it up, chooses the light look, saves a trip, then installs this build over it. Server, car, look and saved trip must be there, and the saved trip must plan |
+| `drive` | Plans with search, a stop at the shops and a charge stop, starts the drive, misses an exit and comes back, arrives at the charger with a low battery, charges without values for longer than planned, then with values, drives on to the shops and to the destination |
+
+Each step checks what can fail: texts on the screen, no crash or ANR in logcat, no `ERROR` in the server log. It keeps a
+picture and the screen as XML in `steps/`. At the end `sheet.py` makes `sheet.png` and `table.md`. The artifact `walk-<job>`
+keeps them for 7 days with `logcat.txt`, `server.log`, `positions.csv`, `plan.json`, the log of the line, and
+`refused-hosts.txt`: what the app asked for outside.
+
+The trip: from 1.7 km south of the made-up charger at 63.4° N 10.5° E with 12% battery, to "Shopping centre (fake)" with a stay,
+and on to "Trondheim (fake)". The positions follow the road of the plan that the server made for the app.
+
+## Run one on your own emulator
+
+```sh
+./gradlew :server:installDist :android:assembleDebug
+WALK_NEW_APK=android/build/outputs/apk/debug/android-debug.apk python3 tools/walks/walk.py drive walk-out
+```
+
+It needs Node 24, Java 21, adb with exactly one emulator, and Pillow for the contact sheet.
+
+## What the walks cannot see
+
+- The app has no fake dongle in debug builds. "With values" are values that the driver types with "Battery one higher". A
+  dongle that replays a recording (`ReplayDongle` of the tests) behind a switch of debug builds would let a walk test the car's
+  own values.
+- The map is blank: no tiles, so a walk sees no road line on the map. Where the road begins comes from the plan on the server.
+- Timing on a shared runner is not that of a phone. A step waits for a text, never for a fixed time.
