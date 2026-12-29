@@ -69,6 +69,7 @@ import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.nearest
 import yabrp.shared.geo.eastM
 import yabrp.shared.geo.northM
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -210,6 +211,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         map.setStyle(look) { style ->
             loading = false
             dimmed = null
+            carOnMap = Unit
             if (this.dark != dark) return@setStyle style()
             val c = colours(dark)
             if (dark) style.addImage("shield", shield(), listOf(ImageStretches(6 * density, 18 * density)), listOf(ImageStretches(5 * density, 11 * density)), ImageContent(4 * density, 2 * density, 20 * density, 14 * density))
@@ -291,12 +293,19 @@ class LibreMap(private val context: Context, private val density: Float, private
         drawCar()
     }
 
-    /** With the camera behind the car, or as a part of the map. */
-    private fun drawCar() {
+    /** The car as a part of the map, null while the camera follows it. Set only when it changes, because each change costs a frame. */
+    private var carOnMap: Any? = Unit
+
+    /** With the camera behind the car, or as a part of the map. [zoomMs] is the time that the zoom moves on. */
+    private fun drawCar(zoomMs: Double = FRAME_STEP_MS) {
         drawNear()
-        val leads = look()
+        val leads = look(zoomMs)
         mark.visibility = if (leads) View.VISIBLE else View.GONE
-        source("car")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(drawn?.takeUnless { leads }?.let { (lat, lon) -> Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addNumberProperty("heading", drawnHeading) } })))
+        val onMap = drawn?.takeUnless { leads }?.let { it to drawnHeading }
+        if (onMap == carOnMap) return
+        val source = source("car") ?: return
+        carOnMap = onMap
+        source.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(onMap?.let { (at, heading) -> Feature.fromGeometry(Point.fromLngLat(at.second, at.first)).apply { addNumberProperty("heading", heading) } })))
     }
 
     private var dimmed: Boolean? = null
@@ -405,28 +414,40 @@ class LibreMap(private val context: Context, private val density: Float, private
             drawnHeading = heading
             return drawCar()
         }
-        val turn = (heading - drawnHeading + 540).mod(360.0) - 180
-        val start = drawnHeading
+        val step = Step(from, position, drawnHeading, (heading - drawnHeading + 540).mod(360.0) - 180)
+        val corner = hypot(shown.width.toDouble(), shown.height.toDouble()) / 2
+        val goal = followZoom(pace)
+        // A car that stands, with the camera at its zoom: nothing on the screen would move.
+        if (shiftPx(from, position, closeness, step.turn, ease(closeness, goal, time.toDouble()) - closeness, density, corner) < MIN_SHIFT_PX) {
+            drawn = position
+            drawnHeading = heading
+            return
+        }
         var frameAt = 0L
+        // The zoom is half a frame ahead, as it was with a step of 4% at each frame.
+        var zoomAt = now - (FRAME_STEP_MS / 2).toLong()
         glide = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = time
             interpolator = LinearInterpolator()
             addUpdateListener {
                 val part = it.animatedFraction.toDouble()
                 val at = SystemClock.uptimeMillis()
-                if (part < 1 && at - frameAt < FRAME_MS) return@addUpdateListener
+                val place = step.place(part)
+                val turned = (step.heading(part) - drawnHeading + 540).mod(360.0) - 180
+                val shift = shiftPx(drawn ?: place, place, closeness, turned, ease(closeness, goal, (at - zoomAt).toDouble()) - closeness, density, corner)
+                if (!drawsFrame(at - frameAt, shift, part >= 1)) return@addUpdateListener
                 frameAt = at
-                drawn = from.first + (position.first - from.first) * part to from.second + (position.second - from.second) * part
-                // A turn is over sooner than the way, or the map would swing late.
-                drawnHeading = (start + turn * min(1.0, part * 1.5)).mod(360.0)
-                drawCar()
+                drawn = place
+                drawnHeading = step.heading(part)
+                drawCar((at - zoomAt).toDouble())
+                zoomAt = at
             }
             start()
         }
     }
 
     /** Puts the camera behind the car: the car low in the free part, the road ahead above it. False when the camera is elsewhere. */
-    private fun look(): Boolean {
+    private fun look(zoomMs: Double): Boolean {
         val (lat, lon) = drawn ?: return false
         val map = map ?: return false
         // The driver moved the map. It stays there for a while.
@@ -447,7 +468,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         }
         mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) * (if (northUp) 0.5f else CAR_AT.toFloat()) - mark.height / 2f
         val top = sides.top + if (northUp) 0.0 else (shown.height - sides.top - sides.bottom) * (2 * CAR_AT - 1)
-        camera(map, lat, lon, glide(followZoom(pace)), if (northUp) 0.0 else 50.0, bearing, top)
+        closeness = ease(closeness, followZoom(pace), zoomMs)
+        camera(map, lat, lon, closeness, if (northUp) 0.0 else 50.0, bearing, top)
         return true
     }
 
@@ -471,11 +493,6 @@ class LibreMap(private val context: Context, private val density: Float, private
         // The next scene can be far away, so the line gets shorter here. Only what is next to the car counts, or a car park would cut it at a later corner.
         near = near.from(at, anywhere = false) ?: near
         if (scene.turn.size > 1) source("turn")?.setGeoJson(lines(listOf(scene.turn.from(at, anywhere = false) ?: scene.turn)))
-    }
-
-    private fun glide(to: Double): Double {
-        closeness += (to - closeness) * 0.04
-        return closeness
     }
 
     private fun moved() {
@@ -535,7 +552,6 @@ class LibreMap(private val context: Context, private val density: Float, private
         /** The car is this far down in the free part of the map. */
         const val CAR_AT = 0.72
         const val FOLLOW_ZOOM = 15.5
-        const val FRAME_MS = 30L
 
         /** A step this long is no drive. */
         const val JUMP_M = 3_000.0
@@ -549,6 +565,36 @@ object MapFrames {
     var phone = 0L
     var car = 0L
 }
+
+/** At most one frame in this time while the camera follows the car, as before. */
+internal const val FRAME_MS = 30L
+internal const val FRAME_STEP_MS = 1000 / 30.0
+
+/** Less movement on the screen than this is no frame. */
+internal const val MIN_SHIFT_PX = 1.0
+
+/** One step of the car on the map, from [from] to [to], turning by [turn] degrees from [start]. [place] and [heading] at a [part] of it. */
+internal class Step(val from: Pair<Double, Double>, val to: Pair<Double, Double>, val start: Double, val turn: Double) {
+    fun place(part: Double) = from.first + (to.first - from.first) * part to from.second + (to.second - from.second) * part
+
+    // A turn is over sooner than the way, or the map would swing late.
+    fun heading(part: Double) = (start + turn * min(1.0, part * 1.5)).mod(360.0)
+}
+
+/** The zoom goes to [goal] by 4% of the way in each 33 ms: the 4% a frame that it had at 30 frames a second, also when frames are left out. */
+internal fun ease(zoom: Double, goal: Double, ms: Double) = goal + (zoom - goal) * 0.96.pow(ms / FRAME_STEP_MS)
+
+/**
+ * How far the picture moves on the screen, in pixels, when the camera goes from [a] to [b] at [zoom], turns by [turnDeg] and zooms by
+ * [zoomBy]: at the car for the way, and at [cornerPx] from it for the turn and the zoom.
+ */
+internal fun shiftPx(a: Pair<Double, Double>, b: Pair<Double, Double>, zoom: Double, turnDeg: Double, zoomBy: Double, density: Float, cornerPx: Double): Double {
+    val metresPerPx = cos(Math.toRadians(a.first)) * GROUND_M / (512 * 2.0.pow(zoom)) / density
+    return distanceM(LatLon(a.first, a.second), LatLon(b.first, b.second)) / metresPerPx + cornerPx * (abs(Math.toRadians(turnDeg)) + abs(2.0.pow(zoomBy) - 1))
+}
+
+/** A frame when the picture has moved by a pixel, at most one in [FRAME_MS] as before, and the last one of a step when it moves at all. */
+internal fun drawsFrame(sinceMs: Long, shiftPx: Double, last: Boolean) = if (last) shiftPx > 0 else sinceMs >= FRAME_MS && shiftPx >= MIN_SHIFT_PX
 
 /** What a flat map shows: its [middle], and where the car is on it, in dp from there. */
 internal class Frame(val middle: LatLon, val zoom: Double, val rightDp: Double, val downDp: Double)
