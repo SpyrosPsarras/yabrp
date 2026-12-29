@@ -54,6 +54,9 @@ import yabrp.android.Heading
 import yabrp.android.Item
 import yabrp.android.ListBox
 import yabrp.android.LocalColours
+import yabrp.android.LocalColumnRoom
+import yabrp.android.ONE_ROW
+import yabrp.android.TWO_ROWS
 import yabrp.android.Message
 import yabrp.android.Model
 import yabrp.android.Note
@@ -110,7 +113,7 @@ fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): Sheet
 
 /** What the driver looks at: when, how far, and with how much battery. */
 @Composable
-private fun OnTheWay(live: DriveState) = SmallScreen { tight -> Column(Modifier.fillMaxWidth()) {
+private fun OnTheWay(live: DriveState) = SmallScreen { Column(Modifier.fillMaxWidth()) {
     val c = LocalColours.current
     val next = live.ahead.first()
     val stop = live.plan!!.plan.stops[next.index]
@@ -118,15 +121,16 @@ private fun OnTheWay(live: DriveState) = SmallScreen { tight -> Column(Modifier.
     // Also after Ignore, as long as the battery does not last.
     if (live.low != null) live.slowerText()?.let { Slower(it, Modifier.padding(bottom = 8.dp)) }
     if (live.looksForRoad) return@Column Grey()
-    // On a low screen with large letters the buttons of the charger need the room, and the card says how far it is.
-    val gives = tight && live.goal() != null
+    // Near a charger its buttons come first. The card above has the charger and how far it is, so these rows give way when the room is small.
+    val room = LocalColumnRoom.current?.takeIf { live.goal() != null }
+    if (room != null && room < ONE_ROW) return@Column
     val minutes = live.minutesToNext()
     val now = System.currentTimeMillis()
-    if (!gives) Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
+    if (room == null || room >= TWO_ROWS) Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
     Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
         // The card has the name when the charger is near. Then its plugs are here.
-        Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = HEAD, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = if (LocalColumnRoom.current == null) HEAD else HEAD.copy(fontSize = 19.sp, lineHeight = 26.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (live.demo) Badge("Demo")
         Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
         // A number is never broken. The name before it gets shorter.
@@ -412,7 +416,8 @@ private fun NotHere(stop: PlanStop, live: DriveState) {
     // Nobody looks for a small button when the car stands, and nobody needs a large one while it moves.
     val stands = (live.speedKmh ?: 0.0) < STANDS_KMH
     // In the narrow column the word needs all the room.
-    SmallScreen { tight -> Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
+    val air = if ((LocalColumnRoom.current ?: ONE_ROW) < ONE_ROW) 0.dp else 6.dp
+    SmallScreen { tight -> Row(Modifier.fillMaxWidth().padding(vertical = air), Arrangement.spacedBy(8.dp)) {
         val high = Modifier.weight(1f).heightIn(if (stands) 64.dp else 48.dp)
         if (other == null) WideButton("Others", high.semantics { contentDescription = "The charger is not here, show others near it" }, icon = R.drawable.ic_replace.takeUnless { tight }) { driving.notHere(stop) }
         else WideButton("Back", high.semantics { contentDescription = "Back, keep this charger" }, icon = R.drawable.ic_back.takeUnless { tight }) { driving.stay() }
