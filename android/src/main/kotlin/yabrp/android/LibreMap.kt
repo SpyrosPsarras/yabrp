@@ -57,6 +57,8 @@ import org.maplibre.android.style.layers.PropertyFactory.lineJoin
 import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.layers.PropertyFactory.symbolSortKey
+import org.maplibre.android.style.layers.PropertyFactory.textField
+import org.maplibre.android.style.layers.PropertyFactory.textFont
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
@@ -247,6 +249,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             carOnMap = Unit
             if (this.dark != dark) return@setStyle style()
             val c = colours(dark)
+            if (!dark) lighter(style)
             if (dark) style.addImage("shield", shield(), listOf(ImageStretches(6 * density, 18 * density)), listOf(ImageStretches(5 * density, 11 * density)), ImageContent(4 * density, 2 * density, 20 * density, 14 * density))
             val arrow = arrow(c)
             // The light style has an "arrow" of its own, for one-way roads.
@@ -287,6 +290,17 @@ class LibreMap(private val context: Context, private val density: Float, private
                 ),
             )
             fill()
+        }
+    }
+
+    /**
+     * The day map of OpenFreeMap writes with three fonts, and adds the names in other scripts. On a weak line their letters come before any
+     * tile can be drawn, so it writes as the night map does: one font, the Latin name.
+     */
+    private fun lighter(style: Style) {
+        for (layer in style.layers.filterIsInstance<SymbolLayer>()) {
+            layer.setProperties(textFont(arrayOf(MAP_FONT)))
+            if ("name:nonlatin" in layer.textField.expression.toString()) layer.setProperties(textField(Expression.coalesce(Expression.get("name:latin"), Expression.get("name"))))
         }
     }
 
@@ -600,6 +614,9 @@ class LibreMap(private val context: Context, private val density: Float, private
 }
 
 private const val GROUND_M = 40_075_017.0
+
+/** The one font of the day map. The night map has it too. */
+private const val MAP_FONT = "Noto Sans Regular"
 
 /** The frames that the maps of the phone and the car drew, for the meter of debug builds (docs/measuring.md). Main thread only. */
 object MapFrames {
