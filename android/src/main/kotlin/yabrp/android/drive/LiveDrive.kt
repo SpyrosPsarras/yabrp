@@ -257,7 +257,6 @@ class LiveDrive(
             return
         }
         time = 0.0
-        againAt = 0.0
         tookAt = Double.NEGATIVE_INFINITY
         mayHaveCharged = false
         refused = 0
@@ -364,7 +363,6 @@ class LiveDrive(
         }
         if (refused > 0 && !now.guess && !status.offRoute && status.distanceM > refusedAtM + 1_000) {
             refused = 0
-            againAt = 0.0
             mutable.update { it.copy(noRoad = 0) }
         }
         // Who drives past the charger looks for it, so the road back comes by itself.
@@ -522,7 +520,7 @@ class LiveDrive(
     fun reroute(why: PlanWhy = PlanWhy.OFF_ROAD) {
         val old = state.value
         val plan = old.plan ?: return
-        if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < max(againAt, roadPauses.nextAt(ROAD, situation()))) return
+        if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < roadPauses.nextAt(ROAD, situation())) return
         mutable.update { it.copy(rerouting = true) }
         val before = networks
         scope.launch {
@@ -536,8 +534,9 @@ class LiveDrive(
             // A real road instead of a guess must not wait long. A road that the car took and then left is no refusal: the driver needs the
             // next one. What failed between two networks goes out again at once.
             when {
-                response == null && networks != before -> againAt = 0.0
-                plan.plan.estimated -> againAt = time + GUESS_S
+                response == null && networks != before -> Unit
+                // The caps of a moving car hold here too.
+                plan.plan.estimated -> roadPauses.missed(ROAD, time, situation(), GUESS_S)
                 response != null -> roadPauses.wake()
                 else -> roadPauses.missed(ROAD, time, situation())
             }
@@ -571,8 +570,6 @@ class LiveDrive(
     /** Up to where on the line of the plan the turns may go. */
     val lineEndM get() = tracker?.lineEndM
 
-    private var againAt = 0.0
-
     /** Before the same question goes out again: one for the warnings, one for a new road. */
     private val warningPauses = Pauses()
     /** A car that drives without turns ahead waits at most 90 s or 2 km for its next road. An answer is about 28 KB. */
@@ -604,7 +601,6 @@ class LiveDrive(
     fun online() {
         networks++
         wake()
-        againAt = 0.0
         asked.entries.removeAll { it.value != Double.MAX_VALUE }
         refresh()
     }
