@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import yabrp.android.chargesNear
@@ -320,9 +321,11 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             }
         }
         scope.launch {
-            // Null without a real drive.
-            combine(live.state.map { if (it.running && !it.demo) it.atCharger else null }, dongle.state, dongle.readWhileCharging) { stands, state, always -> unplugNote(state, always, stands) }
-                .distinctUntilChanged().collect { if (it != null) notifier.unplug(it && dongle.chosen != null) }
+            val stands = live.state.scan(Stand.NONE) { before, now -> if (now.stand == Stand.NONE && !now.demo && before != Stand.NONE) Stand.ENDED else now.stand }
+            combine(stands, dongle.state, dongle.readWhileCharging, dongle.sample) { stand, state, always, sample ->
+                // Before the first drive an older note still counts, for example when Android has ended the app at home.
+                unplugs(state, always, readsCharge(state, sample), stand).takeIf { it || always || stand != Stand.NONE }
+            }.distinctUntilChanged().collect { if (it != null) notifier.unplug(it && dongle.chosen != null) }
         }
         val trip = live.state.map { it.running }.distinctUntilChanged()
         scope.launch {

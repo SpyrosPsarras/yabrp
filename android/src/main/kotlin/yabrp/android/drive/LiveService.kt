@@ -206,7 +206,7 @@ class Notifier(private val context: Context) {
     }
 
     /** The car stands now, or the drive is over, and the dongle is still in the car. */
-    fun unplug(now: Boolean) = if (now) post(DONGLE_ID, NEWS, "Dongle in the car", UNPLUG) else NotificationManagerCompat.from(context).cancel(DONGLE_ID)
+    fun unplug(now: Boolean) = if (now) post(DONGLE_ID, NEWS, UNPLUG_SHORT, UNPLUG) else NotificationManagerCompat.from(context).cancel(DONGLE_ID)
 
     private fun post(id: Int, channel: String, title: String, text: String) {
         channels(context)

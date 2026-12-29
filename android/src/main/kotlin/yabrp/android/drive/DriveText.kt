@@ -80,6 +80,7 @@ val DriveState.foundNoRoad get() = noRoad >= 2 && !guess && !toRoad
 const val NO_ROAD = "No new road yet"
 const val TO_ROAD = "Drive to the road"
 /** Until the checks 5 and 6 on the owner's car have passed (issue 16). */
+const val UNPLUG_SHORT = "Unplug dongle"
 const val UNPLUG = "Unplug the dongle when you leave the car locked and charging."
 const val NO_TURNS = "No turns yet"
 const val GUESSED = "The road service did not answer, so the road is a guess. yabrp asks again."

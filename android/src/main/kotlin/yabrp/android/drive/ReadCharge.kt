@@ -45,16 +45,24 @@ val DongleState.asksToReadCharge get() = this is DongleState.Stopped && reason =
 /** No answer is what a car says that is off. */
 private val OFF = setOf(StopReason.CAR_OFF, StopReason.CAR_OFF_OR_CHARGING)
 
-/**
- * Whether the driver has to unplug the dongle before leaving the locked car: at an AC charge, and when the car went off at a charger.
- * Never while yabrp offers to read a charge or reads it, because that needs the dongle in the car.
- */
-fun unplugs(dongle: DongleState, whileCharging: Boolean, atCharger: Boolean) =
-    !whileCharging && dongle is DongleState.Stopped && (dongle.reason == StopReason.AC_CHARGING || atCharger && dongle.reason in OFF)
+/** Where the car is in a real drive. [ENDED] is after one, and [NONE] is before the first and in a demo. */
+enum class Stand { NONE, MOVES, CHARGER, ARRIVED, ENDED }
 
-/** Null when nothing new says anything: the drive ended at a charger, and what the note said there still counts. */
-internal fun unplugNote(dongle: DongleState, whileCharging: Boolean, atCharger: Boolean?): Boolean? =
-    if (atCharger == null && !whileCharging && dongle is DongleState.Stopped && dongle.reason != StopReason.AC_CHARGING) null else unplugs(dongle, whileCharging, atCharger == true)
+val DriveState.stand get() = if (!running || demo) Stand.NONE else if (arrived) Stand.ARRIVED else if (atCharger) Stand.CHARGER else Stand.MOVES
+
+/**
+ * Whether the driver has to unplug the dongle before leaving the locked car: at an AC charge, when the car went off at a charger, and
+ * always at the end of a drive, because at home the plug comes after it. Never while yabrp offers to read a charge or [readsCharge],
+ * because that needs the dongle in the car.
+ */
+fun unplugs(dongle: DongleState, whileCharging: Boolean, readsCharge: Boolean, stand: Stand): Boolean {
+    if (whileCharging || readsCharge || dongle.asksToReadCharge) return false
+    val reason = (dongle as? DongleState.Stopped)?.reason
+    return stand == Stand.ARRIVED || stand == Stand.ENDED || reason == StopReason.AC_CHARGING || stand == Stand.CHARGER && reason in OFF
+}
+
+/** The dongle reads a charge now. */
+fun readsCharge(dongle: DongleState, sample: LiveSample?) = dongle == DongleState.Reading && sample?.isCharging == 1
 
 /** With a fresh reading of a charge it is the number that comes with the kW, so that no two numbers are on the screen. */
 fun DriveState.batteryNow(sample: LiveSample?, nowS: Double) = sample?.soc?.takeIf { charging && chargeKw(sample, nowS) != null } ?: status!!.batteryPercent

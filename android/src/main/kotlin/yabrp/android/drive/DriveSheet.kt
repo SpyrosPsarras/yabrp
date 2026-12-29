@@ -165,6 +165,7 @@ private fun Trouble(live: DriveState) {
     val driving = LocalContext.current.driving
     val dongle by driving.dongle.state.collectAsState()
     val whileCharging by driving.dongle.readWhileCharging.collectAsState()
+    val sample by driving.dongle.sample.collectAsState()
     val away by driving.turnedAway.collectAsState()
     val waits by driving.waits.collectAsState()
     val charge by driving.chargeQuestion.collectAsState()
@@ -179,7 +180,7 @@ private fun Trouble(live: DriveState) {
     }
     UrgencyLine(live)
     if (live.demo) DemoPause()
-    if (!live.demo && driving.dongle.chosen != null && unplugs(dongle, whileCharging, live.atCharger)) Message("Unplug the dongle\n$UNPLUG")
+    if (!live.demo && driving.dongle.chosen != null && unplugs(dongle, whileCharging, readsCharge(dongle, sample), live.stand)) Message("$UNPLUG_SHORT\n$UNPLUG")
     if (live.noGps) Message("No GPS\nThe numbers wait for the next position.")
     // On a ferry the car is off, so silence is normal. At a charger the driver wants to know why. Without a chosen dongle there is nothing to retry.
     val quiet = live.demo || live.atPort || driving.dongle.chosen == null

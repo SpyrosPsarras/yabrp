@@ -347,6 +347,25 @@ class DrivingTest {
         driving.end()
         wait(1.0)
         assertEquals("the car is still off at the charger", 1, unplug())
+
+        // At home the car is still on when the drive ends, and the plug comes after it.
+        driving.begin(roadPlan(), activity = null)
+        says(yabrp.android.obd.DongleState.Reading)
+        goTo(179.0)
+        assertEquals("on the road", 0, unplug())
+        stand(180.0)
+        assertTrue("$state", state.arrived)
+        assertEquals(1, unplug())
+        stopped(yabrp.android.obd.StopReason.FAST_CHARGING)
+        assertEquals("the destination is a fast charger, and yabrp offers to read", 0, unplug())
+        says(yabrp.android.obd.DongleState.Reading)
+        driving.end()
+        wait(1.0)
+        assertEquals("also after the drive", 1, unplug())
+        driving.dongle.readWhileCharging(true)
+        wait(1.0)
+        assertEquals("the switch is on", 0, unplug())
+        driving.dongle.readWhileCharging(false)
         driving.dongle.choose(null)
     }
 
