@@ -75,6 +75,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
     var window: WeakReference<Window>? = null
 
     private val parts = mutableListOf<Part>()
+    private var planId: String? = null
     private var job: Job? = null
     private val battery = app.getSystemService(BatteryManager::class.java)
     private val power = app.getSystemService(PowerManager::class.java)
@@ -101,6 +102,9 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
             } finally {
                 cover.value = null
                 if (driving.replaying) driving.end()
+                // Also after a stop: the drive of the test is no drive of the user.
+                planId?.let { id -> scope.launch { forget(id) } }
+                planId = null
                 result.value = report()
             }
         }
@@ -118,6 +122,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         cover.value = null
         status.value = "Planning the standard drive."
         val response = plan()
+        planId = response.id
         var picture: Bitmap? = null
         var part: Part? = null
         var stateNow = ""
@@ -128,6 +133,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
             part = Part(NAMES[stateNow] ?: stateNow, WANTS[stateNow] ?: "").also { it.readings += read() }
             tell(SAY[stateNow] ?: "")
         }
+        if (!driving.replaying) throw ServerException("NO_DRIVE", driving.live.state.value.message ?: "The drive did not start.")
         // A minute into the drive the map follows the car. That is the picture for the second zero line.
         val began = SystemClock.elapsedRealtime()
         while (driving.replaying) {
@@ -137,7 +143,6 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         }
         part?.let { it.readings += read(); parts += it }
         driving.end()
-        forget(response.id)
         tell("The drive is over. Press the power button now, and leave the phone for ${backgroundMs / 60_000} minutes. Then open yabrp again.")
         val background = Part("e: no trip, yabrp in the background", "screen off, yabrp not shown")
         background.readings += read()

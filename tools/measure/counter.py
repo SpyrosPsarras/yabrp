@@ -24,7 +24,12 @@ def route(path):
 
 
 class Connection:
+    count = 0
+
     def __init__(self, log):
+        Connection.count += 1
+        self.number = Connection.count
+        self.requests = 0
         self.log = log
         self.current = None
 
@@ -33,8 +38,13 @@ class Connection:
         # A request starts when the app sends after the server answered, or at the start of the connection.
         if self.current is None or self.current["down"] > 0:
             self.finish()
+            head = data.split(b"\r\n\r\n", 1)[0].decode("latin-1").lower()
             line = data.split(b"\r\n", 1)[0].decode("latin-1").split(" ")
-            self.current = {"t0": round(now), "t1": round(now), "method": line[0], "route": route(line[1]) if len(line) > 1 else "?", "up": 0, "down": 0, "status": 0}
+            self.requests += 1
+            # A new connection is a new TLS handshake on a server behind https.
+            self.current = {"t0": round(now), "t1": round(now), "method": line[0], "route": route(line[1]) if len(line) > 1 else "?", "up": 0, "down": 0, "status": 0,
+                            "connection": self.number, "newConnection": self.requests == 1, "asksGzip": bool(re.search(r"^accept-encoding:.*gzip", head, re.M)),
+                            "sendsGzip": bool(re.search(r"^content-encoding:.*gzip", head, re.M))}
         self.current["up"] += len(data)
         self.current["t1"] = round(now)
 
@@ -43,6 +53,8 @@ class Connection:
             return
         if self.current["down"] == 0 and data.startswith(b"HTTP/"):
             self.current["status"] = int(data.split(b" ", 2)[1])
+            head = data.split(b"\r\n\r\n", 1)[0].decode("latin-1").lower()
+            self.current["gzipped"] = bool(re.search(r"^content-encoding:.*gzip", head, re.M))
         self.current["down"] += len(data)
         self.current["t1"] = round(time.time() * 1000)
 
