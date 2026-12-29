@@ -299,7 +299,7 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 |---|---|
 | `LiveDrive.kt` | The trip: `TripTracker`, warnings, replan. Plain Kotlin, one thread, no Android |
 | `DriveText.kt` | Every text about the drive, and the advice for a replan without a server |
-| `Outbox.kt` | Samples on their way to the server. They wait in the file `outbox` until the server wants them |
+| `Outbox.kt` | Samples on their way to the server. They wait in the file `outbox` until the server has confirmed them. A new file is written beside it and takes its place in one step |
 | `Pauses.kt` | After a new plan that brought nothing, the next one waits 1, 2, 4, 8, then 15 minutes, unless the battery rises, the car charges, the driver taps or the network is back. A new road also asks again 1, 2, 4 km from the place of the refusal, and once when the car is on the road of an answer that did not fit. While the car drives, a new road waits at most 90 s or 2 km, because an answer is about 28 KB and the driver has no turns. A new road that the car took and left again is no refusal |
 | `Driving.kt` | Joins GPS, dongle, guidance, service and demo |
 | `LiveService.kt` | The foreground service and the notifications |
@@ -364,6 +364,17 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 While a yabrp screen shows, on the phone or in the car, Android gives a position each second, for the arrow. The trip, the turns and the samples to the server keep one each 5 seconds, as their rules expect (`Gps.kt`). The map draws at most 30 frames a second, and none while nothing moves. Its zoom changes in steps of the speed, a few km/h past each edge, because a zoom that moves all the time loads the same place at each level of the tiles.
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
+
+## The choice of chargers
+
+The planner guesses the way to a charger from its distance to the road. The search takes what looks best, so it takes the ones with the kindest guess, often on the other side of the motorway. So the planner asks the OSRM server for the real way:
+
+- One request has up to 30 chargers: those of the plan and those near them. Each comes with a place on the road 10 km before and after it. The free table service answers too seldom for this.
+- The request needs `continue_straight=false`. The places overlap, and without turning round a charger beside the road can look 13 km away.
+- It asks until the best plan has no guess in it: at most 6 requests for a plan, and 1 for a replan. Google's routes do not have this.
+- The answers also correct the guesses for the others, by how much the guesses were too short on average.
+
+One plug is a risk, because it can be taken or broken. This is an assumption and not measured: 1 time in 10, and it costs 30 minutes. So a station with one plug costs 3 minutes in the search, and up to 6 when the car arrives with 10%. Two plugs cost 18 seconds. An unknown number counts as two. The shown times do not have this in them, so a plan with more plugs can be a minute or two longer than the fastest one.
 
 ## Charging during a stay
 

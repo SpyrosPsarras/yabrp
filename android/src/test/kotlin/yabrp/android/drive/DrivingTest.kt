@@ -9,6 +9,7 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.Looper
 import androidx.car.app.HandshakeInfo
+import androidx.car.app.connection.CarConnection
 import androidx.car.app.navigation.model.MessageInfo
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.ScreenManager
@@ -402,6 +403,45 @@ class DrivingTest {
         charges(1)
         goTo(1.0)
         assertEquals("GPS says that it drives", EVERY_MS, driving.gpsEveryMs)
+    }
+
+    @Test
+    fun `GPS is fast again when the car is away from where it charged without a speed, or when the driver goes on`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        wait(0.1)
+        fun fix(km: Double) {
+            val here = at(km)
+            for (provider in listOf("fused", "gps")) gps.simulateLocation(Location(provider).apply {
+                latitude = here.lat; longitude = here.lon; accuracy = 5f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos()
+            })
+            wait(0.1)
+        }
+        fun charges() {
+            driving.dongle.show(LiveSample(System.currentTimeMillis() / 1000.0, 50.0, speed = 0.0, isCharging = 1))
+            wait(0.1)
+        }
+        fix(0.0)
+        charges()
+        assertEquals(CHARGING_EVERY_MS, driving.gpsEveryMs)
+        wait(20.0)
+        fix(0.03)
+        assertEquals("30 m is the noise of GPS", CHARGING_EVERY_MS, driving.gpsEveryMs)
+        wait(20.0)
+        fix(0.2)
+        assertEquals("200 m away", EVERY_MS, driving.gpsEveryMs)
+        charges()
+        assertEquals(CHARGING_EVERY_MS, driving.gpsEveryMs)
+        driving.goOn(null)
+        assertEquals("Continue", EVERY_MS, driving.gpsEveryMs)
+    }
+
+    @Test
+    fun `the service leaves no listener for the car behind`() {
+        fun listeners() = shadowOf(app).registeredReceivers.count { it.intentFilter.hasAction(CarConnection.ACTION_CAR_CONNECTION_UPDATED) }
+        val before = listeners()
+        Robolectric.buildService(LiveService::class.java).create().destroy()
+        assertEquals(before, listeners())
     }
 
     @Test

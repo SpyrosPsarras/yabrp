@@ -20,6 +20,7 @@ import yabrp.server.planner.ElevationSource
 import yabrp.server.planner.Landing
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.NEAR_STOP_M
+import yabrp.server.planner.Passing
 import yabrp.server.planner.Planned
 import yabrp.server.planner.Planner
 import yabrp.server.planner.Replan
@@ -140,6 +141,9 @@ class Plans(
         /** The last status for the history. */
         var looked: LiveStatus? = null
 
+        /** The samples of the newest second that the tracker took. A phone sends a call again when its answer got lost. */
+        val newest = mutableListOf<LiveSample>()
+
         /** After a restart nobody here knows about the charge stops, until the phone tells it. */
         val tracker = TripTracker(plan, known = if (drive == null) null else emptyMap()) { note(it) }
 
@@ -220,8 +224,12 @@ class Plans(
             val seen = mutableListOf<LiveStatus>()
             val dropped = request.samples.count { sample ->
                 val utc = sample.utc ?: now.seconds()
-                val good = !sample.isAhead(now) && trip.tracker.add(sample.copy(utc = utc))
+                val taken = sample.copy(utc = utc)
+                // The tracker drops older samples, but those of its newest second would count twice.
+                val good = taken !in trip.newest && !sample.isAhead(now) && trip.tracker.add(taken)
                 if (good) {
+                    if (trip.newest.firstOrNull()?.utc != utc) trip.newest.clear()
+                    trip.newest += taken
                     trip.reach(trip.tracker.distanceM, Instant.ofEpochMilli((utc * 1000).toLong()))
                     since = minOf(since ?: utc, utc)
                     until = maxOf(until ?: utc, utc)
@@ -447,6 +455,8 @@ class Plans(
                 call("routes", { sources.routes.route(waypoints, options) }) { route ->
                     "${route.legs.size} legs, ${route.legs.sumOf { it.steps.size }} steps, ${route.legs.sumOf { it.distanceM }.toInt() / 1000} km"
                 }
+
+            override suspend fun detours(places: List<Passing>) = call("detours", { sources.routes.detours(places) }) { "${it.size} detours" }
         }
 
         inner class Elevation : ElevationSource by sources.elevation {
