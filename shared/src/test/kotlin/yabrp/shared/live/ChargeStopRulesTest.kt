@@ -407,4 +407,17 @@ class ChargeStopRulesTest {
         repeat(30) { t.feed(1000.0 + it * 5, 0.3 - it * 0.125, null, 90.0) }
         assertEquals(StopVisit.UNSURE, t.status().visits[1])
     }
+
+    @Test
+    fun `a value typed after a long stand without values teaches nothing`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 60.0), known = mapOf(1 to StopVisit.SKIPPED))
+        repeat(160) { t.feed(1000.0 + it * 5, it * 0.125, 60.0 - it * 0.0625, 90.0) }
+        val before = t.status().correction.driving
+        // Half an hour in a queue with the heating on, and nobody reads the battery.
+        repeat(360) { t.feed(1800.0 + it * 5, 20.0, null, 0.0) }
+        repeat(40) { t.feed(3600.0 + it * 5, 20.0 + it * 0.125, null, 90.0) }
+        t.add(LiveSample(3801.0, 41.0, source = "manual"))
+        assertEquals(before, t.status().correction.driving, 0.01)
+        assertEquals(41.0, t.status().batteryPercent, 0.1)
+    }
 }

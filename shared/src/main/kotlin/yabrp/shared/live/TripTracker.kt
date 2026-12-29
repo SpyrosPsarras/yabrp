@@ -316,6 +316,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     /** The battery is a guess after a time in which the car was silent, so the next value of the car counts as it is. */
     private var guessed = false
 
+    /** Then heating or a charger can have changed the battery too, and not only the road. */
+    private var stoodSilent = false
+
     private val book = LessonBook(fullWh)
 
     /** The car has told its battery by itself, so it is not only the driver who types it. */
@@ -484,7 +487,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     /** The driver typed what the dashboard shows. It is right, and there are few of them, so each one teaches, also at a stop. */
     private fun typed(value: Double) {
         val far = abs(value - percent(estimateWh())) > max(TYPED_POINTS, 4 * doubtNow(road.between(markM, along).drivingWh(speed)))
-        val unknownRoad = relevel && (soc != null || startedOnTheWay) || fixTime?.let { time - it > FRESH_FIX_S } == true
+        val unknownRoad = relevel && (soc != null || startedOnTheWay) || stoodSilent || fixTime?.let { time - it > FRESH_FIX_S } == true
         soc = value
         socTime = time
         roadSoc = roadSoc ?: value
@@ -541,6 +544,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         gapSinceMark = false
         relevel = false
         guessed = false
+        stoodSilent = false
         if (!levelShown) step(StepKind.LEVEL, if (off) "off the route" else if (aboard) "on the ferry" else if (standing) "standing or charging" else "start, gap or jump")
         levelShown = true
     }
@@ -551,6 +555,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         if (standing && !stops.isVisiting && !carTells && time - stops.standsSince < LONG_STOP_S) {
             road.between(markM, along).let { book.drive(along - markM, it.drivingWh(speed), it.hillWh, it.heatWh / speed) }
         } else book.close()
+        // Who only types stops for that, but the values of a car are missing for another reason.
+        if (standing && time - stops.standsSince >= if (carTells) GAP_S else LONG_STOP_S) stoodSilent = true
         advance()
         guessed = true
     }
