@@ -123,6 +123,17 @@ class LiveApiTest {
     }
 
     @Test
+    fun `samples that a phone sends again count once`() = server {
+        val made = plan()
+        val line = decodePolyline(made.plan.polyline)
+        // A battery value and the position of the same second, in samples of their own as the phone sends them.
+        val batch = arrayOf("""{"utc":${now.epochSecond},"soc":40}""", """{"utc":${now.epochSecond},"lat":${line[1].lat},"lon":${line[1].lon}}""")
+        assertEquals(0, live(made.id, *batch).read<LiveReply>().droppedSamples)
+        // The answer got lost.
+        assertEquals(2, live(made.id, *batch).read<LiveReply>().droppedSamples)
+    }
+
+    @Test
     fun `an unknown plan, an old plan and a wrong body say so`() = server {
         assertEquals(404, live("none").status.value)
         assertEquals(404, post("/plans/none/replan", """{"lat":60.0,"lon":10.0,"batteryPercent":50}""").status.value)
