@@ -30,7 +30,7 @@ def size_bytes(text):
 
 
 def batterystats(lines):
-    out = defaultdict(float, {"wakelock_s": 0, "wakelocks": 0, "wakeup_alarms": 0, "jobs": 0, "gps_s": 0})
+    out = defaultdict(float, {"wakelock_s": 0, "wakelocks": 0, "notifications": 0, "wakeup_alarms": 0, "jobs": 0, "gps_s": 0})
     for line in lines:
         line = line.strip()
         if m := re.match(r"Mobile network: ([\d.]+\s*[KMG]?B) received, ([\d.]+\s*[KMG]?B) sent", line):
@@ -45,6 +45,9 @@ def batterystats(lines):
         elif m := re.match(r"Wake lock (.+?): (.+?) partial \((\d+) times\)", line):
             out["wakelock_s"] += duration_s(m[2])
             out["wakelocks"] += int(m[3])
+            # Android holds this one for each notification that the app posts.
+            if m[1].startswith("NotificationManagerService:post"):
+                out["notifications"] += int(m[3])
         elif m := re.match(r"Wakeup alarm .*: (\d+) times", line):
             out["wakeup_alarms"] += int(m[1])
         elif m := re.match(r"Job .*?: (.+?) realtime \((\d+) times\)", line):
@@ -176,8 +179,8 @@ def main(args):
                   f"{spread(check)}% | {spread([per_hour(x, 'requests') for x in states])} | {spread([per_hour(x, 'wakeups') for x in states])} |")
 
     print("\n### Battery causes per part\n")
-    print("| Part | Version | App CPU s/h | Busiest threads, CPU s/h | Frames/s | GPS on | Wakelock s/h | Wakeup alarms/h | GC/h | Allocated MB/h | Log lines/h |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| Part | Version | App CPU s/h | Busiest threads, CPU s/h | Frames/s | GPS on | Wakelock s/h | Notifications/h | Wakeup alarms/h | GC/h | Allocated MB/h | Log lines/h |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for s in STATES:
         for name, runs in versions.items():
             states = [r[s] for r in runs if s in r]
@@ -190,7 +193,7 @@ def main(args):
             top = sorted(names, key=lambda t: -statistics.median(names[t]))[:3]
             threads = "; ".join(f"{t} {statistics.median(names[t]):,.0f}" for t in top)
             print(f"| {NAMES[s]} | {name} | {spread([per_hour(x, 'cpu_s') for x in states])} | {threads} | {spread([x['frames'] / x['seconds'] for x in states], 1)} | "
-                  f"{spread([x.get('gps_s', 0) / x['seconds'] * 100 for x in states])}% | {spread([per_hour(x, 'wakelock_s') for x in states], 1)} | {spread([per_hour(x, 'wakeup_alarms') for x in states])} | "
+                  f"{spread([x.get('gps_s', 0) / x['seconds'] * 100 for x in states])}% | {spread([per_hour(x, 'wakelock_s') for x in states], 1)} | {spread([per_hour(x, 'notifications') for x in states])} | {spread([per_hour(x, 'wakeup_alarms') for x in states])} | "
                   f"{spread([per_hour(x, 'gc') for x in states])} | {spread([per_hour(x, 'alloc', 1e6) for x in states])} | {spread([per_hour(x, 'logcat') for x in states])} |")
 
     print("\n### Requests to the yabrp server, whole run\n")

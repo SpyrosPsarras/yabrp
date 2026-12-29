@@ -10,6 +10,8 @@ mkdir -p "$out"
 for i in $(seq "$times"); do
     for version in "$@"; do
         name=${version%%=*} folder=${version#*=}
+        # A phone that is gone would fail every run in a second.
+        [ "$(timeout 30 "${ADB:-$HOME/sdk/platform-tools/adb}" -s "${MEASURE_SERIAL:-emulator-5560}" get-state 2>/dev/null)" = device ] || { echo "the phone does not answer"; exit 1; }
         echo "$(date +%H:%M) $name run $i"
         python3 "$here/run.py" "$folder/android-debug.apk" "$folder/server" "$template" "$out/$name-$i" > "$out/$name-$i.out" 2>&1
         echo "$(date +%H:%M) $name run $i: exit $?"

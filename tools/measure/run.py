@@ -42,6 +42,9 @@ def read_drive():
 
 
 def start_server(dist, template, out):
+    for port in (SERVER_PORT, COUNTER_PORT):
+        if subprocess.run(["curl", "-s", "-o", "/dev/null", f"http://127.0.0.1:{port}/"], capture_output=True).returncode == 0:
+            raise RuntimeError(f"port {port} is in use")
     data = os.path.join(out, "server-data")
     shutil.copytree(template, data)
     env = dict(os.environ, YABRP_DATA_DIR=data, YABRP_SOURCES="dev", YABRP_CHARGER_SOURCE="open", YABRP_PORT=str(SERVER_PORT), JAVA_OPTS="-Xmx768m")
@@ -106,6 +109,13 @@ class Run:
 
 
 def setup(run, trip):
+    # After a cold boot Android can show that System UI does not answer.
+    for _ in range(5):
+        screen = dump()
+        if not any("isn't responding" in t for t, _, _ in screen):
+            break
+        tap("Wait", True, screen)
+        time.sleep(5)
     sh("svc", "wifi", "disable")
     sh("svc", "data", "enable")
     # Only the harness switches the screen off: a phone in a car holder stays on, also with another app in front.
@@ -247,12 +257,15 @@ def main(apk, dist, template, out):
         run.part("e", start, time.time(), run.snapshot("e"))
         run.log("done")
     finally:
-        sh("svc", "data", "enable")
-        sh("dumpsys", "battery", "reset")
+        # First the server, so that a phone that is gone cannot leave it running.
         for process in (server, counter):
             os.killpg(process.pid, signal.SIGTERM)
-        time.sleep(2)
         run.save()
+        try:
+            sh("svc", "data", "enable")
+            sh("dumpsys", "battery", "reset")
+        except subprocess.TimeoutExpired:
+            pass
 
 
 if __name__ == "__main__":
