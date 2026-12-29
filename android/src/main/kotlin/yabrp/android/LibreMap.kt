@@ -105,6 +105,7 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     /** Goes to its goal bit by bit, so the map does not jump. */
     private var closeness = FOLLOW_ZOOM
+    private var tilt = 50.0
     override var onDrag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null
 
     /** The place on the road that the finger holds. */
@@ -452,7 +453,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) * (if (northUp) 0.5f else CAR_AT.toFloat()) - mark.height / 2f
         val top = sides.top + if (northUp) 0.0 else (shown.height - sides.top - sides.bottom) * (2 * CAR_AT - 1)
         closeness = ease(closeness, zoomGoal(), zoomMs)
-        camera(map, lat, lon, closeness, if (northUp) 0.0 else 50.0, bearing, top)
+        tilt = ease(tilt, if (northUp) 0.0 else followTilt(band, (shown.height - sides.top - sides.bottom) * CAR_AT, shown.height.toDouble()), zoomMs)
+        camera(map, lat, lon, closeness, tilt, bearing, top)
         return true
     }
 
@@ -463,6 +465,7 @@ class LibreMap(private val context: Context, private val density: Float, private
     /** The first part of the road. It is drawn from the car on, again with every step. The rest is drawn once. */
     private var near = emptyList<Pair<Double, Double>>()
     private var nearDrawnAt = 0L
+    private var nearFrom: LatLon? = null
 
     private var far = emptyList<Pair<Double, Double>>()
 
@@ -470,8 +473,9 @@ class LibreMap(private val context: Context, private val density: Float, private
     private fun drawNear() {
         val now = SystemClock.uptimeMillis()
         val at = drawn?.let { LatLon(it.first, it.second) } ?: return
-        if (!scene.driving || near.size < 2 || now - nearDrawnAt < 80) return
+        if (!scene.driving || near.size < 2 || !nearAgain(now - nearDrawnAt, nearFrom, at)) return
         nearDrawnAt = now
+        nearFrom = at
         source("near")?.setGeoJson(lines(listOf(if (scene.estimate) emptyList() else near.under(at, car?.let { LatLon(it.lat, it.lon) } ?: at))))
         // The next scene can be far away, so the line gets shorter here. Only what is next to the car counts, or a car park would cut it at a later corner.
         near = near.from(at, anywhere = false) ?: near
@@ -507,8 +511,8 @@ class LibreMap(private val context: Context, private val density: Float, private
     }
 
     private companion object {
-        /** The car is this far down in the free part of the map. */
-        const val CAR_AT = 0.72
+        /** The car is this far down in the free part of the map, so that most of it is the road ahead. */
+        const val CAR_AT = 0.82
         const val FOLLOW_ZOOM = 15.5
 
         /** A step this long is no drive. */
@@ -590,13 +594,22 @@ internal fun List<Pair<Double, Double>>.from(car: LatLon, anywhere: Boolean = tr
  * The nearest piece can then be a much later one, around the corner of a car park.
  */
 internal fun List<Pair<Double, Double>>.under(drawn: LatLon, newest: LatLon): List<Pair<Double, Double>> {
-    val rest = from(drawn, anywhere = false) ?: this
+    val on = from(drawn, anywhere = false)
+    // On the road the line begins exactly at the arrow, also when the arrow is a few metres beside the line or cuts a corner.
+    if (on != null && on.first() != first() && distanceM(drawn, LatLon(on.first().first, on.first().second)) in 0.5..ON_LINE_M) return listOf(drawn.lat to drawn.lon) + on
+    val rest = on ?: this
     // Further away it would be a line across the map and no road.
     return if (rest.first() == first() && distanceM(drawn, newest) > 1 && distanceM(drawn, LatLon(first().first, first().second)) < LAG_M) listOf(drawn.lat to drawn.lon) + rest else rest
 }
 
+/** The line is drawn from the arrow again once it moved by a metre, and at least every 80 ms. */
+internal fun nearAgain(sinceMs: Long, from: LatLon?, at: LatLon) = sinceMs >= 80 || from == null || distanceM(from, at) >= 1.0
+
 /** What a fast car drives between two positions, and some more. */
 private const val LAG_M = 60.0
+
+/** The arrow is on the line, a bit beside it at most. */
+private const val ON_LINE_M = 15.0
 
 /** So much of the road ahead is drawn again with every step of the car. */
 private const val NEAR_ROAD_M = 3_000.0
@@ -613,7 +626,22 @@ internal fun followZoom(pace: Pair<Double, Double?>?, band: Int = speedBand(pace
     return if (turn == null || turn > 700) road else maxOf(road, if (turn > 300) 16.0 else 16.6)
 }
 
-private val ROAD_ZOOMS = listOf(16.2, 15.6, 15.0, 14.4)
+private val ROAD_ZOOMS = listOf(16.2, 15.5, 14.8, 14.1)
+
+/** More of the road ahead at speed. */
+private val TILTS = listOf(50.0, 52.0, 54.0, 55.0)
+
+/** MapLibre's field of view, from top to bottom of the map. */
+private const val VIEW_DEG = 36.87
+
+/** The top of the free part stays this far below the horizon, so the map loads no tiles far away that nobody can read. */
+private const val BELOW_HORIZON_DEG = 15.0
+
+/** The tilt for the step [band] of the speed, with the car [abovePx] below the top of the free part of a map [highPx] high. */
+internal fun followTilt(band: Int, abovePx: Double, highPx: Double): Double {
+    val distance = highPx / 2 / kotlin.math.tan(Math.toRadians(VIEW_DEG / 2))
+    return min(TILTS[band], 90 - BELOW_HORIZON_DEG - Math.toDegrees(kotlin.math.atan(abovePx / distance)))
+}
 private val BAND_KMH = listOf(45.0, 75.0, 100.0)
 
 /** The step of the speed. It changes from the one [before] only when the speed is clearly in another, so a steady speed keeps its zoom. */

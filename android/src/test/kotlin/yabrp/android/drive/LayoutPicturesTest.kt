@@ -1,0 +1,239 @@
+package yabrp.android.drive
+
+import android.Manifest
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.os.Handler
+import android.os.Looper
+import android.view.Choreographer
+import android.view.PixelCopy
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.platform.AndroidUiDispatcher
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter
+import yabrp.android.MainActivity
+import yabrp.android.RouteSketch
+import yabrp.shared.api.LiveSample
+import yabrp.shared.plan.Turn
+import yabrp.shared.plan.TurnLane
+import java.io.File
+
+/**
+ * The drive in each state that the driver sees, in landscape and portrait, into build/layout. The dashed box is the part of the map that the
+ * camera has, and the cross is where the car sits in it while the map turns with the car. Each picture writes its numbers to layout.txt.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = DriveApp::class, qualifiers = "w914dp-h411dp-land-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class LayoutPicturesTest {
+    private val app = RuntimeEnvironment.getApplication() as DriveApp
+    private val driving = app.driving
+    private val state get() = driving.live.state.value
+    private val plan = roadPlan(chargerKm = CHARGER_KM.toInt(), endKm = 60)
+    private lateinit var activity: MainActivity
+    private var prefix = ""
+
+    @org.junit.After
+    fun end() {
+        driving.end()
+        wait(1.0)
+    }
+
+    private fun freshCompose() {
+        AndroidUiDispatcher.Main
+        val type = AndroidUiDispatcher::class.java
+        val new = ReflectionHelpers.callConstructor(type, ClassParameter.from(Choreographer::class.java, Choreographer.getInstance()), ClassParameter.from(Handler::class.java, Handler(Looper.getMainLooper())))
+        ReflectionHelpers.setField(ReflectionHelpers.getStaticField(type, "Main\$delegate"), "_value", new + new.frameClock)
+    }
+
+    /** A camera hole at the [left] or the [right], in dp. */
+    private fun open(left: Int = 0, right: Int = 0) {
+        freshCompose()
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        app.model.setLocation(true)
+        app.model.setMap(yabrp.android.MapKind.GOOGLE)
+        app.model.replace(plan)
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        if (left > 0 || right > 0) {
+            val px = activity.resources.displayMetrics.density
+            val insets = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.of((left * px).toInt(), 0, (right * px).toInt(), 0)).build()
+            ViewCompat.dispatchApplyWindowInsets(activity.window.decorView, insets)
+        }
+        app.model.openPlan()
+    }
+
+    private fun until(what: (DriveState) -> Boolean) {
+        repeat(3_000) { if (!what(state)) wait(0.25) }
+        assertTrue("${state.copy(plan = null)}", what(state))
+    }
+
+    private fun roots(view: View): List<androidx.compose.ui.node.RootForTest> = listOfNotNull(view as? androidx.compose.ui.node.RootForTest) + (view as? ViewGroup)?.let { group -> (0 until group.childCount).flatMap { roots(group.getChildAt(it)) } }.orEmpty()
+
+    /** How far the sheet is open. */
+    private fun stand() = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
+        .firstOrNull { "Height of the panel" in it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription).orEmpty() }
+        ?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.StateDescription) ?: "none"
+
+    private fun sketches(view: View): List<RouteSketch> = if (view is RouteSketch) listOf(view) else (view as? ViewGroup)?.let { group -> (0 until group.childCount).flatMap { sketches(group.getChildAt(it)) } }.orEmpty()
+
+    private fun page(): Bitmap {
+        repeat(3) {
+            Snapshot.sendApplyNotifications()
+            wait(0.5)
+        }
+        val view = activity.window.decorView
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        var copied = -1
+        PixelCopy.request(activity.window, bitmap, { copied = it }, Handler(Looper.getMainLooper()))
+        wait(0.5)
+        assertEquals("the page was copied", PixelCopy.SUCCESS, copied)
+        return bitmap
+    }
+
+    /** Where the car sits in the free part, from the top. */
+    private val carAt = Class.forName("yabrp.android.LibreMap").getDeclaredField("CAR_AT").apply { isAccessible = true }.getDouble(null)
+
+    private fun picture(name: String) {
+        val bitmap = page()
+        val sketch = sketches(activity.window.decorView).single()
+        val free = sketch.covered.let { android.graphics.RectF(it.left.toFloat(), it.top.toFloat(), (bitmap.width - it.right).toFloat(), (bitmap.height - it.bottom).toFloat()) }
+        val canvas = Canvas(bitmap)
+        val density = activity.resources.displayMetrics.density
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFF3EA5.toInt(); style = Paint.Style.STROKE; strokeWidth = 2 * density; pathEffect = DashPathEffect(floatArrayOf(8 * density, 6 * density), 0f) }
+        canvas.drawRect(free, line)
+        val (x, y) = free.centerX() to (free.top + free.height() * carAt).toFloat()
+        line.pathEffect = null
+        canvas.drawLine(x - 14 * density, y, x + 14 * density, y, line)
+        canvas.drawLine(x, y - 14 * density, x, y + 14 * density, line)
+        File("build/layout").mkdirs()
+        File("build/layout/$prefix$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val dp = { px: Float -> Math.round(px / density) }
+        File("build/layout/layout.txt").appendText(
+            "$prefix$name screen ${dp(bitmap.width.toFloat())}x${dp(bitmap.height.toFloat())} free ${dp(free.left)},${dp(free.top)},${dp(free.right)},${dp(free.bottom)} " +
+                "share ${"%.2f".format(free.width() * free.height() / (bitmap.width * bitmap.height))} car $carAt sheet ${stand()}\n",
+        )
+    }
+
+    private fun turn(turn: Turn?, metres: Double, then: Turn? = null, follow: String? = null) {
+        driving.turn.value = turn?.let { NextTurn(it, metres, then, follow = follow) }
+    }
+
+    private val far = Turn(0.0, "Take the exit toward Oslo", "off ramp", "slight right", road = "E 6", toward = "Oslo")
+    private val lanes = Turn(0.0, "Take exit 12 toward Oslo", "off ramp", "slight right", lanes = listOf(TurnLane(listOf("straight"), false), TurnLane(listOf("straight"), false), TurnLane(listOf("slight right"), true)), road = "E 18", toward = "Oslo", exitNumber = "12")
+    private val left = Turn(0.0, "Turn left onto Storgata", "turn", "left", street = "Storgata")
+    private val right = Turn(0.0, "Turn right onto Kirkeveien", "turn", "right", street = "Kirkeveien")
+
+    private val gps get() = shadowOf(app.getSystemService(android.location.LocationManager::class.java))
+
+    /** A position of the phone at [km] along the plan, then some seconds of the clock. */
+    private fun goTo(km: Double, kmh: Float = 90f, seconds: Double = 6.0) {
+        val here = at(km)
+        for (provider in listOf("fused", "gps")) gps.simulateLocation(android.location.Location(provider).apply { latitude = here.lat; longitude = here.lon; accuracy = 5f; speed = kmh / 3.6f; bearing = 0f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+        wait(seconds)
+    }
+
+    /** Each state of a real drive, without a demo, or only those in [only]. */
+    private fun walk(only: Set<String>? = null, holeLeft: Int = 0, holeRight: Int = 0) {
+        fun wanted(name: String) = only == null || name in only
+        open(holeLeft, holeRight)
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        driving.begin(plan, activity = null)
+        // The drive opens while the car still stands, as after a tap on Start drive.
+        goTo(2.9, 0f, 2.0)
+        for (km in listOf(3.0, 4.0, 5.0)) goTo(km)
+        if (wanted("far")) { turn(far, 9_000.0, follow = "E 6"); picture("1-far") }
+        if (wanted("lanes")) { turn(lanes, 450.0); picture("2-lanes") }
+        if (wanted("then")) { turn(left, 180.0, then = right); picture("3-then") }
+        if (wanted("offline")) {
+            turn(far, 9_000.0, follow = "E 6")
+            driving.offline.value = true
+            picture("4-offline")
+            driving.offline.value = false
+        }
+        if (only == null || setOf("charger", "arrived", "charging").any { it in only }) {
+            turn(null, 0.0)
+            for (km in listOf(15.0, 18.0, 19.0, 19.4)) goTo(km)
+            assertTrue("${state.copy(plan = null)}", state.goal() != null)
+            if (wanted("charger")) picture("5-charger")
+            repeat(60) { if (!state.atCharger) goTo(CHARGER_KM, 0f, 5.0) }
+            assertTrue("${state.copy(plan = null)}", state.atCharger)
+            if (wanted("arrived")) picture("6-arrived")
+            if (wanted("charging")) {
+                driving.dongle.show(LiveSample(System.currentTimeMillis() / 1000.0, 62.0, power = -48.0, isCharging = 1, isDcfc = 1, source = "obd"))
+                wait(2.0)
+                picture("7-charging")
+            }
+        }
+        driving.end()
+        wait(1.0)
+        if (wanted("warning")) {
+            driving.begin(plan, activity = null)
+            goTo(2.9, 0f, 2.0)
+            for (km in listOf(3.0, 4.0, 5.0)) goTo(km)
+            // Much less battery than the plan has: the charger is out of reach.
+            driving.live.type(8)
+            repeat(20) { if (state.notice == null || state.seeking) goTo(5.5) }
+            assertTrue("${state.copy(plan = null)}", state.notice != null)
+            // The sheet of the question needs some frames in this test.
+            repeat(3) { page() }
+            picture("8-warning")
+            driving.end()
+            wait(1.0)
+        }
+    }
+
+    @Test
+    fun `landscape, every state`() { prefix = "land-914x411-"; walk() }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `a small phone in landscape`() { prefix = "land-640x360-"; walk(setOf("far", "lanes", "then", "charger", "charging", "warning")) }
+
+    @Test @Config(qualifiers = "w930dp-h430dp-land-xhdpi")
+    fun `a large phone in landscape`() { prefix = "land-930x430-"; walk(setOf("far", "charger")) }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi", fontScale = 2.0f)
+    fun `the largest letters in landscape`() { prefix = "land-640x360-largest-"; walk(setOf("far", "lanes", "charger", "charging")) }
+
+    @Test
+    fun `a camera hole at the left`() { prefix = "land-914x411-hole-left-"; walk(setOf("far", "lanes"), holeLeft = 32) }
+
+    @Test
+    fun `a camera hole at the right`() { prefix = "land-914x411-hole-right-"; walk(setOf("far", "lanes"), holeRight = 32) }
+
+    @Test @Config(qualifiers = "w411dp-h914dp-xhdpi")
+    fun `portrait, every state`() { prefix = "port-411x914-"; walk() }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `a small phone in portrait with the largest letters`() { prefix = "port-360x640-largest-"; walk(setOf("far", "lanes", "charger", "charging")) }
+
+    private companion object {
+        const val CHARGER_KM = 20.0
+
+        @BeforeClass
+        @JvmStatic
+        fun draw() {
+            System.setProperty("robolectric.pixelCopyRenderMode", "hardware")
+            File("build/layout").deleteRecursively()
+        }
+    }
+}
