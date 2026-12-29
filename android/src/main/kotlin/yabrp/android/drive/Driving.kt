@@ -40,6 +40,7 @@ import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.Position
 import yabrp.shared.api.RoadRequest
+import yabrp.android.leavesMaps
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.ChargeNear
@@ -92,6 +93,15 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     /** Another app gives the turns. The drive with its battery goes on. */
     val yielded = MutableStateFlow(false)
+
+    /** The stops that Google Maps got from yabrp. Null when it did not get any. */
+    val handed = MutableStateFlow<List<LatLon>?>(null)
+
+    /** Google Maps got these [stops] and leads now. yabrp goes on with everything else. */
+    fun handOver(stops: List<LatLon>) {
+        handed.value = stops
+        silence()
+    }
 
     /** Something that the driver has to know and that is not about the trip. Null when all is well. */
     val trouble = MutableStateFlow<String?>(null)
@@ -184,7 +194,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     /** Another navigation app took over: no turns, no voice and nothing for the car's own display. */
     fun yieldTurns() {
-        if (!guiding.value) return
+        if (guiding.value) silence()
+    }
+
+    private fun silence() {
         yielded.value = true
         guiding.value = false
         turn.value = null
@@ -193,6 +206,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     fun takeTurns() {
         yielded.value = false
+        handed.value = null
         guiding.value = guide != null && live.state.value.running
     }
     private var voiced = false
@@ -371,6 +385,11 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             }
         }
         scope.launch {
+            combine(live.state, handed) { state, stops -> state.running && stops != null && state.leavesMaps(stops) }.distinctUntilChanged().collect {
+                if (it && app.model.state.value.sound != Sound.OFF) voice.say("The stops changed. Send them to Google Maps again", warning = true)
+            }
+        }
+        scope.launch {
             // A battery value or a new plan ends the question.
             live.state.map { it.unseenCharge }.distinctUntilChanged().collect { index ->
                 val state = live.state.value
@@ -481,6 +500,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** The driver tapped Navigate or Start drive. Google's terms need an [activity]. */
     fun begin(response: PlanResponse, activity: Activity?, guided: Boolean = true) {
         yielded.value = false
+        handed.value = null
         passenger.value = false
         if (autoDrive) return demo(response, DemoKind.NORMAL, 5)
         if (!app.mayFollow) return refuse("Allow the precise location for yabrp on the phone, then tap again.")
@@ -506,6 +526,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     fun demo(response: PlanResponse, kind: DemoKind, times: Int) {
         if (!canDemo && !autoDrive) return
         yielded.value = false
+        handed.value = null
         demo?.cancel()
         paused.value = false
         gps.stop()
@@ -544,6 +565,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** The driver has charged at stop number [index], or goes on without it. A tap, so the dongle may ask the car again. */
     fun goOn(index: Int?) {
         dongle.retry()
+        // Google would still lead to a charger that the driver skips.
+        if (index != null && handed.value != null && !live.state.value.atCharger) handed.value = emptyList()
         index?.let(live::goOn)
         if (Guidance.state.value.running) Guidance.next()
     }
@@ -566,6 +589,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         guide = null
         guiding.value = false
         yielded.value = false
+        handed.value = null
         passenger.value = false
         turnedAway.value = false
         chargeQuestion.value = null

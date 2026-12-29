@@ -80,12 +80,11 @@ fun PlanActions(state: AppState, model: Model) {
         if (state.plan?.plan?.alternatives.orEmpty().isNotEmpty()) SignChip(R.drawable.ic_split, "Alternatives", tap = model::openAlternatives)
         SignChip(R.drawable.ic_zap, "Chargers on the way", tap = model::openAlong)
         SignChip(R.drawable.ic_bookmark, "Save") { model.saveTrip(); Toast.makeText(context, "Saved. You find it on the first screen.", Toast.LENGTH_SHORT).show() }
-        SignChip(R.drawable.ic_share_2, "Share") { share(context, state) }
         SignChip(R.drawable.ic_calendar_plus, "Calendar") { calendar(context, state) }
     }
 }
 
-/** The plan as text, and the way for any map app. */
+/** The plan as text for the calendar of the user, with the start and the way for any map app. */
 fun planText(state: AppState): String {
     val stops = state.shownStops
     val totals = state.alternative?.totals ?: state.plan?.plan?.totals ?: return ""
@@ -99,9 +98,6 @@ fun planText(state: AppState): String {
     val link = "https://www.google.com/maps/dir/?api=1&origin=${at(stops.first())}&destination=${at(stops.last())}" + if (between.isEmpty()) "" else "&waypoints=$between"
     return (listOf("${duration(totals.totalMinutes)}, ${kilometres(totals.distanceM)}") + lines + link + listOfNotNull(tripLink(state)?.let { "Open in yabrp: ${it.address(state.server)}" })).joinToString("\n")
 }
-
-private fun share(context: Context, state: AppState) =
-    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, planText(state)), "Share the plan"))
 
 private fun calendar(context: Context, state: AppState) {
     val totals = state.alternative?.totals ?: state.plan?.plan?.totals ?: return

@@ -261,10 +261,16 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
     Column(if (column != null) Modifier.padding(start = column.start, top = side(covered.top) + 8.dp).width(column.width) else top.width(minOf(wide - 16.dp, 480.dp)), Arrangement.spacedBy(8.dp)) {
         // Only the card counts for the camera. The pills are small and at the sides, where the road is not.
         Column(Modifier.onSizeChanged { high(it.height + with(density) { 8.dp.roundToPx() }) }) {
+            val context = LocalContext.current
+            val driving = context.driving
+            val handed by driving.handed.collectAsState()
+            val leads = driving.yielded.collectAsState().value && !live.asks && !live.atCharger && !live.arrived
             // The turns lead to the charger. The arrow to the charger itself comes when none is left, or when the car has passed it.
             val goal = live.goal().takeUnless { google || live.asks }?.takeIf { turn?.turn == null || turn.turn.type == "arrive" }
             if (goal != null) GoalCard(goal, live.missed, compact = column != null)
-            else if (turn != null) TurnCard(turn, live, Modifier, compact = column != null) else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
+            else if (turn != null) TurnCard(turn, live, Modifier, compact = column != null)
+            else if (leads) OtherLeads(handed != null, handed?.let(live::leavesMaps) == true, context::leadWithMaps, context::showMaps, driving::takeTurns)
+            else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
         }
         if (column == null) Pills()
     }
@@ -272,6 +278,7 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
     Column(Modifier.align(Alignment.BottomEnd).padding(end = side(covered.right) + 12.dp, bottom = side(covered.bottom) + 12.dp), Arrangement.spacedBy(8.dp), Alignment.End) {
         if (google) BatteryPill(live)
         if (!live.asks) {
+            ShareDrive(live)
             if (!google && !live.atCharger) {
                 // One button, three views in turn: with the car, north at the top, the whole way.
                 val north = model.state.collectAsState().value.northUp
@@ -531,7 +538,15 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
     val here = live.follows(state)
     return SheetPage(
         "plan ${state.plan.id}", first = Stand.LOW,
-        head = { TopRow(plan.stops.last().name.substringBefore(','), back, { OptionsButton(pages) }) },
+        head = {
+            TopRow(plan.stops.last().name.substringBefore(','), back, {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // During a drive it is on the map.
+                    if (!here) RoundButton(R.drawable.ic_share_2, "Share", tap = askShare(state))
+                    OptionsButton(pages)
+                }
+            })
+        },
         summary = {
             if (here) DriveFacts(live)
             Messages(state, model)

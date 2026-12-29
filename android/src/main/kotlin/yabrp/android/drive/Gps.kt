@@ -129,6 +129,7 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
     }
 
     /** A position every 20 s while the car charges, every 5 s otherwise. */
+    @SuppressLint("MissingPermission") // Only a running listener, which had the permission
     fun charging(on: Boolean) {
         val every = if (on) CHARGING_EVERY_MS else EVERY_MS
         if (every == everyMs) return

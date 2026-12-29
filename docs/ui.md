@@ -27,7 +27,7 @@ The sheet of the page has two heights, and the one of the app three. Low shows t
 5. **Stop.** Tap a stop in the list or on the map. The map moves to it. The cross goes back. Here you set the battery on arrival, an own charge target, and when to leave, or choose another charger. A charger with a wish becomes a stop of the trip, with a dot. A charger can also be left out of every plan.
 6. **Chargers.** Along the road from the plan, or near a place after a long press on the map (page: the right button too). The map shows only the strongest charger of each stretch.
 
-**Share** gives a link with the trip in it, after the #, so that no server sees or keeps it. It opens the page or the app. Car and settings stay those of whoever opens it.
+**Share** on the web page gives a link with the trip in it, after the #, so that no server sees or keeps it. It opens the page or the app. Car and settings stay those of whoever opens it.
 
 Back, the back gesture and Escape go one step back.
 
@@ -92,7 +92,11 @@ This is what ABRP's app does, and yabrp follows it. What is still missing is in 
 3. Round buttons at the lower right: compass when the map does not follow, whole way or follow, sound (off, warnings only, on).
 4. Low sheet with three lines: minutes to the **next stop**, then clock and distance, then the stop with free plugs and the battery on arrival. Without a stop ahead the same for the destination.
 
-Pulled up, the sheet has the stops, the battery with - and +, Add stop, Share, Settings and a red End.
+Pulled up, the sheet has the stops, the battery with - and +, Add stop, Settings and a red End.
+
+**Share in the app** is at the top of the page of a plan, in sight without a pull, and a button on the map during a drive. It opens one choice: Google Maps, or Send with Android's list of apps. The text has the stops with time, battery and charging, and a link for Google Maps. It never has the start. The link to the plan on the user's own server is a switch, off at first.
+
+**D: Google Maps can lead.** It gets the stops that are left, in their order, from where the car is, and what the plan avoids. A place where the car charges nearby is sent as that charger. Google's app takes 10 stops and a browser 4, so with more it says "First 10 of 12 stops". yabrp then gives no turns, and battery, warnings, charging and the record of the drive go on. The card at the top says "Google Maps leads". When the stops of yabrp change, or the last one that Google got is reached, it says "New stops" with Send, and the voice says it once.
 
 **Not enough battery.** The map zooms out to the rest of the way. The road is red, the destination has a warning sign with the percent, and the proposed charger has a plus with its minutes. The sheet says what is wrong in one line, what would change in the next (plus for a new charger, minus for one that goes), then Accept above Dismiss, both over the full width. After Dismiss the road stays red, and a strip above the time names the speed that still works.
 

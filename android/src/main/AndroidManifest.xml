@@ -26,6 +26,8 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- How many stops can go to Google Maps: its app takes more than its page. -->
+        <package android:name="com.google.android.apps.maps" />
     </queries>
 
     <!-- Plain http reaches a server at home. serverUrl() refuses it for every other address. -->
