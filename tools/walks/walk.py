@@ -1152,6 +1152,7 @@ PACES = ["1x, turns", "5x", "20x", "100x"]
 
 
 def job_demo(w):
+    sh("setprop", "log.tag.yabrpArrow", "VERBOSE")
     w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
     state = {}
     w.step("plan with a charge stop", plan_step(w, state))
@@ -1169,6 +1170,7 @@ def demo_step(w, pace):
         need_tap("Demo", 15, exact=True)
         need_tap(pace, 10, exact=True)
         need_tap("Start demo", 10, exact=True)
+        adb("logcat", "-c")
         time.sleep(1)
         name = re.sub(r"[^0-9a-z]+", "", pace.split(",")[0])
         frames = os.path.join(w.out, "frames", name)
@@ -1178,13 +1180,44 @@ def demo_step(w, pace):
         adb("pull", f"/sdcard/{name}.mp4", os.path.join(frames, "demo.mp4"), timeout=60)
         run("ffmpeg", "-loglevel", "error", "-i", os.path.join(frames, "demo.mp4"), "-vf", "fps=10,scale=240:-2", os.path.join(frames, "f%03d.png"), timeout=120)
         moving, still, count = frame_motion(frames)
+        arrow = arrow_path(adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30))
+        with open(os.path.join(frames, "arrow.txt"), "w") as f:
+            f.write("\n".join(f"{t} {lat} {lon}" for t, lat, lon in arrow) + "\n")
+        back, jumps, steps = arrow_faults(arrow)
+        w.check(len(arrow) >= 20, f"only {len(arrow)} arrow frames in the log")
+        w.check(not back, f"the arrow went backwards {len(back)} times, up to {max(back, default=0):.0f} m")
+        w.check(len(jumps) <= 1, f"the arrow jumped {len(jumps)} times, up to {max(jumps, default=0):.0f} m against {steps:.1f} m a frame")
         w.check(count >= 30, f"the screen stood still after {count / 10:.1f} s of 6")
         w.check(moving >= count // 4, f"the screen changed in only {moving} of {count} frames")
         if not tap("End drive", True):
             sh("am", "start", "-a", "android.intent.action.VIEW", "-d", "'geo.action:?act=exit_navigation'", PACKAGE)
         time.sleep(2)
-        return f"{count} frames 100 ms apart, {moving} changed, longest still {still * 100} ms"
+        return f"{count} frames 100 ms apart, {moving} changed, longest still {still * 100} ms; arrow: {len(arrow)} frames, {steps:.1f} m a frame, {len(back)} back, {len(jumps)} jumps"
     return demo
+
+
+def arrow_path(log):
+    """Where each frame drew the arrow: (ms, lat, lon), from the log of LibreMap.drawCar."""
+    out = []
+    for line in log.splitlines():
+        hit = re.search(r"yabrpArrow\s*:\s*(\d+) (-?[\d.]+) (-?[\d.]+)", line)
+        if hit:
+            out.append((int(hit[1]), float(hit[2]), float(hit[3])))
+    return out
+
+
+def arrow_faults(path):
+    """Steps backwards of more than 3 m, and jumps of more than 4 times the usual step. A car that drives forward glides."""
+    steps = [(metres(a[1:], b[1:]), (b[1] - a[1], b[2] - a[2])) for a, b in zip(path, path[1:])]
+    moving = sorted(m for m, _ in steps if m > 0.3)
+    usual = moving[len(moving) // 2] if moving else 0.0
+    back, jumps = [], []
+    for (m0, d0), (m1, d1) in zip(steps, steps[1:]):
+        # Backwards: against the step before, with both of them real steps.
+        if m0 > 0.3 and m1 > 3 and d0[0] * d1[0] + d0[1] * d1[1] * math.cos(math.radians(path[0][1])) ** 2 < 0:
+            back.append(m1)
+    jumps = [m for m, _ in steps if usual and m > 4 * usual and m > 10]
+    return back, jumps, usual
 
 
 def frame_motion(folder):

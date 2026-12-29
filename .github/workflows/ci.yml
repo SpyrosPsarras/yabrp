@@ -3,7 +3,8 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    # emulator-walks: temporary, while the walks are made
+    branches: [main, emulator-walks]
   # For image.yml
   workflow_call:
 
