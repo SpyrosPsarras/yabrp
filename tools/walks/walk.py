@@ -137,7 +137,7 @@ def slider(screen):
     label = screen.find("Battery now", exact=True)
     if not label:
         return None
-    below = [n for n in screen.nodes if n.bounds[1] >= label.bounds[3] - 2 and n.kind in ("SeekBar", "View") and n.bounds[2] - n.bounds[0] > 300 and 50 < n.bounds[3] - n.bounds[1] < 200]
+    below = [n for n in screen.nodes if n.bounds[1] >= label.bounds[3] - 2 and n.kind == "SeekBar" and 50 < n.bounds[3] - n.bounds[1] < 200]
     return min(below, key=lambda n: n.bounds[1]) if below else None
 
 
@@ -188,9 +188,9 @@ def type_text(text):
 
 
 def scroll_to(text, seconds=40, up=True, find=None):
-    """Swipes the sheet, a list or a row until the text shows, first one way, then back. [find] can pick another node of the screen."""
+    """Swipes the sheet, its list and the rows in it until the text shows: down the list, then back. [find] can pick another node."""
     end = time.time() + seconds
-    pulled, last = False, None
+    last, rows_tried = None, set()
     find = find or (lambda screen: screen.find(text))
     while time.time() < end:
         screen = dump()
@@ -207,27 +207,38 @@ def scroll_to(text, seconds=40, up=True, find=None):
             if down_ok and side_ok:
                 return screen
             if down_ok:
-                ry = (row[1] + row[3]) // 2
-                sh("input", "swipe", str(row[0] + (row[2] - row[0]) * 4 // 5), str(ry), str(row[0] + (row[2] - row[0]) // 5), str(ry), "400")
-                time.sleep(1)
+                swipe_row(row)
                 continue
-        lists = sorted((n for n in screen.nodes if n.scrollable and n.kind != "HorizontalScrollView"), key=lambda n: (n.bounds[3] - n.bounds[1]) * (n.bounds[2] - n.bounds[0]))
+        # A row that scrolls to the side shows only what fits. Once each.
+        rows = [n for n in screen.nodes if n.kind == "HorizontalScrollView" and n.box and n.box[1] <= n.bounds[1] and n.bounds[3] <= n.box[3]]
+        fresh = [r for r in rows if tuple(m.words for m in screen.nodes if m.row == r.bounds) not in rows_tried]
+        if fresh and not node:
+            r = fresh[0]
+            rows_tried.add(tuple(m.words for m in screen.nodes if m.row == r.bounds))
+            swipe_row(r.bounds)
+            continue
         handle = screen.find("Height of the panel", exact=True)
-        if handle and not pulled:
-            # The sheet first goes up to its full height.
+        lists = sorted((n for n in screen.nodes if n.scrollable and n.kind != "HorizontalScrollView"), key=lambda n: (n.bounds[3] - n.bounds[1]) * (n.bounds[2] - n.bounds[0]))
+        if handle and handle.centre[1] > size[1] * 0.3:
+            # The sheet first goes up to its full height, slowly, so that it stays there.
             x, y = handle.centre
-            sh("input", "swipe", str(x), str(y), str(x), str(int(size[1] * 0.1)), "600")
-            pulled = True
+            sh("input", "swipe", str(x), str(y), str(x), str(int(size[1] * 0.08)), "900")
         else:
             if screen.xml == last:
                 up = not up
             b = (node.box if node and node.box else None) or (lists[-1].bounds if lists else [0, int(size[1] * 0.2), size[0], int(size[1] * 0.9)])
             x = (b[0] + b[2]) // 2
             top, bottom = b[1] + (b[3] - b[1]) // 3, b[3] - (b[3] - b[1]) // 3
-            sh("input", "swipe", str(x), str(bottom if up else top), str(x), str(top if up else bottom), "500")
+            sh("input", "swipe", str(x), str(bottom if up else top), str(x), str(top if up else bottom), "800")
         last = screen.xml
         time.sleep(1)
     raise Failed(f"not found by scrolling: {text}")
+
+
+def swipe_row(row):
+    y = (row[1] + row[3]) // 2
+    sh("input", "swipe", str(row[0] + (row[2] - row[0]) * 4 // 5), str(y), str(row[0] + (row[2] - row[0]) // 5), str(y), "500")
+    time.sleep(1)
 
 
 _size = None
@@ -753,40 +764,37 @@ def version():
 # ---- Job 2: a drive with search, a charge stop and a stop at the shops
 
 
-def job_drive(w):
-    w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
-    state = {}
-
+def plan_step(w, state, shops=True, battery=START_BATTERY):
+    """Plans from here to Trondheim (fake) with search, with a stay at the shops on the way when [shops]."""
     def plan():
         screen = w.home(20)
         tap("Where to?", screen=screen)
         w.search("Trondheim", "Trondheim (fake)")
-        need_tap("Add stop", 10)
-        w.search("Shopping", "Shopping centre (fake)")
-        need_tap("More for stop 1", 10)
-        need_tap("Stay for", 10, exact=True)
-        time.sleep(1)
-        sh("input", "keyevent", "KEYCODE_BACK")
-        time.sleep(1)
-        shown = w.set_battery(START_BATTERY)
-        screen = w.plan()
+        if shops:
+            need_tap("Add stop", 10)
+            w.search("Shopping", "Shopping centre (fake)")
+            need_tap("More for stop 1", 10)
+            need_tap("Stay for", 10, exact=True)
+            time.sleep(1)
+            sh("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(1)
+        shown = w.set_battery(battery) if battery else None
+        screen = w.plan(240)
         w.check(screen.has("Best plan"), "the plan does not work")
         ids = w.server.plan_ids()
         plan = w.server.call(f"/plans/{ids[-1]}")["plan"]
         state["plan"], state["ids"] = plan, ids
         kinds = [s["kind"] for s in plan["stops"]]
-        w.check("charger" in kinds, f"no charge stop: {kinds}")
-        w.check(any(s["kind"] == "stop" and "Shopping" in s["name"] for s in plan["stops"]), "no stop at the shops")
+        if shops:
+            w.check("charger" in kinds, f"no charge stop: {kinds}")
+            w.check(any(s["kind"] == "stop" and "Shopping" in s["name"] for s in plan["stops"]), "no stop at the shops")
         with open(os.path.join(w.out, "plan.json"), "w") as f:
             json.dump(plan, f, indent=1)
         return f"battery {shown}%, stops: " + ", ".join(f"{s['name']} ({s['kind']}, {s.get('chargeMinutes', 0):.0f} min)" for s in plan["stops"])
+    return plan
 
-    w.step("plan with search, a charge stop and a stop at the shops", plan)
 
-    drive, events = make_drive(state["plan"])
-    drive.save(os.path.join(w.out, "positions.csv"))
-    print(f"    drive of {drive.t / 60:.1f} min, {len(drive.rows)} positions", flush=True)
-
+def start_step(w, state, drive):
     def start():
         need_tap("Start drive", 20, exact=True)
         time.sleep(2)
@@ -796,11 +804,29 @@ def job_drive(w):
         w.parked.stopped = True
         state["player"] = player = Player(drive.rows)
         player.start()
-        screen = wait_for("Sound:", 30)
+        wait_for("Sound:", 30)
         return "driving"
+    return start
 
-    w.step("start the drive", start)
+
+def job_drive(w):
+    w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
+    state = {}
+    w.step("plan with search, a charge stop and a stop at the shops", plan_step(w, state))
+    drive, events = make_drive(state["plan"])
+    drive.save(os.path.join(w.out, "positions.csv"))
+    print(f"    drive of {drive.t / 60:.1f} min, {len(drive.rows)} positions", flush=True)
+    w.step("start the drive", start_step(w, state, drive))
     walk_drive(w, state["player"], events, state)
+
+
+def job_big(w):
+    """The drive of job_drive in landscape, with the largest letters of Android's settings."""
+    sh("settings", "put", "system", "font_scale", "2.0")
+    sh("settings", "put", "system", "accelerometer_rotation", "0")
+    sh("settings", "put", "system", "user_rotation", "1")
+    time.sleep(2)
+    job_drive(w)
 
 
 def make_drive(plan):
@@ -958,7 +984,245 @@ def walk_drive(w, player, events, state):
     w.step("end the drive", end)
 
 
-JOBS = {"update": job_update, "drive": job_drive}
+def simple_drive(plan, seconds_off=0):
+    """Positions along the whole road of a plan, without stops on the way: for the walks that look at something else."""
+    d = Drive(seed=11)
+    line = decode(plan["polyline"])
+    d.put(line[0], 0.0, "start")
+    d.stand(4)
+    d.along(line, 90, slow_end_m=300, tag="road")
+    d.stand(30, "destination")
+    return d
+
+
+# ---- Job 4: a slow line, and a change of network with a gap in the middle of an answer
+
+
+def job_slow(w):
+    w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
+    state = {}
+    w.line.say("net N3")
+    w.step("plan on a weak line (100 kbit/s, 500 ms)", plan_step(w, state))
+    drive, events = make_drive(state["plan"])
+    drive.save(os.path.join(w.out, "positions.csv"))
+    w.step("start the drive", start_step(w, state, drive))
+    player = state["player"]
+
+    def cut():
+        """When the app asks for a new road off the road, its answer is cut: the phone changes network and nothing passes for 25 s."""
+        player.wait("missed")
+        began = time.time()
+        asked = None
+        while time.time() < began + 120 and asked is None:
+            for line in open(w.line.log):
+                entry = json.loads(line)
+                if entry.get("kind") == "asked" and "/replan" in entry.get("req", "") and entry["t"] > began - 5:
+                    asked = entry
+                    break
+            time.sleep(0.3)
+        if asked is None:
+            raise Failed("the app did not ask for a new road within 2 minutes off the road")
+        # In the middle of the answer: the server answers in well under a second, the line needs seconds for it.
+        time.sleep(max(0, asked["t"] + 2.5 - time.time()))
+        state["cut"] = time.time()
+        w.line.say("gap 25")
+        w.line.say("move")
+        sh("svc", "wifi", "disable")
+        time.sleep(8)
+        words = dump().all_words()
+        return "cut " + asked["req"].split("?")[0] + "; on the screen: " + ", ".join(t for t in words if any(k in t for k in ("Offline", "network", "road", "No connection")))[:200]
+
+    w.step("change of network with a gap in the middle of an answer", cut, stop_on_fail=False)
+
+    def recovered():
+        cut_at = state.get("cut", time.time())
+        end = cut_at + 150
+        done = None
+        while time.time() < end and done is None:
+            for line in open(w.line.log):
+                entry = json.loads(line)
+                if entry.get("kind") == "request" and "/replan" in entry.get("req", "") and entry["t"] > cut_at + 1 and entry.get("down", 0) > 1000:
+                    done = entry
+            time.sleep(2)
+        sh("svc", "wifi", "enable")
+        cut_links = [json.loads(line) for line in open(w.line.log) if '"dead": true' in line]
+        w.check(cut_links, "the line cut no connection")
+        if done is None:
+            raise Failed("no whole answer to a new road in 150 s after the cut")
+        return f"a whole new road {done['t'] - cut_at:.0f} s after the cut ({done['down']} bytes); {len(cut_links)} connection(s) cut"
+
+    w.step("the drive gets its new road after the gap", recovered, stop_on_fail=False)
+
+    def back():
+        player.wait("back")
+        end = time.time() + 90
+        while time.time() < end:
+            if not dump().has("Off the planned road", "Off the road of the plan"):
+                return "back on the road"
+            time.sleep(3)
+        raise Failed("still off the road 90 s after the car came back")
+
+    w.step("back on the road", back, stop_on_fail=False)
+    w.line.say("net N0")
+    player.stopped = True
+    end_drive_step(w)
+
+
+def end_drive_step(w):
+    def end():
+        if not tap("End drive", True):
+            sh("am", "start", "-a", "android.intent.action.VIEW", "-d", "'geo.action:?act=exit_navigation'", PACKAGE)
+        time.sleep(3)
+        w.check(not dump().has("Sound:"), "the drive did not end")
+        return "drive ended"
+    w.step("end the drive", end)
+
+
+# ---- Job 5: the demo at each pace, frames 100 ms apart
+
+
+PACES = ["1x, turns", "5x", "20x", "100x"]
+
+
+def job_demo(w):
+    w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
+    state = {}
+    w.step("plan with a charge stop", plan_step(w, state))
+    for pace in PACES:
+        w.step(f"demo at {pace}", demo_step(w, pace), stop_on_fail=False)
+
+
+def demo_step(w, pace):
+    def demo():
+        screen = dump()
+        if not screen.has("Demo"):
+            # Back to the plan after the demo before.
+            sh("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(1)
+        need_tap("Demo", 15, exact=True)
+        need_tap(pace, 10, exact=True)
+        need_tap("Start demo", 10, exact=True)
+        time.sleep(1)
+        name = re.sub(r"[^0-9a-z]+", "", pace.split(",")[0])
+        frames = os.path.join(w.out, "frames", name)
+        os.makedirs(frames, exist_ok=True)
+        sh("screenrecord", "--time-limit", "8", "--bit-rate", "4000000", f"/sdcard/{name}.mp4", timeout=30)
+        adb("pull", f"/sdcard/{name}.mp4", os.path.join(frames, "demo.mp4"), timeout=60)
+        run("ffmpeg", "-loglevel", "error", "-i", os.path.join(frames, "demo.mp4"), "-vf", "fps=10,scale=240:-2", os.path.join(frames, "f%03d.png"), timeout=120)
+        moving, still, count = frame_motion(frames)
+        w.check(count >= 60, f"only {count} frames in 8 s")
+        w.check(moving >= count // 4, f"the screen changed in only {moving} of {count} frames")
+        if not tap("End drive", True):
+            sh("am", "start", "-a", "android.intent.action.VIEW", "-d", "'geo.action:?act=exit_navigation'", PACKAGE)
+        time.sleep(2)
+        return f"{count} frames 100 ms apart, {moving} changed, longest still {still * 100} ms"
+    return demo
+
+
+def frame_motion(folder):
+    """Frames that differ from the one before, the longest run of equal frames, and the number of frames. Writes strip.png."""
+    from PIL import Image, ImageChops
+    names = sorted(f for f in os.listdir(folder) if f.startswith("f") and f.endswith(".png"))
+    moving, still, run_now, before = 0, 0, 0, None
+    images = []
+    for name in names:
+        image = Image.open(os.path.join(folder, name)).convert("L")
+        images.append(image)
+        if before is not None:
+            diff = ImageChops.difference(image, before).getbbox()
+            if diff:
+                moving += 1
+                run_now = 0
+            else:
+                run_now += 1
+                still = max(still, run_now)
+        before = image
+    if images:
+        w, h = images[0].size
+        cols = 10
+        strip = Image.new("L", (cols * w, ((len(images) + cols - 1) // cols) * h), 255)
+        for i, image in enumerate(images):
+            strip.paste(image, ((i % cols) * w, (i // cols) * h))
+        strip.save(os.path.join(folder, "strip.png"))
+    return moving, still, len(names)
+
+
+# ---- Job 6: screen off, another app in front, the app killed during a drive
+
+
+def job_interrupt(w):
+    w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
+    state = {}
+    w.step("plan", plan_step(w, state, shops=False, battery=None))
+    drive = simple_drive(state["plan"])
+    drive.save(os.path.join(w.out, "positions.csv"))
+    w.step("start the drive", start_step(w, state, drive))
+    player = state["player"]
+
+    def left():
+        """The km to the destination on the screen of the drive."""
+        for word in dump().all_words():
+            hit = re.fullmatch(r"([0-9.]+) km", word)
+            if hit:
+                return float(hit[1])
+        return None
+
+    def ongoing():
+        out = sh("dumpsys", "notification", "--noredact")
+        return any(PACKAGE in line for line in out.splitlines() if "pkg=" in line)
+
+    def screen_off():
+        before = left()
+        sh("input", "keyevent", "KEYCODE_SLEEP")
+        time.sleep(40)
+        w.check(ongoing(), "no notification of the drive while the screen is off")
+        sh("input", "keyevent", "KEYCODE_WAKEUP")
+        sh("wm", "dismiss-keyguard")
+        time.sleep(3)
+        wait_for("Sound:", 20)
+        after = left()
+        w.check(before is None or after is None or after < before, f"the km left did not go down: {before} then {after}")
+        return f"screen off 40 s; km left {before} then {after}"
+
+    w.step("screen off during the drive", screen_off, stop_on_fail=False)
+
+    def other_app():
+        before = left()
+        sh("am", "start", "-a", "android.settings.SETTINGS")
+        time.sleep(40)
+        w.check(ongoing(), "no notification of the drive while Settings is in front")
+        sh("am", "start", "-n", ACTIVITY)
+        wait_for("Sound:", 20)
+        after = left()
+        w.check(before is None or after is None or after < before, f"the km left did not go down: {before} then {after}")
+        return f"Settings in front 40 s; km left {before} then {after}"
+
+    w.step("another app in front during the drive", other_app, stop_on_fail=False)
+
+    def killed():
+        pid = sh("pidof", PACKAGE).strip()
+        if not pid:
+            raise Failed("the app does not run")
+        # What Android does to an app when it needs the memory: no warning, no callback.
+        sh("run-as", PACKAGE, "kill", "-9", pid)
+        time.sleep(15)
+        sh("am", "start", "-n", ACTIVITY)
+        time.sleep(3)
+        screen = dump()
+        unstick(screen)
+        if screen.has("Sound:"):
+            return "the drive goes on after the restart"
+        w.check(screen.has("Trondheim"), "the trip is gone after the restart")
+        need_tap("Start drive", 20, exact=True)
+        wait_for("Sound:", 30)
+        return "the drive ended with the app; the plan was there and Start drive went on from where the car is"
+
+    w.step("the app killed during the drive", killed, stop_on_fail=False)
+    player.stopped = True
+    end_drive_step(w)
+
+
+JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "demo": job_demo, "interrupt": job_interrupt}
 
 
 def main(job, out):
