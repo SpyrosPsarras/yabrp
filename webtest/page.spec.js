@@ -211,10 +211,6 @@ async function driveAlong(request, from, to, end, hoursAgo) {
   }
   return plan
 }
-const openSettings = async (page, row) => {
-  await page.getByRole('button', { name: 'Settings', exact: true }).click()
-  await page.getByRole('dialog').getByRole('button', { name: row }).click()
-}
 
 test('makes, changes and deletes an own car', async ({ page, errors }) => {
   await before(page, [])
@@ -274,8 +270,11 @@ test('shows the drives against the plan, and forgets one and all', async ({ page
   await before(page, [])
   page.on('dialog', question => question.accept())
   await page.goto('/')
-  await openSettings(page, 'Your drives')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
   const dialog = page.getByRole('dialog')
+  // The number, as in the app.
+  await expect(dialog.getByRole('button', { name: 'Your drives' })).toHaveText(/Your drives\s*2$/)
+  await dialog.getByRole('button', { name: 'Your drives' }).click()
   await expect(dialog.getByRole('heading', { level: 2 })).toContainText('2 drives')
   const first = dialog.getByRole('button', { name: /^Oslo \(fake\) to Lillehammer \(fake\)/ })
   await expect(first).toContainText('−3%')
@@ -292,6 +291,8 @@ test('shows the drives against the plan, and forgets one and all', async ({ page
   await expect(first).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Forget all drives and live values' }).click()
   await expect(dialog.getByRole('heading', { level: 2 })).toContainText('No drives yet')
+  await dialog.getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: 'Your drives' })).toHaveText(/Your drives\s*None$/)
 })
 
 test('learns the charging speed, and resets it', async ({ page, request }) => {
