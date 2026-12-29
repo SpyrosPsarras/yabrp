@@ -110,6 +110,16 @@ class LayoutPicturesTest {
         return bitmap
     }
 
+    /** The whole button is on the screen and inside the sheet, without a pull. */
+    private fun inSight(vararg labels: String) {
+        val nodes = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
+        for (label in labels) {
+            val node = nodes.first { one -> one.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().any { it.text == label } }
+            assertEquals("$prefix$label is cut", node.size.height.toFloat(), node.boundsInRoot.height, 1f)
+            assertEquals("low", stand())
+        }
+    }
+
     /** Where the car sits in the free part, from the top. */
     private val carAt = Class.forName("yabrp.android.LibreMap").getDeclaredField("CAR_AT").apply { isAccessible = true }.getDouble(null)
 
@@ -174,7 +184,12 @@ class LayoutPicturesTest {
             turn(null, 0.0)
             for (km in listOf(15.0, 18.0, 19.0, 19.4)) goTo(km)
             assertTrue("${state.copy(plan = null)}", state.goal() != null)
-            if (wanted("charger")) picture("5-charger")
+            if (wanted("charger")) {
+                // The sheet needs some frames for its new height.
+                repeat(3) { page() }
+                picture("5-charger")
+                inSight("Others", "Skip")
+            }
             repeat(60) { if (!state.atCharger) goTo(CHARGER_KM, 0f, 5.0) }
             assertTrue("${state.copy(plan = null)}", state.atCharger)
             if (wanted("arrived")) picture("6-arrived")

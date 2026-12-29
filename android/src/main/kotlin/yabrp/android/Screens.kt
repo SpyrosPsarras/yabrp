@@ -125,12 +125,16 @@ fun YabrpApp(model: Model) {
     val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme(); Look.HOUR -> nightNow(state) }
     val activity = LocalActivity.current as ComponentActivity
     val pages = rememberSaveable(saver = PAGES) { PageStack() }
+    var held by remember { mutableStateOf(false) }
     LaunchedEffect(locked, asked.screen, pages.open) {
+        // Only a tap needs an answer. A page that was open when the car began to move just goes.
+        val tapped = held
+        held = locked
         if (!locked || asked.screen == Screen.NAVIGATION && !pages.open) return@LaunchedEffect
         // Also when the car stands again, nothing may jump up that somebody opened while it moved.
         pages.close()
         model.openNavigation()
-        app.turnedAway.value = true
+        if (tapped) app.turnedAway.value = true
     }
     val screenOn by app.screenOn.collectAsState()
     // Android looks at it only while yabrp is in front.
