@@ -365,6 +365,17 @@ While a yabrp screen shows, on the phone or in the car, Android gives a position
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
 
+## The choice of chargers
+
+The planner guesses the way to a charger from its distance to the road. The search takes what looks best, so it takes the ones with the kindest guess, often on the other side of the motorway. So the planner asks the OSRM server for the real way:
+
+- One request has up to 30 chargers: those of the plan and those near them. Each comes with a place on the road 10 km before and after it. The free table service answers too seldom for this.
+- The request needs `continue_straight=false`. The places overlap, and without turning round a charger beside the road can look 13 km away.
+- It asks until the best plan has no guess in it: at most 6 requests for a plan, and 1 for a replan. Google's routes do not have this.
+- The answers also correct the guesses for the others, by how much the guesses were too short on average.
+
+One plug is a risk, because it can be taken or broken. This is an assumption and not measured: 1 time in 10, and it costs 30 minutes. So a station with one plug costs 3 minutes in the search, and up to 6 when the car arrives with 10%. Two plugs cost 18 seconds. An unknown number counts as two. The shown times do not have this in them, so a plan with more plugs can be a minute or two longer than the fastest one.
+
 ## Charging during a stay
 
 `StayCharge.kt` in `yabrp.server.planner`. A stop of the user without "charge here" and with a stay can charge at a charger a short walk away, while the user is there. The car drives to the charger, not to the door. The plan stop keeps the name of the place and gets `charger`, `walkM` (straight line), `stayMinutes` and `chargersNear` (up to 6, the best first). `Stop.chargeNear` in the request: null is automatic, `{}` is no, a charger ID (and plug) is that charger, also when the trip needs nothing.

@@ -24,8 +24,8 @@ OK
   C47: 118.0 km, 70.8 min, 12.7% -> 50.0%, charge 19.5 min
   End: 77.0 km, 46.2 min, 11.9% -> -, charge 0.0 min
 or Start > C13 > C24 > C34 > C47 > End, 423.1 min
-or Start > C16 > C29 > C34 > C47 > End, 424.6 min
 or Start > C16 > C29 > C41 > End, 424.8 min
+or Start > C16 > C29 > C34 > C47 > End, 424.6 min
 
 # 500 km, fewest stops
 OK
@@ -91,7 +91,7 @@ OK
   End: 156.2 km, 117.2 min, 12.8% -> -, charge 0.0 min
 or Start > C16 > End, 211.2 min
 or Start > C13 > End, 212.4 min
-or Start > C9 > C25 > End, 220.6 min
+or Start > C9 > End, 212.6 min
 
 # out of reach
 INVALID No charger within range between km 0 and 5. It works with a full battery at the start or a minimum arrival of 5%
