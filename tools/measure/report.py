@@ -116,6 +116,8 @@ def parts_of(folder):
         if not restarted and "mapFrames" in m:
             row["frames_phone"] = m["mapFrames"]["phone"] - p.get("mapFrames", {}).get("phone", 0)
             row["frames_car"] = m["mapFrames"]["car"] - p.get("mapFrames", {}).get("car", 0)
+            if "notificationPosts" in m:
+                row["posts"] = m["notificationPosts"] - p.get("notificationPosts", 0)
         row["map_requests"] = len(m.get("map", []))
         row["requests"] = row["api_requests"] + row["map_requests"]
         row["wakeups"] = bursts([(r["t0"], r["t1"]) for r in window] + [(b[0], b[1]) for b in m.get("mapBursts", [])])
@@ -187,8 +189,8 @@ def main(args):
                   f"{spread(check)}% | {spread([per_hour(x, 'requests') for x in states])} | {spread([per_hour(x, 'wakeups') for x in states])} |")
 
     print("\n### Battery causes per part\n")
-    print("| Part | Version | App CPU s/h | Busiest threads, CPU s/h | Frames/s | Map frames/s, phone and car | GPS on | Wakelock s/h | Notifications/h | Wakeup alarms/h | GC/h | Allocated MB/h | Log lines/h |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| Part | Version | App CPU s/h | Busiest threads, CPU s/h | Frames/s | Map frames/s, phone and car | GPS on | Wakelock s/h | Notifications/h | Posts of the drive notification/h | Wakeup alarms/h | GC/h | Allocated MB/h | Log lines/h |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for s in STATES:
         for name, runs in versions.items():
             states = [r[s] for r in runs if s in r]
@@ -202,7 +204,7 @@ def main(args):
             threads = "; ".join(f"{t} {statistics.median(names[t]):,.0f}" for t in top)
             print(f"| {NAMES[s]} | {name} | {spread([per_hour(x, 'cpu_s') for x in states])} | {threads} | {spread([x['frames'] / x['seconds'] for x in states], 1)} | "
                   f"{spread([x['frames_phone'] / x['seconds'] if 'frames_phone' in x else None for x in states], 1)}, {spread([x['frames_car'] / x['seconds'] if 'frames_car' in x else None for x in states], 1)} | "
-                  f"{spread([x.get('gps_s', 0) / x['seconds'] * 100 for x in states])}% | {spread([per_hour(x, 'wakelock_s') for x in states], 1)} | {spread([per_hour(x, 'notifications') for x in states])} | {spread([per_hour(x, 'wakeup_alarms') for x in states])} | "
+                  f"{spread([x.get('gps_s', 0) / x['seconds'] * 100 for x in states])}% | {spread([per_hour(x, 'wakelock_s') for x in states], 1)} | {spread([per_hour(x, 'notifications') for x in states])} | {spread([per_hour(x, 'posts') for x in states])} | {spread([per_hour(x, 'wakeup_alarms') for x in states])} | "
                   f"{spread([per_hour(x, 'gc') for x in states])} | {spread([per_hour(x, 'alloc', 1e6) for x in states])} | {spread([per_hour(x, 'logcat') for x in states])} |")
 
     print("\n### Requests to the yabrp server, whole run\n")

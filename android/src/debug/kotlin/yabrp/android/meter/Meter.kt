@@ -18,6 +18,7 @@ import okio.ForwardingSource
 import okio.buffer
 import org.maplibre.android.LibraryLoaderProvider
 import yabrp.android.MapFrames
+import yabrp.android.drive.LiveService
 import org.maplibre.android.MapLibre
 import org.maplibre.android.ModuleProvider
 import org.maplibre.android.ModuleProviderImpl
@@ -145,7 +146,7 @@ object Meter {
             "\"processStartMs\":${Process.getStartElapsedRealtime()},\"cpuMs\":${Process.getElapsedCpuTime()}," +
             "\"uidRx\":${TrafficStats.getUidRxBytes(uid)},\"uidTx\":${TrafficStats.getUidTxBytes(uid)},\"uidRxPackets\":${TrafficStats.getUidRxPackets(uid)},\"uidTxPackets\":${TrafficStats.getUidTxPackets(uid)}," +
             "\"mapSocketUp\":$socketUp,\"mapSocketDown\":$socketDown,\"mapBursts\":[${bursts.joinToString(",") { it.joinToString(",", "[", "]") }}]," +
-            "\"mapFrames\":{\"phone\":${MapFrames.phone},\"car\":${MapFrames.car}},\"gc\":{$gc},\"threads\":[${threads.joinToString(",")}],\"map\":[$lines]}"
+            "\"notificationPosts\":${LiveService.posts},\"mapFrames\":{\"phone\":${MapFrames.phone},\"car\":${MapFrames.car}},\"gc\":{$gc},\"threads\":[${threads.joinToString(",")}],\"map\":[$lines]}"
         requests.clear()
         bursts.clear()
         File(context.filesDir, "meter").apply { mkdirs() }.resolve("$label.json").writeText(text)

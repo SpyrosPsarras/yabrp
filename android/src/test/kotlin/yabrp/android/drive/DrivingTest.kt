@@ -312,6 +312,30 @@ class DrivingTest {
     }
 
     @Test
+    fun `with the screen off and no car the notification waits, and it is new when the screen comes on`() {
+        allow()
+        driving.begin(turning(), activity = null)
+        wait(0.1)
+        val service = Robolectric.buildService(LiveService::class.java, shadowOf(app).nextStartedService).create().startCommand(0, 1)
+        fun title() = notes.allNotifications.single { it.channelId == "drive" }.extras.getCharSequence("android.title").toString()
+        goTo(40.0)
+        var posts = LiveService.posts
+        goTo(41.0)
+        goTo(42.0)
+        assertEquals("each new text, with the screen on", 2, LiveService.posts - posts)
+        assertTrue(title(), title().endsWith(" km: Turn right onto E 6"))
+        app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
+        posts = LiveService.posts
+        for (km in listOf(43.0, 45.0, 47.0, 49.0, 49.8)) goTo(km)
+        assertEquals("nobody sees it", posts, LiveService.posts)
+        app.sendBroadcast(Intent(Intent.ACTION_SCREEN_ON))
+        wait(0.1)
+        assertEquals(posts + 1, LiveService.posts)
+        assertTrue(title(), title().endsWith(" m: Turn right onto E 6"))
+        service.destroy()
+    }
+
+    @Test
     fun `the note to unplug the dongle comes at an AC charge and when the car goes off at a charger, and never beside Read`() {
         allow()
         fun unplug() = notes.allNotifications.filter { it.extras.getCharSequence("android.text").toString() == "Unplug the dongle when you leave the car locked and charging." }.size

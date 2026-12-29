@@ -3,10 +3,14 @@ package yabrp.android.drive
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
+import androidx.car.app.connection.CarConnection
 import androidx.car.app.notification.CarAppExtender
 import androidx.car.app.notification.CarNotificationManager
 import androidx.car.app.notification.CarPendingIntent
@@ -15,11 +19,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Observer
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import yabrp.android.CarService
@@ -44,13 +49,33 @@ class LiveService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private val screen = MutableStateFlow(true)
+    private val car = MutableStateFlow(false)
+    private val screenSwitch = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            screen.value = intent.action == Intent.ACTION_SCREEN_ON
+        }
+    }
+    private val carSwitch = Observer<Int> { car.value = it != CarConnection.CONNECTION_TYPE_NOT_CONNECTED }
+
     override fun onCreate() {
         running = this
+        screen.value = getSystemService(PowerManager::class.java)?.isInteractive != false
+        ContextCompat.registerReceiver(this, screenSwitch, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        CarConnection(this).type.observeForever(carSwitch)
         scope.launch {
             // The ticks give an old charge value its age.
             val ticks = flow { while (true) { emit(Unit); delay(30_000) } }
-            combine(driving.live.state, driving.dongle.sample, driving.turn, ticks) { state, sample, turn, _ -> ongoingText(state, sample, turn) to turn?.run { this.turn to noted(metres) } }.distinctUntilChanged()
-                .collect { if (types != 0) NotificationManagerCompat.from(this@LiveService).notifyIfAllowed(ID, ongoing(this@LiveService)) }
+            val texts = combine(driving.live.state, driving.dongle.sample, driving.turn, ticks) { state, sample, turn, _ -> ongoingText(state, sample, turn) to turn?.run { Triple(this.turn, noted(metres), noted(metres) <= NEAR_TURN_M) } }
+            var posted: Any? = null
+            // With the screen off only a car can show it, and a car shows only the turn. Nobody sees the rest until the screen is on again.
+            combine(texts, screen, car) { (both, turn), screenOn, carOn -> if (screenOn) both to turn else if (carOn) turn else null }
+                .collect { seen ->
+                    if (seen == null || seen == posted || types == 0) return@collect
+                    posted = seen
+                    posts++
+                    NotificationManagerCompat.from(this@LiveService).notifyIfAllowed(ID, ongoing(this@LiveService))
+                }
         }
     }
 
@@ -67,6 +92,8 @@ class LiveService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        unregisterReceiver(screenSwitch)
+        CarConnection(this).type.removeObserver(carSwitch)
         running = null
     }
 
@@ -75,6 +102,9 @@ class LiveService : Service() {
         const val ID = 1
         private var running: LiveService? = null
         private var types = 0
+
+        /** The ongoing notification posted again, for the meter of debug builds (docs/measuring.md). Main thread only. */
+        var posts = 0L
 
         /** Starts, changes or stops the service. False when Android does not allow it, because no yabrp screen is open. */
         fun run(context: Context, types: Int): Boolean {
