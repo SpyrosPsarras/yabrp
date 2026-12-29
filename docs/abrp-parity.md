@@ -65,7 +65,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 37 | Chargers along the route with filter and + | free | app | Have, with filters for power, network and plugs | | | |
 | 38 | Weather: forecast, season or typed in | forecast Premium, others free | app | Have. Typed weather counts only for planning, never on the road | Season as a choice | S | |
 | 39 | Live traffic | Premium | help | With Google's routes | | | key |
-| 40 | Share: link, live drive, other map app, Excel, calendar | free | app (list) | Have: the plan or the rest of a drive as text, a link to the plan, Google Maps with the stops that are left, and the calendar. The web page has a link that opens the trip | A live drive that somebody else can follow | M | |
+| 40 | Share: link, live drive, other map app, Excel, calendar | free | app (list) | Have: the plan or the rest of a drive as text, a link to the plan, Google Maps with the stops that are left, and the calendar. The web page has the same for a plan, the calendar as a file, and a link that opens the trip | A live drive that somebody else can follow | M | |
 | 41 | Save plans, home, work, bookmarks | account | app (asks for login) | Home, Work, bookmarks and trips, on the phone | The same on the server and the page | M | |
 | 42 | Ferry: long press on a ferry line adds it | free | help | Ferry as an own step, with and without it compared | Have the better part. Choose a ferry by hand | M | key |
 | 43 | Battery chart and table | free | web | Have. We did not find them in ABRP's app | | | |

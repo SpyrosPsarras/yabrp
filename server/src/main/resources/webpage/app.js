@@ -837,13 +837,51 @@ function readTrip(hash) {
     return stops.length > 1 && stops.length <= 27 ? { stops, battery: number(trip.battery, 0, 100), leaveAt: number(trip.leaveAt, 0, 4e12) } : null
   } catch { return null }
 }
+// ---- The plan for other apps, as Share.kt and PlanPages.kt in the app
+
+/** Google Maps through the first [most] stops after the start. A browser on a phone takes three on the way, the computer nine. */
+function mapsLink(stops, most) {
+  const at = ({ lat, lon }) => `${lat.toFixed(6)}%2C${lon.toFixed(6)}`, sent = stops.slice(1, most + 1)
+  return `https://www.google.com/maps/dir/?api=1&travelmode=driving&origin=${at(stops[0])}&destination=${at(sent.at(-1))}${sent.length > 1 ? `&waypoints=${sent.slice(0, -1).map(at).join('%7C')}` : ''}${kept.settings.avoidFerries ? '&avoid=ferries' : ''}`
+}
+/** One line for each stop, with [from] the stop to begin with: "22:47  Charger 41  27% to 60%, 17 min". */
+function planLines(from) {
+  const stops = shownStops(), times = schedule(result.plans[picked])
+  return stops.slice(from).map((stop, i) => `${day(i + from ? times[i + from].arrive : times[0].leave)}  ${shortName(stop.name)}  ${stop.charger && !near(stop) ? `${charged(stop)}${stop.chargeMinutes > 0 ? `, ${chargeTime(stop)}` : ''}` : percent(stop.arrivalPercent ?? stop.departurePercent)}`)
+}
+function shareText(most) {
+  const one = result.plans[picked], stops = shownStops()
+  // Without the start, because that is often a home.
+  return [`To ${shortName(stops.at(-1).name)}: ${total(one, picked)}, ${km(one.totals.distanceM)}`, ...planLines(1), mapsLink(stops, most)].join('\n')
+}
+/** An event in the calendar, as a file that a phone or a computer opens with its calendar. */
+function calendarFile(most) {
+  const stops = shownStops(), times = schedule(result.plans[picked]), stamp = time => new Date(time).toISOString().replace(/[-:]|\.\d+/g, '')
+  const text = value => value.replace(/[\\;,]/g, bit => '\\' + bit).replaceAll('\n', '\\n')
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//yabrp//EN', 'BEGIN:VEVENT', `UID:${Date.now()}@yabrp`, `DTSTAMP:${stamp(Date.now())}`, `DTSTART:${stamp(times[0].leave)}`, `DTEND:${stamp(times.at(-1).arrive)}`,
+    `SUMMARY:${text(`Drive to ${shortName(stops.at(-1).name)}`)}`, `DESCRIPTION:${text([...planLines(0), mapsLink(stops, most)].join('\n'))}`, 'END:VEVENT', 'END:VCALENDAR']
+  // Lines of at most 75 bytes, the next part after a space (RFC 5545).
+  return lines.flatMap(line => line.match(/.{1,25}/gu).map((part, i) => i ? ' ' + part : part)).join('\r\n') + '\r\n'
+}
+const stopsText = (count, most) => count > most ? `First ${most} of ${count} stops` : count === 1 ? '1 stop' : `${count} stops`
+
 const sharePage = () => {
   const link = h('input', { class: 'box', readonly: true, value: tripAddress(), 'aria-label': 'Link to this trip', onfocus: event => event.target.select() })
   // The clipboard needs https, which a server at home often does not have.
-  const copy = async () => { try { await navigator.clipboard.writeText(link.value) } catch { link.select(); document.execCommand('copy') } say('Copied') }
+  const copy = async (text = link.value) => { try { await navigator.clipboard.writeText(text) } catch { const box = h('textarea', {}, text); $('dialog').append(box); box.select(); document.execCommand('copy'); box.remove() } say('Copied') }
+  const most = phone.matches ? 4 : 10, planned = result?.plan.stops.length > 0
+  const file = () => {
+    const address = URL.createObjectURL(new Blob([calendarFile(most)], { type: 'text/calendar' })), save = h('a', { href: address, download: `${shortName(shownStops().at(-1).name)}.ics` })
+    save.click()
+    setTimeout(() => URL.revokeObjectURL(address), 10000)
+  }
   return {
     title: 'Share this trip', content: [
-      link, h('p', { style: 'height: 12px' }), button('primary', 'copy the link', copy, 'Copy the link'), h('p', { style: 'height: 8px' }),
+      planned && h('div', { class: 'list' },
+        h('a', { class: 'item', href: mapsLink(shownStops(), most), target: '_blank', rel: 'noopener' }, icon('map-pin'), h('span', { class: 'grow' }, 'Google Maps'), h('span', { class: 'muted' }, stopsText(shownStops().length - 1, most)), icon('chevron-right')),
+        item('share-2', 'Copy the plan as text', '', () => copy(shareText(most))),
+        item('calendar-plus', 'Calendar', '', file)),
+      link, h('p', { style: 'height: 12px' }), button('primary', 'copy the link', () => copy(), 'Copy the link'), h('p', { style: 'height: 8px' }),
       /Android/.test(navigator.userAgent) && h('a', { class: 'secondary', href: `yabrp://trip/${new URL(link.value).hash}` }, 'Open in the app'),
       note('With your start and all stops', 'It opens the trip on this page. Whoever opens it needs this server, and uses their own car and settings.'),
       result?.plan.status === 'ok' && [h('h2', {}, 'For somebody without your code'), button('secondary', 'links', openLinks, 'A link that only shows this plan')],
