@@ -349,6 +349,12 @@ $('dialog').addEventListener('click', event => { if (event.target === $('dialog'
 const item = (name, text, value, onclick) => button('item', text, onclick, name && icon(name), h('span', { class: 'grow' }, text), h('span', { class: 'muted' }, value), icon('chevron-right'))
 const card = (...children) => h('div', { class: 'card' }, children)
 
+/** The number of drives on the server, as the app shows it in Settings. Null until the server answered. */
+let driveCount = null
+function openSettings() {
+  openDialog(settingsPage)
+  api('/drives').then(drives => { driveCount = drives.length || 'None'; if (pages.at(-1) === settingsPage) drawDialog() }).catch(() => { /* the row has no number */ })
+}
 const settingsPage = () => ({
   title: 'Settings', side: true, content: [
     h('div', { class: 'list' },
@@ -356,7 +362,7 @@ const settingsPage = () => ({
       item('zap', 'Charging', '', () => openDialog(chargingPage)),
       item('route', 'Routing', '', () => openDialog(routingPage))),
     h('div', { class: 'list' }, item('monitor', 'Appearance', { dark: 'Dark', light: 'Light', device: 'Device' }[kept.look], () => openDialog(lookPage)),
-      item('history', 'Your drives', '', openDrives)),
+      item('history', 'Your drives', driveCount ?? '', openDrives)),
     h('div', { class: 'list' }, item('info', 'About and data', '', () => openDialog(aboutPage))),
   ],
 })
@@ -529,6 +535,7 @@ const against = n => { const p = Math.round(n); return p > 0 ? `+${p}%` : p < 0 
 const againstText = n => { const p = Math.round(n); return p ? `at the end ${count(Math.abs(p), 'point')} ${p > 0 ? 'above' : 'below'} the plan` : 'at the end as planned' }
 async function openDrives() {
   const drives = await api('/drives').catch(error => ({ failed: error.message }))
+  if (!drives.failed) driveCount = drives.length || 'None'
   openDialog(() => ({
     title: 'Your drives', side: true, content: drives.failed ? message({ title: 'The drives are missing', text: drives.failed })
       : [subhead(drives.length ? count(drives.length, 'drive') : 'No drives yet', 'Each drive with the app, with its battery at the end against the plan. A demo is not. The server keeps a drive a year and the live values 30 days, without any position. They are in its backup.'),
@@ -1153,7 +1160,7 @@ function render(stay) {
   $('more').hidden = !showMore
   if (showMore) $('more').replaceChildren(h('div', { class: 'row', style: 'margin-bottom: 8px' }, h('span', { class: 'grow title' }, 'Battery and table'), round('x', 'Close battery and table', () => { moreOpen = false; render(true); drawMap() })), chart(), h('div', { style: 'height: 8px' }), table())
   const planned = view === 'plan' || view === 'stop'
-  $('tools').replaceChildren(round('menu', 'Settings', () => openDialog(settingsPage)),
+  $('tools').replaceChildren(round('menu', 'Settings', openSettings),
     ...(planned || view === 'edit' ? [round('maximize', 'Show the whole trip', () => { if (view === 'stop') bounds = L.latLngBounds(decode(result.plan.polyline)); fit() })] : []),
     ...(planned && !phone.matches ? [round('chart-spline', 'Battery and table', () => { moreOpen = !moreOpen; render(true); drawMap() })] : []))
   if (key) document.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true })
