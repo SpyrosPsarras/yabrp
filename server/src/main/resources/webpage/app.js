@@ -969,7 +969,7 @@ const views = {
         round('ellipsis-vertical', `More for ${i === 0 ? 'the start' : i === last ? 'the destination' : `stop ${i}`}`, () => openDialog(placePage(i)), special ? 'round dot' : 'round'))
     })
     const body = h('div', {}, problem && message(problem), h('div', { class: 'list', id: 'trip' }, rows),
-      h('div', { class: 'row', style: 'justify-content: space-between; margin: -6px 0 6px' },
+      h('div', { class: 'row', style: 'justify-content: space-between; flex-wrap: wrap; gap: 0; margin: -6px 0 6px' },
         last < 26 && button('plain', 'add', () => { kept.trip.splice(last, 0, null); go('search', last) }, icon('plus'), 'Add stop'),
         button('plain', 'swap', () => { kept.trip.reverse(); keep(); render(); drawMap() }, icon('arrow-up-down'), 'Reverse')),
       road && road.asked === roadWish() && h('div', { style: 'margin: -8px 0 8px' }, note(`${minutes(road.minutes)} · ${km(road.distanceM)}`, `Without charging. ${phone.matches ? 'Press long on the map to add a place.' : 'Pull the road on the map to go another way.'}`)),
@@ -1265,6 +1265,20 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, <a href="https://www.openstreetmap.org/fixthemap">report a mistake</a>',
 }).addTo(map)
 const layer = L.layerGroup().addTo(map)
+// The rules of OpenStreetMap: the credit may fold after five seconds when an (i) on the map still tells it, as in the app.
+const creditButton = L.control({ position: 'bottomright' })
+creditButton.onAdd = () => {
+  const one = round('info', 'Map data', () => foldCredit(!map.attributionControl.getContainer().hidden), 'round credit leaflet-control')
+  L.DomEvent.disableClickPropagation(one)
+  return one
+}
+creditButton.addTo(map)
+function foldCredit(fold) {
+  map.attributionControl.getContainer().hidden = fold
+  creditButton.getContainer().setAttribute('aria-expanded', !fold)
+}
+foldCredit(false)
+setTimeout(() => foldCredit(true), 5000)
 // Leaflet makes this from the right button and from a long press.
 map.on('contextmenu', ({ latlng }) => openSpot(latlng.lat, latlng.wrap().lng))
 let bounds = null
@@ -1434,8 +1448,8 @@ function fit(maxZoom = 13) {
   if (!bounds) return
   map.invalidateSize({ animate: false })
   const wide = !phone.matches
-  // On a phone the credit is at the top, and large text makes it tall.
-  map.fitBounds(bounds, { animate: false, maxZoom, paddingTopLeft: wide ? [490, 60] : [50, map.attributionControl.getContainer().offsetHeight + 40],
+  // On a phone the credit is at the top. It folds into its (i) after five seconds, so only the (i) counts.
+  map.fitBounds(bounds, { animate: false, maxZoom, paddingTopLeft: wide ? [490, 60] : [70, 80],
     paddingBottomRight: wide ? [110, $('more').hidden ? 50 : $('more').offsetHeight + 50] : [90, Math.min(sheet.height(), innerHeight - 200) + 20] })
 }
 
@@ -1447,6 +1461,7 @@ function paintLook() {
 deviceDark.addEventListener('change', paintLook)
 function paintSize() {
   map.attributionControl.setPosition(phone.matches ? 'topleft' : 'bottomright')
+  creditButton.setPosition(phone.matches ? 'topleft' : 'bottomright')
   map.invalidateSize()
   render(true)
   fit()
