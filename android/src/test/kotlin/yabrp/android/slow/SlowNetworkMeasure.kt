@@ -11,6 +11,7 @@ import org.junit.Test
 import yabrp.android.ServerException
 import yabrp.android.YabrpClient
 import yabrp.android.json
+import yabrp.android.networkChanged
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
@@ -107,7 +108,13 @@ class SlowNetworkMeasure {
     }
 
     @Test
-    fun measure() {
+    fun measure() = measured { world -> run(world) }
+
+    /** Only the changes of network. */
+    @Test
+    fun changesOfNetwork() = measured { world -> plans(YabrpClient("http://127.0.0.1:${world.port}", "")).let { switches(world, it.getValue(1000), it.getValue(500)) } }
+
+    private fun measured(what: (FakeWorld) -> Unit) {
         assumeTrue("touch build/slow-measure.on to run it", File(root, "build/slow-measure.on").exists())
         val dist = File(root, "server/build/install/server")
         check(File(dist, "bin/server").exists()) { "Build the server first: :server:installDist" }
@@ -115,7 +122,7 @@ class SlowNetworkMeasure {
         try {
             FakeWorld(dist, data).use { world ->
                 try {
-                    run(world)
+                    what(world)
                 } catch (e: Throwable) {
                     say("FAILED: $e\n```\n${world.logTail()}\n```")
                     throw e
@@ -128,10 +135,8 @@ class SlowNetworkMeasure {
         }
     }
 
-    private fun run(world: FakeWorld) {
-        val direct = YabrpClient("http://127.0.0.1:${world.port}", "")
-        // The first plan in a country waits for its chargers.
-        val plans = TRIPS.associate { (km, to) ->
+    /** The first plan in a country waits for its chargers. */
+    private fun plans(direct: YabrpClient) = TRIPS.associate { (km, to) ->
             var reply = runBlocking { direct.planOf(PlanRequest(listOf(OSLO, to), 90.0, CAR)) }
             repeat(30) {
                 if (reply.plan.status == PlanStatus.OK) return@repeat
@@ -141,6 +146,9 @@ class SlowNetworkMeasure {
             check(reply.plan.status == PlanStatus.OK) { "$km km: ${reply.plan.status} ${reply.plan.reason}" }
             km to reply
         }
+
+    private fun run(world: FakeWorld) {
+        val plans = plans(YabrpClient("http://127.0.0.1:${world.port}", ""))
         val plan500 = plans.getValue(500)
         say("## Plans of the made-up world\n")
         say("| Trip | Road km | Charge stops | Bytes of the answer (JSON as the server sends it) |\n|---|---|---|---|")
@@ -282,6 +290,7 @@ class SlowNetworkMeasure {
             Triple("N3 to N1 after 5 s, same connection", Nets.N3) { it.net = Nets.N1 },
             Triple("N1 to N3 after 1 s, same connection", Nets.N1) { it.net = Nets.N3 },
             Triple("N2, after 3 s the connection is gone without a word, a new network works", Nets.N2) { it.move(Nets.N2) },
+            Triple("N2, after 3 s the connection is gone without a word, and Android says so (networkChanged)", Nets.N2) { it.move(Nets.N2); networkChanged("other network") },
             Triple("N2, after 3 s the connection is reset", Nets.N2) { it.reset() },
         )
         for ((name, net, change) in cases) Line(world.port, net, 1).use { line ->
@@ -290,7 +299,9 @@ class SlowNetworkMeasure {
             line.requests.clear()
             val wait = if (name.startsWith("N3")) 5_000L else if (name.startsWith("N1")) 1_000L else 3_000L
             Thread { Thread.sleep(wait); change(line) }.start()
+            networkChanged("first network")
             val took = line.took { client.planOf(request) }
+            networkChanged(null)
             say("| $name | ${s(took.ms)} | ${took.result} | ${line.requests.size} | ${kb(took.downB)} |")
         }
         Line(world.port, Nets.N2, 1).use { line ->
