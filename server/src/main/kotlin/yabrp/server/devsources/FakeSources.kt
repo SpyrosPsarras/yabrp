@@ -11,6 +11,7 @@ import yabrp.server.planner.RouteSource
 import yabrp.server.planner.RouteStep
 import yabrp.server.planner.Weather
 import yabrp.server.planner.WeatherSource
+import yabrp.shared.plan.Turn
 import java.time.Instant
 import kotlin.math.PI
 import kotlin.math.cos
@@ -29,12 +30,26 @@ object FakeRoutes : RouteSource {
         return Route(points.filterIndexed { index, point -> index == 0 || point != points[index - 1] }, legs)
     }
 
+    /** A few turns on each leg, for the turn card of the app: right at a quarter, left at half way, a roundabout at three quarters. */
+    private val turns = listOf(
+        Turn(0.0, "Turn right", "turn", "right"),
+        Turn(0.0, "Turn left", "turn", "left"),
+        Turn(0.0, "At the roundabout, take the 2nd exit", "roundabout", "right", exit = 2, angle = 0),
+    )
+
     private fun leg(from: LatLon, to: LatLon): RouteLeg {
         val parts = (distanceM(from, to) / 250).toInt() + 1
         val line = List(parts + 1) { if (it == 0) from else if (it == parts) to else between(from, to, it.toDouble() / parts) }
-        val steps = line.windowed(21, 20, partialWindows = true).filter { it.size > 1 }.mapIndexed { index, points ->
-            val metres = points.zipWithNext(::distanceM).sum()
-            RouteStep(metres, metres / (speedsKmh[index % speedsKmh.size] / 3.6), points)
+        // A turn starts a step of its own. The speed stays that of the 5 km around it.
+        val cuts = if (parts < 8) emptyMap() else turns.withIndex().associate { (i, turn) -> parts * (i + 1) / 4 to turn }
+        val steps = (0 until parts step 20).flatMapIndexed { index, start ->
+            val end = minOf(start + 20, parts)
+            val edges = listOf(start) + cuts.keys.filter { it in start + 1 until end } + end
+            edges.zipWithNext { a, b ->
+                val points = line.subList(a, b + 1)
+                val metres = points.zipWithNext(::distanceM).sum()
+                RouteStep(metres, metres / (speedsKmh[index % speedsKmh.size] / 3.6), points, turn = if (a == 0) Turn(0.0, "Drive", "depart") else cuts[a])
+            }
         }
         val seconds = steps.sumOf { it.staticDurationS }
         return RouteLeg(steps.sumOf { it.distanceM }, seconds * 1.1, seconds, steps)
