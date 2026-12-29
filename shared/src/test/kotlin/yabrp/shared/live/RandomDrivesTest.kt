@@ -190,6 +190,7 @@ class RandomDrivesTest {
         private val hidden = mutableSetOf<Int>()
         private val mixedUp = mutableSetOf<Int>()
         private val noPlace = mutableSetOf<Int>()
+        private val seenThere = mutableSetOf<Int>()
         private val beyond = mutableSetOf<Int>()
         private val settledAllowed = mutableSetOf<Int>()
         private var stopOf = shape.chargers.indices.associateWith { it + 1 }
@@ -275,6 +276,7 @@ class RandomDrivesTest {
                 val stands = stoodSeen >= 95 && away < 0.22 || stoodSeen >= 275 && away < 1.05 || parked && seen && away < 1.05 || charging == true && away < 1.05
                 val looks = stuck && (!speedTold || stoodFor >= 95) && frozen.to(charger(n)) < 1.05
                 if (stands || looks || !gps && away < 1.05) settledAllowed += n
+                if (seen && stoodSeen >= 130 && away < 0.22) seenThere += n
                 if (stands || looks || away < 0.05 || !gps && away < 1.05) truth[n] = Truth.EITHER
                 if (n in beyond && behindIsOver(n) && seen) truth[n] = Truth.DONE
             }
@@ -432,6 +434,7 @@ class RandomDrivesTest {
             // Without the states it cannot know about the charges so far.
             if (!knows) {
                 hidden += charged.keys
+                truth.keys.filter { truth[it] == Truth.DONE && !behindIsOver(it) }.forEach { truth[it] = Truth.EITHER }
                 truth.keys.filter { truth[it] == Truth.EITHER || it in beyond }.forEach { settledAllowed += it }
                 knownKm = 0.0
                 // The phone comes back and tells the server what it knows.
@@ -497,13 +500,20 @@ class RandomDrivesTest {
         private fun atCharger(n: Int) {
             settledAllowed += n
             truth[n] = Truth.EITHER
-            when (val need = random.nextInt(10)) {
+            // After a charge at the stop before it, only through this one, or a wait while the values of the first one arrive.
+            val after = if (n - 1 in charged) noise.nextInt(4) else 3
+            when (val need = if (after == 0) 2 else random.nextInt(10)) {
                 0, 1 -> {
                     event("wait at the charger")
                     if (random.nextInt(4) == 0) noValues(random.nextDouble(100.0, 1_500.0))
                     stand(random.nextInt(30, 1_200), parked = random.nextInt(4) == 0)
                 }
                 2 -> event("touch and go")
+                in 3..9 if after == 1 -> {
+                    event("wait at the charger after another one")
+                    if (utc < noValuesUntil) noValuesUntil = utc + noise.nextInt(150, 400)
+                    stand(noise.nextInt(500, 900))
+                }
                 else -> charge(n, need)
             }
             if (stays) {
@@ -513,6 +523,8 @@ class RandomDrivesTest {
             }
             // It can ask again after each visit.
             answered -= n
+            // Everybody saw that it was there, so from now on it wants to the next place.
+            if (n in seenThere) truth[n] = Truth.DONE
             when (noise.nextInt(10)) {
                 0 -> restart(knows = false)
                 1, 2 -> random.nextDouble(100.0, 900.0).let { noGpsUntil = utc + it; event("noGps ${it.roundToInt()} s when it leaves") }
@@ -525,7 +537,7 @@ class RandomDrivesTest {
         private fun charge(n: Int, need: Int) {
             val kind = random.nextInt(5)
             val minutes = if (kind == 2) random.nextInt(40, 90) else random.nextInt(if (need == 3) 3 else 12, 35)
-            val rate = if (kind == 2) random.nextDouble(0.25, 0.5) else random.nextDouble(1.2, 2.5)
+            val rate = if (kind == 2) random.nextDouble(0.25, 0.5) else random.nextDouble(1.2, 2.5) * listOf(1, 1, 2, 3).random(noise)
             event("charge ${listOf("seen", "isCharging", "slow", "silent", "parked")[kind]} $minutes min")
             counts.charges++
             if (kind == 3) noValuesUntil = max(noValuesUntil, utc + minutes * 60 + random.nextInt(0, 900))
