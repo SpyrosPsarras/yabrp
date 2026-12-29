@@ -422,6 +422,7 @@ function ownCarPage(change, empty) {
     try { await after((await api(change ? `/vehicles/${kept.car}` : '/vehicles', body, undefined, change ? 'PUT' : 'POST')).id) } catch (error) { answer.replaceChildren(message({ title: 'Not saved', text: error.message })) }
   }
   const remove = async () => {
+    if (!confirm(`Delete ${chosen.name}?`)) return
     try { await api(`/vehicles/${kept.car}`, undefined, undefined, 'DELETE'); await after(null) } catch (error) { answer.replaceChildren(message({ title: 'Not deleted', text: error.message })) }
   }
   const about = `${change ? 'Old plans keep the numbers they were made with. yabrp guesses what is not here.' : start ? `The numbers start as those of ${chosen.name}. yabrp guesses the rest as for that car.` : 'yabrp guesses what is not here.'} Consumption: at a steady 110 km/h on a flat road on a mild day.`
