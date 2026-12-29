@@ -124,8 +124,14 @@ def setup(run, trip):
     sh("dumpsys", "battery", "unplug")
     sh("input", "keyevent", "KEYCODE_WAKEUP")
     sh("wm", "dismiss-keyguard")
-    adb("uninstall", PACKAGE)
-    adb("install", "-g", sys.argv[1], check=True, timeout=600)
+    if os.environ.get("MEASURE_KEEP_MAP") == "1":
+        # The same road a second time: the map cache of the run before stays, everything else of the app goes.
+        adb("install", "-r", "-g", sys.argv[1], check=True, timeout=600)
+        sh("am", "force-stop", PACKAGE)
+        sh("run-as", PACKAGE, "sh", "-c", "'rm -rf shared_prefs databases no_backup cache; find files -mindepth 1 -maxdepth 1 ! -name \"mbgl-offline.db*\" -exec rm -rf {} +'")
+    else:
+        adb("uninstall", PACKAGE)
+        adb("install", "-g", sys.argv[1], check=True, timeout=600)
     run.uid = int(next(line for line in sh("pm", "list", "packages", "-U", PACKAGE).split() if line.startswith("uid:"))[4:])
     sh("am", "start", "-n", ACTIVITY)
     wait_for("Server address", 60)
