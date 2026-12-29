@@ -75,7 +75,9 @@ const guessed = (one, i) => i > 0 && one.estimated
 /** Nobody knows its power, so the times with it are about right at best. */
 const unknown = stop => stop.charger?.powerKnown === false
 const kilowatts = charger => charger.powerKnown === false ? '? kW' : `${Math.round(charger.powerKw)} kW`
-const chargeTime = stop => (unknown(stop) ? '~' : '') + minutes(stop.chargeMinutes)
+/** A charger chosen by hand can need a few seconds, or nothing at all, and neither is "0 min". */
+const chargeTime = stop => stop.chargeMinutes <= 0 ? 'No charge' : (unknown(stop) ? '~' : '') + (stop.chargeMinutes < 1 ? '< 1 min' : minutes(stop.chargeMinutes))
+const charged = stop => stop.chargeMinutes > 0 ? `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}` : percent(stop.arrivalPercent)
 const total = (one, i) => (guessed(one, i) || one.stops.some(unknown) ? '~' : '') + minutes(one.totals.totalMinutes)
 const ferriesOf = one => one.stops.flatMap(stop => stop.ferries)
 const sum = (list, value) => list.reduce((all, one) => all + value(one), 0)
@@ -349,14 +351,20 @@ $('dialog').addEventListener('click', event => { if (event.target === $('dialog'
 const item = (name, text, value, onclick) => button('item', text, onclick, name && icon(name), h('span', { class: 'grow' }, text), h('span', { class: 'muted' }, value), icon('chevron-right'))
 const card = (...children) => h('div', { class: 'card' }, children)
 
+/** The number of drives on the server, as the app shows it in Settings. Null until the server answered. */
+let driveCount = null
+function openSettings() {
+  openDialog(settingsPage)
+  api('/drives').then(drives => { driveCount = drives.length || 'None'; if (pages.at(-1) === settingsPage) drawDialog() }).catch(() => { /* the row has no number */ })
+}
 const settingsPage = () => ({
   title: 'Settings', side: true, content: [
     h('div', { class: 'list' },
       item('car', 'Vehicle', '', () => openDialog(vehiclePage)),
       item('zap', 'Charging', '', () => openDialog(chargingPage)),
       item('route', 'Routing', '', () => openDialog(routingPage))),
-    h('div', { class: 'list' }, item('monitor', 'Appearance', { dark: 'Dark', light: 'Light', device: 'Device' }[kept.look], () => openDialog(lookPage)),
-      item('history', 'Your drives', '', openDrives)),
+    h('div', { class: 'list' }, item('monitor', 'Appearance', LOOKS.find(([key]) => key === kept.look)?.[1], () => openDialog(lookPage)),
+      item('history', 'Your drives', driveCount ?? '', openDrives)),
     h('div', { class: 'list' }, item('info', 'About and data', '', () => openDialog(aboutPage))),
   ],
 })
@@ -422,6 +430,7 @@ function ownCarPage(change, empty) {
     try { await after((await api(change ? `/vehicles/${kept.car}` : '/vehicles', body, undefined, change ? 'PUT' : 'POST')).id) } catch (error) { answer.replaceChildren(message({ title: 'Not saved', text: error.message })) }
   }
   const remove = async () => {
+    if (!confirm(`Delete ${chosen.name}?`)) return
     try { await api(`/vehicles/${kept.car}`, undefined, undefined, 'DELETE'); await after(null) } catch (error) { answer.replaceChildren(message({ title: 'Not deleted', text: error.message })) }
   }
   const about = `${change ? 'Old plans keep the numbers they were made with. yabrp guesses what is not here.' : start ? `The numbers start as those of ${chosen.name}. yabrp guesses the rest as for that car.` : 'yabrp guesses what is not here.'} Consumption: at a steady 110 km/h on a flat road on a mild day.`
@@ -505,10 +514,11 @@ const excludedPage = () => ({
       }, icon('ban'), h('span', { class: 'grow' }, kept.excluded[id] ?? id), icon('x'))))]
     : [note('None', 'To leave out a charger, open it in a plan and tap "Never use this charger".')],
 })
+const LOOKS = [['dark', 'Dark'], ['light', 'Light'], ['hour', 'Day and night'], ['device', 'Device']]
 const lookPage = () => ({
   title: 'Appearance', side: true, content: [
-    h('div', { class: 'row' }, h('div', { class: 'grow' }, segments('Appearance', [['dark', 'Dark'], ['light', 'Light'], ['device', 'Device']], kept.look, value => { kept.look = value; paintLook() })),
-      info('Device follows the dark or light setting of your phone or computer.')),
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, segments('Appearance', LOOKS, kept.look, value => { kept.look = value; paintLook() })),
+      info('Day and night follows the sun where your trip starts. Device follows the dark or light setting of your phone or computer.')),
   ],
 })
 const aboutPage = () => ({
@@ -528,12 +538,13 @@ const against = n => { const p = Math.round(n); return p > 0 ? `+${p}%` : p < 0 
 const againstText = n => { const p = Math.round(n); return p ? `at the end ${count(Math.abs(p), 'point')} ${p > 0 ? 'above' : 'below'} the plan` : 'at the end as planned' }
 async function openDrives() {
   const drives = await api('/drives').catch(error => ({ failed: error.message }))
+  if (!drives.failed) driveCount = drives.length || 'None'
   openDialog(() => ({
     title: 'Your drives', side: true, content: drives.failed ? message({ title: 'The drives are missing', text: drives.failed })
       : [subhead(drives.length ? count(drives.length, 'drive') : 'No drives yet', 'Each drive with the app, with its battery at the end against the plan. A demo is not. The server keeps a drive a year and the live values 30 days, without any position. They are in its backup.'),
         drives.length > 0 && h('div', { class: 'list' }, drives.map(drive => {
           const row = item('route', `${shortName(drive.from)} – ${shortName(drive.to)}`, against(drive.endPercent - drive.endExpectedPercent), () => openDrive(drive.id))
-          row.querySelector('.grow').append(h('span', { class: 'muted small', style: 'display: block' }, new Date(drive.startUtc * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })))
+          row.querySelector('.grow').append(h('span', { class: 'muted small', style: 'display: block' }, `${new Date(drive.startUtc * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}–${clock(drive.endUtc * 1000)}`))
           row.setAttribute('aria-label', `${shortName(drive.from)} to ${shortName(drive.to)}, ${when(drive.startUtc)}, ${againstText(drive.endPercent - drive.endExpectedPercent)}`)
           return row
         })),
@@ -544,7 +555,8 @@ async function openDrive(id) {
   const details = await api(`/drives/${encodeURIComponent(id)}`).catch(error => ({ failed: error.message }))
   openDialog(() => details.failed ? { title: 'Drive', side: true, content: message({ title: 'The drive is missing', text: details.failed }) } : {
     title: `${shortName(details.drive.from)} to ${shortName(details.drive.to)}`, side: true, content: [
-      h('p', { class: 'note' }, when(details.drive.startUtc)),
+      // The last values can come up to 30 minutes late, so the end says how old they are.
+      h('p', { class: 'note' }, `${when(details.drive.startUtc)}–${clock(details.drive.endUtc * 1000)}`),
       h('dl', { class: 'grid' }, [['Distance', km(details.drive.metres)], ['Battery', `${percent(details.drive.startPercent)} → ${percent(details.drive.endPercent)}`],
         ['Against the plan', against(details.drive.endPercent - details.drive.endExpectedPercent), againstText(details.drive.endPercent - details.drive.endExpectedPercent)]]
         .map(([name, value, said]) => h('div', {}, h('dt', {}, name), h('dd', {}, h('span', { 'aria-hidden': said ? 'true' : null }, value), said && h('span', { class: 'hidden' }, said))))),
@@ -826,13 +838,51 @@ function readTrip(hash) {
     return stops.length > 1 && stops.length <= 27 ? { stops, battery: number(trip.battery, 0, 100), leaveAt: number(trip.leaveAt, 0, 4e12) } : null
   } catch { return null }
 }
+// ---- The plan for other apps, as Share.kt and PlanPages.kt in the app
+
+/** Google Maps through the first [most] stops after the start. A browser on a phone takes three on the way, the computer nine. */
+function mapsLink(stops, most) {
+  const at = ({ lat, lon }) => `${lat.toFixed(6)}%2C${lon.toFixed(6)}`, sent = stops.slice(1, most + 1)
+  return `https://www.google.com/maps/dir/?api=1&travelmode=driving&origin=${at(stops[0])}&destination=${at(sent.at(-1))}${sent.length > 1 ? `&waypoints=${sent.slice(0, -1).map(at).join('%7C')}` : ''}${kept.settings.avoidFerries ? '&avoid=ferries' : ''}`
+}
+/** One line for each stop, with [from] the stop to begin with: "22:47  Charger 41  27% to 60%, 17 min". */
+function planLines(from) {
+  const stops = shownStops(), times = schedule(result.plans[picked])
+  return stops.slice(from).map((stop, i) => `${day(i + from ? times[i + from].arrive : times[0].leave)}  ${shortName(stop.name)}  ${stop.charger && !near(stop) ? `${charged(stop)}${stop.chargeMinutes > 0 ? `, ${chargeTime(stop)}` : ''}` : percent(stop.arrivalPercent ?? stop.departurePercent)}`)
+}
+function shareText(most) {
+  const one = result.plans[picked], stops = shownStops()
+  // Without the start, because that is often a home.
+  return [`To ${shortName(stops.at(-1).name)}: ${total(one, picked)}, ${km(one.totals.distanceM)}`, ...planLines(1), mapsLink(stops, most)].join('\n')
+}
+/** An event in the calendar, as a file that a phone or a computer opens with its calendar. */
+function calendarFile(most) {
+  const stops = shownStops(), times = schedule(result.plans[picked]), stamp = time => new Date(time).toISOString().replace(/[-:]|\.\d+/g, '')
+  const text = value => value.replace(/[\\;,]/g, bit => '\\' + bit).replaceAll('\n', '\\n')
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//yabrp//EN', 'BEGIN:VEVENT', `UID:${Date.now()}@yabrp`, `DTSTAMP:${stamp(Date.now())}`, `DTSTART:${stamp(times[0].leave)}`, `DTEND:${stamp(times.at(-1).arrive)}`,
+    `SUMMARY:${text(`Drive to ${shortName(stops.at(-1).name)}`)}`, `DESCRIPTION:${text([...planLines(0), mapsLink(stops, most)].join('\n'))}`, 'END:VEVENT', 'END:VCALENDAR']
+  // Lines of at most 75 bytes, the next part after a space (RFC 5545).
+  return lines.flatMap(line => line.match(/.{1,25}/gu).map((part, i) => i ? ' ' + part : part)).join('\r\n') + '\r\n'
+}
+const stopsText = (count, most) => count > most ? `First ${most} of ${count} stops` : count === 1 ? '1 stop' : `${count} stops`
+
 const sharePage = () => {
   const link = h('input', { class: 'box', readonly: true, value: tripAddress(), 'aria-label': 'Link to this trip', onfocus: event => event.target.select() })
   // The clipboard needs https, which a server at home often does not have.
-  const copy = async () => { try { await navigator.clipboard.writeText(link.value) } catch { link.select(); document.execCommand('copy') } say('Copied') }
+  const copy = async (text = link.value) => { try { await navigator.clipboard.writeText(text) } catch { const box = h('textarea', {}, text); $('dialog').append(box); box.select(); document.execCommand('copy'); box.remove() } say('Copied') }
+  const most = phone.matches ? 4 : 10, planned = result?.plan.stops.length > 0
+  const file = () => {
+    const address = URL.createObjectURL(new Blob([calendarFile(most)], { type: 'text/calendar' })), save = h('a', { href: address, download: `${shortName(shownStops().at(-1).name)}.ics` })
+    save.click()
+    setTimeout(() => URL.revokeObjectURL(address), 10000)
+  }
   return {
     title: 'Share this trip', content: [
-      link, h('p', { style: 'height: 12px' }), button('primary', 'copy the link', copy, 'Copy the link'), h('p', { style: 'height: 8px' }),
+      planned && h('div', { class: 'list' },
+        h('a', { class: 'item', href: mapsLink(shownStops(), most), target: '_blank', rel: 'noopener' }, icon('map-pin'), h('span', { class: 'grow' }, 'Google Maps'), h('span', { class: 'muted' }, stopsText(shownStops().length - 1, most)), icon('chevron-right')),
+        item('share-2', 'Copy the plan as text', '', () => copy(shareText(most))),
+        item('calendar-plus', 'Calendar', '', file)),
+      link, h('p', { style: 'height: 12px' }), button('primary', 'copy the link', () => copy(), 'Copy the link'), h('p', { style: 'height: 8px' }),
       /Android/.test(navigator.userAgent) && h('a', { class: 'secondary', href: `yabrp://trip/${new URL(link.value).hash}` }, 'Open in the app'),
       note('With your start and all stops', 'It opens the trip on this page. Whoever opens it needs this server, and uses their own car and settings.'),
       result?.plan.status === 'ok' && [h('h2', {}, 'For somebody without your code'), button('secondary', 'links', openLinks, 'A link that only shows this plan')],
@@ -885,14 +935,21 @@ const heading = text => h('h1', { tabindex: -1 }, text)
 const vehicleCard = () => card(
   h('div', { class: 'row' }, icon('car'), h('span', { class: 'grow title car' }, [carName() ?? 'Choose your car', load()?.name.toLowerCase()].filter(Boolean).join(', ')), round('settings', 'Vehicle settings', () => openDialog(kept.car ? vehiclePage : carPage()))),
   batterySlider('Battery now'),
-  fromCar && Math.round(fromCar.soc) !== kept.battery && withLabel(button('secondary', 'battery from the car', () => { kept.battery = Math.round(fromCar.soc); keep(); render(true) }, icon('car'),
-    `${percent(fromCar.soc)} · ${fromCar.age < 90 ? 'now' : minutes(fromCar.age / 60)}`), `Use ${percent(fromCar.soc)}, read from the car, ${fromCar.age < 90 ? 'just now' : `${minutes(fromCar.age / 60)} ago`}`))
+  fromCar && Math.round(fromCar.soc) !== kept.battery && (() => {
+    // The phone sends its values every 30 minutes, so the value is often that old.
+    const age = (Date.now() - fromCar.atMs) / 60000, ago = age < 1.5 ? 'just now' : `${minutes(age)} ago`
+    return withLabel(button('secondary', 'battery from the car', () => { kept.battery = Math.round(fromCar.soc); keep(); render(true) }, icon('car'), `${percent(fromCar.soc)} · ${ago}`), `Use ${percent(fromCar.soc)}, read from the car ${ago}`)
+  })())
 /** The battery that a phone or another tool has sent in the last hour. */
 let fromCar = null
 async function askCar() {
   const last = await api('/telemetry/latest').catch(() => null)
-  fromCar = last?.sample.soc != null && last.ageS < 3600 ? { soc: last.sample.soc, age: last.ageS } : null
+  fromCar = last?.sample.soc != null && last.ageS < 3600 ? { soc: last.sample.soc, atMs: Date.now() - last.ageS * 1000 } : null
 }
+setInterval(async () => {
+  await askCar()
+  if ((view === 'home' || view === 'edit') && !planning && !$('dialog').open) render(true)
+}, 5 * 60000)
 
 const views = {
   home: () => {
@@ -951,7 +1008,7 @@ const views = {
         round('ellipsis-vertical', `More for ${i === 0 ? 'the start' : i === last ? 'the destination' : `stop ${i}`}`, () => openDialog(placePage(i)), special ? 'round dot' : 'round'))
     })
     const body = h('div', {}, problem && message(problem), h('div', { class: 'list', id: 'trip' }, rows),
-      h('div', { class: 'row', style: 'justify-content: space-between; margin: -6px 0 6px' },
+      h('div', { class: 'row', style: 'justify-content: space-between; flex-wrap: wrap; gap: 0; margin: -6px 0 6px' },
         last < 26 && button('plain', 'add', () => { kept.trip.splice(last, 0, null); go('search', last) }, icon('plus'), 'Add stop'),
         button('plain', 'swap', () => { kept.trip.reverse(); keep(); render(); drawMap() }, icon('arrow-up-down'), 'Reverse')),
       road && road.asked === roadWish() && h('div', { style: 'margin: -8px 0 8px' }, note(`${minutes(road.minutes)} · ${km(road.distanceM)}`, `Without charging. ${phone.matches ? 'Press long on the map to add a place.' : 'Pull the road on the map to go another way.'}`)),
@@ -1072,7 +1129,7 @@ function stopCard(stop, i, time, length) {
     return button(stop.validStep ? 'card stop' : 'card stop fails', `stop ${i}`, open,
       h('div', { class: 'row' }, icon(i === 0 ? 'navigation' : i === length - 1 ? 'flag' : 'map-pin'), h('span', { class: 'grow name', style: 'margin: 0' }, shortName(stop.name)), h('span', { class: 'muted' }, day(i ? time.arrive : time.leave))),
       h('div', { class: 'row battery' }, icon(charger ? 'battery-charging' : 'battery-medium'),
-        h('b', {}, charger ? `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}` : percent(stop.arrivalPercent ?? stop.departurePercent)),
+        h('b', {}, charger ? charged(stop) : percent(stop.arrivalPercent ?? stop.departurePercent)),
         stay >= 1 && h('span', { class: 'muted' }, `stay ${minutes(stay)}`),
         hint && h('span', { class: 'hint' }, icon('zap'), hint, h('span', { class: 'hidden' }, ' chargers near. Choose a stay'))),
       charger && nearCharge(charger, stop.walkM))
@@ -1081,7 +1138,7 @@ function stopCard(stop, i, time, length) {
     h('div', { class: 'row' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'grow muted small' }, plugsOf(charger)), h('span', { class: 'muted' }, day(time.arrive))),
     h('div', { class: 'name' }, charger.network ?? stop.name),
     charger.network && charger.network !== stop.name && h('div', { class: 'muted small' }, stop.name),
-    h('div', { class: 'row battery' }, icon('battery-charging'), h('b', {}, `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}`), h('span', { class: 'muted' }, chargeTime(stop))))
+    h('div', { class: 'row battery' }, icon('battery-charging'), h('b', {}, charged(stop)), h('span', { class: 'muted' }, chargeTime(stop))))
 }
 
 /** When the car arrives and leaves. The extra time of a charge stop is what the total has more than driving and charging. */
@@ -1152,7 +1209,7 @@ function render(stay) {
   $('more').hidden = !showMore
   if (showMore) $('more').replaceChildren(h('div', { class: 'row', style: 'margin-bottom: 8px' }, h('span', { class: 'grow title' }, 'Battery and table'), round('x', 'Close battery and table', () => { moreOpen = false; render(true); drawMap() })), chart(), h('div', { style: 'height: 8px' }), table())
   const planned = view === 'plan' || view === 'stop'
-  $('tools').replaceChildren(round('menu', 'Settings', () => openDialog(settingsPage)),
+  $('tools').replaceChildren(round('menu', 'Settings', openSettings),
     ...(planned || view === 'edit' ? [round('maximize', 'Show the whole trip', () => { if (view === 'stop') bounds = L.latLngBounds(decode(result.plan.polyline)); fit() })] : []),
     ...(planned && !phone.matches ? [round('chart-spline', 'Battery and table', () => { moreOpen = !moreOpen; render(true); drawMap() })] : []))
   if (key) document.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true })
@@ -1247,6 +1304,20 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, <a href="https://www.openstreetmap.org/fixthemap">report a mistake</a>',
 }).addTo(map)
 const layer = L.layerGroup().addTo(map)
+// The rules of OpenStreetMap: the credit may fold after five seconds when an (i) on the map still tells it, as in the app.
+const creditButton = L.control({ position: 'bottomright' })
+creditButton.onAdd = () => {
+  const one = round('info', 'Map data', () => foldCredit(!map.attributionControl.getContainer().hidden), 'round credit leaflet-control')
+  L.DomEvent.disableClickPropagation(one)
+  return one
+}
+creditButton.addTo(map)
+function foldCredit(fold) {
+  map.attributionControl.getContainer().hidden = fold
+  creditButton.getContainer().setAttribute('aria-expanded', !fold)
+}
+foldCredit(false)
+setTimeout(() => foldCredit(true), 5000)
 // Leaflet makes this from the right button and from a long press.
 map.on('contextmenu', ({ latlng }) => openSpot(latlng.lat, latlng.wrap().lng))
 let bounds = null
@@ -1370,11 +1441,14 @@ function drawMap() {
   if ((view === 'plan' || view === 'stop') && result) {
     const { stops } = result.plans[picked], own = picked && result.plans[picked].polyline, points = decode(own || result.plan.polyline)
     const line = (track, color, options) => L.polyline(track, { color, weight: 6, interactive: false, ...options }).addTo(layer)
-    line(points, colour('--panel'), { weight: 10, opacity: .8 })
-    // Neighbouring parts have two colours, and where the road into a charger is also the road out of it, both can be seen.
+    // Neighbouring parts have two shades, as in the app, and where the road into a charger is also the road out of it, both can be seen.
     const legs = stops.length > 2 && (own || !picked) && !(result.plan.estimated && !picked) ? cuts(points, stops, picked ? [] : result.plan.turns ?? []).map((to, i, all) => part(points, i ? all[i - 1] : 0, to)).slice(1) : []
-    for (const odd of [1, 0]) legs.forEach((leg, i) => i % 2 === odd && line(leg, colour(odd ? '--route-next' : '--accent'), { weight: odd ? 8 : 4 }))
-    if (!legs.length) line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : result.plan.estimated && !picked ? { dashArray: '1 9' } : {})
+    // Every part has a light edge, below all of them, so that it stands out from the roads and the part beside it.
+    if (legs.length) for (const fill of [false, true]) for (const odd of [1, 0]) legs.forEach((leg, i) => i % 2 === odd && line(leg, fill ? colour(odd ? '--route-next' : '--route') : colour('--route-edge'), { weight: (odd ? 8 : 4) + (fill ? 0 : 4) }))
+    else {
+      line(points, colour('--panel'), { weight: 10, opacity: .8 })
+      line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : result.plan.estimated && !picked ? { dashArray: '1 9' } : {})
+    }
     let passed = 0
     stops.forEach((stop, i) => {
       for (const { name, fromLat, fromLon, toLat, toLon } of stop.ferries) {
@@ -1413,19 +1487,32 @@ function fit(maxZoom = 13) {
   if (!bounds) return
   map.invalidateSize({ animate: false })
   const wide = !phone.matches
-  // On a phone the credit is at the top, and large text makes it tall.
-  map.fitBounds(bounds, { animate: false, maxZoom, paddingTopLeft: wide ? [490, 60] : [50, map.attributionControl.getContainer().offsetHeight + 40],
+  // On a phone the credit is at the top. It folds into its (i) after five seconds, so only the (i) counts.
+  map.fitBounds(bounds, { animate: false, maxZoom, paddingTopLeft: wide ? [490, 60] : [70, 80],
     paddingBottomRight: wide ? [110, $('more').hidden ? 50 : $('more').offsetHeight + 50] : [90, Math.min(sheet.height(), innerHeight - 200) + 20] })
 }
 
+/** The height of the sun over the horizon in degrees, as sunHeight() in the app. */
+function sunHeight(lat, lon, ms) {
+  const rad = Math.PI / 180, days = ms / 864e5 - 10957.5, year = (357.5 + 0.98560028 * days) * rad, sun = (280.46 + 0.9856474 * days + 1.915 * Math.sin(year)) * rad
+  const north = Math.asin(Math.sin(23.44 * rad) * Math.sin(sun)), east = Math.atan2(Math.cos(23.44 * rad) * Math.sin(sun), Math.cos(sun))
+  const hour = ((280.46061837 + 360.98564737 * days + lon) % 360 + 360) % 360 * rad - east
+  return Math.asin(Math.sin(lat * rad) * Math.sin(north) + Math.cos(lat * rad) * Math.cos(north) * Math.cos(hour)) / rad
+}
+function theme() {
+  const { lat, lon } = kept.trip.find(Boolean) ?? { lat: 60, lon: 10 }
+  return kept.look === 'device' ? (deviceDark.matches ? 'dark' : 'light') : kept.look === 'hour' ? (sunHeight(lat, lon, Date.now()) < 0 ? 'dark' : 'light') : kept.look
+}
+setInterval(() => { if (theme() !== document.documentElement.dataset.theme) paintLook() }, 60000)
 function paintLook() {
-  document.documentElement.dataset.theme = kept.look === 'device' ? (deviceDark.matches ? 'dark' : 'light') : kept.look
+  document.documentElement.dataset.theme = theme()
   document.querySelector('meta[name=theme-color]').content = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim()
   drawMap()
 }
 deviceDark.addEventListener('change', paintLook)
 function paintSize() {
   map.attributionControl.setPosition(phone.matches ? 'topleft' : 'bottomright')
+  creditButton.setPosition(phone.matches ? 'topleft' : 'bottomright')
   map.invalidateSize()
   render(true)
   fit()

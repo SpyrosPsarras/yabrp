@@ -344,6 +344,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
 
     init {
+        // A No that was saved before the app ended, or a permission taken back, comes before anything can be sent.
+        if (!app.mayLocate) live.forgetPositions()
         watchNetwork()
         // A plan that waits for a pause goes out at once with the network back. LiveDrive.online is the one rule for it.
         scope.launch { networks.drop(1).collect { live.online() } }
@@ -565,6 +567,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** The driver has charged at stop number [index], or goes on without it. A tap, so the dongle may ask the car again. */
     fun goOn(index: Int?) {
         dongle.retry()
+        // The car drives off now, so GPS does not wait for the next value of the car.
+        gps.charging(false)
         // Google would still lead to a charger that the driver skips.
         if (index != null && handed.value != null && !live.state.value.atCharger) handed.value = emptyList()
         index?.let(live::goOn)

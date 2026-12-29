@@ -1,6 +1,8 @@
 package yabrp.android.drive
 
+import kotlinx.coroutines.sync.Mutex
 import yabrp.android.ServerException
+import yabrp.android.TOO_LARGE
 import yabrp.android.YabrpClient
 import yabrp.android.json
 import yabrp.shared.api.LiveReply
@@ -8,6 +10,9 @@ import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.StopVisit
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.logging.Logger
 
 // About 14 hours of driving.
 private const val MAX_WAITING = 20_000
@@ -21,10 +26,13 @@ class Outbox(private val file: File? = null) {
 
     private val waiting = ArrayDeque<Waiting>()
     private val forgotten = mutableSetOf<String>()
-    private var sending = false
+    private val sending = Mutex()
 
-    /** Goes up when the user takes the location back. */
-    private var taken = 0
+    /** The call on its way. The server has not confirmed these, so they stay in the file. */
+    private var flying = emptyList<Waiting>()
+
+    /** False when a write failed, so the file lacks something. The next change writes all of it. */
+    private var saved = true
 
     /** A server with [LiveReply.nextS] wants the samples of [duePlan] at [dueAt], in larger calls and in gzip. Null for an old server. */
     private var dueAt: Double? = null
@@ -40,16 +48,38 @@ class Outbox(private val file: File? = null) {
         val new = Waiting(planId, sample)
         waiting += new
         if (waiting.size > MAX_WAITING) waiting.removeFirst()
-        runCatching { file?.appendText(line(new)) }
+        if (saved) saved = runCatching { file?.appendText(line(new)) }.isSuccess else save()
     }
 
     /** The user takes the location back. Battery values may stay, without the place, also in the file. */
     fun forgetPositions() {
-        taken++
+        flying = flying.mapNotNull(::placeless)
         val kept = waiting.mapNotNull(::placeless)
         waiting.clear()
         waiting += kept
-        runCatching { file?.writeText(waiting.joinToString("") { line(it) }) }
+        save()
+        // Better no file than one with the positions.
+        if (!saved) file?.delete()
+    }
+
+    /** Beside the file first, then in its place in one step, so that a full disk or the end of the app never leaves half a file. */
+    private fun save() {
+        val file = file ?: return
+        val next = File("${file.path}.new")
+        saved = try {
+            FileOutputStream(next).use { out ->
+                out.write((flying + waiting).joinToString("") { line(it) }.toByteArray())
+                out.fd.sync()
+            }
+            // rename(2), which replaces the old file in one step.
+            if (!next.renameTo(file)) throw IOException("no rename")
+            true
+        } catch (e: Exception) {
+            next.delete()
+            // java.util.logging reaches the log of Android, and works in the tests without Android.
+            Logger.getLogger("yabrp").warning("The samples that wait are not saved, the old file stays: ${e.javaClass.simpleName}")
+            false
+        }
     }
 
     private fun placeless(one: Waiting) = one.sample.let { if (it.lat == null && it.lon == null) one else if (it.soc == null) null else Waiting(one.planId, it.copy(lat = null, lon = null, heading = null, elevation = null, speed = null)) }
@@ -58,21 +88,25 @@ class Outbox(private val file: File? = null) {
 
     /**
      * The last answer for a trip, or null. [force] sends also what could wait, for example before a replan or at the end of a trip.
-     * [visits] is what the phone knows about the charge stops of the plan [of].
+     * [visits] is what the phone knows about the charge stops of the plan [of]. One send at a time: a forced one waits for the one on its
+     * way and then sends the rest, another one does nothing.
      */
     suspend fun send(client: YabrpClient, profileVersion: Int, now: Double, force: Boolean = false, visits: Map<Int, StopVisit> = emptyMap(), of: String? = null): LiveReply? {
-        val first = waiting.firstOrNull()?.planId
-        if (sending || !force && first != null && first == duePlan && now < (dueAt ?: 0.0)) return null
-        sending = true
+        if (force) sending.lock() else if (!sending.tryLock()) return null
         var reply: LiveReply? = null
+        // Halves after each call that was too large.
+        var most = LiveRequest.MAX_SAMPLES
         try {
+            val first = waiting.firstOrNull()?.planId
+            if (!force && first != null && first == duePlan && now < (dueAt ?: 0.0)) return null
             while (waiting.isNotEmpty()) {
                 val planId = waiting.first().planId
-                val batch = waiting.takeWhile { it.planId == planId }.take(if (dueAt == null) LiveRequest.OLD_MAX_SAMPLES else LiveRequest.MAX_SAMPLES)
-                repeat(batch.size) { waiting.removeFirst() }
-                val samples = batch.map { it.sample.short() }
                 val telemetry = planId == null || planId in forgotten
-                val before = taken
+                // Telemetry has no gzip, and the server takes 100 KB.
+                val batch = waiting.takeWhile { it.planId == planId }.take(minOf(most, if (dueAt == null || telemetry) LiveRequest.OLD_MAX_SAMPLES else LiveRequest.MAX_SAMPLES))
+                repeat(batch.size) { waiting.removeFirst() }
+                flying = batch
+                val samples = batch.map { it.sample.short() }
                 try {
                     if (planId == null || telemetry) client.telemetry(samples)
                     else client.live(planId, LiveRequest(samples, profileVersion, if (planId == of) visits else emptyMap(), status = false), gzip = dueAt != null).let { answer ->
@@ -80,19 +114,24 @@ class Outbox(private val file: File? = null) {
                         dueAt = answer.nextS?.let { now + it }
                         duePlan = planId
                     }
+                    flying = emptyList()
                 } catch (e: ServerException) {
                     if (planId != null && e.code in FORGOTTEN) forgotten += planId
                     // The server will never take these.
-                    if (e.code == "BAD_REQUEST") continue
-                    waiting.addAll(0, if (taken == before) batch else batch.mapNotNull(::placeless))
+                    if (e.code == "BAD_REQUEST") flying = emptyList()
+                    else if (e.code == TOO_LARGE && batch.size > 1) most = batch.size / 2
                     // A forgotten trip goes on as telemetry. Anything else tries again later.
-                    if (e.code !in FORGOTTEN || telemetry) return reply
+                    else if (e.code !in FORGOTTEN || telemetry) return reply
+                } finally {
+                    // Not confirmed, also when the call was cancelled: back in front, without the positions that the user took back meanwhile.
+                    waiting.addAll(0, flying)
+                    if (flying.isEmpty()) save()
+                    flying = emptyList()
                 }
             }
             return reply
         } finally {
-            sending = false
-            runCatching { file?.writeText(waiting.joinToString("") { line(it) }) }
+            sending.unlock()
         }
     }
 }
