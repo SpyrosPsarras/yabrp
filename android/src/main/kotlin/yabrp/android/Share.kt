@@ -35,7 +35,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
-import yabrp.android.drive.AT_STOP_M
 import yabrp.android.drive.CardText
 import yabrp.android.drive.DriveState
 import yabrp.android.drive.askThenDrive
@@ -80,9 +79,8 @@ fun DriveState.leavesMaps(handed: List<LatLon>): Boolean {
         val on = handed.dropWhile { distanceM(it, places.first()) > SAME_M }
         return on.isEmpty() || on.size > places.size || on.zip(places).any { (a, b) -> distanceM(a, b) > SAME_M }
     }
-    val left = stopsLeft
-    // Google did not get the charger where the car stood then.
-    return other(left) && !((ahead.firstOrNull()?.distanceM ?: 0.0) < AT_STOP_M && left.size > 1 && !other(left.drop(1)))
+    // A charger that was done when Google got the stops is not in them, and not in these either.
+    return other(stopsLeft)
 }
 
 private const val SAME_M = 50.0

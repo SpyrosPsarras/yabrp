@@ -143,6 +143,15 @@ class ShareTest {
     }
 
     @Test
+    fun `another charger near the one that Google has makes the stops new`() {
+        start()
+        goTo(99.0)
+        stand(99.6)
+        // For example the one that the driver has just refused with Others.
+        assertTrue(state.leavesMaps(listOf(at(100.2), at(180.0))))
+    }
+
+    @Test
     fun `the shared text of a drive has only what is left, and no position`() {
         start()
         val text = shareText(state, Preferences(), 1_798_000_000_000)
