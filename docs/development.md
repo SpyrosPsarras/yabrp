@@ -40,6 +40,28 @@ The Google cache (`google-cache.db`, design 9.1) does not use these migrations. 
 
 GitHub's machines are slower than most, so no test of the app may wait for a time. `MainThread.kt` has what a test needs instead: `Calls` knows how many answers of a server are on their way, and `MainThread` is the one queue that the app has too. With Robolectric, `wait()` of `DrivingTest.kt` lets every answer arrive before it moves the clock of the test. Where the order matters, the small server of the test holds its answer until the test lets it go.
 
+### A slow mobile network
+
+`Line` in `android/src/test/.../slow` is a proxy on localhost that behaves like a mobile network: both ways limited, the round trips of TCP and TLS, lost segments sent again, gaps without a signal, and a change of network in the middle of an answer. All connections share one queue each way, so map tiles and a plan take the line from each other. It does not slow down after a loss as TCP does, so real answers on a weak line can be a bit slower.
+
+| Network | Down | Up | Round trip | Lost |
+|---|---|---|---|---|
+| N0 fast | 50 Mbit/s | 20 Mbit/s | 20 ms | 0 |
+| N1 good 3G | 3 Mbit/s | 1 Mbit/s | 100 ms | 0 |
+| N2 plain 3G | 384 kbit/s | 128 kbit/s | 200 ms | 1% |
+| N3 weak | 100 kbit/s | 50 kbit/s | 500 ms | 3% |
+| N4 gaps | N2 with 20 to 120 s without anything | | | |
+| N5 change | another network in the middle of an answer | | | |
+
+`SlowNetworkTest` runs in CI: the order of answers on a slow line, and a change of network. `SlowNetworkMeasure` measures each call of the app against a server with the made-up world, on each network, and writes `build/slow-network.md`. It takes about 40 minutes:
+
+```sh
+touch build/slow-measure.on
+./gradlew :server:installDist :android:testDebugUnitTest --tests '*SlowNetworkMeasure*'
+```
+
+A call knows the network it began on. When Android says that the phone uses another one, `networkChanged` ends the calls of the old network at once, because their connection may never answer again, and the drive asks for its new road again.
+
 ## Run a server for tests
 
 ```sh
@@ -301,9 +323,12 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 | File | Holds |
 |---|---|
 | `LibreMap.kt` | MapLibre with the free maps of OpenFreeMap. The Vulkan build, because the OpenGL one shows no labels on our emulator. While the map follows the car, the car is a view on top of it, because the map draws a moved marker some frames after a moved camera |
+| `Glide.kt` | The arrow between two positions: along the road with the last speed, or straight on with its direction, slower before a sharp turn that the car may not take, and never backwards. `SmoothTest` plays made-up positions in the rhythms of a phone, frame by frame, and writes its numbers to `android/build/smooth-*.md` |
 | `assets/map-night.json` | Our night look for it |
 | `WebMap.kt`, `assets/webmap.js` | Google's website in a WebView. The script reads where the map pictures are and draws the route above them. The app moves the map only by touch, because each load brings back Google's "open the app?" page. The user answers Google's questions, never the app |
 | `OsrmTurns.kt` (server), `drive/Turns.kt` | The turns of the road server, in words, with lanes, and Android's voice. After leaving the road the drive asks for a new plan by itself |
+
+While a yabrp screen shows, on the phone or in the car, Android gives a position each second, for the arrow. The trip, the turns and the samples to the server keep one each 5 seconds, as their rules expect (`Gps.kt`). The map draws at most 30 frames a second, and none while nothing moves. Its zoom changes in steps of the speed, a few km/h past each edge, because a zoom that moves all the time loads the same place at each level of the tiles.
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
 

@@ -61,7 +61,8 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         }
         // shortcut: a new screen for each 10 m near a turn. A real car counts them, so that needs a look.
         lifecycleScope.launch { driving.turn.map { it?.run { turn to rounded(metres) } }.distinctUntilChanged().collect { invalidate() } }
-        lifecycleScope.launch { driving.live.state.map { it.position }.distinctUntilChanged().collect(map::car) }
+        // Every position of GPS, so that the arrow moves at every frame.
+        lifecycleScope.launch { driving.place.collect(map::car) }
         lifecycleScope.launch { driving.live.state.distinctUntilChanged { a, b -> a.sceneKey() == b.sceneKey() }.collect { map.drive(it.takeIf { state -> state.running }) } }
         lifecycleScope.launch { driving.live.state.map { state -> Triple(state.news?.run { Triple(kind, stopIndex, sinceUtc) }, state.offer?.response?.id, state.urgency?.level) }.distinctUntilChanged().collect { warn() } }
         lifecycleScope.launch { driving.live.state.map { it.message }.distinctUntilChanged().collect { it?.let(::tell) } }
@@ -132,11 +133,13 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         else if (state.status?.passedChargeStop != null && !state.asks) actions.addAction(button("Way back") { driving.live.backToCharger() })
         else if (goal != null) actions.addAction(button("Others") { driving.notHere(goal.stop); screenManager.push(ElsewhereScreen(carContext)) })
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
+        // The strip has room for four. At a charger there are no turns to give back.
+        if (state.mayCharge) actions.addAction(button("Charging") { driving.live.charges() })
         if (state.asks) actions.addAction(button("Ignore") { driving.live.ignore() })
         // The alert goes away after a while, and the question stays.
         val charge = driving.chargeQuestion.value
         if (charge != null && !state.asks && !yielded) actions.addAction(button("Charged?") { screenManager.push(ChargeScreen(carContext, charge)) })
-        if (yielded) actions.addAction(button("Give turns") { driving.takeTurns() })
+        if (yielded && !state.mayCharge) actions.addAction(button("Give turns") { driving.takeTurns() })
         actions.addAction(button(if (arrived) "Done" else "End") { driving.end() })
         val own = driving.turn.value?.takeIf { it.turn != null && !atStop && !(state.running && state.atPort) }
         val template = NavigationTemplate.Builder().setBackgroundColor(CARD_GROUND).setActionStrip(actions.build()).setMapActionStrip(mapActions(carContext, map))

@@ -71,6 +71,9 @@ private const val DC_ROUND_MS = 30_000L
 private const val AC_ROUND_MS = 60_000L
 private val CHARGES = listOf(3, 4, MODE_DC)
 
+/** After these only a tap may ask the car within the next two minutes. With the switch on, a charge does not stop the reader. */
+private val QUIET = setOf(StopReason.CAR_OFF, StopReason.AC_CHARGING, StopReason.CAR_OFF_OR_CHARGING)
+
 /**
  * Reads the car within the rules of design 11.7. [open], [retry] block until reading stops, so they need a thread of their own.
  * [stop] and [carScreen] work from any thread.
@@ -177,7 +180,10 @@ class DongleReader(
                 mode = null
                 link.close()
             }
-            onState(DongleState.Stopped(stopRequest ?: reason, detail))
+            val why = stopRequest ?: reason
+            // The car went to sleep or charges while yabrp was reading. Opening yabrp again must not wake it either.
+            if (why in QUIET && holdOff.sinceUtcMs == null) holdOff.sinceUtcMs = clock.utcMs()
+            onState(DongleState.Stopped(why, detail))
         } finally {
             running.set(false)
         }

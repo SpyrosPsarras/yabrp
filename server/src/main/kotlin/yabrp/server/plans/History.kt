@@ -53,8 +53,8 @@ class History(private val database: Database, private val clock: () -> Instant) 
         if (endedAt == null) emptyList() else db.query("SELECT * FROM sample WHERE utc < ? ORDER BY utc DESC LIMIT 1000", endedAt) { it.kept() }.takeWhile { it.charging }.reversed()
     }
 
-    /** Where the car is on its plan [planId], from the [status] of the trip. A replan goes on with the drive of [replanOf]. */
-    fun point(planId: String, replanOf: String?, from: String, to: String, status: LiveStatus) = database.transaction { db ->
+    /** Where the car is on its plan [planId], from the [status] of the trip. A replan goes on with the drive of [replanOf]. [since] is the first sample that came with it. */
+    fun point(planId: String, replanOf: String?, from: String, to: String, status: LiveStatus, since: Double = status.utc) = database.transaction { db ->
         val drive = listOfNotNull(planId, replanOf).firstNotNullOfOrNull { plan ->
             db.query("SELECT drive_id FROM drive_point WHERE plan_id = ? LIMIT 1", plan) { it.getString(1) }.firstOrNull()
         } ?: planId
@@ -69,11 +69,13 @@ class History(private val database: Database, private val clock: () -> Instant) 
             else -> last.metres + max(0.0, status.distanceM)
         }
         if (last != null) {
+            // Also without a new point, so that forgetting the drive finds all of its samples.
+            db.update("UPDATE drive SET from_utc = MIN(from_utc, ?), to_utc = MAX(to_utc, ?) WHERE id = ?", since, status.utc, drive)
             if (status.utc <= last.utc) return@transaction
             val moved = last.plan != planId || metres - last.metres >= POINT_EVERY_M || abs(status.batteryPercent - last.percent) >= 1 || status.utc - last.utc >= POINT_EVERY_S
             if (!moved || db.query("SELECT COUNT(*) FROM drive_point WHERE drive_id = ?", drive) { it.getInt(1) }.first() >= MOST_POINTS) return@transaction
         }
-        db.update("INSERT INTO drive (id, from_name, to_name) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET to_name = excluded.to_name", drive, from, to)
+        db.update("INSERT INTO drive (id, from_name, to_name, from_utc, to_utc) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET to_name = excluded.to_name", drive, from, to, minOf(since, status.utc), status.utc)
         db.update(
             "INSERT INTO drive_point (drive_id, plan_id, utc, plan_m, metres, percent, expected, live) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             drive, planId, status.utc, status.distanceM, metres, status.batteryPercent, status.expectedPercent, if (status.batteryLive) 1 else 0,
@@ -95,7 +97,7 @@ class History(private val database: Database, private val clock: () -> Instant) 
 
     /** Also the samples of that time. False when there is no such drive. */
     fun forget(id: String): Boolean = database.transaction { db ->
-        db.update("DELETE FROM sample WHERE utc BETWEEN (SELECT MIN(utc) FROM drive_point WHERE drive_id = ?) AND (SELECT MAX(utc) FROM drive_point WHERE drive_id = ?)", id, id)
+        db.update("DELETE FROM sample WHERE utc BETWEEN (SELECT from_utc FROM drive WHERE id = ?) AND (SELECT to_utc FROM drive WHERE id = ?)", id, id)
         db.update("DELETE FROM drive WHERE id = ?", id) > 0
     }
 

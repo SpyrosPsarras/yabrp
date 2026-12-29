@@ -29,6 +29,7 @@ import yabrp.android.Guidance
 import yabrp.android.ServerException
 import yabrp.android.Sound
 import yabrp.android.googleGuides
+import yabrp.android.networkChanged
 import yabrp.android.obd.Dongle
 import yabrp.android.obd.DongleState
 import yabrp.shared.api.ChargerSearch
@@ -60,12 +61,15 @@ private fun utc() = System.currentTimeMillis() / 1000.0
 /** Joins the parts of a drive: GPS, dongle, trip, guidance, service and notifications. For the phone and the car. Main thread only. */
 class Driving(private val app: App, private val scope: CoroutineScope) {
     val dongle = Dongle.of(app)
-    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { wishes to carValues } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) }, { app.model.state.value.autoReplan })
+    val live = LiveDrive(scope, { app.model.client() }, { app.model.state.value.vehicle?.id }, ::newPlan, { app.model.state.value.run { wishes to carValues } }, { lesson, reference, battery -> app.model.learn(lesson, reference, battery) }, { app.model.state.value.autoReplan }, ::taken)
     private val gps = Gps(app) { sample, accuracyM ->
         add(sample)
         if (oneMoreTry.now(dongle.state.value, sample, accuracyM)) dongle.retry()
     }
     private val notifier = Notifier(app)
+
+    /** Every position of the car, for the arrow on the map. The trip gets one each 5 seconds. */
+    val place = MutableStateFlow<Fix?>(null)
 
     /** PROTOTYPE. Turns without Google. Null when Google guides, or the plan has no turns. */
     val turn = MutableStateFlow<NextTurn?>(null)
@@ -128,9 +132,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     private fun watchNetwork() {
         val network = app.getSystemService(ConnectivityManager::class.java) ?: return
         offline.value = network.activeNetwork == null
+        networkChanged(network.activeNetwork)
         network.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(it: Network) { offline.value = false }
-            override fun onLost(it: Network) { offline.value = true }
+            override fun onAvailable(it: Network) { offline.value = false; networkChanged(it) }
+            override fun onLost(it: Network) { offline.value = true; networkChanged(null) }
         })
     }
 
@@ -224,6 +229,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         if (!yielded.value && app.model.state.value.sound == Sound.ON) voice.say(words)
     }
 
+    private fun taken(words: String) {
+        if (app.model.state.value.sound != Sound.OFF) voice.say(words.replace("%", " percent"), warning = true)
+    }
+
     /** Other chargers around one that is not there, or that does not work. */
     data class Elsewhere(val missing: PlanStop, /** Null while the server looks. */ val found: List<FoundCharger>? = null, val problem: String? = null)
 
@@ -231,6 +240,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     fun notHere(stop: PlanStop) {
         val vehicle = app.model.state.value.vehicle?.id ?: return
+        if (offline.value) {
+            elsewhere.value = Elsewhere(stop, emptyList(), "Offline\nWithout a network yabrp cannot look for others.")
+            return
+        }
         elsewhere.value = Elsewhere(stop)
         scope.launch {
             // A bit slower is fine, but not a plug for the night.
@@ -245,6 +258,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             if (elsewhere.value?.missing === stop) elsewhere.value = answer
         }
     }
+
+    /** The driver looked at the others and keeps the charger of the plan. */
+    fun stay() { elsewhere.value = null }
 
     fun goTo(found: FoundCharger) {
         val missing = elsewhere.value?.missing
@@ -282,6 +298,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     init {
         watchNetwork()
+        gps.onPlace = { place.value = it }
         dongle.movement = { gps.moving }
         scope.launch {
             // Null without a drive.
@@ -369,6 +386,16 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             }
         }
         scope.launch {
+            // Without a position there is no drive, and nothing that yabrp knew of it may still leave the phone.
+            app.model.state.map { it.location }.distinctUntilChanged().collect {
+                if (it != false) return@collect
+                live.forgetPositions()
+                if (!live.state.value.running || live.state.value.demo) return@collect
+                gps.stop()
+                end()
+            }
+        }
+        scope.launch {
             var guided = false
             Guidance.state.collect {
                 // Guidance and trip end together. When Google fails, the battery goes on without turns.
@@ -391,6 +418,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** A yabrp screen shows. On the phone that also checks the dongle (design 11.7, rule 1). */
     fun screenShows(phone: Boolean) {
         visible++
+        gps.seen(true)
         notifier.show(live.state.value, true)
         if (phone) dongle.open()
         // The drive began in the car with the phone locked, and now Android allows the service.
@@ -399,6 +427,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     fun screenHides() {
         visible = max(0, visible - 1)
+        gps.seen(visible > 0)
     }
 
     /** A drive that still runs ends too, because the user asked for that, and its message would hide this one. */
@@ -462,7 +491,12 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                     plan = now
                     car.follow(plan.plan)
                 }
-                repeat(if (pace < 20) 1 else max(1, (pace * TICK_MS / 5_000).toInt())) { car.next(if (pace < 20) 1.0 else 5.0)?.let(::add) }
+                repeat(if (pace < 20) 1 else max(1, (pace * TICK_MS / 5_000).toInt())) {
+                    car.next(if (pace < 20) 1.0 else 5.0)?.let { sample ->
+                        place.value = Fix(sample.lat!!, sample.lon!!, sample.speed?.div(3.6))
+                        add(sample)
+                    }
+                }
             }
         }
     }
@@ -499,6 +533,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         roads.value = emptyList()
         roadsFor = null
         turn.value = null
+        place.value = null
         elsewhere.value = null
         toldPast = false
         beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)

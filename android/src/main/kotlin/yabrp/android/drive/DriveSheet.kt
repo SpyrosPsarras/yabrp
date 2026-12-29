@@ -302,6 +302,8 @@ private fun questionPage(live: DriveState): SheetPage {
         },
         foot = {
             val driving = LocalContext.current.driving
+            // First, because at a charger it is the most likely answer. Accept and Ignore stay where they always are.
+            if (live.mayCharge) WideButton("Charging", Modifier.heightIn(56.dp).semantics { contentDescription = "The car charges here" }, icon = R.drawable.ic_zap, tap = driving.live::charges)
             WideButton("Accept", Modifier.heightIn(56.dp), main = true, enabled = offer != null, tap = driving.live::accept)
             WideButton("Ignore", Modifier.heightIn(56.dp), tap = driving.live::ignore)
             if (live.demo) DemoPause()
@@ -396,11 +398,13 @@ private fun NotHere(stop: PlanStop, live: DriveState) {
     val other = elsewhere?.takeIf { it.missing.charger?.id == stop.charger?.id }
     // Nobody looks for a small button when the car stands, and nobody needs a large one while it moves.
     val stands = (live.speedKmh ?: 0.0) < STANDS_KMH
-    if (other == null) return Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
         val high = Modifier.weight(1f).heightIn(if (stands) 64.dp else 48.dp)
-        WideButton("Others", high.semantics { contentDescription = "The charger is not here, show others near it" }, icon = R.drawable.ic_replace) { driving.notHere(stop) }
+        if (other == null) WideButton("Others", high.semantics { contentDescription = "The charger is not here, show others near it" }, icon = R.drawable.ic_replace) { driving.notHere(stop) }
+        else WideButton("Back", high.semantics { contentDescription = "Back, keep this charger" }, icon = R.drawable.ic_back) { driving.stay() }
         WideButton("Skip", high.semantics { contentDescription = "Skip this stop and leave without a charge" }, icon = R.drawable.ic_ban) { driving.goOn(live.ahead.firstOrNull()?.index) }
     }
+    if (other == null) return
     Heading("Other chargers near")
     if (other.found == null) Note("Looking for chargers")
     other.problem?.let { Message(it) }

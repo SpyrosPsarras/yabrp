@@ -114,6 +114,33 @@ class DongleReaderTest {
     }
 
     @Test
+    fun `opening again also waits when the car went off, silent or on AC while it was read`() {
+        for ((then, why) in listOf(FakeDongle.mode(0) to CAR_OFF, FakeDongle.mode(4) to StopReason.AC_CHARGING, { _: String -> null } to StopReason.CAR_OFF_OR_CHARGING)) {
+            dongle.car = FakeDongle.PARKED_ON
+            clock.at(clock.now() + 12_000) { dongle.car = then }
+            reader.retry()
+            assertEquals(why, stopped)
+            val before = asked.size
+            clock.sleep(110_000)
+            reader.open()
+            assertEquals("$why: yabrp opened again", before, asked.size)
+            clock.sleep(15_000)
+            reader.open()
+            assertTrue("$why: after two minutes it asks", asked.size > before)
+        }
+    }
+
+    @Test
+    fun `with the switch on a charge starts no wait`() {
+        reader.readWhileCharging = true
+        clock.at(12_000) { dongle.car = FakeDongle.mode(4) }
+        stopAt(130_000)
+        reader.open()
+        assertEquals(StopReason.USER, stopped)
+        assertEquals(null, holdOff.sinceUtcMs)
+    }
+
+    @Test
     fun `the 2 minutes also count when Android closed the app in between`() {
         dongle.car = FakeDongle.SILENT
         reader.open()

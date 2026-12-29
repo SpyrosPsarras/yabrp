@@ -106,6 +106,15 @@ fun askThenDrive(begin: () -> Unit): () -> Unit {
     return { if (context.mayFollow) next() else ask = Ask.LOCATION }
 }
 
+/** Sets the answer about the location. No ends a drive, so then it asks once. */
+@Composable
+fun askLocation(model: Model): (Boolean) -> Unit {
+    var ends by rememberSaveable { mutableStateOf(false) }
+    val live by LocalContext.current.driving.live.state.collectAsState()
+    if (ends) Reason("Ends the drive", "No drive without your location.", "End the drive", { ends = false; model.setLocation(false) }, "Go on", { ends = false })
+    return { allowed -> if (!allowed && live.running && !live.demo) ends = true else model.setLocation(allowed) }
+}
+
 /** Asks for the position as the start of a plan, with the reason. [then] runs in any case, and says what is wrong without a position. */
 @Composable
 fun askThenPlan(then: () -> Unit): () -> Unit {

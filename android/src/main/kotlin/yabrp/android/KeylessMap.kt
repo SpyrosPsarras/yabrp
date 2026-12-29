@@ -3,6 +3,7 @@ package yabrp.android
 import android.content.Context
 import android.graphics.Rect
 import android.view.View
+import yabrp.android.drive.Fix
 
 /** PROTOTYPE. Which map the user wants. GOOGLE is the official one and needs a key. Without a key it is the sketch. */
 enum class MapKind(val label: String) { GOOGLE("Google key"), WEB("Google website"), OSM("OpenStreetMap") }
@@ -42,7 +43,7 @@ interface KeylessMap {
 
     /** Shows all these places in the free part. */
     fun fit(points: List<Pair<Double, Double>>)
-    fun car(position: Pair<Double, Double>?, follow: Boolean)
+    fun car(position: Fix?, follow: Boolean)
     fun pan(dx: Float, dy: Float)
     fun zoom(factor: Float, x: Float, y: Float)
 

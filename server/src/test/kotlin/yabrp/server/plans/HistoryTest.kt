@@ -97,6 +97,16 @@ class HistoryTest {
         history.forgetAll()
         assertEquals(0, count("drive") + count("sample"))
     }
+
+    @Test
+    fun `forgetting a drive takes its last minutes too, when they were no point of their own`() {
+        history.add(listOf(LiveSample(t0, soc = 90.0), LiveSample(t0 + 60, soc = 90.0), LiveSample(t0 + 900, soc = 90.0)))
+        history.point("a", null, "Home", "End", status(t0, 0.0, 90.0, 90.0))
+        history.point("a", null, "Home", "End", status(t0 + 60, 200.0, 90.0, 90.0))
+        assertEquals(1, count("drive_point"))
+        assertTrue(history.forget("a"))
+        assertEquals(1, count("sample"), "only the one after the drive")
+    }
 }
 
 class ChargeLessonsTest {

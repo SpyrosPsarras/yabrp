@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import yabrp.android.NETWORK_CHANGED
 import yabrp.android.ServerException
 import yabrp.android.YabrpClient
 import yabrp.android.asStop
@@ -74,6 +75,9 @@ private const val OLD_OFFER_M = 8_000.0
 
 /** Faster than this the car is not at a charger, also when it is next to one. */
 internal const val STANDS_KMH = 10.0
+
+/** After a plan that yabrp took by itself, the next one in this time is a question. */
+private const val TOOK_S = 300.0
 
 private val LOW = setOf(NoticeKind.LOW_ARRIVAL, NoticeKind.LOW_ON_THE_WAY)
 
@@ -174,8 +178,10 @@ class LiveDrive(
     private val wishes: () -> Pair<Preferences, CarValues> = { Preferences() to CarValues() },
     /** What a real drive taught about the car, with the consumption and the battery in kWh that its plans had. */
     private val onLesson: (Lesson, Double, Double) -> Unit = { _, _, _ -> },
-    /** The driver lets yabrp replan without asking (setting, off by default). Ask it where a replan would be offered. */
-    val autoReplan: () -> Boolean = { false },
+    /** The driver lets yabrp replan for a low battery without asking (setting, off by default). */
+    private val autoReplan: () -> Boolean = { false },
+    /** It took a plan without asking, and these words say so. */
+    private val onTaken: (String) -> Unit = {},
     private val now: () -> Double = { System.currentTimeMillis() / 1000.0 },
 ) {
     private val mutable = MutableStateFlow(DriveState())
@@ -233,6 +239,8 @@ class LiveDrive(
         }
         time = 0.0
         againAt = 0.0
+        tookAt = Double.NEGATIVE_INFINITY
+        mayHaveCharged = false
         refused = 0
         // In a demo the clock of the car runs faster than that of the server.
         answerS = FIRST_ANSWER_S * if (demo) DEMO_ANSWER_TIMES else 1
@@ -265,6 +273,9 @@ class LiveDrive(
         mutable.value = DriveState()
     }
 
+    /** The user takes the location back: no position that waits goes to the server any more. */
+    fun forgetPositions() = outbox.forgetPositions()
+
     /** A position, a battery value, or both. Without a trip it only goes to the server. */
     fun add(sample: LiveSample) {
         val state = state.value
@@ -274,6 +285,7 @@ class LiveDrive(
         time = sample.utc ?: time
         sample.speed?.let { speed -> mutable.update { it.copy(speedKmh = speed) } }
         if (sample.soc != null) mutable.update { it.copy(typed = sample.source == "manual") }
+        if (sample.soc != null) mayHaveCharged = false else if (state.atCharger) mayHaveCharged = true
         val lowest = min(sample.soc ?: 100.0, if (state.atCharger) lowestSoc else 100.0)
         if (sample.soc != null) lowestSoc = lowest
         val rose = state.atCharger && sample.soc.let { it != null && it >= lowest + FILLS_POINTS }
@@ -320,6 +332,7 @@ class LiveDrive(
                 mutable.update { state -> state.copy(offer = null) }
             }
         }
+        state.value.offer?.takeIf(::takes)?.let { return take(it) }
         // Back on a road of the plan, so the next time it is off is a new one. A guess has no road to be back on.
         if (refused > 0 && !now.guess && status.distanceM > refusedAtM + 1_000) {
             refused = 0
@@ -386,6 +399,27 @@ class LiveDrive(
         mutable.update { it.copy(message = note?.let { text -> "$text." }) }
     }
 
+    private var tookAt = Double.NEGATIVE_INFINITY
+
+    /** The car was at a charger and has said nothing since. The question about it comes only some way further on. */
+    private var mayHaveCharged = false
+
+    /**
+     * "By itself": the new plan for a low battery counts without a question. Not a guess, not at a charger, where a slow charge can
+     * look like none, not while yabrp asks about a charge, because the answer changes the battery, and not two in a row, because then something is wrong and the driver should look.
+     */
+    private fun takes(offer: Offer) = autoReplan() && offer.kind in LOW && !offer.response.plan.estimated && time - tookAt > TOOK_S &&
+        !mayHaveCharged && state.value.run { !atCharger && unseenCharge == null && notice?.kind == offer.kind }
+
+    private fun take(offer: Offer) {
+        accept(offer)
+        if (state.value.plan !== offer.response) return
+        tookAt = time
+        val text = "New plan. " + nextStop(offer.response.plan)
+        mutable.update { it.copy(message = listOfNotNull(text, it.message).joinToString(" ")) }
+        onTaken(text)
+    }
+
     /** Asks for a plan without the charger [id]. */
     fun without(id: String) = seek(null, PlanWhy.CHARGER) { it.copy(without = setOf(id)) }
 
@@ -423,6 +457,10 @@ class LiveDrive(
             if (now && good) {
                 mutable.update { it.copy(seeking = false) }
                 return@launch accept(offer!!)
+            }
+            if (good && takes(offer!!)) {
+                mutable.update { it.copy(seeking = false) }
+                return@launch take(offer)
             }
             if (kind == NoticeKind.SURPLUS) nothingNew = if (good) null else time to old.status.more
             mutable.update { it.copy(seeking = false, offer = if (good) offer else it.offer, message = message ?: it.message) }
@@ -523,7 +561,16 @@ class LiveDrive(
     /** It did not charge at the stop of [DriveState.unseenCharge]. */
     fun notCharged() {
         tracker?.answer(charged = false)
+        mayHaveCharged = false
         refresh()
+    }
+
+    /** The driver says that the car charges here. That counts until it moves, and the warning about the battery is answered. */
+    fun charges() {
+        val state = state.value
+        val here = state.position ?: return
+        add(LiveSample(if (state.demo) time else now(), lat = here.lat, lon = here.lon, isCharging = 1, source = "manual"))
+        ignore()
     }
 
     fun clearMessage() = mutable.update { it.copy(message = null) }
@@ -561,7 +608,8 @@ class LiveDrive(
             } catch (e: ServerException) {
                 if (e.code == "UNREACHABLE") offlineAdvice(plan.plan, status) else e.message
             }
-            if (message != null) mutable.update { it.copy(message = message, replanning = false) }
+            // Also when another plan came meanwhile, or Replan and the new roads after a missed turn would wait for ever.
+            mutable.update { it.copy(message = message ?: it.message, replanning = false) }
         }
     }
 
@@ -652,11 +700,13 @@ class LiveDrive(
     private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, why: PlanWhy, wish: (ReplanRequest) -> ReplanRequest = { it }): PlanResponse {
         val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
         try {
-            return client().replan(old.id, asked, why)
+            // The old network took the first question with it. The new one gets it again at once, not after the pause of a failure. A drive that ended meanwhile asks nothing.
+            return try { client().replan(old.id, asked, why) } catch (e: ServerException) { if (e.code == NETWORK_CHANGED && state.value.plan === old) client().replan(old.id, asked, why) else throw e }
         } catch (e: ServerException) {
             // The server keeps plans in memory, so it forgets them when it restarts.
             val vehicle = vehicleId()
-            if (e.code !in FORGOTTEN || vehicle == null) throw e
+            // The drive can have ended meanwhile, and then its position goes nowhere.
+            if (e.code !in FORGOTTEN || vehicle == null || state.value.plan !== old) throw e
             val rest = old.plan.stops.withIndex().filter { (i, stop) -> (stop.charger == null || stop.chargesNear) && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
                 // The driver goes there first already.
                 .filter { (_, stop) -> !stop.chargesNear || asked.via?.chargeNear?.chargerId != stop.charger!!.id }

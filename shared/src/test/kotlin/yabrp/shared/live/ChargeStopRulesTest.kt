@@ -7,6 +7,7 @@ import yabrp.shared.api.LiveStatus
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.StopVisit
+import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.Correction
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -378,5 +379,32 @@ class ChargeStopRulesTest {
         t.feed(1005.0, 20.0, 18.0, 90.0, charging = 1)
         t.feed(1010.0, 20.0, 18.0, 90.0, charging = 1)
         assertTrue(t.low())
+    }
+
+    @Test
+    fun `late values between two positions are no charge at the next stop`() {
+        val base = plan(chargerKm = 20, endKm = 60, start = 28.0)
+        val second = at(20.8)
+        val p = base.copy(stops = listOf(base.stops[0], base.stops[1], base.stops[1].copy(name = "Second", lat = second.lat, lon = second.lon, distanceM = 800.0), base.stops[2].copy(distanceM = 39_200.0)))
+        val t = TripTracker(p)
+        t.feed(1000.0, 19.0, 20.0, 90.0)
+        t.feed(1040.0, 20.0, 20.0, 0.0, charging = 1)
+        assertEquals(StopVisit.CHARGED, t.status().visits[1])
+        t.feed(1045.0, 20.2, 20.0, 60.0)
+        t.feed(1070.0, 20.75, null, 60.0)
+        // The car drives through the second stop, and the dongle now tells the charge at the first one.
+        repeat(4) { t.feed(1071.0 + it, null, 26.0) }
+        assertEquals(StopVisit.OPEN, t.status().visits[2])
+    }
+
+    @Test
+    fun `a restarted tracker near the start of the plan does not know that the car has not charged`() {
+        val road = plan(chargerKm = 2, endKm = 24, start = 60.0)
+        val end = at(-20.0)
+        val p = road.copy(polyline = encodePolyline(listOf(at(0.0), at(2.0), end)), stops = road.stops.dropLast(1) + road.stops.last().copy(lat = end.lat, lon = end.lon))
+        val t = TripTracker(p, known = null)
+        // On the road out, past the start.
+        repeat(30) { t.feed(1000.0 + it * 5, 0.3 - it * 0.125, null, 90.0) }
+        assertEquals(StopVisit.UNSURE, t.status().visits[1])
     }
 }

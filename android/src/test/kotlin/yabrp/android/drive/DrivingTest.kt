@@ -189,6 +189,26 @@ class DrivingTest {
     }
 
     @Test
+    fun `the map gets every position while somebody sees it, and the trip one each 5 seconds as before`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        driving.screenShows(phone = false)
+        val places = mutableListOf<Fix>()
+        val positions = mutableSetOf<yabrp.shared.geo.LatLon>()
+        for (second in 0 until 12) {
+            val here = at(second * 0.03)
+            for (provider in listOf("fused", "gps")) gps.simulateLocation(Location(provider).apply { latitude = here.lat; longitude = here.lon; accuracy = 5f; speed = 30f; bearing = 0f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+            wait(1.0)
+            driving.place.value?.let { if (places.lastOrNull() !== it) places += it }
+            state.position?.let { positions += it }
+        }
+        assertEquals("the map", 12, places.size)
+        assertEquals("speed and direction for the arrow", 30.0, places.last().speedMps!!, 0.01)
+        assertEquals("the trip, at 0, 5 and 10 s", 3, positions.size)
+        driving.screenHides()
+    }
+
+    @Test
     fun `no GPS is said after a minute`() {
         allow()
         driving.begin(roadPlan(), activity = null)

@@ -13,6 +13,9 @@ import kotlin.math.roundToInt
 /** A shorter stay leaves too little time between the walks. AC then adds a few percent, and the bother is the same. */
 internal const val STAY_MIN_S = 20 * 60.0
 
+/** A car that starts this close to the charger is there already, and perhaps in the middle of its charge. */
+private const val HERE_S = 180.0
+
 /** About 7 minutes on foot each way. The chargers of a big shopping centre are often this far from its entrance. */
 internal const val NEAR_STOP_M = 600.0
 
@@ -73,7 +76,7 @@ internal class StayCharging(val shown: List<NearCharger>, private var usable: Li
      * can leave with, at the first charger that gets there. Nothing for a short stay or a battery that is full.
      */
     fun options(place: Node, battery: Double, arrived: Double, left: Double, floor: Double, levels: List<Double>): List<StayOption> {
-        if (left - arrived < STAY_MIN_S - EPSILON) return emptyList()
+        if (left - arrived < STAY_MIN_S - EPSILON && !(forced && arrived < HERE_S)) return emptyList()
         class Way(val twin: Node, val near: NearCharger, val atCharger: Double, val back: Double, val top: Double)
         val ways = usable.mapNotNull { near ->
             val atCharger = battery - near.detour.wh / batteryWh * 100

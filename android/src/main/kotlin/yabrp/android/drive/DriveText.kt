@@ -73,6 +73,9 @@ val DriveState.atCharger get() = ahead.firstOrNull()?.let { it.distanceM < AT_ST
 /** At the charger, and the car or the driver says that it charges. */
 val DriveState.charging get() = atCharger && filling
 
+/** The battery is low at a charger and nothing says that it charges. A slow charge without a dongle looks like that, so the driver can say it. */
+val DriveState.mayCharge get() = asks && low != null && atCharger && !charging
+
 /** After two tries without a road the screen stays calm and says what is known, also while yabrp tries again. */
 val DriveState.looksForRoad get() = rerouting && noRoad < 2 && !guess && !toRoad
 val DriveState.foundNoRoad get() = noRoad >= 2 && !guess && !toRoad
