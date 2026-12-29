@@ -80,6 +80,9 @@ private const val OLD_OFFER_M = 8_000.0
 /** So far from the place of a new road that did not fit, the car asks again without the rest of the pause. */
 private const val AWAY_M = 1_000.0
 
+private const val LONGEST_ROAD_PAUSE_S = 90.0
+private const val FARTHEST_ROAD_PAUSE_M = 2_000.0
+
 /** As close as [onRoad] counts the car on a road. */
 private const val ON_ROAD_M = 60.0
 
@@ -526,13 +529,12 @@ class LiveDrive(
                 if (e.code == "UNREACHABLE" || e.code == NETWORK_CHANGED) unreachable = true
                 null
             }
-            // A real road instead of a guess must not wait long.
-            // A real road instead of a guess must not wait long.
-            // Also a new road waits, until the car has driven 1 km on a road of a plan: until then it may lead elsewhere than the car goes.
-            // What failed between two networks goes out again at once.
+            // A real road instead of a guess must not wait long. A road that the car took and then left is no refusal: the driver needs the
+            // next one. What failed between two networks goes out again at once.
             when {
                 response == null && networks != before -> againAt = 0.0
                 plan.plan.estimated -> againAt = time + GUESS_S
+                response != null -> roadPauses.wake()
                 else -> roadPauses.missed(ROAD, time, situation())
             }
             refused = if (response == null) refused + 1 else 0
@@ -569,9 +571,12 @@ class LiveDrive(
 
     /** Before the same question goes out again: one for the warnings, one for a new road. */
     private val warningPauses = Pauses()
-    private val roadPauses = Pauses(awayM = AWAY_M)
+    /** A car that drives without turns ahead waits at most 90 s or 2 km for its next road. An answer is about 28 KB. */
+    private val roadPauses = Pauses(awayM = AWAY_M, longestS = LONGEST_ROAD_PAUSE_S, farthestM = FARTHEST_ROAD_PAUSE_M)
 
-    private fun situation() = state.value.let { Situation(it.status?.batteryPercent ?: 0.0, (it.status?.visits?.count { (_, visit) -> visit == StopVisit.CHARGED } ?: 0) + if (it.filling) 1 else 0, it.position) }
+    private fun situation() = state.value.let {
+        Situation(it.status?.batteryPercent ?: 0.0, (it.status?.visits?.count { (_, visit) -> visit == StopVisit.CHARGED } ?: 0) + if (it.filling) 1 else 0, it.position, (it.speedKmh ?: 0.0) >= STANDS_KMH)
+    }
 
     /** The road of the last new road that did not fit where the car was, for example because it was beside any road. */
     private var refusedRoad: List<LatLon>? = null

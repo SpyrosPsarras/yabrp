@@ -60,7 +60,9 @@ class SlowNetworkTest {
     /** How far east of the road of the plan a place is. */
     private fun eastKmOf(lon: Double) = (lon - 10) * 111.19492664455873 / 2
     private val line = Line(backend.port, Nets.N2)
-    private val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(line.url, "") }, { "e-golf" }, {}) { 5_000.0 }
+    /** Where the app sends its calls. A closed port is a phone without any network. */
+    private var url = line.url
+    private val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, {}) { 5_000.0 }
     private val state get() = drive.state.value
 
     init {
@@ -233,21 +235,96 @@ class SlowNetworkTest {
         return offRoad
     }
 
-    /** In town a detour asks no more often than the pauses alone, because the way to the next question doubles too. */
+    /** In town a detour beside any road: how often it asks. */
     @Test
-    fun `a detour in town beside any road asks no more often than before`() {
+    fun `a detour in town beside any road, counted`() {
         val asked = fieldQuestions(50.0)
         assertTrue("$asked questions", asked <= FIELD_QUESTIONS_50)
     }
 
-    /** On a fast road the kilometre comes before the minute, so it asks once more in the 20 minutes. */
+    /** The same on a fast road. */
     @Test
     fun `a fast detour beside any road, counted`() {
         val asked = fieldQuestions(100.0)
         assertTrue("$asked questions", asked <= FIELD_QUESTIONS_100)
     }
+
+    /**
+     * Wrong roads: the car drives east, and each new road leads west, back to the plan. Once the car is 5 km east it is on a real road to
+     * the goal, a road to the north, and that is what the server answers there. [minutes] of driving east at most. The time from joining
+     * that road until its new road was taken, or null.
+     */
+    private fun wrongRoads(minutes: Int, joinEastKm: Double = 5.0): Double? {
+        gate("off_road").countDown()
+        road = { from ->
+            val east = eastKmOf(from.lon)
+            if (east >= joinEastKm - 0.05) List(60) { at(kmOf(from.lat) - 0.2 + it, eastKm = joinEastKm) } else List(30) { at(kmOf(from.lat), eastKm = east - it * 0.3) }
+        }
+        drive.start(roadPlan(), demo = true)
+        DemoDrive(roadPlan().plan, DemoKind.NORMAL, 1_000.0).run { while ((state.status?.distanceM ?: 0.0) < 20_000) drive.add(next()!!) }
+        var utc = 3_000.0
+        var joined: Double? = null
+        for (i in 1..minutes * 12) {
+            utc += 5
+            val east = minOf(joinEastKm, i * 0.139)
+            if (east >= joinEastKm && joined == null) joined = utc
+            val north = 20 + if (east < joinEastKm) 0.0 else (utc - joined!!) / 5 * 0.139
+            drive.add(at(north, eastKm = east).let { LiveSample(utc, 80.0, speed = 100.0, lat = it.lat, lon = it.lon) })
+            main.idle()
+            if (joined != null && state.plan?.plan?.polyline?.let { yabrp.shared.geo.decodePolyline(it).first() }?.let { eastKmOf(it.lon) > joinEastKm - 0.1 } == true) return utc - joined
+        }
+        return null
+    }
+
+    /** Four roads that the car took and left, then the real one: its turns come within 90 s, also on N3. */
+    @Test
+    fun `after four wrong roads the real road comes within 90 s on N3`() {
+        line.net = Nets.N3
+        val after = wrongRoads(minutes = 10, joinEastKm = 6.5)
+        println("SLOW-COUNT wrong roads: ${offRoad - 1} wrong roads before the real road, which came $after s after joining it")
+        assertTrue("${offRoad - 1} wrong roads", offRoad - 1 >= 4)
+        assertTrue("the real road came $after s after joining it", after != null && after <= 90)
+    }
+
+    /** What 20 minutes of wrong roads at 100 km/h cost: each new road is taken and left again. */
+    @Test
+    fun `20 minutes of wrong roads, counted`() {
+        wrongRoads(minutes = 20, joinEastKm = 1_000.0)
+        println("SLOW-COUNT 20 minutes of wrong roads at 100 km/h: $offRoad questions")
+        assertTrue("$offRoad questions", offRoad <= WRONG_ROADS_20_MIN)
+    }
+
+    /** Wi-Fi lost in the middle of the answer of a new road, then some time without any network, then the mobile network. */
+    @Test
+    fun `a new road lost in a gap between two networks comes as soon as the next network is there`() {
+        gate("off_road").countDown()
+        networkChanged("Wi-Fi")
+        onAsked = {
+            onAsked = {}
+            line.move(Nets.N2)
+            url = "http://127.0.0.1:1"
+            networkChanged(null)
+        }
+        drive.start(roadPlan(), demo = true)
+        DemoDrive(roadPlan().plan, DemoKind.NORMAL, 1_000.0).run { while ((state.status?.distanceM ?: 0.0) < 20_000) drive.add(next()!!) }
+        offRoad(21.0, 3_000.0)
+        // The call ends at once, and its second try finds no network.
+        main.until({ offRoad >= 1 && !state.rerouting }) { "$offRoad ${state.rerouting}" }
+        assertEquals("no road in the gap, after $offRoad questions", "p1", state.plan?.id)
+        val inGap = offRoad
+        url = line.url
+        networkChanged("mobile")
+        drive.online()
+        main.until({ state.plan?.id == "p-off_road" }) { "$offRoad ${state.plan?.id}" }
+        assertEquals("one question after the gap", inGap + 1, offRoad)
+        networkChanged(null)
+    }
 }
 
-/** What the pauses alone asked in those drives before the rules of the place (1f2d683): 6 at 50 km/h, 6 at 100 km/h. At 100 km/h it is one more now. */
-private const val FIELD_QUESTIONS_50 = 6
-private const val FIELD_QUESTIONS_100 = 7
+/**
+ * The pauses alone asked 6 times in these 20 minute drives at 50 and at 100 km/h (1f2d683). With at most 90 s or 2 km between two new roads
+ * while the car drives it is 14 and 17, and 26 when each new road is taken and left again.
+ */
+private const val FIELD_QUESTIONS_50 = 14
+private const val FIELD_QUESTIONS_100 = 17
+private const val WRONG_ROADS_20_MIN = 26

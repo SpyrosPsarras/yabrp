@@ -119,6 +119,7 @@ class Link:
     def asked(self, line):
         """A request on a plain HTTP connection. The one before it ends here."""
         self.done()
+        note(kind="asked", req=line[:160])
         self.ask = {"kind": "request", "req": line[:160], "at": round(now() - self.opened, 3), "down": 0}
 
     def done(self):
