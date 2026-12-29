@@ -206,17 +206,22 @@ class Plans(
         val trip = trip(plan)
         return trip.lock.withLock {
             val now = clock()
+            var since: Double? = null
             val dropped = request.samples.count { sample ->
                 val utc = sample.utc ?: now.seconds()
                 val good = !sample.isAhead(now) && trip.tracker.add(sample.copy(utc = utc))
-                if (good) trip.reach(trip.tracker.distanceM, Instant.ofEpochMilli((utc * 1000).toLong()))
+                if (good) {
+                    trip.reach(trip.tracker.distanceM, Instant.ofEpochMilli((utc * 1000).toLong()))
+                    since = minOf(since ?: utc, utc)
+                }
                 !good
             }
             trip.tracker.take(request.visits)
             if (Duration.between(trip.weatherAt, now) >= WEATHER_EVERY && !trip.tracker.isOffRoute) trip.newWeather()
             val version = trip.profiles.lastIndex
             val status = trip.tracker.status()
-            if (request.samples.isNotEmpty()) remember(id, plan, status)
+            // A drive cannot begin before its plan, whatever the clock of a car says.
+            if (request.samples.isNotEmpty()) remember(id, plan, status, maxOf(since ?: status.utc, plan.created.seconds()))
             LiveReply(
                 id, status, trip.tracker.takeEnded(), dropped, version,
                 if (request.profileVersion == version) null else trip.profiles.last(),
@@ -225,10 +230,10 @@ class Plans(
     }
 
     /** For the history of drives. */
-    private suspend fun remember(id: String, plan: Saved, status: LiveStatus) {
+    private suspend fun remember(id: String, plan: Saved, status: LiveStatus, since: Double) {
         val stops = plan.response.plan.stops
         try {
-            history?.let { withContext(Dispatchers.IO) { it.point(id, plan.trace.replanOf, stops.firstOrNull()?.name ?: "Start", stops.lastOrNull()?.name ?: "Destination", status) } }
+            history?.let { withContext(Dispatchers.IO) { it.point(id, plan.trace.replanOf, stops.firstOrNull()?.name ?: "Start", stops.lastOrNull()?.name ?: "Destination", status, since) } }
         } catch (e: SQLException) { // A full disk. The drive goes on.
             log.error("trip {} point is not stored", id, e)
         }

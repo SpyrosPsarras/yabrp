@@ -397,4 +397,21 @@ class LiveApiTest {
         val text = ids.fold(lines.joinToString("\n")) { all, id -> all.replace(id, "") }
         for (place in listOf("59.9", "60.0", "10.7", "10.8", "Oslo", "Lunch", "Lillehammer", "Hamar")) assertFalse(place in text, "$place in $text")
     }
+
+    @Test
+    fun `forgetting a drive takes all samples that came with it, and none from before`() = server {
+        fun samples() = database.read { db -> db.createStatement().use { it.executeQuery("SELECT COUNT(*) FROM sample").use { row -> row.next(); row.getInt(1) } } }
+        assertEquals(1, post("/telemetry", """[{"utc":${now.epochSecond - 3600},"soc":95}]""").read<TelemetryReply>().accepted)
+        val made = plan()
+        val home = decodePolyline(made.plan.polyline).first()
+        // Three minutes at once, as after a time without a signal.
+        val batch = (1..3).map { now = now.plusSeconds(60); sample(home, 90) }
+        live(made.id, *batch.toTypedArray())
+        now = now.plusSeconds(60)
+        live(made.id, sample(home, 90))
+        assertEquals(5, samples())
+        val drive = client.get("/api/v1/drives").read<List<DriveSummary>>().single()
+        assertEquals(204, client.delete("/api/v1/drives/${drive.id}").status.value)
+        assertEquals(1, samples(), "the one from before the plan")
+    }
 }
