@@ -2,7 +2,7 @@
 
 Every feature and behaviour of A Better Route Planner (ABRP) that we could find, what yabrp has, and what is missing. What is Premium at ABRP is free in yabrp, always.
 
-ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an account and without Premium, with a simulated drive on the E6 from Oslo. yabrp is the state after version 6 on 2026-12-27, for the phone. The page has the planning rows (26 to 30, 32 to 38, 40, 46, 47, 49 to 51, 58), and the car screen rows 1 to 6 and 21 to 23.
+ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an account and without Premium, with a simulated drive on the E6 from Oslo. yabrp is the state after version 6 on 2026-12-27, for the phone. The page has the planning rows (26 to 30, 32 to 38, 40, 46, 47, 49 to 51, 58, 65), and the car screen rows 1 to 6 and 21 to 23.
 
 ## How to read it
 
@@ -105,7 +105,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | # | ABRP does | ABRP | Seen | yabrp today | Missing | Size | Needs |
 |---|---|---|---|---|---|---|---|
 | 64 | Real map: light, dark, low detail, satellite | free | app | OpenStreetMap without a key, in our night look and in a light one. Google's map with a key | Satellite and low detail | S | key for satellite |
-| 65 | Look: light, dark, by the hour, as the device | free | app | Have | | | |
+| 65 | Look: light, dark, by the hour, as the device | free | app | Have, on the page too. By the hour is Day and night, which follows the sun where the trip starts | | | |
 | 66 | Landscape: banner and sheet at the left, map at the right | free | app | Have | | | |
 | 67 | Results while typing, with kind of place and distance | free | app | After a tap on Search, with the distance, and the kind of place from OpenStreetMap | Kind of place with Google as the source | S | key |
 | 68 | Grey lines in the shape of the answer while planning | free | app | Bar, seconds and Cancel. They tell more than grey lines | | | |

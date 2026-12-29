@@ -363,7 +363,7 @@ const settingsPage = () => ({
       item('car', 'Vehicle', '', () => openDialog(vehiclePage)),
       item('zap', 'Charging', '', () => openDialog(chargingPage)),
       item('route', 'Routing', '', () => openDialog(routingPage))),
-    h('div', { class: 'list' }, item('monitor', 'Appearance', { dark: 'Dark', light: 'Light', device: 'Device' }[kept.look], () => openDialog(lookPage)),
+    h('div', { class: 'list' }, item('monitor', 'Appearance', LOOKS.find(([key]) => key === kept.look)?.[1], () => openDialog(lookPage)),
       item('history', 'Your drives', driveCount ?? '', openDrives)),
     h('div', { class: 'list' }, item('info', 'About and data', '', () => openDialog(aboutPage))),
   ],
@@ -514,10 +514,11 @@ const excludedPage = () => ({
       }, icon('ban'), h('span', { class: 'grow' }, kept.excluded[id] ?? id), icon('x'))))]
     : [note('None', 'To leave out a charger, open it in a plan and tap "Never use this charger".')],
 })
+const LOOKS = [['dark', 'Dark'], ['light', 'Light'], ['hour', 'Day and night'], ['device', 'Device']]
 const lookPage = () => ({
   title: 'Appearance', side: true, content: [
-    h('div', { class: 'row' }, h('div', { class: 'grow' }, segments('Appearance', [['dark', 'Dark'], ['light', 'Light'], ['device', 'Device']], kept.look, value => { kept.look = value; paintLook() })),
-      info('Device follows the dark or light setting of your phone or computer.')),
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, segments('Appearance', LOOKS, kept.look, value => { kept.look = value; paintLook() })),
+      info('Day and night follows the sun where your trip starts. Device follows the dark or light setting of your phone or computer.')),
   ],
 })
 const aboutPage = () => ({
@@ -1491,8 +1492,20 @@ function fit(maxZoom = 13) {
     paddingBottomRight: wide ? [110, $('more').hidden ? 50 : $('more').offsetHeight + 50] : [90, Math.min(sheet.height(), innerHeight - 200) + 20] })
 }
 
+/** The height of the sun over the horizon in degrees, as sunHeight() in the app. */
+function sunHeight(lat, lon, ms) {
+  const rad = Math.PI / 180, days = ms / 864e5 - 10957.5, year = (357.5 + 0.98560028 * days) * rad, sun = (280.46 + 0.9856474 * days + 1.915 * Math.sin(year)) * rad
+  const north = Math.asin(Math.sin(23.44 * rad) * Math.sin(sun)), east = Math.atan2(Math.cos(23.44 * rad) * Math.sin(sun), Math.cos(sun))
+  const hour = ((280.46061837 + 360.98564737 * days + lon) % 360 + 360) % 360 * rad - east
+  return Math.asin(Math.sin(lat * rad) * Math.sin(north) + Math.cos(lat * rad) * Math.cos(north) * Math.cos(hour)) / rad
+}
+function theme() {
+  const { lat, lon } = kept.trip.find(Boolean) ?? { lat: 60, lon: 10 }
+  return kept.look === 'device' ? (deviceDark.matches ? 'dark' : 'light') : kept.look === 'hour' ? (sunHeight(lat, lon, Date.now()) < 0 ? 'dark' : 'light') : kept.look
+}
+setInterval(() => { if (theme() !== document.documentElement.dataset.theme) paintLook() }, 60000)
 function paintLook() {
-  document.documentElement.dataset.theme = kept.look === 'device' ? (deviceDark.matches ? 'dark' : 'light') : kept.look
+  document.documentElement.dataset.theme = theme()
   document.querySelector('meta[name=theme-color]').content = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim()
   drawMap()
 }

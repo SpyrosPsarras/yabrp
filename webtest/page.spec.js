@@ -359,6 +359,23 @@ test('learns the charging speed, and resets it', async ({ page, request }) => {
   await expect.poll(async () => (await call(request, `/vehicles/${egolf}/settings`)).charge).toBeNull()
 })
 
+test('Day and night follows the sun at the start of the trip', async ({ page }) => {
+  await before(page, [places.oslo, places.trondheim], { look: 'hour' })
+  // Oslo at noon in winter, the sun 7° up.
+  await page.clock.setFixedTime(new Date('2026-12-29T11:00:00Z'))
+  await page.goto('/')
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Appearance' })).toContainText('Day and night')
+  await page.getByRole('dialog').getByRole('button', { name: 'Appearance' }).click()
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Day and night', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await picture(page, 'look')
+  // At nine in the evening.
+  await page.clock.setFixedTime(new Date('2026-12-29T20:00:00Z'))
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+})
+
 test('a charger chosen by hand that needs seconds or nothing says so', async ({ page }) => {
   // The server's answer with two such stops, as a charger chosen by hand can give.
   await page.route('**/api/v1/plans', async route => {
