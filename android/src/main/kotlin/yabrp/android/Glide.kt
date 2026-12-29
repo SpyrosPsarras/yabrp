@@ -28,6 +28,12 @@ internal class Glide {
 
     private var seen: Seen? = null
 
+    private var wayFrom: Pair<LatLon, Long>? = null
+    private var way: Double? = null
+
+    /** Times in a row that the direction of GPS was far from the way the car went. */
+    private var wrong = 0
+
     /** Seconds between two positions, about. */
     private var every = 1.0
     private var shown: LatLon? = null
@@ -63,12 +69,24 @@ internal class Glide {
         val stands = speed < STANDS_MPS && here != null && distanceM(here, place) < WANDER_M
         // Nothing moves that slowly, and GPS hardly knows the direction then.
         val pace = if (speed < STANDS_MPS) 0.0 else speed
-        // The direction of GPS, unless the way from the last position says clearly otherwise: the emulator, for one, always says north.
-        val way = before?.takeIf { metres > 15 }?.let { bearing(it.place, place) }
-        val told = fix.headingDeg?.takeIf { speed > 1.5 && (way == null || abs((it - way + 540).mod(360.0) - 180) < 45) }
+        // The way the car went over the last 15 m or more, a few seconds back at most.
+        val from = wayFrom
+        if (from == null || atMs - from.second > 10_000) {
+            wayFrom = place to atMs
+            way = null
+        } else if (pace > 0 && distanceM(from.first, place) > 15) {
+            val went = bearing(from.first, place)
+            way = went
+            wayFrom = place to atMs
+            // In a turn the two differ for a moment. Always, and GPS says a wrong direction: the emulator, for one, always says north.
+            fix.headingDeg?.let { wrong = if (abs((it - went + 540).mod(360.0) - 180) > 45) wrong + 1 else 0 }
+        }
+        val way = way
+        val told = fix.headingDeg?.takeIf { speed > 1.5 && wrong < 3 }
         val heading = if (stands || pace == 0.0) this.heading else told ?: way ?: before?.heading
         if (seconds != null && seconds in 0.2..10.0) every = (every * 0.7 + seconds * 0.3).coerceIn(1.0, 5.0)
-        val raw = at(atMs, place, pace, brake, heading)
+        // Which way along the road: the direction, or else what GPS says, or the way the car went. In a sharp turn they differ.
+        val raw = at(atMs, place, pace, brake, heading, listOfNotNull(fix.headingDeg?.takeIf { speed > 1.5 }, way))
         // A position is off by some metres. Soon after the one before, the guess from that one counts too. On the road or beside it, as the new one says.
         val recent = before?.takeIf { seconds != null && seconds in 0.0..6.0 }
         val trust = seconds?.let { 1 - exp(-it / TRUST_S) } ?: 1.0
@@ -98,6 +116,9 @@ internal class Glide {
     }
 
     fun clear() {
+        wayFrom = null
+        way = null
+        wrong = 0
         seen = null
         shown = null
         still = true
@@ -147,8 +168,8 @@ internal class Glide {
         return shown
     }
 
-    private fun at(atMs: Long, place: LatLon, speed: Double, brake: Double, heading: Double?): Seen {
-        val along = along(place, heading)
+    private fun at(atMs: Long, place: LatLon, speed: Double, brake: Double, heading: Double?, others: List<Double> = emptyList()): Seen {
+        val along = along(place, heading) ?: others.firstNotNullOfOrNull { along(place, it) }
         return Seen(atMs, place, speed, brake, heading, along, along?.let(::corner) ?: 0.0)
     }
 

@@ -354,15 +354,18 @@ class SmoothTest {
     }
 
     @Test
-    fun `a direction of GPS that is always north does not turn the arrow`() {
+    fun `a direction of GPS that is always north, or far off, does not turn the arrow`() {
         val plan = Builder().run { corner(90.0); straight(3_000.0); Road(points) }
-        val glide = Glide().apply { road(plan.points.map { place(it).let { p -> p.lat to p.lon } }) }
-        for (second in 0..20) {
-            glide.fix(second * 1_000L, place(50 / 3.6 * second to 0.0).let { Fix(it.lat, it.lon, 50 / 3.6, 0.0) })
-            for (frame in 1..30) glide.at(second * 1_000L + frame * 33L)
+        // The emulator says north. Its fused provider mixes that with the way, and says 300 to 345 on a road to the west.
+        for (told in listOf({ _: Int -> 0.0 }, { second: Int -> 0.0 + (second * 37) % 60 })) {
+            val glide = Glide().apply { road(plan.points.map { place(it).let { p -> p.lat to p.lon } }) }
+            for (second in 0..20) {
+                glide.fix(second * 1_000L, place(50 / 3.6 * second to 0.0).let { Fix(it.lat, it.lon, 50 / 3.6, told(second)) })
+                for (frame in 1..30) glide.at(second * 1_000L + frame * 33L)
+            }
+            assertEquals(90.0, glide.heading, 5.0)
+            assertEquals(50 / 3.6 * 21, eastM(origin, glide.at(21_000)!!), 10.0)
         }
-        assertEquals(90.0, glide.heading, 5.0)
-        assertEquals(50 / 3.6 * 21, eastM(origin, glide.at(21_000)!!), 10.0)
     }
 
     @Test
