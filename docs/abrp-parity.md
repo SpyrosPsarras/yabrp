@@ -142,6 +142,7 @@ Every other row above is done.
 - **No new data, still open:** #63 sharing between users, #69 languages and miles, and the small rests in #1, #4, #13, #27, #33, #38 and #67.
 - **New data:** #44 free plugs first, because every ABRP user looks for the green "5/6". Then #45, #31, #18, #48, #52, #59.
 - **A real car:** #22, #25, #54, #55.
+- **Only the page:** Home, Work, bookmarks and saved trips in the browser (#36, #41), and consumption and charge stops on the page of a drive (#61).
 
 ## Not checked
 
