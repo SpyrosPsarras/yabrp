@@ -1,9 +1,15 @@
 package yabrp.android.drive
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -12,6 +18,9 @@ import yabrp.android.YabrpClient
 import yabrp.android.json
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class OutboxTest {
     @get:Rule
@@ -89,5 +98,43 @@ class OutboxTest {
         // In fewer digits: 1 cm, and the speed as the float that it is.
         assertEquals(LiveSample(1_000.0, 80.0, lat = 60.1234568, lon = 10.9876543), json.decodeFromString<LiveRequest>(server.asked.single().body).samples.first())
         assertEquals("", file.readText())
+    }
+
+    private fun samples(file: File) = file.readLines().map { json.decodeFromString<LiveSample>(it.substringAfter('\t')) }
+
+    @Test
+    fun `a cancelled send keeps its samples in their order, without the positions taken back meanwhile`() {
+        val received = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        TinyServer {
+            if (received.count > 0) {
+                received.countDown()
+                answer.await(10, TimeUnit.SECONDS)
+            }
+            200 to new
+        }.use { server ->
+            val file = folder.root.resolve("outbox")
+            val outbox = Outbox(file)
+            val client = YabrpClient(server.url, "")
+            outbox.fill(3)
+            try {
+                runBlocking {
+                    val send = launch { outbox.send(client, 0, now = 0.0) }
+                    yield()
+                    assertTrue(received.await(10, TimeUnit.SECONDS))
+                    outbox.forgetPositions()
+                    // The end of the drive.
+                    send.cancelAndJoin()
+                }
+            } finally {
+                answer.countDown()
+            }
+            assertEquals(listOf(1_000.0, 1_001.0, 1_002.0), samples(file).map { it.utc })
+            assertTrue(samples(file).all { it.lat == null && it.soc == 80.0 })
+            runBlocking { outbox.send(client, 0, now = 0.0) }
+            assertEquals(listOf(1_000.0, 1_001.0, 1_002.0), json.decodeFromString<LiveRequest>(server.asked.last().body).samples.map { it.utc })
+            assertFalse("lat" in server.asked.last().body)
+            assertEquals("", file.readText())
+        }
     }
 }

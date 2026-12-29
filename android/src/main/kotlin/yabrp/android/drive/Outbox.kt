@@ -23,8 +23,8 @@ class Outbox(private val file: File? = null) {
     private val forgotten = mutableSetOf<String>()
     private var sending = false
 
-    /** Goes up when the user takes the location back. */
-    private var taken = 0
+    /** The call on its way. The server has not confirmed these, so they stay in the file. */
+    private var flying = emptyList<Waiting>()
 
     /** A server with [LiveReply.nextS] wants the samples of [duePlan] at [dueAt], in larger calls and in gzip. Null for an old server. */
     private var dueAt: Double? = null
@@ -45,12 +45,14 @@ class Outbox(private val file: File? = null) {
 
     /** The user takes the location back. Battery values may stay, without the place, also in the file. */
     fun forgetPositions() {
-        taken++
+        flying = flying.mapNotNull(::placeless)
         val kept = waiting.mapNotNull(::placeless)
         waiting.clear()
         waiting += kept
-        runCatching { file?.writeText(waiting.joinToString("") { line(it) }) }
+        save()
     }
+
+    private fun save() = runCatching { file?.writeText((flying + waiting).joinToString("") { line(it) }) }
 
     private fun placeless(one: Waiting) = one.sample.let { if (it.lat == null && it.lon == null) one else if (it.soc == null) null else Waiting(one.planId, it.copy(lat = null, lon = null, heading = null, elevation = null, speed = null)) }
 
@@ -70,9 +72,9 @@ class Outbox(private val file: File? = null) {
                 val planId = waiting.first().planId
                 val batch = waiting.takeWhile { it.planId == planId }.take(if (dueAt == null) LiveRequest.OLD_MAX_SAMPLES else LiveRequest.MAX_SAMPLES)
                 repeat(batch.size) { waiting.removeFirst() }
+                flying = batch
                 val samples = batch.map { it.sample.short() }
                 val telemetry = planId == null || planId in forgotten
-                val before = taken
                 try {
                     if (planId == null || telemetry) client.telemetry(samples)
                     else client.live(planId, LiveRequest(samples, profileVersion, if (planId == of) visits else emptyMap(), status = false), gzip = dueAt != null).let { answer ->
@@ -80,19 +82,23 @@ class Outbox(private val file: File? = null) {
                         dueAt = answer.nextS?.let { now + it }
                         duePlan = planId
                     }
+                    flying = emptyList()
                 } catch (e: ServerException) {
                     if (planId != null && e.code in FORGOTTEN) forgotten += planId
                     // The server will never take these.
-                    if (e.code == "BAD_REQUEST") continue
-                    waiting.addAll(0, if (taken == before) batch else batch.mapNotNull(::placeless))
+                    if (e.code == "BAD_REQUEST") flying = emptyList()
                     // A forgotten trip goes on as telemetry. Anything else tries again later.
-                    if (e.code !in FORGOTTEN || telemetry) return reply
+                    else if (e.code !in FORGOTTEN || telemetry) return reply
+                } finally {
+                    // Not confirmed, also when the call was cancelled: back in front, without the positions that the user took back meanwhile.
+                    waiting.addAll(0, flying)
+                    if (flying.isEmpty()) save()
+                    flying = emptyList()
                 }
             }
             return reply
         } finally {
             sending = false
-            runCatching { file?.writeText(waiting.joinToString("") { line(it) }) }
         }
     }
 }
