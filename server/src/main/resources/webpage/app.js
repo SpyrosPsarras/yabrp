@@ -1388,11 +1388,14 @@ function drawMap() {
   if ((view === 'plan' || view === 'stop') && result) {
     const { stops } = result.plans[picked], own = picked && result.plans[picked].polyline, points = decode(own || result.plan.polyline)
     const line = (track, color, options) => L.polyline(track, { color, weight: 6, interactive: false, ...options }).addTo(layer)
-    line(points, colour('--panel'), { weight: 10, opacity: .8 })
-    // Neighbouring parts have two colours, and where the road into a charger is also the road out of it, both can be seen.
+    // Neighbouring parts have two shades, as in the app, and where the road into a charger is also the road out of it, both can be seen.
     const legs = stops.length > 2 && (own || !picked) && !(result.plan.estimated && !picked) ? cuts(points, stops, picked ? [] : result.plan.turns ?? []).map((to, i, all) => part(points, i ? all[i - 1] : 0, to)).slice(1) : []
-    for (const odd of [1, 0]) legs.forEach((leg, i) => i % 2 === odd && line(leg, colour(odd ? '--route-next' : '--accent'), { weight: odd ? 8 : 4 }))
-    if (!legs.length) line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : result.plan.estimated && !picked ? { dashArray: '1 9' } : {})
+    // Every part has a light edge, below all of them, so that it stands out from the roads and the part beside it.
+    if (legs.length) for (const fill of [false, true]) for (const odd of [1, 0]) legs.forEach((leg, i) => i % 2 === odd && line(leg, fill ? colour(odd ? '--route-next' : '--route') : colour('--route-edge'), { weight: (odd ? 8 : 4) + (fill ? 0 : 4) }))
+    else {
+      line(points, colour('--panel'), { weight: 10, opacity: .8 })
+      line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : result.plan.estimated && !picked ? { dashArray: '1 9' } : {})
+    }
     let passed = 0
     stops.forEach((stop, i) => {
       for (const { name, fromLat, fromLon, toLat, toLon } of stop.ferries) {
