@@ -105,6 +105,7 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     /** Goes to its goal bit by bit, so the map does not jump. */
     private var closeness = FOLLOW_ZOOM
+    private var tilt = 50.0
     override var onDrag: ((Pair<Double, Double>, Pair<Double, Double>) -> Unit)? = null
 
     /** The place on the road that the finger holds. */
@@ -452,7 +453,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) * (if (northUp) 0.5f else CAR_AT.toFloat()) - mark.height / 2f
         val top = sides.top + if (northUp) 0.0 else (shown.height - sides.top - sides.bottom) * (2 * CAR_AT - 1)
         closeness = ease(closeness, zoomGoal(), zoomMs)
-        camera(map, lat, lon, closeness, if (northUp) 0.0 else 50.0, bearing, top)
+        tilt = ease(tilt, if (northUp) 0.0 else followTilt(band, (shown.height - sides.top - sides.bottom) * CAR_AT, shown.height.toDouble()), zoomMs)
+        camera(map, lat, lon, closeness, tilt, bearing, top)
         return true
     }
 
@@ -509,8 +511,8 @@ class LibreMap(private val context: Context, private val density: Float, private
     }
 
     private companion object {
-        /** The car is this far down in the free part of the map. */
-        const val CAR_AT = 0.72
+        /** The car is this far down in the free part of the map, so that most of it is the road ahead. */
+        const val CAR_AT = 0.82
         const val FOLLOW_ZOOM = 15.5
 
         /** A step this long is no drive. */
@@ -624,7 +626,22 @@ internal fun followZoom(pace: Pair<Double, Double?>?, band: Int = speedBand(pace
     return if (turn == null || turn > 700) road else maxOf(road, if (turn > 300) 16.0 else 16.6)
 }
 
-private val ROAD_ZOOMS = listOf(16.2, 15.6, 15.0, 14.4)
+private val ROAD_ZOOMS = listOf(16.2, 15.5, 14.8, 14.1)
+
+/** More of the road ahead at speed. */
+private val TILTS = listOf(50.0, 52.0, 54.0, 55.0)
+
+/** MapLibre's field of view, from top to bottom of the map. */
+private const val VIEW_DEG = 36.87
+
+/** The top of the free part stays this far below the horizon, so the map loads no tiles far away that nobody can read. */
+private const val BELOW_HORIZON_DEG = 15.0
+
+/** The tilt for the step [band] of the speed, with the car [abovePx] below the top of the free part of a map [highPx] high. */
+internal fun followTilt(band: Int, abovePx: Double, highPx: Double): Double {
+    val distance = highPx / 2 / kotlin.math.tan(Math.toRadians(VIEW_DEG / 2))
+    return min(TILTS[band], 90 - BELOW_HORIZON_DEG - Math.toDegrees(kotlin.math.atan(abovePx / distance)))
+}
 private val BAND_KMH = listOf(45.0, 75.0, 100.0)
 
 /** The step of the speed. It changes from the one [before] only when the speed is clearly in another, so a steady speed keeps its zoom. */
