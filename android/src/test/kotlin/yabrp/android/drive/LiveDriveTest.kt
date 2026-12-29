@@ -163,6 +163,73 @@ class LiveDriveTest {
         assertEquals(listOf("p2"), shown.map { it.id })
     }
 
+    private val taken = mutableListOf<String>()
+    private fun byItself(kind: DemoKind, toKm: Double, plan: PlanResponse = roadPlan(chargerKm = 150, endKm = 200), each: (LiveDrive) -> Unit = {}): LiveDrive {
+        val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add, autoReplan = { true }, onTaken = taken::add)
+        drive.start(plan, demo = true)
+        val car = DemoDrive(plan.plan, kind, 1_000.0)
+        while (drive.state.value.plan?.id == plan.id && (drive.state.value.status?.distanceM ?: 0.0) < toKm * 1000) {
+            drive.add(car.next() ?: break)
+            main.idle()
+            each(drive)
+        }
+        return drive
+    }
+
+    @Test
+    fun `by itself takes the plan for a low battery, and says it once`() {
+        val drive = byItself(DemoKind.MORE_USE, 100.0) { assertNull("no question", it.state.value.offer) }
+        assertEquals("p2", drive.state.value.plan?.id)
+        assertEquals(1, shown.size)
+        assertEquals(1, taken.size)
+        assertTrue(taken.single(), taken.single().startsWith("New plan. Next: Charger A"))
+        assertTrue(drive.state.value.message!!.startsWith("New plan. "))
+        assertFalse(drive.state.value.asks)
+    }
+
+    @Test
+    fun `by itself never takes a guess or a plan that does not work`() {
+        for (change in listOf<(yabrp.shared.plan.Plan) -> yabrp.shared.plan.Plan>({ it.copy(estimated = true) }, { it.copy(status = PlanStatus.INVALID, reason = "No charger") })) {
+            replan = { 200 to json.encodeToString(newPlan(it, change)) }
+            assertEquals("p1", byItself(DemoKind.MORE_USE, 100.0).state.value.plan?.id)
+        }
+        assertEquals(emptyList<String>(), taken)
+    }
+
+    @Test
+    fun `by itself still asks about a surplus`() {
+        replan = { from -> 200 to json.encodeToString(newPlan(from) { it.copy(totals = PlanTotals(170_000.0, 100.0, 0.0, 100.0)) }) }
+        val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add, autoReplan = { true }, onTaken = taken::add)
+        drive.start(roadPlan(chargerKm = 60, endKm = 170, start = 45.0))
+        for (i in 0..2) drive.add(at(1.0 + i * 0.1).let { LiveSample(1_000.0 + i * 5, 95.0, lat = it.lat, lon = it.lon) })
+        main.until({ drive.state.value.offer != null }) { drive.state.value.copy(plan = null) }
+        assertEquals("p1", drive.state.value.plan?.id)
+        assertEquals(emptyList<String>(), taken)
+    }
+
+    @Test
+    fun `by itself waits while yabrp asks whether the car charged`() {
+        val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add, autoReplan = { true }, onTaken = taken::add)
+        val plan = roadPlan(chargerKm = 40, endKm = 175)
+        drive.start(plan)
+        var utc = 1_000.0
+        fun go(km: Double, kmh: Double, percent: Double? = null) { utc += 20; drive.add(at(km).let { LiveSample(utc, percent, speed = kmh, lat = it.lat, lon = it.lon) }); main.idle() }
+        // It needs a third more than planned, stands at the charger, and says nothing from then on.
+        for (i in 0..78) go(i * 0.5, 90.0, 90 - i * 0.5 * 0.47 * 1.35)
+        for (i in 0..40) go(40.0, 0.0)
+        for (i in 1..30) go(40.0 + i * 0.5, 90.0)
+        main.until({ !drive.state.value.seeking }) { drive.state.value.copy(plan = null) }
+        assertEquals("yabrp asks about the charge", 1, drive.state.value.unseenCharge)
+        assertTrue("and there is a plan for the low battery", drive.state.value.offer != null)
+        assertEquals("p1", drive.state.value.plan?.id)
+        assertEquals(emptyList<String>(), taken)
+        // The answer ends the question. With as little as before, the plan counts now.
+        drive.charged(70)
+        main.idle()
+        main.until({ drive.state.value.plan?.id == "p2" }) { drive.state.value.copy(plan = null) }
+        assertEquals(1, taken.size)
+    }
+
     @Test
     fun `after Ignore it is quiet, but not when the arrival gets clearly worse`() {
         demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)

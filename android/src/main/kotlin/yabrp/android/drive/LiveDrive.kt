@@ -75,6 +75,9 @@ private const val OLD_OFFER_M = 8_000.0
 /** Faster than this the car is not at a charger, also when it is next to one. */
 internal const val STANDS_KMH = 10.0
 
+/** After a plan that yabrp took by itself, the next one in this time is a question. */
+private const val TOOK_S = 300.0
+
 private val LOW = setOf(NoticeKind.LOW_ARRIVAL, NoticeKind.LOW_ON_THE_WAY)
 
 /** Another plan for the rest of the trip, worked out before the driver is asked. */
@@ -174,8 +177,10 @@ class LiveDrive(
     private val wishes: () -> Pair<Preferences, CarValues> = { Preferences() to CarValues() },
     /** What a real drive taught about the car, with the consumption and the battery in kWh that its plans had. */
     private val onLesson: (Lesson, Double, Double) -> Unit = { _, _, _ -> },
-    /** The driver lets yabrp replan without asking (setting, off by default). Ask it where a replan would be offered. */
-    val autoReplan: () -> Boolean = { false },
+    /** The driver lets yabrp replan for a low battery without asking (setting, off by default). */
+    private val autoReplan: () -> Boolean = { false },
+    /** It took a plan without asking, and these words say so. */
+    private val onTaken: (String) -> Unit = {},
     private val now: () -> Double = { System.currentTimeMillis() / 1000.0 },
 ) {
     private val mutable = MutableStateFlow(DriveState())
@@ -233,6 +238,8 @@ class LiveDrive(
         }
         time = 0.0
         againAt = 0.0
+        tookAt = Double.NEGATIVE_INFINITY
+        mayHaveCharged = false
         refused = 0
         // In a demo the clock of the car runs faster than that of the server.
         answerS = FIRST_ANSWER_S * if (demo) DEMO_ANSWER_TIMES else 1
@@ -277,6 +284,7 @@ class LiveDrive(
         time = sample.utc ?: time
         sample.speed?.let { speed -> mutable.update { it.copy(speedKmh = speed) } }
         if (sample.soc != null) mutable.update { it.copy(typed = sample.source == "manual") }
+        if (sample.soc != null) mayHaveCharged = false else if (state.atCharger) mayHaveCharged = true
         val lowest = min(sample.soc ?: 100.0, if (state.atCharger) lowestSoc else 100.0)
         if (sample.soc != null) lowestSoc = lowest
         val rose = state.atCharger && sample.soc.let { it != null && it >= lowest + FILLS_POINTS }
@@ -323,6 +331,7 @@ class LiveDrive(
                 mutable.update { state -> state.copy(offer = null) }
             }
         }
+        state.value.offer?.takeIf(::takes)?.let { return take(it) }
         // Back on a road of the plan, so the next time it is off is a new one. A guess has no road to be back on.
         if (refused > 0 && !now.guess && status.distanceM > refusedAtM + 1_000) {
             refused = 0
@@ -389,6 +398,27 @@ class LiveDrive(
         mutable.update { it.copy(message = note?.let { text -> "$text." }) }
     }
 
+    private var tookAt = Double.NEGATIVE_INFINITY
+
+    /** The car was at a charger and has said nothing since. The question about it comes only some way further on. */
+    private var mayHaveCharged = false
+
+    /**
+     * "By itself": the new plan for a low battery counts without a question. Not a guess, not while yabrp asks about a charge, because the
+     * answer changes the battery, and not two in a row, because then something is wrong and the driver should look.
+     */
+    private fun takes(offer: Offer) = autoReplan() && offer.kind in LOW && !offer.response.plan.estimated && time - tookAt > TOOK_S &&
+        !mayHaveCharged && state.value.run { unseenCharge == null && notice?.kind == offer.kind }
+
+    private fun take(offer: Offer) {
+        accept(offer)
+        if (state.value.plan !== offer.response) return
+        tookAt = time
+        val text = "New plan. " + nextStop(offer.response.plan)
+        mutable.update { it.copy(message = listOfNotNull(text, it.message).joinToString(" ")) }
+        onTaken(text)
+    }
+
     /** Asks for a plan without the charger [id]. */
     fun without(id: String) = seek(null, PlanWhy.CHARGER) { it.copy(without = setOf(id)) }
 
@@ -426,6 +456,10 @@ class LiveDrive(
             if (now && good) {
                 mutable.update { it.copy(seeking = false) }
                 return@launch accept(offer!!)
+            }
+            if (good && takes(offer!!)) {
+                mutable.update { it.copy(seeking = false) }
+                return@launch take(offer)
             }
             if (kind == NoticeKind.SURPLUS) nothingNew = if (good) null else time to old.status.more
             mutable.update { it.copy(seeking = false, offer = if (good) offer else it.offer, message = message ?: it.message) }
@@ -526,6 +560,7 @@ class LiveDrive(
     /** It did not charge at the stop of [DriveState.unseenCharge]. */
     fun notCharged() {
         tracker?.answer(charged = false)
+        mayHaveCharged = false
         refresh()
     }
 
