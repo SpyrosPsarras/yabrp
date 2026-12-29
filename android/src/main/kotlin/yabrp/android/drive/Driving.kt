@@ -344,6 +344,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
 
     init {
+        // A No that was saved before the app ended, or a permission taken back, comes before anything can be sent.
+        if (!app.mayLocate) live.forgetPositions()
         watchNetwork()
         // A plan that waits for a pause goes out at once with the network back. LiveDrive.online is the one rule for it.
         scope.launch { networks.drop(1).collect { live.online() } }
