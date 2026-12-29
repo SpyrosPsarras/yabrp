@@ -220,6 +220,16 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `an answer with the same chargers and about the same time changes nothing for the driver`() {
+        val plan = roadPlan()
+        fun offer(added: Int, saved: Double) = Offer(plan, plan.plan.stops.drop(1).take(added), emptyList(), saved, 0.0, 0.0, 0.0, NoticeKind.LOW_ARRIVAL)
+        assertTrue(offer(0, 2.0).changesNothing)
+        assertTrue(offer(0, -2.0).changesNothing)
+        assertFalse("another charger", offer(1, 0.0).changesNothing)
+        assertFalse("5 minutes longer", offer(0, -5.0).changesNothing)
+    }
+
+    @Test
     fun `after plans that did not work for the warning, leaving the road still gets a new road at once`() {
         replan = noPlan
         val car = demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)

@@ -95,7 +95,10 @@ data class Offer(
     /** Null when the driver asked for another charger. */
     val kind: NoticeKind?,
     val wish: (ReplanRequest) -> ReplanRequest = { it },
-)
+) {
+    /** The same chargers, and within [WORTH_MINUTES] of the time: for the driver it is the plan that runs. */
+    val changesNothing get() = added.isEmpty() && removed.isEmpty() && abs(savedMinutes) < WORTH_MINUTES
+}
 
 data class DriveState(
     /** The plan that the car follows. Null without a trip. */
@@ -332,6 +335,8 @@ class LiveDrive(
         // Who drives past the charger looks for it, so the road back comes by itself.
         if (status.offRoute || status.pastChargeStop) return reroute(if (status.offRoute) PlanWhy.OFF_ROAD else PlanWhy.PAST_CHARGER)
         if (now.guess) reroute(PlanWhy.GUESS)
+        // The warning is over, so a new one asks at once.
+        if (notice == null) warningPauses.wake()
         if (notice == null || now.seeking || now.replanning) return
         if (now.offer.let { it != null && (status.distanceM > it.fromM + OLD_OFFER_M || status.distanceM > it.untilM) }) {
             asked -= notice.key
@@ -339,7 +344,7 @@ class LiveDrive(
             mutable.update { it.copy(offer = null) }
         }
         if (notice.kind == NoticeKind.SURPLUS && nothingNew?.let { (since, more) -> time - since < SURPLUS_AGAIN_S && abs(status.more - more) < SURPLUS_POINTS } == true) return
-        if (time >= max(asked[notice.key] ?: 0.0, warningPauses.nextAt(notice.key, situation()))) seek(notice.kind, if (notice.kind == NoticeKind.SURPLUS) PlanWhy.SURPLUS else PlanWhy.LOW, notice.key)
+        if (time >= max(asked[notice.key] ?: 0.0, warningPauses.nextAt(notice.kind, situation()))) seek(notice.kind, if (notice.kind == NoticeKind.SURPLUS) PlanWhy.SURPLUS else PlanWhy.LOW, notice.key)
     }
 
     /** The arrival at the stop of the warning. Below zero it is what is missing. */
@@ -419,10 +424,11 @@ class LiveDrive(
                 failed = true
                 null
             }
-            // No plan works from here. A few minutes later one may, and later still when nothing changes. A call that failed brought no answer.
-            if (offer == null) key?.let {
+            // No plan works from here, or none that changes anything for the driver. A few minutes later one may, and later still when
+            // nothing changes. A new plan that does not end the warning starts no new count. A call that failed brought no answer.
+            if (offer == null || offer.changesNothing) key?.let {
                 asked -= it
-                if (failed) asked[it] = time + AGAIN_S else warningPauses.missed(it, time, situation())
+                if (failed) asked[it] = time + AGAIN_S else warningPauses.missed(it.first, time, situation())
             }
             // The trip ended, or it has another plan now.
             if (state.value.plan !== plan) return@launch mutable.update { it.copy(seeking = false) }
