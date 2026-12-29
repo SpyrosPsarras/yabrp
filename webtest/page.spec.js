@@ -255,7 +255,14 @@ test('makes, changes and deletes an own car', async ({ page, errors }) => {
   await expect(dialog.getByLabel('Usable battery in kWh')).toHaveValue('')
   await dialog.getByRole('button', { name: 'Back' }).click()
 
+  // It asks first, and No keeps the car.
   await dialog.getByRole('button', { name: 'Change car' }).click()
+  const asked = []
+  page.once('dialog', question => { asked.push(question.message()); question.dismiss() })
+  await dialog.getByRole('button', { name: 'Delete' }).click()
+  await expect.poll(() => asked).toEqual(['Delete Test car?'])
+  await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Change car')
+  page.once('dialog', question => question.accept())
   await dialog.getByRole('button', { name: 'Delete' }).click()
   await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Vehicle')
   await expect(dialog.getByRole('button', { name: 'Test car' })).toHaveCount(0)
