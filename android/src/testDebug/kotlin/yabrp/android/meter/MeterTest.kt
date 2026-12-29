@@ -12,4 +12,10 @@ class MeterTest {
         assertEquals("sprites", Meter.kind("/sprites/ofm_f384/ofm@2x.png"))
         assertEquals("tilejson", Meter.kind("/planet"))
     }
+
+    @Test
+    fun `a tile has its zoom`() {
+        assertEquals(12, Meter.zoom("/planet/20251224_001001_pt/12/2170/1189.pbf"))
+        assertEquals(-1, Meter.zoom("/fonts/Noto%20Sans%20Regular/0-255.pbf"))
+    }
 }

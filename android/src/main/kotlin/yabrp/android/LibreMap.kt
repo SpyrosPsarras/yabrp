@@ -142,6 +142,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         shown.onResume()
         shown.addOnDidFailLoadingMapListener { loading = false; onNote("The map did not load: $it") }
         shown.addOnDidFinishLoadingMapListener { onNote(null) }
+        shown.addOnDidFinishRenderingFrameListener { _, _, _ -> if (info) MapFrames.phone++ else MapFrames.car++ }
         shown.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob -> if (r - l != or - ol || b - t != ob - ot) shown.post { fitted?.let(::fit) } }
         listen()
         shown.getMapAsync { ready ->
@@ -542,6 +543,12 @@ class LibreMap(private val context: Context, private val density: Float, private
 }
 
 private const val GROUND_M = 40_075_017.0
+
+/** The frames that the maps of the phone and the car drew, for the meter of debug builds (docs/measuring.md). Main thread only. */
+object MapFrames {
+    var phone = 0L
+    var car = 0L
+}
 
 /** What a flat map shows: its [middle], and where the car is on it, in dp from there. */
 internal class Frame(val middle: LatLon, val zoom: Double, val rightDp: Double, val downDp: Double)

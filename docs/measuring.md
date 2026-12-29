@@ -43,6 +43,8 @@ At the end of each part the harness keeps:
 | Radio wake-ups | transfers of the API and the map, joined when less than 10 s apart. Each group counts as one wake-up | from the times of the transfers |
 | CPU per thread | `utime` and `stime` of `/proc/self/task/*/stat`, by the app itself | yes, in steps of 10 ms |
 | Frames | `dumpsys gfxinfo`, frames that the app's window drew. MapLibre draws into a TextureView, so its frames are in it | yes |
+| Frames of each map | `MapFrames` in `LibreMap.kt` counts the frames that MapLibre finished, for the map of the phone and the map of the car | yes |
+| Tiles by zoom | the zoom of each tile from its address, so the report splits the tiles of each part by zoom | yes |
 | GPS on, wakelocks, wakeup alarms, jobs | `dumpsys batterystats` for the app's UID, reset at the start of each part | Android's own count |
 | Garbage collection | `Debug.getRuntimeStats()`: number, time, bytes allocated | yes |
 | Log lines | `logcat --pid` of the app | yes |
