@@ -405,6 +405,37 @@ class DrivingTest {
     }
 
     @Test
+    fun `GPS is fast again when the car is away from where it charged without a speed, or when the driver goes on`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        wait(0.1)
+        fun fix(km: Double) {
+            val here = at(km)
+            for (provider in listOf("fused", "gps")) gps.simulateLocation(Location(provider).apply {
+                latitude = here.lat; longitude = here.lon; accuracy = 5f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos()
+            })
+            wait(0.1)
+        }
+        fun charges() {
+            driving.dongle.show(LiveSample(System.currentTimeMillis() / 1000.0, 50.0, speed = 0.0, isCharging = 1))
+            wait(0.1)
+        }
+        fix(0.0)
+        charges()
+        assertEquals(CHARGING_EVERY_MS, driving.gpsEveryMs)
+        wait(20.0)
+        fix(0.03)
+        assertEquals("30 m is the noise of GPS", CHARGING_EVERY_MS, driving.gpsEveryMs)
+        wait(20.0)
+        fix(0.2)
+        assertEquals("200 m away", EVERY_MS, driving.gpsEveryMs)
+        charges()
+        assertEquals(CHARGING_EVERY_MS, driving.gpsEveryMs)
+        driving.goOn(null)
+        assertEquals("Continue", EVERY_MS, driving.gpsEveryMs)
+    }
+
+    @Test
     fun `the steps of the metres to the turn`() {
         assertEquals(listOf(3_000.0, 2_000.0, 1_000.0, 1_000.0, 500.0, 200.0, 100.0, 100.0), listOf(2_600.0, 1_001.0, 1_000.0, 600.0, 450.0, 120.0, 90.0, 0.0).map(::shadeMetres))
     }

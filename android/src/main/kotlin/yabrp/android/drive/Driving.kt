@@ -565,6 +565,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** The driver has charged at stop number [index], or goes on without it. A tap, so the dongle may ask the car again. */
     fun goOn(index: Int?) {
         dongle.retry()
+        // The car drives off now, so GPS does not wait for the next value of the car.
+        gps.charging(false)
         // Google would still lead to a charger that the driver skips.
         if (index != null && handed.value != null && !live.state.value.atCharger) handed.value = emptyList()
         index?.let(live::goOn)
