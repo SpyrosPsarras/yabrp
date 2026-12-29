@@ -28,6 +28,7 @@ SERVER_PORT, COUNTER_PORT = 8090, 8091
 PLAN_S = int(os.environ.get("MEASURE_PLAN_S", 300))
 BACKGROUND_S = int(os.environ.get("MEASURE_BACKGROUND_S", 600))
 ACTIVITY = PACKAGE + "/yabrp.android.MainActivity"
+PAUSE = os.environ.get("MEASURE_PAUSE", os.path.expanduser("~/measure/PAUSE"))
 
 
 def read_drive():
@@ -124,8 +125,14 @@ def setup(run, trip):
     sh("dumpsys", "battery", "unplug")
     sh("input", "keyevent", "KEYCODE_WAKEUP")
     sh("wm", "dismiss-keyguard")
-    adb("uninstall", PACKAGE)
-    adb("install", "-g", sys.argv[1], check=True, timeout=600)
+    if os.environ.get("MEASURE_KEEP_MAP") == "1":
+        # The same road a second time: the map cache of the run before stays, everything else of the app goes.
+        adb("install", "-r", "-g", sys.argv[1], check=True, timeout=600)
+        sh("am", "force-stop", PACKAGE)
+        sh("run-as", PACKAGE, "sh", "-c", "'rm -rf shared_prefs databases no_backup cache; find files -mindepth 1 -maxdepth 1 ! -name \"mbgl-offline.db*\" -exec rm -rf {} +'")
+    else:
+        adb("uninstall", PACKAGE)
+        adb("install", "-g", sys.argv[1], check=True, timeout=600)
     run.uid = int(next(line for line in sh("pm", "list", "packages", "-U", PACKAGE).split() if line.startswith("uid:"))[4:])
     sh("am", "start", "-n", ACTIVITY)
     wait_for("Server address", 60)
@@ -189,6 +196,9 @@ def end_drive():
 
 
 def main(apk, dist, template, out):
+    # Somebody else needs the machine: the next run waits as long as the file is there.
+    while os.path.exists(PAUSE):
+        time.sleep(30)
     os.makedirs(out)
     trip, rows = read_drive()
     run = Run(out)
