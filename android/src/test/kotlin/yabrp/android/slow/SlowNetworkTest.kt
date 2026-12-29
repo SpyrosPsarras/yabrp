@@ -18,6 +18,7 @@ import yabrp.android.drive.at
 import yabrp.android.drive.kmOf
 import yabrp.android.drive.roadPlan
 import yabrp.android.network
+import yabrp.android.networkChanged
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.geo.encodePolyline
@@ -34,12 +35,14 @@ class SlowNetworkTest {
     private val backend = Backend { asked ->
         val why = asked.line.substringAfter("why=", "").substringBefore(' ')
         if ("/replan" !in asked.line) return@Backend Reply(404, """{"code":"NOT_FOUND","message":"x"}""")
+        onAsked()
         main.wake()
         gate(why).await()
         val from = json.decodeFromString<ReplanRequest>(asked.body)
         val beside = encodePolyline(List(60) { at(kmOf(from.lat) - 1 + it, eastKm = 3.0) })
         Reply(200, json.encodeToString(roadPlan(chargerKm = 60, endKm = 120, start = from.batteryPercent, fromKm = kmOf(from.lat)).run { copy(id = "p-$why", plan = plan.copy(polyline = beside)) }))
     }
+    private var onAsked = {}
     private val line = Line(backend.port, Nets.N2)
     private val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(line.url, "") }, { "e-golf" }, {}) { 5_000.0 }
     private val state get() = drive.state.value
@@ -77,5 +80,25 @@ class SlowNetworkTest {
         drive.replan()
         main.idle()
         assertTrue(backend.asked.count { "why=replan" in it.line } > 1)
+    }
+
+    /** N5: the answer is on its way when the phone moves to another network, and the old connection goes silent without a reset. */
+    @Test
+    fun `a new road after a missed turn comes at once when the phone changes its network`() {
+        gate("off_road").countDown()
+        networkChanged("network A")
+        onAsked = {
+            onAsked = {}
+            line.move(Nets.N2)
+            networkChanged("network B")
+        }
+        drive.start(roadPlan(), demo = true)
+        DemoDrive(roadPlan().plan, DemoKind.NORMAL, 1_000.0).run { while ((state.status?.distanceM ?: 0.0) < 20_000) drive.add(next()!!) }
+        offRoad(21.0, 3_000.0)
+        // Without the change of network this waits for the read timeout of 180 s, and fails after the 120 s of MainThread.
+        main.until({ state.plan?.id == "p-off_road" }) { state }
+        assertEquals(2, backend.asked.count { "off_road" in it.line })
+        assertEquals(0, state.noRoad)
+        networkChanged(null)
     }
 }

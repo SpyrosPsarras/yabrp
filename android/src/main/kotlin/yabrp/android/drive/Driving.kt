@@ -29,6 +29,7 @@ import yabrp.android.Guidance
 import yabrp.android.ServerException
 import yabrp.android.Sound
 import yabrp.android.googleGuides
+import yabrp.android.networkChanged
 import yabrp.android.obd.Dongle
 import yabrp.android.obd.DongleState
 import yabrp.shared.api.ChargerSearch
@@ -118,9 +119,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     private fun watchNetwork() {
         val network = app.getSystemService(ConnectivityManager::class.java) ?: return
         offline.value = network.activeNetwork == null
+        networkChanged(network.activeNetwork)
         network.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(it: Network) { offline.value = false }
-            override fun onLost(it: Network) { offline.value = true }
+            override fun onAvailable(it: Network) { offline.value = false; networkChanged(it) }
+            override fun onLost(it: Network) { offline.value = true; networkChanged(null) }
         })
     }
 
