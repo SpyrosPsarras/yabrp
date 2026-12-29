@@ -60,6 +60,8 @@ touch build/slow-measure.on
 ./gradlew :server:installDist :android:testDebugUnitTest --tests '*SlowNetworkMeasure*'
 ```
 
+On the emulated phone `tools/emulator/slow-line.py` is the same line as a proxy for all its traffic, map tiles included: `adb shell settings put global http_proxy 10.0.2.2:<port>`. `adb emu network speed` does not slow this emulator down. Measure a download through the line before each run.
+
 A call knows the network it began on. When Android says that the phone uses another one, `networkChanged` ends the calls of the old network at once, because their connection may never answer again, and the drive asks for its new road again.
 
 ## Run a server for tests
