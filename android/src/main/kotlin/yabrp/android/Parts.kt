@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
@@ -268,5 +269,7 @@ fun TopRow(title: String, left: (@Composable () -> Unit)?, right: (@Composable (
         Box(Modifier.defaultMinSize(48.dp, 48.dp)) { right?.invoke() }
     }
 
+/** At both ends of a line, and below each other when they do not fit, so that large text never squeezes one of them. */
 @Composable
-fun Between(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) = Row(modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically, content)
+fun Between(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) =
+    FlowRow(modifier.fillMaxWidth(), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) { content() }
