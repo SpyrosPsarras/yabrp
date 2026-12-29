@@ -63,6 +63,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -76,6 +77,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
+import yabrp.android.drive.BatteryCover
 import yabrp.android.drive.BatteryPill
 import yabrp.android.drive.DemoButton
 import yabrp.android.drive.DriveFacts
@@ -160,6 +162,7 @@ fun YabrpApp(model: Model) {
             }
         }
         if (asksLocation(state, live.running || drive.running)) LocationQuestion(model)
+        if (app.canDemo) BatteryCover(app.batteryTest)
     }
 }
 
@@ -225,7 +228,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
             state.screen == Screen.FORM && road != null -> { from, to -> model.dragRoad(road.line, from, to) }
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }
             else -> null
-        }, northUp = state.northUp, pace = if (drives) (live.speedKmh ?: 0.0) to turn?.takeIf { it.turn != null }?.metres else null, fixes = app.driving.place.takeIf { drives })
+        }, northUp = state.northUp, pace = if (drives) (live.speedKmh ?: 0.0) to turn?.takeIf { it.turn != null }?.metres else null, fixes = app.driving.place.takeIf { drives }, hidden = pages.hidesAll(LocalConfiguration.current.screenWidthDp))
         if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort }, covered, overview, state.sound, model, { cardPx = it }) { overview = it }
     }
 }

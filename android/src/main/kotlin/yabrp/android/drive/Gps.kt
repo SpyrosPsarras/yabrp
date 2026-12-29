@@ -10,8 +10,18 @@ import androidx.core.location.LocationListenerCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.core.location.LocationRequestCompat
 import yabrp.shared.api.LiveSample
+import kotlin.math.min
 
-private const val EVERY_MS = 5_000L
+internal const val EVERY_MS = 5_000L
+
+/** The battery test plays its positions at this rate. */
+const val GPS_EVERY_S = (EVERY_MS / 1000).toInt()
+
+/** Faster than walking. */
+private const val MOVES_KMH = 7f
+
+/** While the car itself says that it charges. It cannot drive then, and the charge stops need a position at least every minute (ChargeStops.kt). */
+internal const val CHARGING_EVERY_MS = 20_000L
 
 /** While somebody sees the map, as Google Maps asks. */
 private const val SEEN_MS = 1_000L
@@ -44,6 +54,10 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
     @Volatile private var speedKmh = 0f
     @Volatile private var fixAt = -100_000L
 
+    /** The time between two positions now. */
+    var everyMs = EVERY_MS
+        private set
+
     @SuppressLint("MissingPermission") // The caller checks it
     fun start() {
         if (listener != null) return
@@ -57,8 +71,9 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
 
     @SuppressLint("MissingPermission")
     private fun ask(to: LocationListenerCompat) {
-        val every = if (seen) SEEN_MS else EVERY_MS
-        val request = LocationRequestCompat.Builder(every).setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY).setMinUpdateIntervalMillis(minOf(every, 2_000)).build()
+        // A car that charges stands, so it needs no position each second, also when somebody sees the map.
+        val every = if (everyMs == CHARGING_EVERY_MS || !seen) everyMs else SEEN_MS
+        val request = LocationRequestCompat.Builder(every).setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY).setMinUpdateIntervalMillis(min(every, 2_000)).build()
         LocationManagerCompat.requestLocationUpdates(manager, source ?: return, request, to, Looper.getMainLooper())
     }
 
@@ -72,11 +87,24 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
         ask(now)
     }
 
+    /** A position every 20 s while the car charges, every 5 s otherwise. */
+    fun charging(on: Boolean) {
+        val every = if (on) CHARGING_EVERY_MS else EVERY_MS
+        if (every == everyMs) return
+        everyMs = every
+        val running = listener ?: return
+        LocationManagerCompat.removeUpdates(manager, running)
+        listener = null
+        start()
+    }
+
     private fun fix(location: Location) {
         if (listener == null || location.hasAccuracy() && location.accuracy > WORST_ACCURACY_M) return
         speedKmh = location.speed * 3.6f
         val now = SystemClock.elapsedRealtime()
         fixAt = now
+        // It moves, whatever the car said before.
+        if (location.hasSpeed() && speedKmh > MOVES_KMH) charging(false)
         val age = if (location.elapsedRealtimeNanos > 0) now - location.elapsedRealtimeNanos / 1_000_000 else 0
         onPlace(Fix(location.latitude, location.longitude, location.speed.toDouble().takeIf { location.hasSpeed() }, location.bearing.toDouble().takeIf { location.hasBearing() }, age))
         // The trip, the turns and the server keep the rhythm that their rules were made for.
@@ -89,6 +117,7 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
     fun stop() {
         listener?.let { LocationManagerCompat.removeUpdates(manager, it) }
         listener = null
+        everyMs = EVERY_MS
         fixAt = -100_000L
         sentAt = -100_000L
     }

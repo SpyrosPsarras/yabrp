@@ -25,11 +25,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         driving.screenShows(phone = true)
+        if (driving.canDemo) driving.batteryTest.window = java.lang.ref.WeakReference(window)
     }
 
     override fun onStop() {
         super.onStop()
-        driving.screenHides()
+        driving.screenHides(phone = true)
     }
 
     private fun readShare(intent: Intent) {

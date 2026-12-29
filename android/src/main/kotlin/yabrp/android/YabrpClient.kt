@@ -43,6 +43,9 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPOutputStream
+
+private const val MIN_GZIP_BYTES = 1_000
 
 // A newer server may send fields that this app does not know.
 val json = Json { ignoreUnknownKeys = true }
@@ -121,13 +124,17 @@ class YabrpClient(private val server: String, private val code: String, private 
     /** A plan can need several slow sources. */
     suspend fun plan(request: PlanRequest, why: PlanWhy = PlanWhy.START): PlanResponse = call("plans?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
 
-    suspend fun live(planId: String, request: LiveRequest): LiveReply = call("plans/$planId/live", json.encodeToString(request))
+    /** [gzip] only to a server that said it takes it, with [LiveReply.nextS]. */
+    suspend fun live(planId: String, request: LiveRequest, gzip: Boolean = false): LiveReply = call("plans/$planId/live", json.encodeToString(request), gzip = gzip)
     suspend fun replan(planId: String, request: ReplanRequest, why: PlanWhy): PlanResponse = call("plans/$planId/replan?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
+
+    /** Forgets a drive with its samples. */
+    suspend fun forgetDrive(id: String): Unit = call("drives/$id", method = "DELETE")
 
     /** Samples outside a trip. */
     suspend fun telemetry(samples: List<LiveSample>): TelemetryReply = call("telemetry", json.encodeToString(samples))
 
-    private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000, method: String = "POST"): T {
+    private suspend inline fun <reified T> call(path: String, body: String? = null, timeoutMs: Int = 20_000, method: String = "POST", gzip: Boolean = false): T {
         val waiting = Pending(onNetwork ?: NO_NETWORK).also(pending::add)
         val long = CoroutineScope(Dispatchers.Default).launch {
             delay(SLOW_MS)
@@ -135,7 +142,7 @@ class YabrpClient(private val server: String, private val code: String, private 
             try { awaitCancellation() } finally { waitingLong.update { it - 1 } }
         }
         val (status, text) = try {
-            val sent = CoroutineScope(network).async { send(path, body, timeoutMs, method, waiting) }
+            val sent = CoroutineScope(network).async { send(path, body, timeoutMs, method, waiting, gzip) }
             select<Pair<Int, String>?> { sent.onAwait { it }; waiting.gone.onAwait { null } } ?: throw ServerException(NETWORK_CHANGED, "The phone changed its network.\nAsk again.")
         } catch (e: ServerException) {
             if (e.message?.startsWith(SLOW_NETWORK) == true) timedOut.value = true
@@ -162,7 +169,7 @@ class YabrpClient(private val server: String, private val code: String, private 
         throw ServerException(error.code, explain(error.code, error.message))
     }
 
-    private fun send(path: String, body: String?, timeoutMs: Int, method: String, waiting: Pending): Pair<Int, String> {
+    private fun send(path: String, body: String?, timeoutMs: Int, method: String, waiting: Pending, gzip: Boolean): Pair<Int, String> {
         val connection = try { URL("$server/api/v1/$path").openConnection() as HttpURLConnection } catch (_: IOException) { throw unreachable() }
         var connected = false
         waiting.connection = connection
@@ -178,10 +185,12 @@ class YabrpClient(private val server: String, private val code: String, private 
                 connection.requestMethod = method
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
+                // A small body grows with gzip.
+                if (gzip && body.length >= MIN_GZIP_BYTES) connection.setRequestProperty("Content-Encoding", "gzip")
             }
             connection.connect()
             connected = true
-            if (body != null) connection.outputStream.use { it.write(body.toByteArray()) }
+            if (body != null) connection.outputStream.use { out -> if (gzip && body.length >= MIN_GZIP_BYTES) GZIPOutputStream(out).use { it.write(body.toByteArray()) } else out.write(body.toByteArray()) }
             val status = connection.responseCode
             val stream = if (status < 400) connection.inputStream else connection.errorStream
             return status to stream?.use { it.readBytes().decodeToString() }.orEmpty()

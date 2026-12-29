@@ -2,16 +2,21 @@ package yabrp.android.drive
 
 import yabrp.android.ServerException
 import yabrp.android.YabrpClient
+import yabrp.android.json
 import yabrp.shared.api.LiveReply
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.StopVisit
+import java.io.File
 
-// shortcut: samples wait in memory, up to about 14 hours of driving, and are gone when Android ends the app. Use a file if the server ever needs them all.
+// About 14 hours of driving.
 private const val MAX_WAITING = 20_000
 
-/** Samples on their way to the server. They wait while there is no signal. */
-class Outbox {
+/**
+ * Samples on their way to the server. They wait while there is no signal, and for a server that says when it wants them, until then.
+ * With a [file] they also wait through a restart of the app.
+ */
+class Outbox(private val file: File? = null) {
     private class Waiting(val planId: String?, val sample: LiveSample)
 
     private val waiting = ArrayDeque<Waiting>()
@@ -21,47 +26,81 @@ class Outbox {
     /** Goes up when the user takes the location back. */
     private var taken = 0
 
-    fun add(planId: String?, sample: LiveSample) {
-        waiting += Waiting(planId, sample)
-        if (waiting.size > MAX_WAITING) waiting.removeFirst()
+    /** A server with [LiveReply.nextS] wants the samples of [duePlan] at [dueAt], in larger calls and in gzip. Null for an old server. */
+    private var dueAt: Double? = null
+    private var duePlan: String? = null
+
+    init {
+        runCatching { file?.takeIf { it.exists() }?.readLines() }.getOrNull().orEmpty().takeLast(MAX_WAITING).forEach { line ->
+            runCatching { Waiting(line.substringBefore('\t').ifEmpty { null }, json.decodeFromString<LiveSample>(line.substringAfter('\t'))) }.getOrNull()?.let(waiting::add)
+        }
     }
 
-    /** The user takes the location back. Battery values may stay, without the place. */
+    fun add(planId: String?, sample: LiveSample) {
+        val new = Waiting(planId, sample)
+        waiting += new
+        if (waiting.size > MAX_WAITING) waiting.removeFirst()
+        runCatching { file?.appendText(line(new)) }
+    }
+
+    /** The user takes the location back. Battery values may stay, without the place, also in the file. */
     fun forgetPositions() {
         taken++
         val kept = waiting.mapNotNull(::placeless)
         waiting.clear()
         waiting += kept
+        runCatching { file?.writeText(waiting.joinToString("") { line(it) }) }
     }
 
     private fun placeless(one: Waiting) = one.sample.let { if (it.lat == null && it.lon == null) one else if (it.soc == null) null else Waiting(one.planId, it.copy(lat = null, lon = null, heading = null, elevation = null, speed = null)) }
 
-    /** The last answer for a trip, or null. [visits] is what the phone knows about the charge stops of the plan [of]. */
-    suspend fun send(client: YabrpClient, profileVersion: Int, visits: Map<Int, StopVisit> = emptyMap(), of: String? = null): LiveReply? {
-        if (sending) return null
+    private fun line(it: Waiting) = "${it.planId.orEmpty()}\t${json.encodeToString(it.sample)}\n"
+
+    /**
+     * The last answer for a trip, or null. [force] sends also what could wait, for example before a replan or at the end of a trip.
+     * [visits] is what the phone knows about the charge stops of the plan [of].
+     */
+    suspend fun send(client: YabrpClient, profileVersion: Int, now: Double, force: Boolean = false, visits: Map<Int, StopVisit> = emptyMap(), of: String? = null): LiveReply? {
+        val first = waiting.firstOrNull()?.planId
+        if (sending || !force && first != null && first == duePlan && now < (dueAt ?: 0.0)) return null
         sending = true
         var reply: LiveReply? = null
         try {
             while (waiting.isNotEmpty()) {
                 val planId = waiting.first().planId
-                val batch = waiting.takeWhile { it.planId == planId }.take(LiveRequest.MAX_SAMPLES)
+                val batch = waiting.takeWhile { it.planId == planId }.take(if (dueAt == null) LiveRequest.OLD_MAX_SAMPLES else LiveRequest.MAX_SAMPLES)
                 repeat(batch.size) { waiting.removeFirst() }
-                val samples = batch.map { it.sample }
+                val samples = batch.map { it.sample.short() }
+                val telemetry = planId == null || planId in forgotten
                 val before = taken
                 try {
-                    if (planId == null || planId in forgotten) client.telemetry(samples)
-                    else reply = client.live(planId, LiveRequest(samples, profileVersion, if (planId == of) visits else emptyMap()))
+                    if (planId == null || telemetry) client.telemetry(samples)
+                    else client.live(planId, LiveRequest(samples, profileVersion, if (planId == of) visits else emptyMap(), status = false), gzip = dueAt != null).let { answer ->
+                        reply = answer
+                        dueAt = answer.nextS?.let { now + it }
+                        duePlan = planId
+                    }
                 } catch (e: ServerException) {
                     if (planId != null && e.code in FORGOTTEN) forgotten += planId
                     // The server will never take these.
                     if (e.code == "BAD_REQUEST") continue
                     waiting.addAll(0, if (taken == before) batch else batch.mapNotNull(::placeless))
-                    if (e.code !in FORGOTTEN || planId == null) return reply
+                    // A forgotten trip goes on as telemetry. Anything else tries again later.
+                    if (e.code !in FORGOTTEN || telemetry) return reply
                 }
             }
             return reply
         } finally {
             sending = false
+            runCatching { file?.writeText(waiting.joinToString("") { line(it) }) }
         }
     }
 }
+
+/**
+ * The same sample in fewer digits. The speed is a float of Android, and the power a product of quarters (EGolf.kt) that 7 decimals
+ * hold exactly. 7 decimals of a degree are 1 cm, far below what GPS knows. The trip on the phone has the numbers as they came.
+ */
+private fun LiveSample.short() = copy(speed = speed?.toFloat()?.toString()?.toDouble(), power = power?.digits7(), lat = lat?.digits7(), lon = lon?.digits7())
+
+private fun Double.digits7() = Math.round(this * 1e7) / 1e7
