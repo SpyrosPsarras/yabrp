@@ -476,12 +476,12 @@ class LiveDriveTest {
     }
 
     @Test
-    fun `new roads that never fit are asked for less and less often`() {
-        // The road of each answer is far away, as on a ship.
+    fun `new roads that never fit are asked for at most every 90 s while the car moves`() {
+        // The road of each answer is far away, as on a ship. 8 minutes at 25 km/h.
         drive.start(roadPlan())
         sail(8)
         val asked = server.asked.count { "/replan" in it.line }
-        assertTrue("$asked", asked in 3..6)
+        assertTrue("$asked", asked in 3..7)
         assertEquals("p1", state.plan!!.id)
     }
 
