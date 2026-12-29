@@ -98,6 +98,10 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     /** The last speed was one of driving. It wins over the flags, because a flag can be stuck, and some cars say "charging" on a descent. */
     private var fast = false
     private var speedTime = 0.0
+
+    /** Whether the last speed was one of driving, also when it did not count. */
+    private var drove = false
+    private var kmhTime = Double.NEGATIVE_INFINITY
     private val isFast get() = fast && time - speedTime <= FRESH_FIX_S
     private val flagCounts get() = time - flagTime <= UNSEEN_S
 
@@ -190,8 +194,14 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     }
 
     private fun drives(kmh: Double?) {
-        if (kmh == null) return
-        fast = kmh > WALKING_KMH
+        // One sample can come here twice.
+        if (kmh == null || time == kmhTime) return
+        kmhTime = time
+        val single = kmh > WALKING_KMH && !drove
+        drove = kmh > WALKING_KMH
+        // A phone that stands says a wrong speed now and then. While the car charges it takes two, or the movement that ends the flag.
+        if (single && isCharging) return
+        fast = drove
         speedTime = time
         if (!fast) return
         standSince = time
