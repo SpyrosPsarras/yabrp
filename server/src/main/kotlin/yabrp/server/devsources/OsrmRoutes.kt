@@ -175,7 +175,8 @@ class OsrmRoutes(
     /** One road through all of them. The table service would fit better, but the public server answers it only every 10 seconds. */
     override suspend fun detours(places: List<Passing>): List<RoadDetour> {
         val points = places.flatMap { listOf(it.before, it.place, it.after) }
-        val reply = server.get("$url/route/v1/driving/${points.joinToString(";") { "${it.lon},${it.lat}" }}?overview=false&steps=false")
+        // The places overlap, so the way goes back from one to the next, and it has to turn round there.
+        val reply = server.get("$url/route/v1/driving/${points.joinToString(";") { "${it.lon},${it.lat}" }}?overview=false&steps=false&continue_straight=false")
         return orFail(NAME) {
             val legs = reply.getValue("routes").jsonArray.first().jsonObject.getValue("legs").jsonArray.map { it.jsonObject }
             places.mapIndexed { i, place ->

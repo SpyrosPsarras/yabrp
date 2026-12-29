@@ -82,6 +82,8 @@ class DevSourcesTest {
 
         assertEquals(listOf(RoadDetour(5_000.0, 800 * 0.85 - 500), RoadDetour(0.0, 0.0)), detours)
         assertTrue("/route/v1/driving/10.7528,59.9111;10.5,61.0;10.3951,63.4305;10.5,61.0;" in requests.single().url.toString())
+        // From one place the way goes back to the next one. Without turning round there, a charger beside the road looked 13 km away.
+        assertEquals("false", requests.single().url.parameters["continue_straight"])
     }
 
     @Test
