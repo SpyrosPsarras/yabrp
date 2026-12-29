@@ -70,6 +70,8 @@ class RandomDrivesTest {
             // In at one exit and out at the next.
             4 -> Shape("motorway", line(0.0 to 0.0, 0.0 to c, 0.15 to c + 0.3, 0.0 to c + 0.6, 0.0 to 45.0), listOf(2), listOf(1 to 3))
             5 -> Shape("two chargers", line(0.0 to 0.0, 0.0 to c, side to c, 0.0 to c, 0.0 to c + 0.8, side to c + 0.8, 0.0 to c + 0.8, 0.0 to 48.0), listOf(2, 5), listOf(1 to 3, 4 to 6))
+            // After a missed exit: on to the next one, and back on the other side of the same road, past the place where the plan began.
+            7 -> Shape("way back", line(0.0 to 0.0, 0.0 to c - 10, -0.055 to c - 10, -0.055 to -3.0, -0.055 - side to -3.0, -0.055 to -3.0, -0.055 to -25.0), listOf(4), listOf(3 to 5))
             else -> Shape("ferry", line(0.0 to 0.0, 0.0 to 5.0, 0.0 to 9.0, 0.0 to c, side to c, 0.0 to c, 0.0 to 45.0), listOf(4), listOf(3 to 5), 1..2)
         }
     }
@@ -141,7 +143,11 @@ class RandomDrivesTest {
 
     private inner class Drive(private val seed: Int, private val counts: Counts, private val trace: Boolean = false) {
         private val random = Random(seed)
-        private val shape = shape(random.nextInt(7), random)
+        private val noiseless = Random(seed + 3_000_000)
+        private val shape = random.nextInt(7).let { shape(if (Random(seed + 2_000_000).nextInt(8) == 0) 7 else it, random) }
+
+        /** The plan starts where the car is some seconds after the question. */
+        private val lead = if (shape.name == "way back") noiseless.nextDouble(-0.3, 0.9).coerceAtLeast(0.0) else 0.0
 
         /** The user stays at the charger for hours, to shop, and charges for a part of that or not at all. */
         private val shopper = Random(-seed)
@@ -155,7 +161,7 @@ class RandomDrivesTest {
         private var percent = plan.stops.first().departurePercent!! - if (random.nextInt(3) == 0) random.nextDouble(0.0, 14.0) else 0.0
         private val start = percent
         private var utc = 1e6
-        private var here = shape.road.first()
+        private var here = shape.road.first().let { it.copy(north = it.north - lead) }
         private val log = mutableListOf<String>()
 
         // ---- What the tracker gets to see
@@ -334,6 +340,7 @@ class RandomDrivesTest {
                 if (state == StopVisit.SKIPPED && n !in beyond) fail("RULE D: stop $stop is skipped, and the car is not past it")
                 if (state != StopVisit.OPEN && n !in beyond && n !in settledAllowed && n !in charged) fail("RULE E: stop $stop is $state, and the car was not there")
             }
+            if (kmDriven < lead && status.distanceM > 300) fail("BEGIN: the car is before the start, and the tracker puts it at ${status.distanceM}")
             if (tracker.unseenCharge != null && !asks) question()
             asks = tracker.unseenCharge != null
             // What it learns lies between the plan and the real car.
@@ -508,7 +515,8 @@ class RandomDrivesTest {
         }
 
         private fun something() {
-            when (random.nextInt(18)) {
+            // Where the road runs beside itself, nobody can tell the two sides after a time without a position.
+            when (random.nextInt(18).let { if (shape.name == "way back" && next <= 3 && it in listOf(0, 3, 5)) 17 else it }) {
                 0 -> random.nextDouble(20.0, 900.0).let { noGpsUntil = utc + it; event("noGps ${it.roundToInt()} s") }
                 1 -> noValues(random.nextDouble(20.0, 1_200.0))
                 2 -> { event("wait on the road"); stand(random.nextInt(10, 240)) }
@@ -610,6 +618,7 @@ class RandomDrivesTest {
 
         fun run() {
             sample(0.0)
+            if (lead > 0) drive(shape.road.first(), 85.0)
             next = 1
             for (n in shape.chargers.indices) {
                 val (into, out) = shape.forks[n]!!

@@ -12,6 +12,7 @@ import yabrp.shared.api.StopForecast
 import yabrp.shared.api.StopVisit
 import yabrp.shared.car.Lesson
 import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.Spot
 import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.nearest
@@ -112,6 +113,13 @@ private const val TYPED_NOISE = 1.0
 private const val OFF_ROUTE_M = 1_000.0
 private const val BACK_ON_ROUTE_M = 500.0
 private const val AT_STOP_M = 500.0
+
+/** A new plan starts where the car is some seconds after the question, so it can still be this far before the start, or behind it when the answer took long. */
+private const val START_M = 2_000.0
+private const val ON_LINE_M = 60.0
+
+/** Forward on a later part of the road for this long, the car is there and not beside it. */
+private const val GOES_ON_M = 300.0
 
 /** A road is this much longer than the straight line. */
 private const val BESIDE = 1.2
@@ -215,6 +223,12 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     private var aboard = false
     private var onRoad = false
     private var lastPlace: LatLon? = null
+
+    /** A new plan, and the car has not been on it. */
+    private var fresh = known?.isEmpty() == true
+
+    /** The first point of a later part of the road that the car was seen beside. */
+    private var laterFrom: Double? = null
 
     /** What a metre of the plan takes, for a car that drives beside it. */
     private val mean get() = road.between(0.0, stopM.last()).wh(correction) / max(stopM.last(), 1.0)
@@ -386,6 +400,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val steady = (soc ?: 0.0) >= (roadSoc ?: soc ?: 0.0) - STEADY_POINTS
         val step = lastPlace?.let { distanceM(it, position) } ?: 0.0
         lastPlace = position
+        if (fresh && along == 0.0 && !plan.startsOnShip) along = begin(position) ?: return
         val end = stops.move(position, time, kmh)
         if (stops.past) {
             // Neither off the route nor on the way out. What it drives now is not in the plan.
@@ -438,6 +453,27 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         aboard = crossings.any { along > it.start + ON_BOARD_M && along < it.endInclusive - LANDED_M }
         if (!aboard) roadSoc = soc
         fixTime = time
+    }
+
+    /**
+     * Where a new plan begins for the car, or null while it is not there yet. The road can pass the same place again near its end,
+     * after a missed exit for example, so the first match on it counts, and a later part only when the car goes on along that one.
+     */
+    private fun begin(position: LatLon): Double? {
+        fun at(spot: Spot) = lineM[spot.index] + (lineM.getOrElse(spot.index + 1) { lineM.last() } - lineM[spot.index]) * spot.part
+        val reach = min(indexAt(START_M) + 1, line.lastIndex)
+        val start = line.nearest(position, 0, reach)
+        val later = line.nearest(position)
+        if (start.distanceM > ON_LINE_M && start.distanceM > later.distanceM + 50) {
+            if (later.distanceM > OFF_ROUTE_M || distanceM(position, line.first()) > START_M) return along
+            val from = min(laterFrom ?: at(later), at(later)).also { laterFrom = it }
+            if (at(later) - from < GOES_ON_M) return null
+            fresh = false
+            return road.distanceAt(at(later))
+        }
+        fresh = false
+        val first = (0 until reach).first { line.nearest(position, it, it + 1).distanceM <= start.distanceM + 50 }
+        return min(START_M, road.distanceAt(at(line.nearest(position, first, min(indexAt(lineM[first] + 200) + 1, reach)))))
     }
 
     private fun indexAt(line: Double) = lineM.binarySearch(line).let { if (it >= 0) it else max(-it - 2, 0) }
