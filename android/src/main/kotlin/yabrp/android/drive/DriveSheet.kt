@@ -305,7 +305,7 @@ private fun questionPage(live: DriveState): SheetPage {
                 if (live.seeking) {
                     Text("Looking for a charger", color = c.text, style = Type.text)
                     LinearProgressIndicator(Modifier.fillMaxWidth(), c.accent, c.control)
-                } else live.status?.let { Text(offlineAdvice(live.plan!!.plan, it), color = c.text, style = Type.text) }
+                } else live.noOffer?.let { Text(noOfferText(it), color = c.text, style = Type.text) }
             } else {
                 Change(offer.added, offer.removed)
                 val next = offer.response.plan.stops.getOrNull(1)
@@ -314,7 +314,7 @@ private fun questionPage(live: DriveState): SheetPage {
                 note?.let { Text("$it.", color = c.text, style = Type.small) }
             }
             if (low) UrgencyLine(live)
-            if (low && (offer != null || live.seeking)) live.slowerText()?.let { Slower("Or: ${it.replaceFirstChar(Char::lowercase)}") }
+            if (low) live.slowerText()?.let { Slower(if (offer != null || live.seeking) "Or: ${it.replaceFirstChar(Char::lowercase)}" else it) }
         },
         foot = {
             val driving = LocalContext.current.driving

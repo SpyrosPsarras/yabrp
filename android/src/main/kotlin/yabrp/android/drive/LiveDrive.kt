@@ -119,6 +119,9 @@ data class Offer(
     val changesNothing get() = added.isEmpty() && removed.isEmpty() && abs(savedMinutes) < WORTH_MINUTES
 }
 
+/** Why a warning has no offer, after the last answer. */
+enum class NoOffer { OFFLINE, SLOW, SAME, NO_CHARGER, SERVER }
+
 data class DriveState(
     /** The plan that the car follows. Null without a trip. */
     val plan: PlanResponse? = null,
@@ -162,6 +165,8 @@ data class DriveState(
     val unseenInstead: Boolean = false,
     /** Only with a low battery. */
     val urgency: Urgency? = null,
+    /** Why the warning has no offer. Null when nothing is known. */
+    val noOffer: NoOffer? = null,
 ) {
     val running get() = plan != null
 
@@ -374,7 +379,8 @@ class LiveDrive(
         if (now.offer.let { it != null && (status.distanceM > it.fromM + OLD_OFFER_M || status.distanceM > it.untilM) }) {
             asked -= notice.key
             thinkS = min(thinkS * 2, LONGEST_THINK_S)
-            mutable.update { it.copy(offer = null) }
+            // The server said that the plan stays as it is.
+            mutable.update { it.copy(offer = null, noOffer = NoOffer.SAME.takeIf { _ -> now.offer!!.changesNothing }) }
         }
         if (notice.kind == NoticeKind.SURPLUS && nothingNew?.let { (since, more) -> time - since < SURPLUS_AGAIN_S && abs(status.more - more) < SURPLUS_POINTS } == true) return
         if (time >= max(asked[notice.key] ?: 0.0, warningPauses.nextAt(notice.kind, situation()))) seek(notice.kind, if (notice.kind == NoticeKind.SURPLUS) PlanWhy.SURPLUS else PlanWhy.LOW, notice.key)
@@ -467,16 +473,20 @@ class LiveDrive(
         scope.launch {
             var message: String? = null
             var failed = false
+            var none: NoOffer? = null
             val offer = try {
                 // Near the last charger there is no time for a long look ahead.
                 val answer = planAhead(plan, if ((old.urgency?.level ?: 0) > 0) THINK_S else thinkS, fromHere = now, why = why, wish = wish)
                 val problem = answer?.let { problem(it.response.plan) }
                 if (problem != null && kind == null) message = "${problem.second} The old plan stays."
                 if (answer == null && kind == null) message = TOO_LATE
+                // Too late for the car twice: the answer was slow.
+                none = if (answer == null) NoOffer.SLOW else if (answer.response.plan.status == PlanStatus.ERROR) NoOffer.SERVER else if (problem != null) NoOffer.NO_CHARGER else null
                 if (answer != null && problem == null) offer(plan.plan, answer, kind, wish) else null
             } catch (e: ServerException) {
                 if (kind == null) message = if (e.code == "UNREACHABLE") "${if (e.message?.startsWith(SLOW_NETWORK) == true) SLOW_NETWORK else "No connection to your server."} The old plan stays." else e.message
                 failed = true
+                none = if (e.code != "UNREACHABLE" && e.code != NETWORK_CHANGED) NoOffer.SERVER else if (e.message?.startsWith(SLOW_NETWORK) == true) NoOffer.SLOW else NoOffer.OFFLINE
                 null
             }
             // No plan works from here, or none that changes anything for the driver. A few minutes later one may, and later still when
@@ -499,7 +509,7 @@ class LiveDrive(
                 return@launch take(offer)
             }
             if (kind == NoticeKind.SURPLUS) nothingNew = if (good) null else time to old.status.more
-            mutable.update { it.copy(seeking = false, offer = if (good) offer else it.offer, message = message ?: it.message) }
+            mutable.update { it.copy(seeking = false, offer = if (good) offer else it.offer, message = message ?: it.message, noOffer = if (kind == null) it.noOffer else none) }
             // More battery than planned is no question when nothing gets faster.
             if (kind == NoticeKind.SURPLUS && offer != null && !good) ignore() else refresh()
         }

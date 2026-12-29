@@ -336,6 +336,7 @@ class LiveDriveTest {
         waitFor { !it.seeking }
         assertTrue(state.asks)
         assertNull(state.offer)
+        assertEquals(NoOffer.OFFLINE, state.noOffer)
         url = server.url
         car.driveTo(63.0)
         waitFor { it.offer != null }
@@ -348,6 +349,7 @@ class LiveDriveTest {
         waitFor { !it.seeking }
         assertTrue("the warning stays", state.asks)
         assertNull(state.offer)
+        assertEquals(NoOffer.NO_CHARGER, state.noOffer)
         replan = { 200 to json.encodeToString(newPlan(it)) }
         // After each answer without a plan it waits longer, up to 15 minutes (PausesTest).
         var km = 60.0
@@ -368,6 +370,16 @@ class LiveDriveTest {
         println("Asked at ${asked.map { (it - first).toInt() }} s, ${state.status!!.utc - first} s in all")
         assertTrue("$waits", waits.isNotEmpty() && waits.zipWithNext().all { (a, b) -> b >= a - 5 } && waits.first() >= 60)
         assertTrue("${asked.size}", asked.size < (state.status!!.utc - first) / 60 / 2)
+    }
+
+    @Test
+    fun `an answer that changes nothing is no better plan, also when it is old`() {
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> minutesLeft(state.plan!!.plan, state.status!!).let { left -> plan.copy(totals = PlanTotals(1.0, left, 0.0, left)) } }) }
+        val car = demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        var km = 60.0
+        while (!(state.notice != null && state.offer == null && !state.seeking) && km < 140) car.driveTo(++km)
+        assertNull(state.offer)
+        assertEquals(NoOffer.SAME, state.noOffer)
     }
 
     @Test
