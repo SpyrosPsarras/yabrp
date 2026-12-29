@@ -22,6 +22,8 @@ import yabrp.android.mapsLink
 import yabrp.android.shareText
 import yabrp.android.stopsLeft
 import yabrp.android.stopsText
+import yabrp.shared.api.LiveSample
+import yabrp.shared.api.StopVisit
 import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.PlanTotals
@@ -41,6 +43,7 @@ class ShareTest {
     fun end() {
         driving.end()
         wait(1.0)
+        driving.dongle.show(sample = null)
     }
 
     private fun start() {
@@ -58,6 +61,12 @@ class ShareTest {
         })
         // The trip takes one position in 5 seconds.
         wait(5.0)
+    }
+
+    /** The car stands, at a charger or at a red light. */
+    private fun stand(km: Double) {
+        driving.live.add(at(km).let { LiveSample(System.currentTimeMillis() / 1000.0, lat = it.lat, lon = it.lon, speed = 0.0) })
+        wait(1.0)
     }
 
     private fun stop(i: Int) = PlanStop(StopKind.STOP, "Stop $i", 60.0 + i, 10.0, 0.0, 0.0, 50.0)
@@ -112,6 +121,25 @@ class ShareTest {
         app.leadWithMaps()
         driving.goOn(1)
         assertTrue("a skipped charger", state.leavesMaps(driving.handed.value!!))
+    }
+
+    @Test
+    fun `a charger stays in what goes to Google until its charge is known`() {
+        start()
+        goTo(99.0)
+        // A red light 400 m before the charger.
+        stand(99.6)
+        assertTrue("$state", state.atCharger)
+        assertEquals(listOf("Charger A", "End"), state.stopsLeft.map { it.name })
+        assertTrue("Charger A" in shareText(state, Preferences(), 1_798_000_000_000))
+        app.leadWithMaps()
+        assertEquals(2, driving.handed.value!!.size)
+        stand(100.0)
+        driving.dongle.show(LiveSample(System.currentTimeMillis() / 1000.0, 50.0, power = -38.0, isCharging = 1, isDcfc = 1, source = "obd"))
+        wait(1.0)
+        assertEquals("${state.status}", StopVisit.CHARGED, state.status!!.visits[1])
+        assertEquals(listOf("End"), state.stopsLeft.map { it.name })
+        assertFalse("Google is at the charger", state.leavesMaps(driving.handed.value!!))
     }
 
     @Test
