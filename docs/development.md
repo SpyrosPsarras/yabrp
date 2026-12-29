@@ -60,7 +60,11 @@ touch build/slow-measure.on
 ./gradlew :server:installDist :android:testDebugUnitTest --tests '*SlowNetworkMeasure*'
 ```
 
+On the emulated phone `tools/emulator/slow-line.py` is the same line as a proxy for all its traffic, map tiles included: `adb shell settings put global http_proxy 10.0.2.2:<port>`. `adb emu network speed` does not slow this emulator down. Measure a download through the line before each run.
+
 A call knows the network it began on. When Android says that the phone uses another one, `networkChanged` ends the calls of the old network at once, because their connection may never answer again, and the drive asks for its new road again.
+
+What the app costs the battery and the mobile data of a phone, and how to measure it again: [measuring.md](measuring.md).
 
 ## Run a server for tests
 
@@ -295,7 +299,8 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 |---|---|
 | `LiveDrive.kt` | The trip: `TripTracker`, warnings, replan. Plain Kotlin, one thread, no Android |
 | `DriveText.kt` | Every text about the drive, and the advice for a replan without a server |
-| `Outbox.kt` | Samples on their way to the server |
+| `Outbox.kt` | Samples on their way to the server. They wait in the file `outbox` until the server wants them |
+| `Pauses.kt` | After a new plan that brought nothing, the next one waits 1, 2, 4, 8, then 15 minutes, unless the battery rises, the car charges, the driver taps or the network is back. A new road also asks again 1, 2, 4 km from the place of the refusal, and once when the car is on the road of an answer that did not fit |
 | `Driving.kt` | Joins GPS, dongle, guidance, service and demo |
 | `LiveService.kt` | The foreground service and the notifications |
 | `DrivePanel.kt`, `DriveParts.kt` | The phone |
@@ -317,13 +322,40 @@ YABRP_TEST_SERVER=http://127.0.0.1:8099 ./gradlew :android:testDebugUnitTest --t
 
 yabrp does not ask a car that charges, unless the driver allows it (11.7 rule 7), so the dongle is often silent at a charger. `TripTracker` then keeps the battery as it was. When the car has left the charger by 500 m and there is still no value, the app asks "Did you charge? To how much?" (`unseenCharge`), and takes off what the road since the charger needs. After charging, Continue asks the dongle again.
 
+## Data between the phone, the page and the server
+
+A phone on the road has a slow and often expensive connection, and each transfer wakes its radio. `TrafficTest` in `yabrp.server.api` measures what yabrp sends: it starts a server with the made-up world, talks to it as the app and Chrome do, and counts every byte with its headers, the requests and the new connections. Each new connection is one TLS handshake more, which the test does not count in bytes. The table is in `server/build/traffic.md`. The test fails when a plan, an hour of driving, an hour at a charger or the second load of the page costs more than its budget. Make a budget smaller when a change saves more.
+
+| What | How |
+|---|---|
+| Answers | gzip from 1,000 bytes. Android's HttpURLConnection and every browser ask for it by themselves. Never `/status` and the links, which hold a secret: beside text of somebody else, the size of a compressed answer gives a secret away (BREACH) |
+| Cars, a car's values, networks | an ETag, so a browser that has them gets 304 |
+| The page | `app.js`, `shared.js` and `style.css` have their hash in the address and are kept a year. The page itself is asked again each time and is 304 when nothing changed |
+| Samples of a trip | each live answer has `nextS`, the seconds until the next forecast is due. The app keeps the samples until then, also through a restart, and sends them at once before a replan and at the end of a trip. Up to 1,000 in a call, in gzip, and the answer leaves out the `status` that the phone works out itself |
+| Digits of a sample | positions to 1 cm, the speed as the float that Android gives, the power to 7 decimals, which hold the quarters of volt and ampere of the car exactly. The trip on the phone has the numbers as they came |
+| The history | the server looks at the trip only where a drive may take a point: each 500 m, 10 minutes or battery point. So half an hour at once gives the same points, and costs a status about every 20 seconds |
+
+The app of version 0.1.0 gets gzip and nothing else changes for it. The app sends to a server of 0.1.0 as before: every 30 seconds, 200 samples at most, without gzip.
+
+Bytes up and down in `TrafficTest`, before and after:
+
+| Case | Before | After |
+|---|---|---|
+| Plan of 500 km | 219,721 | 72,286 |
+| Plan of 1,000 km | 435,928 | 139,117 |
+| An hour of driving | 484,562 in 120 requests | 39,871 in 2 requests |
+| An hour at a charger | 369,163 in 120 requests | 20,268 in 2 requests |
+| The page, second load | 226,414 in 7 requests | 4,014 in 5 requests |
+
+The battery line is 80% of a plan. The trip on the phone reads it for the battery that the plan expected, and a line with fewer points would move that number, so it stays whole.
+
 ## Maps and turns without a Google key (prototype)
 
 Settings, Appearance, Map chooses the map: the official one with a key, Google's public website, or OpenStreetMap. `KeylessMap` is what the phone and the car need from the last two.
 
 | File | Holds |
 |---|---|
-| `LibreMap.kt` | MapLibre with the free maps of OpenFreeMap. The Vulkan build, because the OpenGL one shows no labels on our emulator. While the map follows the car, the car is a view on top of it, because the map draws a moved marker some frames after a moved camera |
+| `LibreMap.kt` | MapLibre with the free maps of OpenFreeMap. Nobody sees it: it stops. While it follows the car it draws a frame only when the picture moves by a pixel (`FramesTest`). The Vulkan build, because the OpenGL one shows no labels on our emulator. While the map follows the car, the car is a view on top of it, because the map draws a moved marker some frames after a moved camera |
 | `Glide.kt` | The arrow between two positions: along the road with the last speed, or straight on with its direction, slower before a sharp turn that the car may not take, and never backwards. `SmoothTest` plays made-up positions in the rhythms of a phone, frame by frame, and writes its numbers to `android/build/smooth-*.md` |
 | `assets/map-night.json` | Our night look for it |
 | `WebMap.kt`, `assets/webmap.js` | Google's website in a WebView. The script reads where the map pictures are and draws the route above them. The app moves the map only by touch, because each load brings back Google's "open the app?" page. The user answers Google's questions, never the app |

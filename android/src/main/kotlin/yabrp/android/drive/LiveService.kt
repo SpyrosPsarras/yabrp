@@ -3,10 +3,14 @@ package yabrp.android.drive
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
+import androidx.car.app.connection.CarConnection
 import androidx.car.app.notification.CarAppExtender
 import androidx.car.app.notification.CarNotificationManager
 import androidx.car.app.notification.CarPendingIntent
@@ -15,11 +19,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Observer
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import yabrp.android.CarService
@@ -30,6 +35,7 @@ import yabrp.android.percent
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.Notice
 import yabrp.shared.api.NoticeKind
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 const val SHOW_DRIVE = "yabrp.SHOW_DRIVE"
@@ -44,13 +50,39 @@ class LiveService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private val screen = MutableStateFlow(true)
+    private val car = MutableStateFlow(false)
+    private val screenSwitch = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            screen.value = intent.action == Intent.ACTION_SCREEN_ON
+        }
+    }
+    private val carSwitch = Observer<Int> { car.value = it != CarConnection.CONNECTION_TYPE_NOT_CONNECTED }
+
     override fun onCreate() {
         running = this
+        screen.value = getSystemService(PowerManager::class.java)?.isInteractive != false
+        ContextCompat.registerReceiver(this, screenSwitch, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        CarConnection(this).type.observeForever(carSwitch)
         scope.launch {
             // The ticks give an old charge value its age.
             val ticks = flow { while (true) { emit(Unit); delay(30_000) } }
-            combine(driving.live.state, driving.dongle.sample, driving.turn, ticks) { state, sample, turn, _ -> ongoingText(state, sample, turn) to turn?.run { this.turn to noted(metres) } }.distinctUntilChanged()
-                .collect { if (types != 0) NotificationManagerCompat.from(this@LiveService).notifyIfAllowed(ID, ongoing(this@LiveService)) }
+            val drive = combine(driving.live.state, driving.dongle.sample, driving.turn, ticks) { state, sample, turn, _ -> Triple(state, sample, turn) }
+            val readers = combine(screen, car, driving.phoneSeen) { screenOn, carOn, inFront -> Triple(screenOn, carOn, inFront) }
+            var posted: Any? = null
+            // Only what somebody can read. With yabrp in front or the screen off nobody reads it on the phone. Elsewhere on the phone the
+            // metres to the turn count only in the steps of shadeMetres. A car shows only the turn, exactly.
+            combine(drive, readers) { (state, sample, turn), (screenOn, carOn, inFront) ->
+                val shade = if (screenOn && !inFront) ongoingText(state, sample, turn?.let { it.copy(metres = shadeMetres(it.metres)) }) else null
+                val forCar = if (carOn) listOf(turn?.run { Triple(this.turn, noted(metres), noted(metres) <= NEAR_TURN_M) }) else null
+                (shade to forCar).takeIf { shade != null || forCar != null }
+            }
+                .collect { seen ->
+                    if (seen == null || seen == posted || types == 0) return@collect
+                    posted = seen
+                    posts++
+                    NotificationManagerCompat.from(this@LiveService).notifyIfAllowed(ID, ongoing(this@LiveService))
+                }
         }
     }
 
@@ -67,6 +99,8 @@ class LiveService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        unregisterReceiver(screenSwitch)
+        CarConnection(this).type.removeObserver(carSwitch)
         running = null
     }
 
@@ -75,6 +109,9 @@ class LiveService : Service() {
         const val ID = 1
         private var running: LiveService? = null
         private var types = 0
+
+        /** The ongoing notification posted again, for the meter of debug builds (docs/measuring.md). Main thread only. */
+        var posts = 0L
 
         /** Starts, changes or stops the service. False when Android does not allow it, because no yabrp screen is open. */
         fun run(context: Context, types: Int): Boolean {
@@ -107,6 +144,12 @@ class LiveService : Service() {
 
 /** Few changes, because Android drops notifications that change many times a second. */
 private fun noted(metres: Double) = (if (metres > 5_000) 1_000 else if (metres > 1_000) 100 else 50).let { (metres / it).toInt() * it }
+
+/** The metres to the turn that are worth a new notification on the phone: each km, then 1 km, 500, 200 and 100 m. */
+internal fun shadeMetres(metres: Double) = when {
+    metres > 1_000 -> ceil(metres / 1_000) * 1_000
+    else -> listOf(1_000.0, 500.0, 200.0, 100.0).last { metres <= it }
+}
 
 private fun far(metres: Double) = noted(metres).let { if (it >= 1_000) "%.1f km".format(java.util.Locale.ROOT, it / 1000.0) else "$it m" }
 
