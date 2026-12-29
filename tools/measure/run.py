@@ -28,6 +28,7 @@ SERVER_PORT, COUNTER_PORT = 8090, 8091
 PLAN_S = int(os.environ.get("MEASURE_PLAN_S", 300))
 BACKGROUND_S = int(os.environ.get("MEASURE_BACKGROUND_S", 600))
 ACTIVITY = PACKAGE + "/yabrp.android.MainActivity"
+PAUSE = os.environ.get("MEASURE_PAUSE", os.path.expanduser("~/measure/PAUSE"))
 
 
 def read_drive():
@@ -89,7 +90,15 @@ class Run:
         alarms = [line for line in sh("dumpsys", "alarm").splitlines() if PACKAGE in line]
         location = [line for line in sh("dumpsys", "location").splitlines() if PACKAGE in line]
         pid = sh("pidof", PACKAGE).strip()
-        logcat = len(sh("logcat", "-d", f"--pid={pid}").splitlines()) if pid else 0
+        lines = sh("logcat", "-d", f"--pid={pid}").splitlines() if pid else []
+        logcat = len(lines)
+        # The tag is the word before the colon, after the level letter.
+        tags = {}
+        for line in lines:
+            parts = line.split(None, 5)
+            if len(parts) == 6:
+                tag = parts[5].split(":", 1)[0].strip()
+                tags[tag] = tags.get(tag, 0) + 1
         sh("logcat", "-c")
         sh("dumpsys", "batterystats", "--reset")
         sh("dumpsys", "gfxinfo", PACKAGE, "reset")
@@ -97,7 +106,7 @@ class Run:
             meter = json.loads(meter)
         except json.JSONDecodeError:
             meter = {"error": meter[:300]}
-        return {"label": label, "utc": at, "meter": meter, "batterystats": section, "gfxinfo": gfx, "alarms": alarms, "location": location, "logcatLines": logcat, "pid": pid}
+        return {"label": label, "utc": at, "meter": meter, "batterystats": section, "gfxinfo": gfx, "alarms": alarms, "location": location, "logcatLines": logcat, "logTags": tags, "pid": pid}
 
     def part(self, state, start, end, snap):
         self.parts.append({"state": state, "start": start, "end": end, "seconds": end - start, **snap})
@@ -195,6 +204,9 @@ def end_drive():
 
 
 def main(apk, dist, template, out):
+    # Somebody else needs the machine: the next run waits as long as the file is there.
+    while os.path.exists(PAUSE):
+        time.sleep(30)
     os.makedirs(out)
     trip, rows = read_drive()
     run = Run(out)

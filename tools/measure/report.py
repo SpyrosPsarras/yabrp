@@ -124,6 +124,7 @@ def parts_of(folder):
         frames = re.search(r"Total frames rendered: (\d+)", part["gfxinfo"])
         row["frames"] = int(frames[1]) if frames else 0
         row["logcat"] = part["logcatLines"]
+        row["tags"] = part.get("logTags", {})
         row.update(batterystats(part["batterystats"]))
         out.append(row)
         previous = part
@@ -136,9 +137,9 @@ def by_state(rows):
     for row in rows:
         total = out.setdefault(row["state"], {"threads": defaultdict(float), "routes": defaultdict(lambda: [0, 0, 0]), "kinds": defaultdict(lambda: [0, 0]), "restarted": False})
         for key, value in row.items():
-            if key == "threads":
+            if key in ("threads", "tags"):
                 for name, s in value.items():
-                    total["threads"][name] += s
+                    total.setdefault(key, defaultdict(float))[name] += s
             elif key == "routes":
                 for name, v in value.items():
                     total["routes"][name] = [a + b for a, b in zip(total["routes"][name], v)]
@@ -206,6 +207,21 @@ def main(args):
                   f"{spread([x['frames_phone'] / x['seconds'] if 'frames_phone' in x else None for x in states], 1)}, {spread([x['frames_car'] / x['seconds'] if 'frames_car' in x else None for x in states], 1)} | "
                   f"{spread([x.get('gps_s', 0) / x['seconds'] * 100 for x in states])}% | {spread([per_hour(x, 'wakelock_s') for x in states], 1)} | {spread([per_hour(x, 'notifications') for x in states])} | {spread([per_hour(x, 'posts') for x in states])} | {spread([per_hour(x, 'wakeup_alarms') for x in states])} | "
                   f"{spread([per_hour(x, 'gc') for x in states])} | {spread([per_hour(x, 'alloc', 1e6) for x in states])} | {spread([per_hour(x, 'logcat') for x in states])} |")
+
+    print("\n### Log lines by tag, per hour of the part (runs with tags only)\n")
+    print("| Part | Version | Tags |")
+    print("|---|---|---|")
+    for s in STATES:
+        for name, runs in versions.items():
+            states = [r[s] for r in runs if s in r and r[s].get("tags")]
+            if not states:
+                continue
+            tags = defaultdict(list)
+            for x in states:
+                for tag, n in x["tags"].items():
+                    tags[tag].append(n / x["seconds"] * 3600)
+            top = sorted(tags, key=lambda t: -statistics.median(tags[t]))[:6]
+            print(f"| {NAMES[s]} | {name} | " + "; ".join(f"{t} {statistics.median(tags[t]):,.0f}" for t in top) + " |")
 
     print("\n### Requests to the yabrp server, whole run\n")
     print("| Version | Route | Requests | Up bytes | Down bytes | Down bytes per request |")

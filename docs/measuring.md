@@ -57,68 +57,93 @@ What the emulator cannot tell:
 - The power of the radio. The wake-ups are counted, what they cost depends on the phone and the network.
 
 
-## Baseline
+## Results
 
-Version 7 is 54f5f44 with the counters of the debug build added (`android/src/debug` and its OkHttp line, nothing else). The branch is `ui-abrp-style` at 7fca909 with the same counters and parts of the Battery test page, unused. Each has one full run so far; the spread comes with the next runs. Another script may have sent positions to the emulators of the same machine during the branch's run. Its replans and warnings came at the same places as in v7 (five at 1.9 km into the detour, the low warning at km 34), so nothing shows that positions reached it. The plans had no weather: the free weather service did not answer the dev server (`WEATHER_UNAVAILABLE` in its log), so every plan used careful weather. Per hour means per hour of that part.
+Five versions, one run each so far, so there is no spread yet:
+
+| Name | What | Server |
+|---|---|---|
+| v7 | 54f5f44 with the counters of the debug build (`android/src/debug` and its OkHttp line, nothing else) | v7 |
+| branch | `ui-abrp-style` at 7fca909 with the same counters and parts of the Battery test page, unused | the branch |
+| less-data | the branch with `less-data` (f9aaf84) merged: gzip, samples that wait for the next forecast, an outbox in a file | less-data |
+| less-battery | `less-battery` at 6dcd5de: less-data, this harness, and the repairs of the ranked list below | less-battery |
+| keep | less-battery again on the same road, with the map cache of the run before (`MEASURE_KEEP_MAP=1`) | less-battery |
+
+The plans had no weather: the free weather service did not answer the dev server (`WEATHER_UNAVAILABLE` in its log), so every plan used careful weather. Another script may have sent positions to the emulators of the same machine during the branch's run. Its replans and warnings came at the same places as in v7, so nothing shows that positions reached it. Per hour means per hour of that part.
 
 ### Data per part
 
-| Part | Version | Minutes | UID down KB/h | UID up KB/h | yabrp API KB/h | Map KB/h | Requests/h | Radio wake-ups/h |
-|---|---|---|---|---|---|---|---|---|
-| f planning at home | v7 | 5.0 | 62,302 | 456 | 1,724 | 58,527 | 452 | 36 |
-| f planning at home | branch | 5.0 | 56,258 | 463 | 1,801 | 52,626 | 452 | 36 |
-| a drive, yabrp in front | v7 | 25.2 | 6,868 | 219 | 919 | 5,841 | 281 | 136 |
-| a drive, yabrp in front | branch | 25.2 | 8,825 | 229 | 1,013 | 7,646 | 315 | 133 |
-| b drive, screen off | v7 | 17.7 | 3,814 | 163 | 194 | 3,588 | 230 | 112 |
-| b drive, screen off | branch | 17.7 | 6,053 | 217 | 205 | 5,749 | 379 | 115 |
-| c drive, other app in front | v7 | 13.0 | 2,311 | 211 | 1,119 | 1,242 | 208 | 120 |
-| c drive, other app in front | branch | 13.0 | 5,797 | 199 | 1,299 | 4,433 | 194 | 129 |
-| d at the charger | v7 | 10.0 | 6,012 | 148 | 256 | 5,652 | 168 | 120 |
-| d at the charger | branch | 10.0 | 179 | 111 | 268 | 0 | 120 | 126 |
-| e no trip, background | v7 | 10.5 | 11 | 10 | 19 | 0 | 11 | 11 |
-| e no trip, background | branch | 10.5 | 12 | 10 | 20 | 0 | 11 | 11 |
+UID down KB/h, map KB/h, radio wake-ups per hour. v7 / branch / less-data / less-battery / keep:
 
-The whole run, 81 minutes:
+| Part | Minutes | UID down KB/h | Map KB/h | Wake-ups/h |
+|---|---|---|---|---|
+| f planning at home | 5.0 | 62,302 / 56,258 / 63,845 / 63,335 / 773 | 58,527 / 52,626 / 61,091 / 60,588 / 79 | 36 / 36 / 36 / 36 / 24 |
+| a drive, yabrp in front | 25.2 | 6,868 / 8,825 / 7,248 / 9,585 / 595 | 5,841 / 7,646 / 6,722 / 9,074 / 370 | 136 / 133 / 86 / 67 / 31 |
+| b drive, screen off | 17.7 | 3,814 / 6,053 / 5,919 / 193 / 1 | 3,588 / 5,749 / 5,729 / 187 / 0 | 112 / 115 / 115 / 7 / 7 |
+| c drive, other app in front | 13.0 | 2,311 / 5,797 / 4,066 / 393 / 296 | 1,242 / 4,433 / 3,578 / 0 / 0 | 120 / 129 / 37 / 28 / 23 |
+| d at the charger | 10.0 | 6,012 / 179 / 10 / 483 / 9 | 5,652 / 0 / 0 / 460 / 0 | 120 / 126 / 12 / 24 / 6 |
+| e no trip, background | 10.5 | 11 / 12 / 9 / 18 / 9 | 0 / 0 / 0 / 0 / 0 | 11 / 11 / 6 / 11 / 6 |
 
-| | v7 | branch |
-|---|---|---|
-| UID bytes down / up | 10,752,903 / 250,601 | 11,507,190 / 262,439 |
-| Android's own count down (batterystats) | 10,132,470 | 10,994,510 |
-| Map, on its sockets | 9,644,428, 88% of all | 10,290,177, 87% of all |
-| Map tiles | 130 requests, 9,036,385 bytes of body | 178 requests, 9,383,710 |
-| Map glyphs | 5 requests, 228,312 | 5 requests, 228,312 |
-| yabrp API, up and down | 878,014 | 1,054,983 |
-| of that, 22 to 25 replans | 366,204 | 424,213 |
-| of that, 125 to 127 live calls | 332,196 | 356,197 |
-| 2 plans | 137,441 | 143,297 |
-| New TCP connections to the server (each a TLS handshake behind https) | not counted yet | 5 for 165 requests, with setup |
-| Requests that ask for gzip / answers in gzip | not counted yet | 165 / 0: Android's HttpURLConnection asks by itself, the server does not compress |
-| API + map + 52 bytes for each packet, against the UID total | 100.4% | 100.4% |
+### The whole run, 81 minutes
 
-Android's count per UID is 4 to 6% below TrafficStats: batterystats reads the counters only now and then, so its last minutes are missing.
+| | v7 | branch | less-data | less-battery | keep |
+|---|---|---|---|---|---|
+| UID down | 10,752,903 | 11,507,190 | 11,041,800 | 9,563,200 | 381,713 |
+| UID up | 250,601 | 262,439 | 180,038 | 128,925 | 51,718 |
+| Android's own count down (batterystats) | 10,132,470 | 10,994,510 | 10,565,770 | 9,075,340 | 374,600 |
+| Map, on its sockets | 9,644,428 | 10,290,177 | 10,424,440 | 9,024,608 | 162,110 |
+| Map share of all data | 88% | 87% | 93% | 93% | 37% |
+| Tiles, requests | 130 | 178 | 176 | 102 | 5 |
+| yabrp API down | 741,357 | 831,014 | 248,895 | 221,190 | 204,419 |
+| Replans | 25, 354 KB down | 22, 414 KB | 22, 150 KB | 12, 135 KB | 12, 121 KB |
+| Live calls | 125, 214 KB down | 127, 237 KB | 30, 26 KB | 20, 13 KB | 19, 13 KB |
+| Plans | 2, 136 KB down | 2, 142 KB | 2, 51 KB | 2, 51 KB | 2, 51 KB |
+| App CPU | 1,532 s | 1,478 s | 1,468 s | 776 s | 761 s |
+| API + map + 52 bytes for each packet, against the UID total | 100.4% | 100.4% | 100.5% | 100.4% | 101.0% |
 
-**Where the replans come from.** v7 asked for 25 new plans, the branch for 22. Five belong to the script: during the missed turn the app asks once a minute while the car drives the detour, and each new plan leads elsewhere than the detour goes. The other 20 (v7) and 17 (branch) come after the charger. The script leaves the charger after 10 of the 15 planned minutes, without a dongle, and nobody answers "Did you charge? To how much?". So the app keeps the battery it had on arrival (about 20%), counts it down, and warns at km 34 that Minnesund is out of reach. From then on it asks for a new plan once a minute until the destination, without waiting longer between them. In v7 the server answered with two plans, then four invalid ones, then 14 times with no plan (`notfound`, 510 bytes each), at a battery of 0%. A real driver with a dongle or an answer would not get there, but an unanswered question or a lost dongle leads to the same loop.
+Android's count per UID is 2 to 6% below TrafficStats: batterystats reads the counters only now and then, so its last minutes are missing. The 52 bytes per packet for the IP and TCP headers are an assumption; with it the parts add up to the UID total within 1%.
 
 ### Battery causes per part
 
-Wakelocks and notifications are Android's own count, which it keeps only while the screen is off, so they are in part b only.
+App CPU s/h, MapLibre's render thread (`TextureViewRend`) s/h, map frames per second (counted from less-battery on), posts of the drive notification per hour (from less-battery on; for older versions Android's own count, which it keeps only with the screen off), and wakelock s/h with the screen off. v7 / branch / less-data / less-battery / keep:
 
-| Part | Version | App CPU s/h | Map render thread s/h | Other busiest threads s/h | Frames/s | GPS on | Notifications/h | Wakelock s/h | GC/h | Allocated MB/h | Log lines/h |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| f | v7 | 564 | 225 | RenderThread 110, Worker 104 | 2.0 | 1% | | | 83 | 627 | 1,344 |
-| f | branch | 537 | 203 | Worker 108, RenderThread 102 | 1.6 | 1% | | | 48 | 607 | 1,404 |
-| a | v7 | 1,680 | 1,449 | RenderThread 121, main 60 | 2.1 | 100% | | | 79 | 495 | 410 |
-| a | branch | 1,595 | 1,303 | RenderThread 152, main 79 | 2.5 | 100% | | | 100 | 975 | 493 |
-| b | v7 | 1,383 | 1,276 | main 64, Worker 16 | 0.0 | 100% | 494 | 121 | 142 | 449 | 355 |
-| b | branch | 1,557 | 1,421 | main 79, Worker 18 | 0.0 | 100% | 501 | 120 | 240 | 875 | 653 |
-| c | v7 | 1,576 | 1,458 | main 54, Worker 31 | 0.0 | 100% | | | 203 | 643 | 203 |
-| c | branch | 1,310 | 1,174 | main 68, Worker 29 | 0.0 | 100% | | | 272 | 1,018 | 212 |
-| d | v7 | 113 | 60 | Worker 20, main 16 | 0.1 | 100% | | | 24 | 163 | 168 |
-| d | branch | 53 | 19 | main 17, RenderThread 8 | 0.1 | 100% | | | 18 | 154 | 30 |
-| e | v7 | 63 | 42 | Worker 16, main 3 | 0.0 | 3% | | | 17 | 39 | 17 |
-| e | branch | 63 | 30 | Worker 20, RenderThread 7 | 0.1 | 3% | | | 6 | 45 | 17 |
+| Part | App CPU s/h | Render thread s/h | Map frames/s | Notification posts/h | Wakelock s/h |
+|---|---|---|---|---|---|
+| f | 564 / 537 / 521 / 534 / 493 | 225 / 203 / 205 / 211 / 195 | – / – / – / 0.6 / 0.5 | 0 | |
+| a | 1,680 / 1,595 / 1,626 / 1,630 / 1,605 | 1,449 / 1,303 / 1,343 / 1,352 / 1,327 | – / – / – / 2.5 / 2.3 | – / – / – / 505 / 501 | |
+| b | 1,383 / 1,557 / 1,527 / 48 / 48 | 1,276 / 1,421 / 1,391 / 6 / ~0 | – / – / – / 0.0 / 0.0 | 494 / 501 / 494 / 3 / 3 | 121 / 120 / 119 / 19 / 22 |
+| c | 1,576 / 1,310 / 1,242 / 50 / 50 | 1,458 / 1,174 / 1,117 / ~0 / ~0 | – / – / – / 0.0 / 0.0 | – / – / – / 383 / 360 | |
+| d | 113 / 53 / 57 / 65 / 69 | 60 / 19 / 23 / 21 / 23 | – / – / – / 0.1 / 0.1 | – / – / – / 18 / 18 | |
+| e | 63 / 63 / 70 / 65 / 56 | 42 / 30 / 35 / 32 / 22 | – / – / – / 0.1 / 0.1 | 0 | |
 
-1,440 s/h is 0.4 of a core all the time. The map render thread is `TextureViewRend`, MapLibre's renderer.
+GPS is on for the whole drive in every version, also the 10 minutes at the charger. Garbage collection while driving: 79 to 286 collections and 427 to 1,040 MB allocated an hour; with yabrp in front and with another app in front the branch and less-data allocate 1.6 to 2 times as much as v7, less-battery 1.1 to 1.7 times. Log lines: 71 to 670 an hour while driving, 417 to 1,546 while planning; less-battery logs 172 to 207 lines an hour in the background (e), v7 17.
+
+1,440 s/h is 0.4 of a core all the time. With yabrp in front the render thread of less-battery still takes 1,352 s/h for 2.5 map frames a second: about 150 ms of CPU a frame. That is the software graphics of the emulator. A phone's GPU does the same work much more cheaply, so only the Battery test on a phone tells what part a costs.
+
+### What is worse in less-battery than in v7
+
+- Map data with yabrp in front (part a): 9,074 KB/h against 5,841 in v7 (+55%). The branch already had 7,646. The cause is likely the follow camera of `ui-abrp-style` in `LibreMap.kt`: v7 followed the car at the fixed `FOLLOW_ZOOM`; the branch glides the zoom after the speed and the next turn (`followZoom(pace)`, `closeness += (to - closeness) * 0.04`) and zooms out to frame the next charger (`frame()` in `look()`). A zoom that keeps moving crosses tile levels and loads the same road at several zooms: 178 tiles of 53 KB on average in the branch, 130 of 70 KB in v7. Only less-battery's meter knows the zoom of a tile; its part a had z14 2.2 MB, z9 to z13 1.2 MB and z5 0.3 MB. The second run of v7 has the same meter, for a comparison by zoom.
+- Log lines in the background (part e): 172 to 207 an hour against 17. The tags were not kept in that run; the runs from now on keep them.
+
+### less-data on Android
+
+- Android's HttpURLConnection asks for gzip by itself: all 68 requests had `Accept-Encoding: gzip`. The less-data server answered 41 of them in gzip, all the large ones, and the app sent 23 live bodies in gzip. Without less-data, the server compressed none (0 of 165).
+- The API went from 831 KB to 249 KB down (−70%). The whole phone saved 4%, because the map is 93% of all data then.
+- Live calls went from 127 to 30 in the 81 minutes, not to 2 an hour: each replan sends the samples that wait first.
+- 5 new TCP connections for 68 requests: each would be a TLS handshake behind https. The calls of a drive come often enough that the connection stays open.
+- The outbox file is there (`files/outbox`). From the code its samples go out at the next drive or reading of the dongle; a test with a killed app is still to run.
+
+### less-battery: the questions
+
+- New plans: 12 of 25. Four in the missed turn, 1, 2 and 4 minutes apart. Eight after the charger, 65 to 483 s apart: the waiting grows only after a refusal, and the first six answers were real plans of 9 to 15 KB that did not end the low warning, so each started the waiting from zero.
+- What wakes the radio with the screen off: 2 wake-ups in 17.7 minutes, both on the map's connection. A z14 tile of 55 KB still on its way in the first second, and a burst without bytes after 301 s, most likely OkHttp closing the idle connection after 5 minutes. None to the yabrp server.
+- Map bytes with the map hidden: one tile (55 KB) with the screen off, nothing with another app in front.
+- Planning at home still takes 5.05 MB in 5 minutes, 4.6 MB of it tiles of zoom 1 to 8 for the overview of the long trip (one z2 tile is 737 KB). With the map cache of a run before: 65 KB.
+- The same road a second time: 0.38 MB down instead of 9.56 MB (−96%). CPU stays the same.
+
+### Where the replans come from
+
+v7 asked for 25 new plans, the branch for 22. Five belong to the script: during the missed turn the app asks once a minute while the car drives the detour, and each new plan leads elsewhere than the detour goes. The other 20 (v7) and 17 (branch) come after the charger. The script leaves the charger after 10 of the 15 planned minutes, without a dongle, and nobody answers "Did you charge? To how much?". So the app keeps the battery it had on arrival (about 20%), counts it down, and warns at km 34 that Minnesund is out of reach. From then on it asks for a new plan once a minute until the destination, without waiting longer between them. In v7 the server answered with two plans, then four invalid ones, then 14 times with no plan (`notfound`, 510 bytes each), at a battery of 0%. A real driver with a dongle or an answer would not get there, but an unanswered question or a lost dongle leads to the same loop.
 
 ## The largest users, ranked
 
@@ -141,6 +166,8 @@ From the runs above. "Per run" is the 81 minutes of the standard drive.
 
 Checked and not a cost of a real drive: `TICK_MS` 250 ms in `Driving.kt` belongs to the demo only. A real drive ticks every 5 s.
 
+Measured again with less-battery (one run): B1 is gone, the render thread takes 6 s/h with the screen off and almost nothing behind another app, and the app CPU there fell from 1,383 to 1,576 s/h to 48 to 50. B2 is unchanged at 1,352 s/h with yabrp in front. B3 is unchanged. B4: 7 wake-ups an hour with the screen off, 28 behind another app, 67 with yabrp in front. B5: 3 posts an hour with the screen off, still 505 with yabrp in front and 383 behind another app, where nobody reads it either (`combine(...)` in `LiveService.onCreate`). B6: 12 replans instead of 25; the waiting grows after a refusal, but a plan that does not end the warning starts it from zero.
+
 ### Data
 
 | # | What | Bytes per run | Where | Idea that costs the driver nothing |
@@ -155,6 +182,8 @@ Checked and not a cost of a real drive: `TICK_MS` 250 ms in `Driving.kt` belongs
 | D8 | IP and TCP headers | about 4% of the UID bytes | | come down with the bytes above |
 | D9 | Road lookups | 29 KB in 8 calls | `Driving.lookForRoads` | gzip |
 | D10 | Charger search, search, status | under 10 KB | | |
+
+Measured again with less-battery (one run): D1 is 9.0 MB in all, but more than v7 with yabrp in front (9,074 against 5,841 KB/h, see above). D2 is near zero: 55 KB with the screen off, nothing behind another app. D3: 135 KB in 12 replans. D4: 13 KB down in 20 live calls. D6: 25 KB a plan on average with gzip, against 68 KB. The same road a second time costs 0.38 MB in all.
 
 ## True mAh on a real phone
 
@@ -186,6 +215,7 @@ Two tests run without an emulator and fail when a change makes the data worse by
 - The emulator gives no mAh, and its GPU work shows as CPU time of the render thread. A phone's GPU does it with other power.
 - The dongle and Bluetooth are not measured.
 - The plans had no weather forecast, so new weather every 30 minutes did not happen.
-- Each run starts with an empty map cache, as for a new trip. A road driven before costs fewer tiles.
+- Each run starts with an empty map cache, as for a new trip, except the keep run, which shows what a road driven before costs.
+- Android counts wakelocks and the posts of notifications only while the screen is off. For the other parts only the counter of less-battery has the posts.
 - The radio wake-ups count transfers of the app that are more than 10 s apart. What a wake-up costs depends on the phone and the network.
 - The share of headers uses 52 bytes per packet, which is an assumption.
