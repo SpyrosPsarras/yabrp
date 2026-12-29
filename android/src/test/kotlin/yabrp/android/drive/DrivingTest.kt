@@ -41,6 +41,7 @@ import yabrp.android.CarMap
 import yabrp.android.CarSession
 import yabrp.android.Store
 import yabrp.android.network
+import yabrp.shared.api.LiveSample
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.VehicleSummary
@@ -93,10 +94,14 @@ class DrivingTest {
     private val gps = shadowOf(app.getSystemService(LocationManager::class.java))
     private val notes = shadowOf(app.getSystemService(NotificationManager::class.java))
 
+    /** Services that a test made, so that a test that fails does not leave its service to the next one. */
+    private val services = mutableListOf<org.robolectric.android.controller.ServiceController<LiveService>>()
+
     @After
     fun end() {
         driving.end()
         wait(1.0)
+        services.forEach { it.destroy() }
     }
 
     private fun allow() {
@@ -316,7 +321,7 @@ class DrivingTest {
         allow()
         driving.begin(turning(), activity = null)
         wait(0.1)
-        val service = Robolectric.buildService(LiveService::class.java, shadowOf(app).nextStartedService).create().startCommand(0, 1)
+        services += Robolectric.buildService(LiveService::class.java, shadowOf(app).nextStartedService).create().startCommand(0, 1)
         fun title() = notes.allNotifications.single { it.channelId == "drive" }.extras.getCharSequence("android.title").toString()
         goTo(40.0)
         var posts = LiveService.posts
@@ -332,7 +337,31 @@ class DrivingTest {
         wait(0.1)
         assertEquals(posts + 1, LiveService.posts)
         assertTrue(title(), title().endsWith(" m: Turn right onto E 6"))
-        service.destroy()
+    }
+
+    @Test
+    fun `behind another app the metres to the turn come in steps, and with yabrp in front not at all`() {
+        allow()
+        driving.begin(turning(), activity = null)
+        wait(0.1)
+        services += Robolectric.buildService(LiveService::class.java, shadowOf(app).nextStartedService).create().startCommand(0, 1)
+        goTo(48.0)
+        driving.screenShows(phone = true)
+        var posts = LiveService.posts
+        goTo(48.5)
+        goTo(49.0)
+        assertEquals("yabrp is in front", posts, LiveService.posts)
+        driving.screenHides(phone = true)
+        wait(0.1)
+        posts = LiveService.posts
+        // Every 50 m from 1 km to the turn, as fast as a car at 90 km/h.
+        for (step in 0 until 19) goTo(49.0 + step * 0.05)
+        assertTrue("${LiveService.posts - posts} posts", LiveService.posts - posts in 3..6)
+    }
+
+    @Test
+    fun `the steps of the metres to the turn`() {
+        assertEquals(listOf(3_000.0, 2_000.0, 1_000.0, 1_000.0, 500.0, 200.0, 100.0, 100.0), listOf(2_600.0, 1_001.0, 1_000.0, 600.0, 450.0, 120.0, 90.0, 0.0).map(::shadeMetres))
     }
 
     @Test

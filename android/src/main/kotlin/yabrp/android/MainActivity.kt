@@ -30,7 +30,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        driving.screenHides()
+        driving.screenHides(phone = true)
     }
 
     private fun readShare(intent: Intent) {

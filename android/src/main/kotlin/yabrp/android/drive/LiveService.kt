@@ -35,6 +35,7 @@ import yabrp.android.percent
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.Notice
 import yabrp.shared.api.NoticeKind
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 const val SHOW_DRIVE = "yabrp.SHOW_DRIVE"
@@ -66,10 +67,16 @@ class LiveService : Service() {
         scope.launch {
             // The ticks give an old charge value its age.
             val ticks = flow { while (true) { emit(Unit); delay(30_000) } }
-            val texts = combine(driving.live.state, driving.dongle.sample, driving.turn, ticks) { state, sample, turn, _ -> ongoingText(state, sample, turn) to turn?.run { Triple(this.turn, noted(metres), noted(metres) <= NEAR_TURN_M) } }
+            val drive = combine(driving.live.state, driving.dongle.sample, driving.turn, ticks) { state, sample, turn, _ -> Triple(state, sample, turn) }
+            val readers = combine(screen, car, driving.phoneSeen) { screenOn, carOn, inFront -> Triple(screenOn, carOn, inFront) }
             var posted: Any? = null
-            // With the screen off only a car can show it, and a car shows only the turn. Nobody sees the rest until the screen is on again.
-            combine(texts, screen, car) { (both, turn), screenOn, carOn -> if (screenOn) both to turn else if (carOn) turn else null }
+            // Only what somebody can read. With yabrp in front or the screen off nobody reads it on the phone. Elsewhere on the phone the
+            // metres to the turn count only in the steps of shadeMetres. A car shows only the turn, exactly.
+            combine(drive, readers) { (state, sample, turn), (screenOn, carOn, inFront) ->
+                val shade = if (screenOn && !inFront) ongoingText(state, sample, turn?.let { it.copy(metres = shadeMetres(it.metres)) }) else null
+                val forCar = if (carOn) listOf(turn?.run { Triple(this.turn, noted(metres), noted(metres) <= NEAR_TURN_M) }) else null
+                (shade to forCar).takeIf { shade != null || forCar != null }
+            }
                 .collect { seen ->
                     if (seen == null || seen == posted || types == 0) return@collect
                     posted = seen
@@ -137,6 +144,12 @@ class LiveService : Service() {
 
 /** Few changes, because Android drops notifications that change many times a second. */
 private fun noted(metres: Double) = (if (metres > 5_000) 1_000 else if (metres > 1_000) 100 else 50).let { (metres / it).toInt() * it }
+
+/** The metres to the turn that are worth a new notification on the phone: each km, then 1 km, 500, 200 and 100 m. */
+internal fun shadeMetres(metres: Double) = when {
+    metres > 1_000 -> ceil(metres / 1_000) * 1_000
+    else -> listOf(1_000.0, 500.0, 200.0, 100.0).last { metres <= it }
+}
 
 private fun far(metres: Double) = noted(metres).let { if (it >= 1_000) "%.1f km".format(java.util.Locale.ROOT, it / 1000.0) else "$it m" }
 

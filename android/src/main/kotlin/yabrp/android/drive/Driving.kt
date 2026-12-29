@@ -275,6 +275,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** A yabrp screen shows on the phone or in the car. */
     val shows get() = visible > 0
 
+    /** yabrp is in front on the phone. */
+    val phoneSeen = MutableStateFlow(false)
+
     /** Builds for tests: the true battery use of docs/measuring.md. */
     val batteryTest by lazy { BatteryTest(app, this, scope) }
     private var replay: Job? = null
@@ -409,14 +412,16 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** A yabrp screen shows. On the phone that also checks the dongle (design 11.7, rule 1). */
     fun screenShows(phone: Boolean) {
         visible++
+        if (phone) phoneSeen.value = true
         notifier.show(live.state.value, true)
         if (phone) dongle.open()
         // The drive began in the car with the phone locked, and now Android allows the service.
         if (phone && trouble.value != null) keepAlive(live.state.value.running, dongle.state.value == DongleState.Reading)
     }
 
-    fun screenHides() {
+    fun screenHides(phone: Boolean = false) {
         visible = max(0, visible - 1)
+        if (phone) phoneSeen.value = false
     }
 
     /** A drive that still runs ends too, because the user asked for that, and its message would hide this one. */
