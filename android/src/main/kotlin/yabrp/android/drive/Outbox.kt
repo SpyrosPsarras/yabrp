@@ -1,6 +1,7 @@
 package yabrp.android.drive
 
 import yabrp.android.ServerException
+import yabrp.android.TOO_LARGE
 import yabrp.android.YabrpClient
 import yabrp.android.json
 import yabrp.shared.api.LiveReply
@@ -93,14 +94,17 @@ class Outbox(private val file: File? = null) {
         if (sending || !force && first != null && first == duePlan && now < (dueAt ?: 0.0)) return null
         sending = true
         var reply: LiveReply? = null
+        // Halves after each call that was too large.
+        var most = LiveRequest.MAX_SAMPLES
         try {
             while (waiting.isNotEmpty()) {
                 val planId = waiting.first().planId
-                val batch = waiting.takeWhile { it.planId == planId }.take(if (dueAt == null) LiveRequest.OLD_MAX_SAMPLES else LiveRequest.MAX_SAMPLES)
+                val telemetry = planId == null || planId in forgotten
+                // Telemetry has no gzip, and the server takes 100 KB.
+                val batch = waiting.takeWhile { it.planId == planId }.take(minOf(most, if (dueAt == null || telemetry) LiveRequest.OLD_MAX_SAMPLES else LiveRequest.MAX_SAMPLES))
                 repeat(batch.size) { waiting.removeFirst() }
                 flying = batch
                 val samples = batch.map { it.sample.short() }
-                val telemetry = planId == null || planId in forgotten
                 try {
                     if (planId == null || telemetry) client.telemetry(samples)
                     else client.live(planId, LiveRequest(samples, profileVersion, if (planId == of) visits else emptyMap(), status = false), gzip = dueAt != null).let { answer ->
@@ -113,6 +117,7 @@ class Outbox(private val file: File? = null) {
                     if (planId != null && e.code in FORGOTTEN) forgotten += planId
                     // The server will never take these.
                     if (e.code == "BAD_REQUEST") flying = emptyList()
+                    else if (e.code == TOO_LARGE && batch.size > 1) most = batch.size / 2
                     // A forgotten trip goes on as telemetry. Anything else tries again later.
                     else if (e.code !in FORGOTTEN || telemetry) return reply
                 } finally {

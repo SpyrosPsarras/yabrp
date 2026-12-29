@@ -156,4 +156,47 @@ class OutboxTest {
         assertEquals(listOf(1_000.0, 1_001.0, 1_010.0, 1_011.0), samples(file).map { it.utc })
         assertTrue(samples(file).all { it.lat == null })
     }
+
+    @Test
+    fun `a forgotten trip goes as telemetry in calls of 200, and a call that is too large is split and never lost`() {
+        var negotiated = false
+        val limit = 100_000
+        TinyServer { asked ->
+            when {
+                !negotiated -> { negotiated = true; 200 to new }
+                (asked.headers["content-length"]?.toInt() ?: 0) > limit -> 413 to """{"code":"BAD_REQUEST","message":"too large"}"""
+                "/telemetry " in asked.line -> 200 to """{"accepted":1,"dropped":0}"""
+                else -> 404 to """{"code":"NOT_FOUND","message":"forgotten"}"""
+            }
+        }.use { server ->
+            val file = folder.root.resolve("outbox")
+            val outbox = Outbox(file)
+            val client = YabrpClient(server.url, "")
+            outbox.add("p1", LiveSample(1_000.0, 70.0))
+            runBlocking { outbox.send(client, 0, now = 1_000.0) }
+            repeat(1_000) { i ->
+                if (i % 2 == 0) outbox.add("p1", LiveSample(1_005.0 + i * 2.5, soc = 60.0, socRaw = 59.3, power = 15.8125, voltage = 340.0, current = 46.5, isCharging = 0, isDcfc = 0, odometer = 20_000.0, soh = 92.5, battTemp = 25.0, source = "obd"))
+                else outbox.add("p1", LiveSample(1_005.0 + i * 2.5, speed = 87.3, lat = 60.1234567, lon = 10.1234567, source = "obd"))
+            }
+            runBlocking { outbox.send(client, 0, now = 3_000.0, force = true) }
+            val telemetry = server.asked.filter { "/telemetry " in it.line }.map { json.decodeFromString<List<LiveSample>>(it.body) }
+            assertTrue(telemetry.map { it.size }.toString(), telemetry.all { it.size <= 200 })
+            assertEquals(List(1_000) { 1_005.0 + it * 2.5 }, telemetry.flatten().map { it.utc })
+            assertEquals("", file.readText())
+        }
+    }
+
+    @Test
+    fun `a call that is too large goes again in halves`() = TinyServer { asked ->
+        if (json.decodeFromString<LiveRequest>(asked.body).samples.size > 300) 413 to """{"code":"BAD_REQUEST","message":"too large"}""" else 200 to new
+    }.use { server ->
+        val outbox = Outbox()
+        val client = YabrpClient(server.url, "")
+        outbox.fill(1)
+        runBlocking { outbox.send(client, 0, now = 0.0) }
+        outbox.fill(1_000)
+        runBlocking { outbox.send(client, 0, now = 0.0, force = true) }
+        assertEquals(listOf(1, 1_000, 500, 250, 250, 250, 250), server.sizes())
+        assertEquals(List(1_000) { 1_000.0 + it }, server.asked.takeLast(4).flatMap { json.decodeFromString<LiveRequest>(it.body).samples }.map { it.utc })
+    }
 }
