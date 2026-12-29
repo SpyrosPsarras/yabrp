@@ -28,6 +28,7 @@ import yabrp.shared.geo.decodePolyline
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.eastM
 import yabrp.shared.geo.encodePolyline
+import yabrp.shared.geo.nearest
 import yabrp.shared.geo.northM
 import yabrp.shared.live.TripTracker
 import yabrp.shared.plan.EnergyProfile
@@ -75,6 +76,12 @@ private const val ROAD = "road"
 
 /** An unanswered offer is worked out again after this much road, because the car may have passed its exit. */
 private const val OLD_OFFER_M = 8_000.0
+
+/** So far from the place of a new road that did not fit, the car asks again without the rest of the pause. */
+private const val AWAY_M = 1_000.0
+
+/** As close as [onRoad] counts the car on a road. */
+private const val ON_ROAD_M = 60.0
 
 /** Faster than this the car is not at a charger, also when it is next to one. */
 internal const val STANDS_KMH = 10.0
@@ -264,6 +271,7 @@ class LiveDrive(
         known.clear()
         nothingNew = null
         asked.clear()
+        refusedRoad = null
         nearby = beside(response.plan)
         nearbyUntil = -1.0
         stoodAt = 0
@@ -341,7 +349,13 @@ class LiveDrive(
         state.value.offer?.takeIf(::takes)?.let { return take(it) }
         // Back on a road of the plan, so the next time it is off is a new one. A guess has no road to be back on.
         if (!now.guess && !status.offRoute && status.distanceM > refusedAtM + 1_000) roadPauses.wake()
-        if (refused > 0 && !now.guess && status.distanceM > refusedAtM + 1_000) {
+        // Now the car drives on the road that it was beside, so that answer fits now, or a new one does.
+        val here = now.position
+        if (here != null && refusedRoad?.let { it.size > 1 && it.nearest(here).distanceM < ON_ROAD_M } == true) {
+            refusedRoad = null
+            roadPauses.once()
+        }
+        if (refused > 0 && !now.guess && !status.offRoute && status.distanceM > refusedAtM + 1_000) {
             refused = 0
             againAt = 0.0
             mutable.update { it.copy(noRoad = 0) }
@@ -505,7 +519,8 @@ class LiveDrive(
             val response = try {
                 // The first time it asks once more, because the car has gone on. After that the server has said all it knows.
                 planAhead(plan, tries = if (refused == 0) 2 else 1, fromHere = nearCharger(plan, old.status) != null, why = why) { request -> nearCharger(plan, old.status)?.let { request.copy(via = it) } ?: request }?.response?.takeIf { problem(it.plan) == null && !it.plan.estimated }
-            } catch (_: ServerException) {
+            } catch (e: ServerException) {
+                if (e.code == "UNREACHABLE" || e.code == NETWORK_CHANGED) unreachable = true
                 null
             }
             // A real road instead of a guess must not wait long.
@@ -545,9 +560,15 @@ class LiveDrive(
 
     /** Before the same question goes out again: one for the warnings, one for a new road. */
     private val warningPauses = Pauses()
-    private val roadPauses = Pauses()
+    private val roadPauses = Pauses(awayM = AWAY_M)
 
-    private fun situation() = state.value.let { Situation(it.status?.batteryPercent ?: 0.0, (it.status?.visits?.count { (_, visit) -> visit == StopVisit.CHARGED } ?: 0) + if (it.filling) 1 else 0) }
+    private fun situation() = state.value.let { Situation(it.status?.batteryPercent ?: 0.0, (it.status?.visits?.count { (_, visit) -> visit == StopVisit.CHARGED } ?: 0) + if (it.filling) 1 else 0, it.position) }
+
+    /** The road of the last new road that did not fit where the car was, for example because it was beside any road. */
+    private var refusedRoad: List<LatLon>? = null
+
+    /** A call that did not come through. The next one that does ends the pauses, because the network is back. */
+    private var unreachable = false
 
     /** A tap of the driver, or a network that is back: the next question goes out at once. */
     fun wake() {
@@ -674,6 +695,7 @@ class LiveDrive(
             } else if (!then.offRoute && !lostRoad(now)) {
                 lastChanceM(plan.plan, response.plan, then.distanceM - status.distanceM, now.speedKmh ?: 0.0, then.batteryPercent)?.let { return Answer(response, status, status.distanceM + it) }
             }
+            refusedRoad = decodePolyline(response.plan.polyline)
         }
         return null
     }
@@ -758,6 +780,11 @@ class LiveDrive(
     /** Sends what waits, or what the server wants now. Call it every 30 seconds, and when a trip ends. */
     suspend fun flush() {
         val reply = state.value.let { outbox.send(client(), profileVersion, now(), force = !it.running, it.status?.visits.orEmpty(), it.plan?.id) } ?: return
+        // The samples came through, so the server can be asked again.
+        if (unreachable) {
+            unreachable = false
+            wake()
+        }
         val new = reply.profile
         if (reply.planId != state.value.plan?.id || new == null) return
         forecast = forecastChange(profile, new)

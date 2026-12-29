@@ -136,7 +136,12 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         offline.value = network.activeNetwork == null
         networkChanged(network.activeNetwork)
         network.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(it: Network) { offline.value = false; networkChanged(it) }
+            override fun onAvailable(it: Network) {
+                offline.value = false
+                networkChanged(it)
+                // Another network can answer what the old one did not.
+                scope.launch { live.wake() }
+            }
             override fun onLost(it: Network) { offline.value = true; networkChanged(null) }
         })
     }
