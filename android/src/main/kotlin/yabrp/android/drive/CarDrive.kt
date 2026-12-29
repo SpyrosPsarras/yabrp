@@ -124,13 +124,14 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val yielded = driving.yielded.value
         val goal = state.goal()?.takeIf { state.running && !state.asks }
         val actions = ActionStrip.Builder()
+        // First, so that it never comes to where Replan was a moment ago.
+        if (goal != null && !atStop) actions.addAction(button("Skip") { driving.goOn(goal.index) })
         if (arrived) Unit
         else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn(state.ahead.firstOrNull()?.index) })
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
         else if (state.status?.passedChargeStop != null && !state.asks) actions.addAction(button("Way back") { driving.live.backToCharger() })
         else if (goal != null) actions.addAction(button("Others") { driving.notHere(goal.stop); screenManager.push(ElsewhereScreen(carContext)) })
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
-        if (goal != null && !atStop) actions.addAction(button("Skip") { driving.goOn(goal.index) })
         if (state.asks) actions.addAction(button("Ignore") { driving.live.ignore() })
         // The alert goes away after a while, and the question stays.
         val charge = driving.chargeQuestion.value
