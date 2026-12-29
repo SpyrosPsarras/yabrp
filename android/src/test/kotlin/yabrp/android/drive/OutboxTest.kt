@@ -199,4 +199,38 @@ class OutboxTest {
         assertEquals(listOf(1, 1_000, 500, 250, 250, 250, 250), server.sizes())
         assertEquals(List(1_000) { 1_000.0 + it }, server.asked.takeLast(4).flatMap { json.decodeFromString<LiveRequest>(it.body).samples }.map { it.utc })
     }
+
+    @Test
+    fun `a forced send waits for the one on its way, then sends the rest`() {
+        val received = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        TinyServer {
+            if (received.count > 0) {
+                received.countDown()
+                answer.await(10, TimeUnit.SECONDS)
+            }
+            200 to new
+        }.use { server ->
+            val outbox = Outbox()
+            val client = YabrpClient(server.url, "")
+            outbox.fill(1)
+            try {
+                runBlocking {
+                    launch { outbox.send(client, 0, now = 0.0) }
+                    yield()
+                    assertTrue(received.await(10, TimeUnit.SECONDS))
+                    outbox.add("p1", LiveSample(2_000.0, 70.0))
+                    // Before a new plan.
+                    val forced = async { outbox.send(client, 0, now = 1.0, force = true); server.asked.size }
+                    yield()
+                    assertFalse("it waits", forced.isCompleted)
+                    answer.countDown()
+                    assertEquals(2, forced.await())
+                }
+            } finally {
+                answer.countDown()
+            }
+            assertEquals(listOf(2_000.0), json.decodeFromString<LiveRequest>(server.asked.last().body).samples.map { it.utc })
+        }
+    }
 }

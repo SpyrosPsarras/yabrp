@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import yabrp.android.NETWORK_CHANGED
 import yabrp.android.SLOW_NETWORK
 import yabrp.android.ServerException
@@ -68,6 +69,9 @@ private const val NEAR_CHARGER_M = 3_000.0
 
 /** After a failed call to the server. */
 private const val AGAIN_S = 60.0
+
+/** Before a new road the samples that wait get this long, also when a send is on its way. The road comes first, the rest goes later. */
+private const val SAMPLES_FIRST_MS = 5_000L
 
 /** The road service was at its limit when the guess came, so not so often. */
 private const val GUESS_S = 120.0
@@ -782,7 +786,7 @@ class LiveDrive(
         val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
         // The samples that wait go first, or the server's trip, which is at the replan then, drops them from its history. A forecast in
         // the answer comes again with the next call.
-        state.value.let { outbox.send(client(), profileVersion, now(), force = true, it.status?.visits.orEmpty(), it.plan?.id) }
+        withTimeoutOrNull(SAMPLES_FIRST_MS) { state.value.let { outbox.send(client(), profileVersion, now(), force = true, it.status?.visits.orEmpty(), it.plan?.id) } }
         try {
             // The old network took the first question with it. The new one gets it again at once, not after the pause of a failure. A drive that ended meanwhile asks nothing.
             return try { client().replan(old.id, asked, why) } catch (e: ServerException) { if (e.code == NETWORK_CHANGED && state.value.plan === old) client().replan(old.id, asked, why) else throw e }

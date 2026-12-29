@@ -1,5 +1,6 @@
 package yabrp.android.drive
 
+import kotlinx.coroutines.sync.Mutex
 import yabrp.android.ServerException
 import yabrp.android.TOO_LARGE
 import yabrp.android.YabrpClient
@@ -25,7 +26,7 @@ class Outbox(private val file: File? = null) {
 
     private val waiting = ArrayDeque<Waiting>()
     private val forgotten = mutableSetOf<String>()
-    private var sending = false
+    private val sending = Mutex()
 
     /** The call on its way. The server has not confirmed these, so they stay in the file. */
     private var flying = emptyList<Waiting>()
@@ -87,16 +88,17 @@ class Outbox(private val file: File? = null) {
 
     /**
      * The last answer for a trip, or null. [force] sends also what could wait, for example before a replan or at the end of a trip.
-     * [visits] is what the phone knows about the charge stops of the plan [of].
+     * [visits] is what the phone knows about the charge stops of the plan [of]. One send at a time: a forced one waits for the one on its
+     * way and then sends the rest, another one does nothing.
      */
     suspend fun send(client: YabrpClient, profileVersion: Int, now: Double, force: Boolean = false, visits: Map<Int, StopVisit> = emptyMap(), of: String? = null): LiveReply? {
-        val first = waiting.firstOrNull()?.planId
-        if (sending || !force && first != null && first == duePlan && now < (dueAt ?: 0.0)) return null
-        sending = true
+        if (force) sending.lock() else if (!sending.tryLock()) return null
         var reply: LiveReply? = null
         // Halves after each call that was too large.
         var most = LiveRequest.MAX_SAMPLES
         try {
+            val first = waiting.firstOrNull()?.planId
+            if (!force && first != null && first == duePlan && now < (dueAt ?: 0.0)) return null
             while (waiting.isNotEmpty()) {
                 val planId = waiting.first().planId
                 val telemetry = planId == null || planId in forgotten
@@ -129,7 +131,7 @@ class Outbox(private val file: File? = null) {
             }
             return reply
         } finally {
-            sending = false
+            sending.unlock()
         }
     }
 }
