@@ -9,6 +9,7 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.Looper
 import androidx.car.app.HandshakeInfo
+import androidx.car.app.connection.CarConnection
 import androidx.car.app.navigation.model.MessageInfo
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.ScreenManager
@@ -433,6 +434,14 @@ class DrivingTest {
         assertEquals(CHARGING_EVERY_MS, driving.gpsEveryMs)
         driving.goOn(null)
         assertEquals("Continue", EVERY_MS, driving.gpsEveryMs)
+    }
+
+    @Test
+    fun `the service leaves no listener for the car behind`() {
+        fun listeners() = shadowOf(app).registeredReceivers.count { it.intentFilter.hasAction(CarConnection.ACTION_CAR_CONNECTION_UPDATED) }
+        val before = listeners()
+        Robolectric.buildService(LiveService::class.java).create().destroy()
+        assertEquals(before, listeners())
     }
 
     @Test
