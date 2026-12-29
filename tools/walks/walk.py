@@ -587,6 +587,8 @@ class Walk:
     def open_app(self):
         sh("am", "start", "-n", ACTIVITY)
         time.sleep(2)
+        if getattr(self, "landscape", False):
+            self.check(landscape(), "the phone did not turn to landscape")
 
     def setup(self):
         """Server, code, car and the yes to the location, as a person does it the first time."""
@@ -854,11 +856,21 @@ def job_drive(w):
 def job_big(w):
     """The drive of job_drive in landscape, with the largest letters of Android's settings."""
     sh("settings", "put", "system", "font_scale", "2.0")
+    w.landscape = True
+    job_drive(w)
+
+
+def landscape():
+    """Turns the phone to landscape and says whether Android did it."""
     sh("settings", "put", "system", "accelerometer_rotation", "0")
     sh("settings", "put", "system", "user_rotation", "1")
-    sh("cmd", "window", "user-rotation", "lock", "1")
-    time.sleep(2)
-    job_drive(w)
+    out = sh("wm", "user-rotation", "lock", "1") + sh("cmd", "window", "user-rotation", "lock", "1")
+    for _ in range(10):
+        time.sleep(1)
+        if re.search(r"mCurrentRotation=(ROTATION_90|1)\b", sh("dumpsys", "window", "displays")):
+            return True
+    print("    landscape did not come: " + out.strip()[:200], flush=True)
+    return False
 
 
 def make_drive(plan):
@@ -990,7 +1002,7 @@ def walk_drive(w, player, events, state):
     def values():
         player.wait("values")
         # The battery row is in the sheet of the drive, below the facts. A person taps quickly, so it is one value.
-        screen = scroll_to("Battery one higher", 20)
+        screen = scroll_to("Battery one higher", 60)
         before = w.battery_now(screen)
         x, y = screen.find("Battery one higher").centre
         for _ in range(8):
@@ -1010,7 +1022,9 @@ def walk_drive(w, player, events, state):
         lowest = None
         # On the way the battery may only go down by what the road needs, not back to the estimate from before the charge.
         while "shops" not in player.passed:
-            now = w.battery_now(dump())
+            screen = dump()
+            state.setdefault("turns", set()).update(turn_words(screen))
+            now = w.battery_now(screen)
             lowest = now if lowest is None or (now is not None and now < lowest) else lowest
             time.sleep(6)
         time.sleep(10)
@@ -1018,12 +1032,18 @@ def walk_drive(w, player, events, state):
         asked = question(screen)
         w.check(not screen.has("Off the planned road"), "off the road at the shops")
         w.check(typed is None or lowest is None or lowest >= typed - 4, f"typed {typed}% at the charger, then {lowest}% on the 4 km to the shops")
-        return f"at the shops; battery on the way down to {lowest}% from {typed}%" + (f"; question: {asked}" if asked else "")
+        turns = sorted(state.get("turns", ()))
+        w.check(any(t.startswith(("Turn", "At the roundabout")) for t in turns), f"no turn card on the way to the shops: {turns}")
+        return f"at the shops; battery on the way down to {lowest}% from {typed}%; turn cards: {', '.join(turns)}" + (f"; question: {asked}" if asked else "")
 
     w.step("drive on to the shops", shops, stop_on_fail=False)
 
     def destination():
-        player.wait("destination")
+        state["turns"] = set()
+        while "destination" not in player.passed:
+            state["turns"].update(turn_words(dump()))
+            time.sleep(3)
+        w.check(any(t.startswith("Arrive at") for t in state["turns"]), f"the line did not end with Arrive at: {sorted(state['turns'])}")
         asked = []
         end = time.time() + 40
         while time.time() < end:
@@ -1275,7 +1295,7 @@ def job_interrupt(w):
         after = w.battery_now(screen)
         w.check(after is not None, "no battery after the restart")
         w.check(screen.has(charger["name"]) or screen.has("Charge here"), f"the next stop is not {charger['name']}")
-        # The turns: the made-up server gives roads without turns, so there are none to check here.
+        w.check(turn_words(screen) or screen.has("Charge here"), "no turn card after the restart")
         return f"battery {before}% before, {after}% after; next stop {charger['name']}" + ("" if resumed else "; Start drive by hand")
 
     w.step("the app killed during the drive", killed, stop_on_fail=False)
@@ -1297,6 +1317,11 @@ def wait_quietly(text, seconds):
         return True
     except Failed:
         return False
+
+
+def turn_words(screen):
+    """The texts of the turn card on the screen."""
+    return {n.desc for n in screen.nodes if re.match(r"(Turn (left|right)|At the roundabout|Arrive at|Drive$)", n.desc)}
 
 
 def question(screen):
