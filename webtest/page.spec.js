@@ -172,15 +172,39 @@ test('opens a trip link, and a link that only shows the plan', async ({ page, br
     other.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
     await other.goto(link)
     await expect(other.locator('#trip h1')).toContainText('Trondheim (fake)')
-    await expect(other.locator('#trip li').filter({ hasText: 'Oslo (fake)' })).toHaveCount(0)
+    await expect(other.locator('#trip .card').filter({ hasText: 'Oslo (fake)' })).toHaveCount(0)
     await expect(other.locator('#map .leaflet-overlay-pane path').first()).toBeAttached()
-    // No stop under the credit or the panel.
-    const covers = [await other.locator('.leaflet-control-attribution').boundingBox(), await other.locator('#trip').boundingBox()]
-    const stops = await other.locator('#map path.leaflet-interactive').evaluateAll(paths => paths.map(path => path.getBoundingClientRect().toJSON()))
+    // Icons and numbers, the explanation behind the (i).
+    const charger = other.locator('#trip .card').filter({ hasText: 'Test network' }).first()
+    await expect(charger).toContainText(/150 kW.*\d\d:\d\d/)
+    await expect(charger.locator('.battery')).toHaveText(/^\d+% to \d+%\d+ min$/)
+    await expect(other.locator('#trip .facts')).toHaveText(/^Distance\s*\d+ km\s*charge stops?\s*\d$/)
+    await expect(other.locator('#trip p.note')).toHaveCount(1)
+    // No stop under the panel or the (i) of the credit, which folds after five seconds.
+    await expect(other.locator('.leaflet-control-attribution')).toBeHidden({ timeout: 10_000 })
+    const covers = await Promise.all(['#trip', '.credit'].map(cover => other.locator(cover).boundingBox()))
+    const stops = await other.locator('#map .pin').evaluateAll(pins => pins.map(pin => pin.getBoundingClientRect().toJSON()))
     expect(stops.length).toBeGreaterThan(2)
     const inside = (a, b) => a.x + a.width / 2 > b.x && a.x + a.width / 2 < b.x + b.width && a.y + a.height / 2 > b.y && a.y + a.height / 2 < b.y + b.height
     expect(stops.filter(stop => covers.some(cover => inside(stop, cover)))).toEqual([])
     await other.screenshot({ path: test.info().outputPath('shared.png') })
+    await other.getByRole('button', { name: /^Times and battery are those of the plan/ }).click()
+    await expect(other.locator('#info')).toContainText('The start is somewhere in the square.')
+    await other.screenshot({ path: test.info().outputPath('shared-info.png') })
+    await other.getByRole('button', { name: 'OK' }).click()
+    await expect(other.locator('#info')).toBeHidden()
+    // Twice the text, and the credit folds.
+    if (isMobile) {
+      const big = await context.newPage()
+      await offline(big, baseURL)
+      await bigText(big)
+      await big.goto(link)
+      await expect(big.locator('#trip h1')).toContainText('Trondheim (fake)')
+      await big.screenshot({ path: test.info().outputPath('shared-big.png') })
+      await expect(big.locator('.leaflet-control-attribution')).toBeHidden({ timeout: 10_000 })
+      await expect(big.getByRole('button', { name: 'Map data' })).toBeVisible()
+      await big.screenshot({ path: test.info().outputPath('shared-big-folded.png') })
+    }
     expect(errors).toEqual([])
     expect(asked.filter(url => !allowed.test(url))).toEqual([])
   } finally {
