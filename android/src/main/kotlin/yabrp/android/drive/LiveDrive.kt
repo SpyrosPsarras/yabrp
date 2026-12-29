@@ -405,11 +405,11 @@ class LiveDrive(
     private var mayHaveCharged = false
 
     /**
-     * "By itself": the new plan for a low battery counts without a question. Not a guess, not while yabrp asks about a charge, because the
-     * answer changes the battery, and not two in a row, because then something is wrong and the driver should look.
+     * "By itself": the new plan for a low battery counts without a question. Not a guess, not at a charger, where a slow charge can
+     * look like none, not while yabrp asks about a charge, because the answer changes the battery, and not two in a row, because then something is wrong and the driver should look.
      */
     private fun takes(offer: Offer) = autoReplan() && offer.kind in LOW && !offer.response.plan.estimated && time - tookAt > TOOK_S &&
-        !mayHaveCharged && state.value.run { unseenCharge == null && notice?.kind == offer.kind }
+        !mayHaveCharged && state.value.run { !atCharger && unseenCharge == null && notice?.kind == offer.kind }
 
     private fun take(offer: Offer) {
         accept(offer)
@@ -565,6 +565,14 @@ class LiveDrive(
         refresh()
     }
 
+    /** The driver says that the car charges here. That counts until it moves, and the warning about the battery is answered. */
+    fun charges() {
+        val state = state.value
+        val here = state.position ?: return
+        add(LiveSample(if (state.demo) time else now(), lat = here.lat, lon = here.lon, isCharging = 1, source = "manual"))
+        ignore()
+    }
+
     fun clearMessage() = mutable.update { it.copy(message = null) }
 
     /** Call it every few seconds with the time now. */
@@ -692,8 +700,8 @@ class LiveDrive(
     private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, why: PlanWhy, wish: (ReplanRequest) -> ReplanRequest = { it }): PlanResponse {
         val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
         try {
-            // The old network took the first question with it. The new one gets it again at once, not after the pause of a failure.
-            return try { client().replan(old.id, asked, why) } catch (e: ServerException) { if (e.code == NETWORK_CHANGED) client().replan(old.id, asked, why) else throw e }
+            // The old network took the first question with it. The new one gets it again at once, not after the pause of a failure. A drive that ended meanwhile asks nothing.
+            return try { client().replan(old.id, asked, why) } catch (e: ServerException) { if (e.code == NETWORK_CHANGED && state.value.plan === old) client().replan(old.id, asked, why) else throw e }
         } catch (e: ServerException) {
             // The server keeps plans in memory, so it forgets them when it restarts.
             val vehicle = vehicleId()

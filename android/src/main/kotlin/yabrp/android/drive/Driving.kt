@@ -67,6 +67,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
     private val notifier = Notifier(app)
 
+    /** Every position of the car, for the arrow on the map. The trip gets one each 5 seconds. */
+    val place = MutableStateFlow<Fix?>(null)
+
     /** PROTOTYPE. Turns without Google. Null when Google guides, or the plan has no turns. */
     val turn = MutableStateFlow<NextTurn?>(null)
     private var guide: TurnGuide? = null
@@ -223,6 +226,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     fun notHere(stop: PlanStop) {
         val vehicle = app.model.state.value.vehicle?.id ?: return
+        if (offline.value) {
+            elsewhere.value = Elsewhere(stop, emptyList(), "Offline\nWithout a network yabrp cannot look for others.")
+            return
+        }
         elsewhere.value = Elsewhere(stop)
         scope.launch {
             // A bit slower is fine, but not a plug for the night.
@@ -277,6 +284,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     init {
         watchNetwork()
+        gps.onPlace = { place.value = it }
         dongle.movement = { gps.moving }
         scope.launch {
             // Null without a drive.
@@ -391,6 +399,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** A yabrp screen shows. On the phone that also checks the dongle (design 11.7, rule 1). */
     fun screenShows(phone: Boolean) {
         visible++
+        gps.seen(true)
         notifier.show(live.state.value, true)
         if (phone) dongle.open()
         // The drive began in the car with the phone locked, and now Android allows the service.
@@ -399,6 +408,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     fun screenHides() {
         visible = max(0, visible - 1)
+        gps.seen(visible > 0)
     }
 
     /** A drive that still runs ends too, because the user asked for that, and its message would hide this one. */
@@ -460,7 +470,12 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                     plan = now
                     car.follow(plan.plan)
                 }
-                repeat(if (pace < 20) 1 else max(1, (pace * TICK_MS / 5_000).toInt())) { car.next(if (pace < 20) 1.0 else 5.0)?.let(::add) }
+                repeat(if (pace < 20) 1 else max(1, (pace * TICK_MS / 5_000).toInt())) {
+                    car.next(if (pace < 20) 1.0 else 5.0)?.let { sample ->
+                        place.value = Fix(sample.lat!!, sample.lon!!, sample.speed?.div(3.6))
+                        add(sample)
+                    }
+                }
             }
         }
     }
@@ -494,6 +509,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         roads.value = emptyList()
         roadsFor = null
         turn.value = null
+        place.value = null
         elsewhere.value = null
         toldPast = false
         beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)

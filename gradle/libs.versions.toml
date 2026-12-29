@@ -27,6 +27,8 @@ ktor-server-netty = { module = "io.ktor:ktor-server-netty" }
 ktor-server-content-negotiation = { module = "io.ktor:ktor-server-content-negotiation" }
 ktor-server-status-pages = { module = "io.ktor:ktor-server-status-pages" }
 ktor-server-body-limit = { module = "io.ktor:ktor-server-body-limit" }
+ktor-server-compression = { module = "io.ktor:ktor-server-compression" }
+ktor-server-conditional-headers = { module = "io.ktor:ktor-server-conditional-headers" }
 ktor-server-auth = { module = "io.ktor:ktor-server-auth" }
 ktor-server-rate-limit = { module = "io.ktor:ktor-server-rate-limit" }
 ktor-server-test-host = { module = "io.ktor:ktor-server-test-host" }

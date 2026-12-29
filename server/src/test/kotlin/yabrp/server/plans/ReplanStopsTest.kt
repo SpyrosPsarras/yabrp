@@ -8,6 +8,8 @@ import yabrp.server.planner.FakeChargers
 import yabrp.server.planner.FakeElevations
 import yabrp.server.planner.FakeRoutes
 import yabrp.server.planner.FakeWeather
+import yabrp.server.planner.RouteOptions
+import yabrp.server.planner.RouteSource
 import yabrp.server.planner.at
 import yabrp.server.planner.charger
 import yabrp.server.planner.stop
@@ -16,6 +18,8 @@ import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.ReplanRequest
+import yabrp.shared.api.StopVisit
+import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.ChargePoint
 import yabrp.shared.plan.PlanRequest
@@ -86,5 +90,29 @@ class ReplanStopsTest {
         assertEquals(listOf("Your position", "Dinner", "Lunch", "Museum", "End"), names(again(made, 10.0, 80.0, via = stop(50.0, "Dinner").copy(chargeNear = near))))
         // The app can know only the name of the charger. Then it is the next visit, and lunch is over at 70 km.
         assertEquals(listOf("Your position", "Dinner", "Museum", "End"), names(again(made, 70.0, 80.0, via = stop(50.0, "There").copy(chargeNear = near))))
+    }
+
+    /** The phone can say something about the drive while the server is still working on its new plan. */
+    @Test
+    fun `a finished plan reaches the driver, also when the status of the trip fails`() {
+        var meanwhile: suspend () -> Unit = {}
+        val roads = FakeRoutes()
+        val busy = Plans(
+            ExternalSources(object : RouteSource by roads { override suspend fun route(waypoints: List<LatLon>, options: RouteOptions) = roads.route(waypoints, options).also { meanwhile() } },
+                FakeElevations(), FakeWeather(), object : PlaceSearch { override suspend fun search(text: String) = emptyList<Place>() }),
+            "fake", FakeChargers(there), 20.seconds, clock = { now },
+        )
+        val made = runBlocking { busy.create(PlanRequest(listOf(stop(0.0, "Home"), lunch, stop(170.0, "End")), 90.0, car.id), car) }
+        runBlocking {
+            for (km in listOf(48.0, 49.0, 49.5, 50.2, 50.4, 50.6)) {
+                now = now.plusSeconds(20)
+                at(km).let { busy.live(made.id, LiveRequest(listOf(LiveSample(now.seconds(), 60.0, speed = 80.0, lat = it.lat, lon = it.lon)))) }
+            }
+            // The car is past the charger, and the phone knows first that it does not go back.
+            meanwhile = { runCatching { busy.live(made.id, LiveRequest(emptyList(), visits = mapOf(1 to StopVisit.SKIPPED))) } }
+            val here = at(50.6)
+            val new = busy.replan(made.id, ReplanRequest(here.lat, here.lon, 60.0, distanceM = 50_600.0))
+            assertEquals(PlanStatus.OK, new?.plan?.status)
+        }
     }
 }

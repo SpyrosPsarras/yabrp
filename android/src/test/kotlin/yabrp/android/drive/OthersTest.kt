@@ -1,5 +1,6 @@
 package yabrp.android.drive
 
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -16,6 +17,8 @@ import org.robolectric.annotation.GraphicsMode
 import yabrp.android.MainActivity
 import yabrp.android.SketchMap
 import yabrp.shared.api.LiveStatus
+import yabrp.shared.api.Notice
+import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.StopForecast
 import yabrp.shared.plan.Correction
 
@@ -49,6 +52,41 @@ class OthersTest {
         }
         wait(1.0)
         compose.waitForIdle()
+    }
+
+    private fun low() {
+        near()
+        compose.runOnUiThread {
+            val live = app.driving.live.state as MutableStateFlow<DriveState>
+            val notice = Notice(NoticeKind.LOW_ARRIVAL, 900.0, 1, 5.0, 16.0, 10.0, text = "Arrive Charger A at 5%, below your 10%. Replan?")
+            live.value = live.value.run { copy(notice = notice, speedKmh = 0.0, position = at(100.0), status = status!!.copy(batteryPercent = 5.0, notices = listOf(notice), stops = listOf(status!!.stops[0].copy(distanceM = 0.0)) + status!!.stops.drop(1))) }
+        }
+        wait(1.0)
+        compose.waitForIdle()
+        for (answer in listOf("Charging", "Accept", "Ignore")) compose.onNodeWithText(answer).assertIsDisplayed()
+        val view = compose.activity.window.decorView
+        compose.runOnUiThread {
+            val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+            view.draw(android.graphics.Canvas(bitmap))
+            java.io.File("build/pictures").apply { mkdirs() }.resolve("63-low-at-charger-${compose.activity.resources.configuration.fontScale}.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    @Test fun `a low battery at a charger can be a charge that nobody sees`() = low()
+
+    @Test @Config(fontScale = 2f)
+    fun `also with the largest letters`() = low()
+
+    @Test
+    fun `without a network Others says so at once`() {
+        near()
+        compose.runOnUiThread { app.driving.offline.value = true }
+        compose.onNodeWithText("Others").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Looking for chargers").assertDoesNotExist()
+        compose.onNodeWithText("Skip").assertExists()
+        assertEquals("Offline", app.driving.elsewhere.value!!.problem!!.lines().first())
+        compose.runOnUiThread { app.driving.offline.value = false }
     }
 
     @Test
