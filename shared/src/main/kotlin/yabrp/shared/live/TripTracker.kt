@@ -448,11 +448,11 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         if (aboard || crossings.any { along < it.endInclusive && at > it.start + ON_BOARD_M }) relevel = true
         // No car is that fast, so the last positions were old ones, and the battery has moved on without them. When it seemed to stand, all of it has.
         if (before != null && at > along && road.between(along, at).seconds / speed > if (levelShown) seconds + 10 else 2 * seconds + FRESH_FIX_S) relevel = true
+        // Much longer than this road takes, so it has driven somewhere else too, or stood.
+        if (seconds > FRESH_FIX_S && seconds > road.between(along, max(at, along)).seconds / speed * 1.2 + FRESH_FIX_S) relevel = true
         if (seconds > GAP_S) {
             gapSinceMark = true
-            val drive = road.between(along, max(at, along)).seconds / speed
-            // Much longer than this road takes, so it has driven somewhere else too, or stood.
-            if (seconds > drive * 1.2 + FRESH_FIX_S || stopM.indices.any { stopM[it] > along && stopM[it] < at && plan.stops[it].chargeMinutes > 0 }) relevel = true
+            if (stopM.indices.any { stopM[it] > along && stopM[it] < at && plan.stops[it].chargeMinutes > 0 }) relevel = true
         }
         // The way back and forth again is on no plan, but in the battery.
         if (at < along - BACK_M) {

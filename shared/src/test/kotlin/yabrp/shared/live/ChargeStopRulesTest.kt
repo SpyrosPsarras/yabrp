@@ -692,4 +692,25 @@ class ChargeStopRulesTest {
             assertFalse(t.low(), "after $s s, ${t.status().visits}")
         }
     }
+
+    /** Seed 117944. */
+    @Test
+    fun `four minutes on another road without positions do not make the car look thirsty`() {
+        val t = TripTracker(plan(chargerKm = 40, endKm = 60, start = 60.0))
+        for (i in 0..80) t.feed(1000.0 + i * 5, i * 0.125, 60.0 - i * 0.0625, 90.0)
+        val before = t.status().correction.driving
+        for (i in 1..48) t.feed(1400.0 + i * 5, null, 55.0 - i * 0.0625)
+        for (i in 1..60) t.feed(1640.0 + i * 5, 10.8 + i * 0.125, 52.0 - i * 0.0625, 90.0)
+        assertEquals(before, t.status().correction.driving, 0.04)
+    }
+
+    /** Seed 112029. Phones say a wrong speed now and then, also when the car tells nothing. */
+    @Test
+    fun `one wrong speed does not end a planned charge without values`() {
+        val t = atPlannedCharge()
+        for (s in 5..1_800 step 5) {
+            t.feed(1040.0 + s, 20.0, null, if (s == 1_000) 12.0 else 0.0)
+            assertFalse(t.low(), "after $s s")
+        }
+    }
 }
