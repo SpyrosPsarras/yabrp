@@ -535,7 +535,15 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
     val here = live.follows(state)
     return SheetPage(
         "plan ${state.plan.id}", first = Stand.LOW,
-        head = { TopRow(plan.stops.last().name.substringBefore(','), back, { OptionsButton(pages) }) },
+        head = {
+            TopRow(plan.stops.last().name.substringBefore(','), back, {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // During a drive it is on the map.
+                    if (!here) RoundButton(R.drawable.ic_share_2, "Share", tap = askShare(state))
+                    OptionsButton(pages)
+                }
+            })
+        },
         summary = {
             if (here) DriveFacts(live)
             Messages(state, model)

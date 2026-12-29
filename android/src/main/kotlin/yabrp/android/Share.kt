@@ -1,6 +1,7 @@
 package yabrp.android
 
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -109,7 +110,11 @@ fun Context.leadWithMaps() {
 /** Back to Google Maps, which still guides. */
 fun Context.showMaps() = packageManager.getLaunchIntentForPackage(MAPS)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } ?: leadWithMaps()
 
-private fun send(context: Context, text: String) = context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Share"))
+/** Every app but yabrp itself, which takes shared places. */
+private fun send(context: Context, text: String) = context.startActivity(
+    Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Share")
+        .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java))),
+)
 
 private fun line(time: Long, start: Long, stop: PlanStop, arrive: Double, leave: Double?) =
     "${clock(time, start)}  ${stop.name.substringBefore(',')}  ${percent(arrive)}" + if (stop.charger != null && leave != null) " to ${percent(leave)}, ${duration(stop.chargeMinutes)}" else ""

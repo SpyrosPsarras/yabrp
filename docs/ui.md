@@ -94,7 +94,7 @@ This is what ABRP's app does, and yabrp follows it. What is still missing is in 
 
 Pulled up, the sheet has the stops, the battery with - and +, Add stop, Settings and a red End.
 
-**Share in the app** is on the page of a plan and a button on the map during a drive. It opens one choice: Google Maps, or Send with Android's list of apps. The text has the stops with time, battery and charging, and a link for Google Maps. It never has the start. The link to the plan on the user's own server is a switch, off at first.
+**Share in the app** is at the top of the page of a plan, in sight without a pull, and a button on the map during a drive. It opens one choice: Google Maps, or Send with Android's list of apps. The text has the stops with time, battery and charging, and a link for Google Maps. It never has the start. The link to the plan on the user's own server is a switch, off at first.
 
 **D: Google Maps can lead.** It gets the stops that are left, in their order, from where the car is, and what the plan avoids. A place where the car charges nearby is sent as that charger. Google's app takes 10 stops and a browser 4, so with more it says "First 10 of 12 stops". yabrp then gives no turns, and battery, warnings, charging and the record of the drive go on. The card at the top says "Google Maps leads". When the stops of yabrp change, or the last one that Google got is reached, it says "New stops" with Send, and the voice says it once.
 

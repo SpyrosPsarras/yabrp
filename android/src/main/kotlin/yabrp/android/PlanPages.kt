@@ -76,12 +76,10 @@ fun NearFacts(charger: PlanCharger) {
 @Composable
 fun PlanActions(state: AppState, model: Model) {
     val context = LocalContext.current
-    val share = askShare(state)
     Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
         if (state.plan?.plan?.alternatives.orEmpty().isNotEmpty()) SignChip(R.drawable.ic_split, "Alternatives", tap = model::openAlternatives)
         SignChip(R.drawable.ic_zap, "Chargers on the way", tap = model::openAlong)
         SignChip(R.drawable.ic_bookmark, "Save") { model.saveTrip(); Toast.makeText(context, "Saved. You find it on the first screen.", Toast.LENGTH_SHORT).show() }
-        SignChip(R.drawable.ic_share_2, "Share", tap = share)
         SignChip(R.drawable.ic_calendar_plus, "Calendar") { calendar(context, state) }
     }
 }

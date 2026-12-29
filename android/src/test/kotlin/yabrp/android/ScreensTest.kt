@@ -213,6 +213,12 @@ class ScreensTest {
     private fun walk(look: Look) {
         toPlan(look)
         text("Start drive").assertIsEnabled()
+        // In sight without a pull.
+        button("Share").assertIsDisplayed().performClick()
+        text("See in Google Maps").assertIsDisplayed()
+        text("Send").assertIsDisplayed()
+        app.runOnUiThread { (org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.activity.ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        app.waitForIdle()
         button("Height of the panel").performClick()
         picture("08-plan-middle")
         // With large text the low and the middle height are the same.
