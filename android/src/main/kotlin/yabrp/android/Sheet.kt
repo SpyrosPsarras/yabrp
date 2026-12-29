@@ -84,6 +84,13 @@ private val EDGE = 16.dp
 /** The column at the left during a drive on a wide screen: the turn on top, the sheet at the bottom, and the map has all the rest. */
 class DriveColumn(val start: Dp, val width: Dp)
 
+/** The height that the sheet of a drive has beside the map, below the turn card. Null for a sheet over the map. */
+val LocalColumnRoom = androidx.compose.runtime.compositionLocalOf<Dp?> { null }
+
+/** The sheet beside the map needs so much for its handle, the row of the charger and the two buttons, and for the row with the time too. */
+val ONE_ROW = 156.dp
+val TWO_ROWS = 196.dp
+
 /** About a third of the screen, as a turn card needs it, and more with large letters. */
 fun driveColumnWidth(screen: Dp, fontScale: Float) = (screen / 3 * fontScale.coerceIn(1f, 1.3f)).coerceIn(240.dp, 360.dp)
 
@@ -107,14 +114,15 @@ fun MapWithSheet(page: SheetPage, modifier: Modifier = Modifier, strip: Boolean 
         val column = DriveColumn(with(density) { start.toDp() } + 8.dp, driveColumnWidth(maxWidth, density.fontScale))
         map(Rect(with(density) { (column.start + column.width + 8.dp).roundToPx() }, top, end, bottom), column)
         // Low it has when, how far and the battery. Pulled up it has the rest, and never covers the turn.
-        key(page.key) {
+        val room = whole - top - bottom - above - with(density) { 24.dp.roundToPx() }
+        androidx.compose.runtime.CompositionLocalProvider(LocalColumnRoom provides with(density) { room.toDp() }) { key(page.key) {
             MovingSheet(
-                page, whole - top - bottom - above - with(density) { 24.dp.roundToPx() }, whole, 0, {},
+                page, room, whole, 0, {},
                 Modifier.padding(start = column.start, bottom = with(density) { bottom.toDp() } + 8.dp).width(column.width), RoundedCornerShape(24.dp),
                 // Beside the map it covers none of it, so even low it shows all of the question.
                 share = 1f,
             )
-        }
+        } }
         corner()
     } else if (maxWidth > 800.dp || maxWidth > maxHeight) {
         val edge = with(density) { EDGE.roundToPx() }
@@ -251,7 +259,7 @@ private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, sett
                 }.semantics { contentDescription = "Height of the panel"; stateDescription = stand.name.lowercase() },
                 Alignment.Center,
             ) { Box(Modifier.size(32.dp, 4.dp).background(LocalColours.current.muted, RoundedCornerShape(2.dp))) }
-            Box(Modifier.padding(EDGE, 0.dp, EDGE, 12.dp)) { page.head() }
+            Box(Modifier.padding(EDGE, 0.dp, EDGE, if ((LocalColumnRoom.current ?: ONE_ROW) < ONE_ROW) 4.dp else 12.dp)) { page.head() }
         }
         Contents(page, remember { ScrollState(0) }, fill = true) { a, b -> summary = a; body = b }
         Foot(page, Modifier.onSizeChanged { foot = it.height })

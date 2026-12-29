@@ -53,6 +53,9 @@ class LayoutPicturesTest {
     private lateinit var activity: MainActivity
     private var prefix = ""
 
+    /** The status bar and the gesture bar of a phone, which take from the height. */
+    private var bars = false
+
     @org.junit.After
     fun end() {
         driving.end()
@@ -74,9 +77,10 @@ class LayoutPicturesTest {
         app.model.setMap(yabrp.android.MapKind.GOOGLE)
         app.model.replace(plan)
         activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
-        if (left > 0 || right > 0) {
+        if (left > 0 || right > 0 || bars) {
             val px = activity.resources.displayMetrics.density
-            val insets = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.of((left * px).toInt(), 0, (right * px).toInt(), 0)).build()
+            val insets = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.of((left * px).toInt(), 0, (right * px).toInt(), 0))
+                .apply { if (bars) setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, (24 * px).toInt(), 0, 0)).setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, (20 * px).toInt())) }.build()
             ViewCompat.dispatchApplyWindowInsets(activity.window.decorView, insets)
         }
         app.model.openPlan()
@@ -190,6 +194,14 @@ class LayoutPicturesTest {
                 picture("5-charger")
                 inSight("Others", "Skip")
             }
+            if (wanted("charger")) {
+                // As before the exit to a charger: the highest card, with lanes, the next turn and the charger below it.
+                driving.turn.value = NextTurn(lanes, 50.0, right, toStopM = 300.0)
+                repeat(3) { page() }
+                picture("5b-charger-lanes")
+                inSight("Others", "Skip")
+                turn(null, 0.0)
+            }
             repeat(60) { if (!state.atCharger) goTo(CHARGER_KM, 0f, 5.0) }
             assertTrue("${state.copy(plan = null)}", state.atCharger)
             if (wanted("arrived")) picture("6-arrived")
@@ -222,6 +234,10 @@ class LayoutPicturesTest {
 
     @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
     fun `a small phone in landscape`() { prefix = "land-640x360-"; walk(setOf("far", "lanes", "then", "charger", "charging", "warning")) }
+
+    /** As the emulated phone, 1600 x 720 pixels with 320 dpi. */
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi")
+    fun `a phone with a camera hole and bars in landscape`() { prefix = "land-800x360-bars-"; bars = true; walk(setOf("charger"), holeLeft = 65) }
 
     @Test @Config(qualifiers = "w930dp-h430dp-land-xhdpi")
     fun `a large phone in landscape`() { prefix = "land-930x430-"; walk(setOf("far", "charger")) }
