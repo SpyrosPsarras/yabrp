@@ -88,10 +88,11 @@ class OwnCars(private val database: Database) {
         car
     }
 
-    /** Old plans keep a copy of the car, so they still open and replan. */
+    /** False when it is no own car, and then nothing changes. Old plans keep a copy of the car, so they still open and replan. */
     fun delete(id: String): Boolean = database.transaction { db ->
-        db.prepareStatement("DELETE FROM car_settings WHERE vehicle_id = ?").use { it.setString(1, id); it.executeUpdate() }
-        db.prepareStatement("DELETE FROM own_car WHERE id = ?").use { it.setString(1, id); it.executeUpdate() } > 0
+        val mine = db.prepareStatement("DELETE FROM own_car WHERE id = ?").use { it.setString(1, id); it.executeUpdate() } > 0
+        if (mine) db.prepareStatement("DELETE FROM car_settings WHERE vehicle_id = ?").use { it.setString(1, id); it.executeUpdate() }
+        mine
     }
 
     private fun check(db: Connection, car: VehicleProfile, numbers: CarNumbers): VehicleProfile {

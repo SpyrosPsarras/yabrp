@@ -1,5 +1,7 @@
 package yabrp.shared.car
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.max
@@ -127,6 +129,7 @@ data class ChargeLearned(
 )
 
 /** The consumption and the battery of the user's car. The phone and the web page share them through the server. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class CarSettings(
     /** The consumption follows what the drives teach. Otherwise [referenceWhPerKm] counts. */
@@ -136,7 +139,8 @@ data class CarSettings(
     /** The user's own number. It counts in both modes. */
     val usableKwh: Double? = null,
     val learned: Learned? = null,
-    /** Counts in both modes, as the battery. */
+    /** Counts in both modes, as the battery. Always on the wire: null is a reset, and an app that does not know the field leaves it out. */
+    @EncodeDefault
     val charge: ChargeLearned? = null,
     /** When somebody or a drive changed it. The newest one wins. */
     val changedMs: Long = 0,

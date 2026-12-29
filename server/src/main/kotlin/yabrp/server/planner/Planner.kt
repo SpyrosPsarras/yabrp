@@ -127,11 +127,11 @@ class Planner(
         }
     }
 
-    /** What is wrong with a trip that has two places in a row that are one. A car that replans at a charger may still charge there. */
+    /** What is wrong with a trip that has two places in a row that are one. A car that replans at a charger may still charge there, also when its driver stays. */
     private fun nowhere(request: PlanRequest, driving: Boolean): String? {
         val stops = request.stops
         val i = (1..stops.lastIndex).firstOrNull { i ->
-            !(driving && stops[i].chargeHere) && distanceM(LatLon(stops[i - 1].lat, stops[i - 1].lon), LatLon(stops[i].lat, stops[i].lon)) < ONE_PLACE_M
+            !(driving && (stops[i].chargeHere || i == 1 && stops[i].chargeNear?.chargerId != null)) && distanceM(LatLon(stops[i - 1].lat, stops[i - 1].lon), LatLon(stops[i].lat, stops[i].lon)) < ONE_PLACE_M
         } ?: return null
         if (stops.size == 2) return if (driving) "You are at the destination" else SAME_ENDS
         fun name(at: Int) = stops[at].label.ifBlank { when (at) { 0 -> "The start"; stops.lastIndex -> "the destination"; else -> "stop $at" } }

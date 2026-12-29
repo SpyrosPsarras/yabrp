@@ -15,6 +15,7 @@ val migrationFiles = listOf(
     "0011_unknown_power.sql",
     "0012_own_cars.sql",
     "0013_history.sql",
+    "0014_drive_bounds.sql",
 )
 
 private fun bundledMigrations() = migrationFiles.map { name ->

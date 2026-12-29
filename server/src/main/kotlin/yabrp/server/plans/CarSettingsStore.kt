@@ -14,10 +14,12 @@ class CarSettingsStore(private val database: Database) {
 
     suspend fun get(vehicleId: String): CarSettings = withContext(Dispatchers.IO) { database.read { read(it, vehicleId) } } ?: CarSettings()
 
-    /** Keeps the newer one and returns it. */
-    suspend fun put(vehicleId: String, settings: CarSettings): CarSettings = withContext(Dispatchers.IO) {
+    /** Keeps the newer one and returns it. Without [knowsCharge] they come from an older app, and what the charges taught stays. */
+    suspend fun put(vehicleId: String, settings: CarSettings, knowsCharge: Boolean = true): CarSettings = withContext(Dispatchers.IO) {
         database.transaction { db ->
-            val newest = read(db, vehicleId)?.newer(settings) ?: settings
+            val old = read(db, vehicleId)
+            val new = if (knowsCharge) settings else settings.copy(charge = old?.charge)
+            val newest = old?.newer(new) ?: new
             db.prepareStatement("INSERT OR REPLACE INTO car_settings (vehicle_id, changed_ms, settings) VALUES (?, ?, ?)").use {
                 it.setString(1, vehicleId)
                 it.setLong(2, newest.changedMs)
