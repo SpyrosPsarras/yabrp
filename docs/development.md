@@ -284,7 +284,7 @@ Without a Google key the button says Start drive, and the trip runs without turn
 
 **Demo drive.** Debug builds have it below Start drive on the plan. It drives the plan 20 or 100 times faster, as planned, with 25% more use, or with a dongle that goes silent. It blocks the dongle and sends the server no samples. A replan does ask the server. It drives on during a warning and a replan, at 5x at most, and only Pause stops it.
 
-**Pictures without a phone.** `PicturesTest` draws the app at each step of a demo drive into `android/build/pictures`.
+**Pictures without a phone.** `PicturesTest` draws the app at each step of a demo drive into `android/build/pictures`. `LayoutPicturesTest` draws each state of a drive in landscape and portrait into `android/build/layout`, with the part of the map that the camera has and the place of the car in it, and writes their sizes to `layout.txt`.
 
 **Phone code against a real server.** `RealServerTest` runs only with an address, for example a server with `YABRP_SOURCES=fake` and imported chargers:
 

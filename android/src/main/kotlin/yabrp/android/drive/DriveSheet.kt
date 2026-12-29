@@ -125,7 +125,8 @@ private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
         Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = HEAD, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (live.demo) Badge("Demo")
         Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
-        Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW)
+        // A number is never broken. The name before it gets shorter.
+        Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW, maxLines = 1, softWrap = false)
     }
     facts.then?.takeIf { it.startsWith(FERRY_FIRST) || live.atPort }?.let { Text(it, Modifier.padding(top = 6.dp), c.text, style = Type.text) }
 }

@@ -1,5 +1,6 @@
 package yabrp.android
 
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -16,5 +17,13 @@ class CameraTest {
         val landscape = followTilt(3, 411 * 0.82, 411.0)
         assertTrue("$landscape", landscape in 40.0..50.0)
         assertEquals(90 - 15.0, landscape + Math.toDegrees(kotlin.math.atan(411 * 0.82 / (411.0 / 2 / kotlin.math.tan(Math.toRadians(36.87 / 2))))), 0.01)
+    }
+
+    @Test
+    fun `the column of a drive on a wide screen is about a third, and wider with large letters`() {
+        assertEquals(240.dp, driveColumnWidth(640.dp, 1f))
+        assertEquals(310.dp, driveColumnWidth(930.dp, 1f))
+        assertEquals(360.dp, driveColumnWidth(1280.dp, 1f))
+        assertEquals(277.33334.dp.value, driveColumnWidth(640.dp, 2f).value, 0.01f)
     }
 }
