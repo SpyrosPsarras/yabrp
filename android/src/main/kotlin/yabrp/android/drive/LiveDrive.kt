@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import yabrp.android.NETWORK_CHANGED
 import yabrp.android.SLOW_NETWORK
 import yabrp.android.ServerException
@@ -68,6 +69,9 @@ private const val NEAR_CHARGER_M = 3_000.0
 
 /** After a failed call to the server. */
 private const val AGAIN_S = 60.0
+
+/** Before a new road the samples that wait get this long, also when a send is on its way. The road comes first, the rest goes later. */
+private const val SAMPLES_FIRST_MS = 5_000L
 
 /** The road service was at its limit when the guess came, so not so often. */
 private const val GUESS_S = 120.0
@@ -253,7 +257,6 @@ class LiveDrive(
             return
         }
         time = 0.0
-        againAt = 0.0
         tookAt = Double.NEGATIVE_INFINITY
         mayHaveCharged = false
         refused = 0
@@ -360,7 +363,6 @@ class LiveDrive(
         }
         if (refused > 0 && !now.guess && !status.offRoute && status.distanceM > refusedAtM + 1_000) {
             refused = 0
-            againAt = 0.0
             mutable.update { it.copy(noRoad = 0) }
         }
         // Who drives past the charger looks for it, so the road back comes by itself.
@@ -518,7 +520,7 @@ class LiveDrive(
     fun reroute(why: PlanWhy = PlanWhy.OFF_ROAD) {
         val old = state.value
         val plan = old.plan ?: return
-        if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < max(againAt, roadPauses.nextAt(ROAD, situation()))) return
+        if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < roadPauses.nextAt(ROAD, situation())) return
         mutable.update { it.copy(rerouting = true) }
         val before = networks
         scope.launch {
@@ -532,8 +534,9 @@ class LiveDrive(
             // A real road instead of a guess must not wait long. A road that the car took and then left is no refusal: the driver needs the
             // next one. What failed between two networks goes out again at once.
             when {
-                response == null && networks != before -> againAt = 0.0
-                plan.plan.estimated -> againAt = time + GUESS_S
+                response == null && networks != before -> Unit
+                // The caps of a moving car hold here too.
+                plan.plan.estimated -> roadPauses.missed(ROAD, time, situation(), GUESS_S)
                 response != null -> roadPauses.wake()
                 else -> roadPauses.missed(ROAD, time, situation())
             }
@@ -567,8 +570,6 @@ class LiveDrive(
     /** Up to where on the line of the plan the turns may go. */
     val lineEndM get() = tracker?.lineEndM
 
-    private var againAt = 0.0
-
     /** Before the same question goes out again: one for the warnings, one for a new road. */
     private val warningPauses = Pauses()
     /** A car that drives without turns ahead waits at most 90 s or 2 km for its next road. An answer is about 28 KB. */
@@ -600,7 +601,6 @@ class LiveDrive(
     fun online() {
         networks++
         wake()
-        againAt = 0.0
         asked.entries.removeAll { it.value != Double.MAX_VALUE }
         refresh()
     }
@@ -782,7 +782,7 @@ class LiveDrive(
         val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
         // The samples that wait go first, or the server's trip, which is at the replan then, drops them from its history. A forecast in
         // the answer comes again with the next call.
-        state.value.let { outbox.send(client(), profileVersion, now(), force = true, it.status?.visits.orEmpty(), it.plan?.id) }
+        withTimeoutOrNull(SAMPLES_FIRST_MS) { state.value.let { outbox.send(client(), profileVersion, now(), force = true, it.status?.visits.orEmpty(), it.plan?.id) } }
         try {
             // The old network took the first question with it. The new one gets it again at once, not after the pause of a failure. A drive that ended meanwhile asks nothing.
             return try { client().replan(old.id, asked, why) } catch (e: ServerException) { if (e.code == NETWORK_CHANGED && state.value.plan === old) client().replan(old.id, asked, why) else throw e }

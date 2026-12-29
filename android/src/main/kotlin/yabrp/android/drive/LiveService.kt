@@ -59,11 +59,14 @@ class LiveService : Service() {
     }
     private val carSwitch = Observer<Int> { car.value = it != CarConnection.CONNECTION_TYPE_NOT_CONNECTED }
 
+    /** One, because each connection listens to the car by itself. */
+    private val carType by lazy { CarConnection(this).type }
+
     override fun onCreate() {
         running = this
         screen.value = getSystemService(PowerManager::class.java)?.isInteractive != false
         ContextCompat.registerReceiver(this, screenSwitch, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }, ContextCompat.RECEIVER_NOT_EXPORTED)
-        CarConnection(this).type.observeForever(carSwitch)
+        carType.observeForever(carSwitch)
         scope.launch {
             // The ticks give an old charge value its age.
             val ticks = flow { while (true) { emit(Unit); delay(30_000) } }
@@ -100,7 +103,7 @@ class LiveService : Service() {
     override fun onDestroy() {
         scope.cancel()
         unregisterReceiver(screenSwitch)
-        CarConnection(this).type.removeObserver(carSwitch)
+        carType.removeObserver(carSwitch)
         running = null
     }
 

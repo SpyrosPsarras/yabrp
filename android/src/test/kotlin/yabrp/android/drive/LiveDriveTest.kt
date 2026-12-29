@@ -579,6 +579,22 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `with a guess the next question waits at most 90 s or 2 km while the car drives`() {
+        replan = { 200 to json.encodeToString(guessed(it)) }
+        drive.start(roadPlan().run { copy(id = "guess", plan = plan.copy(estimated = true, turns = emptyList())) })
+        val asked = mutableListOf<Double>()
+        for (i in 0..120) {
+            val utc = 1_000.0 + i * 5
+            // 90 km/h.
+            drive.add(at(i * 0.125).let { LiveSample(utc, 80.0, lat = it.lat, lon = it.lon, speed = 90.0) })
+            main.idle()
+            if (server.asked.count { "/replan" in it.line } > asked.size) asked += utc
+        }
+        assertTrue("$asked", asked.size >= 4)
+        assertTrue("$asked", asked.zipWithNext().all { (a, b) -> b - a <= 90.0 + 5 })
+    }
+
+    @Test
     fun `a real road takes the place of a guess, also when the car has to drive to it first`() {
         val guess = roadPlan().run { copy(id = "guess", plan = plan.copy(estimated = true, turns = emptyList())) }
         // The real road begins 300 m east of the car.

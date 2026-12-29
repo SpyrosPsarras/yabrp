@@ -84,6 +84,9 @@ fun networkChanged(now: Any?) {
 
 const val NETWORK_CHANGED = "NETWORK_CHANGED"
 
+/** HTTP 413, from the server or a proxy before it. A smaller request can go. */
+const val TOO_LARGE = "TOO_LARGE"
+
 /** The start of the message of a read timeout, after the connection was made. */
 const val SLOW_NETWORK = "Slow network."
 
@@ -97,7 +100,7 @@ private val timedOut = MutableStateFlow(false)
 /** A call has waited for 8 s, or the last one ran out of time and none came through since. The drive goes on, so it is a sign. */
 val slowNetwork: Flow<Boolean> = combine(waitingLong, timedOut) { waiting, out -> waiting > 0 || out }
 
-/** [message] is for the user. [code] is UNREACHABLE, NETWORK_CHANGED, NOT_YABRP or a code of the server. */
+/** [message] is for the user. [code] is UNREACHABLE, NETWORK_CHANGED, TOO_LARGE, NOT_YABRP or a code of the server. */
 class ServerException(val code: String, message: String) : Exception(message)
 
 /** Where the user finds the code. The app and the page say the same. */
@@ -168,6 +171,7 @@ class YabrpClient(private val server: String, private val code: String, private 
         refused(status == 401)
         if (status == 204 && T::class == Unit::class) return Unit as T
         if (status == 401) throw ServerException("UNAUTHORIZED", if (code.isEmpty()) "This server needs its access code.\n$FIND_CODE" else "This is not the access code of your server.\nCompare it letter by letter. Capitals and lines do not matter. $FIND_CODE")
+        if (status == 413) throw ServerException(TOO_LARGE, "The request is too large.")
         if (status == 429 && "TOO_MANY_TRIES" in text) throw ServerException("TOO_MANY_TRIES", "Too many wrong codes from this network.\nThe right one works at once. $FIND_CODE")
         val answer = runCatching { json.decodeFromString<T>(text) }
         if (status == 200 && answer.isSuccess) return answer.getOrThrow()

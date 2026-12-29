@@ -45,11 +45,11 @@ class Pauses(private val awayM: Double? = null, private val longestS: Double? = 
         return if (now.moving && longestS != null) min(until, missedAt + longestS) else until
     }
 
-    /** An answer for [reason] at [time] brought nothing. */
-    fun missed(reason: Any?, time: Double, now: Situation) {
+    /** An answer for [reason] at [time] brought nothing. [pauseS] instead of the growing pause. */
+    fun missed(reason: Any?, time: Double, now: Situation, pauseS: Double? = null) {
         if (reason != this.reason) wake()
         this.reason = reason
-        until = time + PAUSES_S[min(misses, PAUSES_S.lastIndex)]
+        until = time + (pauseS ?: PAUSES_S[min(misses, PAUSES_S.lastIndex)])
         missedAt = time
         misses++
         then = now
