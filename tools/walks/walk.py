@@ -737,7 +737,7 @@ def job_update(w):
         need_tap("Settings", 10, exact=True)
         screen = wait_for("Appearance", 10)
         w.check(screen.find("Light", exact=True) is not None, "the look is not Light any more")
-        screen = scroll_to("Server", 20)
+        screen = scroll_to("Server", 30, find=lambda screen: screen.find("Server", exact=True))
         w.check(screen.has(f"10.0.2.2:{PORT}"), "the server address is gone")
         sh("input", "keyevent", "KEYCODE_BACK")
         return "car, saved trip, look and server kept"
