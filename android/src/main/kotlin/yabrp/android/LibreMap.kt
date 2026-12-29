@@ -31,6 +31,7 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.offline.OfflineManager
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.Layer
@@ -133,6 +134,17 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     init {
         MapLibre.getInstance(context)
+        if (!cacheSet) {
+            cacheSet = true
+            // Room for about 20 runs of the standard drive of docs/measuring.md. OpenFreeMap changes the address of all tiles with each new map, about once a week.
+            OfflineManager.getInstance(context).setMaximumAmbientCacheSize(
+                CACHE_BYTES,
+                object : OfflineManager.FileSourceCallback {
+                    override fun onSuccess() = Unit
+                    override fun onError(message: String) { android.util.Log.w(TAG, "Map cache: $message") }
+                },
+            )
+        }
         // Without a texture the map lies in a window of its own, which a car surface does not have.
         shown = MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true).foregroundLoadColor(0xFF101114.toInt()).logoEnabled(false).pixelRatio(density))
         // Android would lay a pale film over the whole map when it has the focus of a keyboard.
@@ -376,7 +388,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         val room = min((44 * density).toInt(), min(shown.width - sides.left - sides.right, shown.height - sides.top - sides.bottom) / 4)
         val goal = if (points.distinct().size == 1) CameraUpdateFactory.newLatLngZoom(LatLng(points[0].first, points[0].second), if (scene.driving) 16.0 else 11.0)
         else CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().apply { points.forEach { include(LatLng(it.first, it.second)) } }.build(), 0.0, 0.0, sides.left + room, sides.top + room, sides.right + room, sides.bottom + room)
-        if (ease) map.easeCamera(goal) else map.moveCamera(goal)
+        // An animation over several zooms loads the tiles of each one it passes, for a moment that nobody can read.
+        if (ease && abs((goal.getCameraPosition(map)?.zoom ?: 0.0) - map.cameraPosition.zoom) <= 1) map.easeCamera(goal) else map.moveCamera(goal)
     }
 
     private fun flat() = map?.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().tilt(0.0).bearing(0.0).padding(0.0, 0.0, 0.0, 0.0).build()))
@@ -555,6 +568,10 @@ class LibreMap(private val context: Context, private val density: Float, private
 
         /** A step this long is no drive. */
         const val JUMP_M = 3_000.0
+
+        /** The tiles, styles and letters that the phone and the car share. MapLibre keeps 50 MB without it. */
+        const val CACHE_BYTES = 200_000_000L
+        var cacheSet = false
     }
 }
 
