@@ -52,7 +52,7 @@ private const val NO_VALUE_S = 120.0
  *
  * One observation belongs to one visit, the newest.
  *
- * [known] is what is known at the start. Null when nobody knows, because this follows a drive that has begun without it.
+ * [known] is what is known at the start. Empty for a new plan, and null when nobody knows, because this follows a drive that has begun without it.
  */
 internal class ChargeStops(private val plan: Plan, private val line: List<LatLon>, private val stopM: List<Double>, private val lineEnd: (Int) -> Int, private val known: Map<Int, StopVisit>?) {
     private val visits = plan.stops.indices.filter { it > 0 && plan.stops[it].chargeMinutes > 0 }.associateWithTo(sortedMapOf()) { known?.get(it) ?: OPEN }
@@ -145,7 +145,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     fun move(position: LatLon, utc: Double, kmh: Double?): Int {
         time = utc
         val unseen = placeTime.isNaN() || utc - placeTime > UNSEEN_S
-        if (placeTime.isNaN()) watched = known != null && distanceM(position, line.first()) < LEFT_M else if (unseen) watched = false
+        if (placeTime.isNaN()) watched = known?.isEmpty() == true && distanceM(position, line.first()) < LEFT_M else if (unseen) watched = false
         val before = place
         place = position
         question?.let { (_, at) -> if (distanceM(position, at) > LEFT_M) farFromIt = true }
