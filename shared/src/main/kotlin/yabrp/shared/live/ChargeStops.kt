@@ -256,8 +256,8 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         kmhTime = time
         val single = kmh > WALKING_KMH && !drove
         drove = kmh > WALKING_KMH
-        // A phone that stands says a wrong speed now and then. While the car charges it takes two, or the movement that ends the flag.
-        if (single && isCharging) return
+        // A phone that stands says a wrong speed now and then. At a charger it takes two, or a movement.
+        if (single && isVisiting) return
         fast = drove
         speedTime = time
         if (!fast) return

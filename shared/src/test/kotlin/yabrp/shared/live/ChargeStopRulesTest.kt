@@ -592,4 +592,14 @@ class ChargeStopRulesTest {
         for (s in 5..700 step 5) t.feed(1040.0 + s, 20.0, if (s == 500) 14.0 else 18.0, 0.0)
         assertTrue(t.low())
     }
+
+    /** Phones say a wrong speed now and then, also when the car tells nothing. */
+    @Test
+    fun `one wrong speed does not end a planned charge without values`() {
+        val t = atPlannedCharge()
+        for (s in 5..1_800 step 5) {
+            t.feed(1040.0 + s, 20.0, null, if (s == 1_000) 12.0 else 0.0)
+            assertFalse(t.low(), "after $s s")
+        }
+    }
 }

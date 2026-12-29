@@ -313,7 +313,7 @@ class RandomDrivesTest {
             speedKnownBefore = speedKnown && kmh > 10
             if (lie > 0) lie--
             // A phone that stands says a wrong speed now and then, but not twice in a row.
-            spike = !spike && kmh == 0.0 && utc - saysChargesUtc <= 60 && noise.nextInt(30) == 0 && utc > frozenUntil + 10
+            spike = !spike && kmh == 0.0 && (utc - saysChargesUtc <= 60 || stoodSeen >= 135) && noise.nextInt(60) == 0 && utc > frozenUntil + 10
             val position = LiveSample(utc, lat = (place.lat + shake()).takeIf { gps }, lon = (place.lon + shake()).takeIf { gps }, speed = (if (spike) noise.nextDouble(8.0, 15.0) else kmh).takeIf { speedKnown })
             if ((charging == true || parked) && (value || !apart)) tellsFlags = true
             fun flag(on: Boolean) = if (on) 1 else if (tellsFlags) 0 else null

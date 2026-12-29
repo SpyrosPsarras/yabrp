@@ -207,6 +207,25 @@ class LiveDriveTest {
         assertEquals(emptyList<String>(), taken)
     }
 
+    /** The dongle is off by default, so this is an ordinary charge: 30 minutes as planned, and the phone says a wrong speed now and then. */
+    @Test
+    fun `one wrong speed in a planned charge without battery values brings no low page`() {
+        for (wrongAt in listOf(150, 400, 900, 1_500)) for (every in listOf(5, 20)) {
+            drive.start(roadPlan())
+            var utc = 1_000.0
+            fun go(km: Double, kmh: Double, stepS: Int, percent: Double? = null) { utc += stepS; drive.add(at(km).let { LiveSample(utc, percent, speed = kmh, lat = it.lat, lon = it.lon) }); main.idle() }
+            for (i in 0..199) go(i * 0.5, 90.0, 20, 90 - i * 0.5 * 0.469)
+            var wrong = false
+            for (second in 0..1_800 step every) {
+                val now = !wrong && second >= wrongAt
+                if (now) wrong = true
+                go(100.0, if (now) 12.0 else 0.0, every)
+                assertFalse("wrong speed after $wrongAt s, a position each $every s: low page after $second s, ${state.notice}", state.asks || state.low != null)
+            }
+            assertTrue(state.atCharger)
+        }
+    }
+
     @Test
     fun `a slow charge that nobody sees - one tap says it, and by itself plans nothing meanwhile`() {
         var utc = 1_000.0
