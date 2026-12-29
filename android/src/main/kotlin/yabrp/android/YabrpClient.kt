@@ -85,7 +85,8 @@ const val SLOW_NETWORK = "Slow network."
 /** So long a call may take before the screen says that the network is slow. A plan on N2 takes about 5 s. */
 private const val SLOW_MS = 8_000L
 
-private val waitingLong = MutableStateFlow(0)
+/** The calls that have waited for 8 s and still wait. */
+internal val waitingLong = MutableStateFlow(0)
 private val timedOut = MutableStateFlow(false)
 
 /** A call has waited for 8 s, or the last one ran out of time and none came through since. The drive goes on, so it is a sign. */

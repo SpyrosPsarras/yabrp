@@ -26,6 +26,7 @@ import yabrp.android.drive.roadPlan
 import yabrp.android.network
 import yabrp.android.networkChanged
 import yabrp.android.slowNetwork
+import yabrp.android.waitingLong
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
@@ -151,12 +152,15 @@ class SlowNetworkTest {
     @Test
     fun `a call that waits long shows the slow sign, and its answer ends it`() {
         val client = YabrpClient(line.url, "")
+        // Calls that other tests left waiting count too, so this one counts its own.
+        val before = waitingLong.value
         runBlocking {
             val call = CoroutineScope(Dispatchers.IO).async { runCatching { client.replan("p1", ReplanRequest(60.0, 10.0, 80.0), PlanWhy.REPLAN) } }
-            withTimeout(60_000) { slowNetwork.first { it } }
+            withTimeout(60_000) { waitingLong.first { it > before } }
+            assertTrue(slowNetwork.first())
             gate("replan").countDown()
             assertTrue(call.await().isSuccess)
-            withTimeout(60_000) { slowNetwork.first { !it } }
+            withTimeout(60_000) { waitingLong.first { it <= before } }
         }
     }
 
