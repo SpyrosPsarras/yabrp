@@ -75,7 +75,9 @@ const guessed = (one, i) => i > 0 && one.estimated
 /** Nobody knows its power, so the times with it are about right at best. */
 const unknown = stop => stop.charger?.powerKnown === false
 const kilowatts = charger => charger.powerKnown === false ? '? kW' : `${Math.round(charger.powerKw)} kW`
-const chargeTime = stop => (unknown(stop) ? '~' : '') + minutes(stop.chargeMinutes)
+/** A charger chosen by hand can need a few seconds, or nothing at all, and neither is "0 min". */
+const chargeTime = stop => stop.chargeMinutes <= 0 ? 'No charge' : (unknown(stop) ? '~' : '') + (stop.chargeMinutes < 1 ? '< 1 min' : minutes(stop.chargeMinutes))
+const charged = stop => stop.chargeMinutes > 0 ? `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}` : percent(stop.arrivalPercent)
 const total = (one, i) => (guessed(one, i) || one.stops.some(unknown) ? '~' : '') + minutes(one.totals.totalMinutes)
 const ferriesOf = one => one.stops.flatMap(stop => stop.ferries)
 const sum = (list, value) => list.reduce((all, one) => all + value(one), 0)
@@ -1080,7 +1082,7 @@ function stopCard(stop, i, time, length) {
     return button(stop.validStep ? 'card stop' : 'card stop fails', `stop ${i}`, open,
       h('div', { class: 'row' }, icon(i === 0 ? 'navigation' : i === length - 1 ? 'flag' : 'map-pin'), h('span', { class: 'grow name', style: 'margin: 0' }, shortName(stop.name)), h('span', { class: 'muted' }, day(i ? time.arrive : time.leave))),
       h('div', { class: 'row battery' }, icon(charger ? 'battery-charging' : 'battery-medium'),
-        h('b', {}, charger ? `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}` : percent(stop.arrivalPercent ?? stop.departurePercent)),
+        h('b', {}, charger ? charged(stop) : percent(stop.arrivalPercent ?? stop.departurePercent)),
         stay >= 1 && h('span', { class: 'muted' }, `stay ${minutes(stay)}`),
         hint && h('span', { class: 'hint' }, icon('zap'), hint, h('span', { class: 'hidden' }, ' chargers near. Choose a stay'))),
       charger && nearCharge(charger, stop.walkM))
@@ -1089,7 +1091,7 @@ function stopCard(stop, i, time, length) {
     h('div', { class: 'row' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'grow muted small' }, plugsOf(charger)), h('span', { class: 'muted' }, day(time.arrive))),
     h('div', { class: 'name' }, charger.network ?? stop.name),
     charger.network && charger.network !== stop.name && h('div', { class: 'muted small' }, stop.name),
-    h('div', { class: 'row battery' }, icon('battery-charging'), h('b', {}, `${percent(stop.arrivalPercent)} to ${percent(stop.departurePercent)}`), h('span', { class: 'muted' }, chargeTime(stop))))
+    h('div', { class: 'row battery' }, icon('battery-charging'), h('b', {}, charged(stop)), h('span', { class: 'muted' }, chargeTime(stop))))
 }
 
 /** When the car arrives and leaves. The extra time of a charge stop is what the total has more than driving and charging. */
