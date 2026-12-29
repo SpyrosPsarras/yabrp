@@ -368,7 +368,9 @@ class LiveDrive(
         refresh()
     }
 
-    fun accept() = accept(state.value.offer ?: return)
+    fun accept() {
+        accept(state.value.offer ?: return)
+    }
 
     private fun accept(offer: Offer) {
         val old = state.value.plan ?: return
