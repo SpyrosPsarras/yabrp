@@ -99,7 +99,12 @@ def dump():
     for _ in range(4):
         xml = adb("exec-out", "sh", "-c", "uiautomator dump /sdcard/w.xml >/dev/null 2>&1; cat /sdcard/w.xml; rm -f /sdcard/w.xml", timeout=40)
         if "<hierarchy" in xml:
-            return Screen(xml)
+            screen = Screen(xml)
+            global _size
+            # The size as the app sees it, also in landscape.
+            if screen.nodes and screen.nodes[0].bounds[2] > 0:
+                _size = (screen.nodes[0].bounds[2], screen.nodes[0].bounds[3])
+            return screen
         time.sleep(1)
     return Screen("")
 
@@ -111,6 +116,17 @@ def slider(screen):
         return None
     below = [n for n in screen.nodes if n.bounds[1] >= label.bounds[3] - 2 and n.kind in ("SeekBar", "View") and n.bounds[2] - n.bounds[0] > 300 and 50 < n.bounds[3] - n.bounds[1] < 200]
     return min(below, key=lambda n: n.bounds[1]) if below else None
+
+
+TRACE = []
+
+
+def trace(name):
+    """A picture between steps, to see what a step did."""
+    if TRACE:
+        path = os.path.join(TRACE[0], f"trace-{len(os.listdir(TRACE[0])):03d}-{name}")
+        with open(path + ".png", "wb") as f:
+            f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout)
 
 
 def tap_xy(x, y):
@@ -166,6 +182,7 @@ def scroll_to(text, seconds=40, up=True, find=None):
                 sh("input", "swipe", str(int(size[0] * 0.8)), str(y), str(int(size[0] * 0.2)), str(y), "400")
                 time.sleep(1)
                 continue
+        trace("scroll")
         handle = screen.find("Height of the panel", exact=True)
         if handle and not pulled:
             # The sheet first goes up to its full height.
@@ -441,6 +458,8 @@ class Walk:
         self.started = time.time()
         self.crash_lines = 0
         os.makedirs(os.path.join(out, "steps"), exist_ok=True)
+        os.makedirs(os.path.join(out, "trace"), exist_ok=True)
+        TRACE.append(os.path.join(out, "trace"))
         self.server = Server(out)
         self.line = None
         self.soft = []
@@ -452,7 +471,8 @@ class Walk:
         return ok
 
     def crashes(self):
-        lines = [line for line in adb("logcat", "-b", "crash", "-d", timeout=30).splitlines() if PACKAGE in line or "FATAL" in line]
+        # Only the app's own: uiautomator crashes now and then too.
+        lines = [line for line in adb("logcat", "-b", "crash", "-d", timeout=30).splitlines() if PACKAGE in line]
         anr = [line for line in adb("logcat", "-d", "-s", "ActivityManager:E", timeout=30).splitlines() if "ANR in " + PACKAGE in line]
         found = lines + anr
         new = found[self.crash_lines:]
@@ -582,6 +602,7 @@ class Walk:
     def set_battery(self, percent):
         """The slider "Battery now" of the car card: a tap at its place, then the keys for the rest."""
         screen = scroll_to("Battery now", 30, find=slider)
+        trace("battery-found")
         b = slider(screen).bounds
         x = b[0] + (b[2] - b[0]) * percent / 100
         shown = None
@@ -590,6 +611,7 @@ class Walk:
             tap_xy(int(x), (b[1] + b[3]) // 2)
             time.sleep(0.7)
             shown = self.battery_shown()
+            trace(f"battery-{shown}")
             if shown is None or shown == percent:
                 break
             x += (percent - shown) * (b[2] - b[0]) / 100
