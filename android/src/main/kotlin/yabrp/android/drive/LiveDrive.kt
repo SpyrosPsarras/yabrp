@@ -255,7 +255,12 @@ class LiveDrive(
         lesson = Lesson()
     }
 
-    fun start(response: PlanResponse, demo: Boolean = false) {
+    /** The battery that the driver typed, while no value of the car came after it. */
+    var typedSample: LiveSample? = null
+        private set
+
+    /** A [kept] drive goes on where Android ended the app, with what it knew. */
+    fun start(response: PlanResponse, demo: Boolean = false, kept: KeptDrive? = null) {
         teach()
         if (response.plan.profile == null || response.plan.status != PlanStatus.OK) {
             mutable.value = DriveState(message = "yabrp has no road for this plan, so it cannot follow it. Plan the trip again.")
@@ -269,12 +274,15 @@ class LiveDrive(
         // In a demo the clock of the car runs faster than that of the server.
         answerS = FIRST_ANSWER_S * if (demo) DEMO_ANSWER_TIMES else 1
         fixTime = now()
-        follow(response)
-        mutable.value = DriveState(response, demo, toRoad = true)
+        follow(response, kept)
+        mutable.value = DriveState(response, demo, toRoad = true, passed = kept?.passed ?: 0, message = GOES_ON.takeIf { kept != null })
+        typedSample = kept?.typed?.takeIf { it.soc != null && tracker!!.add(it) }
+        if (typedSample != null) mutable.update { it.copy(typed = true) }
     }
 
-    private fun follow(response: PlanResponse) {
-        tracker = TripTracker(response.plan)
+    private fun follow(response: PlanResponse, kept: KeptDrive? = null) {
+        // After the end of the app the tracker knows only what the phone kept, as on the server after a restart.
+        tracker = TripTracker(response.plan, kept?.correction ?: response.plan.correction, if (kept == null) emptyMap() else null).also { kept?.visits?.let(it::take) }
         profile = response.plan.profile
         profileVersion = 0
         forecast = forecastChange(null, null)
@@ -310,6 +318,7 @@ class LiveDrive(
         time = sample.utc ?: time
         sample.speed?.let { speed -> mutable.update { it.copy(speedKmh = speed) } }
         if (sample.soc != null) mutable.update { it.copy(typed = sample.source == "manual") }
+        if (sample.soc != null) typedSample = sample.takeIf { it.source == "manual" }
         if (sample.soc != null) mayHaveCharged = false else if (state.atCharger) mayHaveCharged = true
         val lowest = min(sample.soc ?: 100.0, if (state.atCharger) lowestSoc else 100.0)
         if (sample.soc != null) lowestSoc = lowest
@@ -628,7 +637,9 @@ class LiveDrive(
         follow(response)
         mutable.update { DriveState(response, it.demo, position = it.position, typed = it.typed, speedKmh = it.speedKmh, replanning = it.replanning, rerouting = it.rerouting, headingDeg = it.headingDeg, toRoad = !response.plan.startsOnShip && !onRoad(response.plan, here)) }
         // The plan starts at this battery %. Only a value of the car may count as live.
-        tracker?.add(LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon, source = if (old.typed) "manual" else null))
+        val first = LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon, source = if (old.typed) "manual" else null)
+        tracker?.add(first)
+        typedSample = first.takeIf { old.typed }
         refresh()
         onPlan(response)
     }
@@ -834,6 +845,7 @@ class LiveDrive(
     }
 }
 
+private const val GOES_ON = "Drive goes on."
 private const val TOO_LATE = "The car was past the first new turn before the plan came, two times. The old plan stays. Tap again."
 private const val BESIDE_WH_PER_M = 0.2
 

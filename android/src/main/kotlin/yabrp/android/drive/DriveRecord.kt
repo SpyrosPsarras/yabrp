@@ -34,7 +34,8 @@ private const val SILENT_CHARGE = 5.0
 
 /** Writes down a drive while it runs. A replan starts the metres of the plan again, but not those of the drive. */
 class DriveRecorder(private val now: () -> Long) {
-    private var record: DriveRecord? = null
+    /** The drive so far. Set it to go on with a drive that Android ended. */
+    var record: DriveRecord? = null
     private var plan: String? = null
     private var planM = 0.0
     private var expected: Double? = null
