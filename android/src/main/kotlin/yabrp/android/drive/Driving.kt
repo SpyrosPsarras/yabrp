@@ -350,6 +350,16 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             }
         }
         scope.launch {
+            // Without a position there is no drive, and nothing that yabrp knew of it may still leave the phone.
+            app.model.state.map { it.location }.distinctUntilChanged().collect {
+                if (it != false) return@collect
+                live.forgetPositions()
+                if (!live.state.value.running || live.state.value.demo) return@collect
+                gps.stop()
+                end()
+            }
+        }
+        scope.launch {
             var guided = false
             Guidance.state.collect {
                 // Guidance and trip end together. When Google fails, the battery goes on without turns.

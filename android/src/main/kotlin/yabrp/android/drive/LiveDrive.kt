@@ -265,6 +265,9 @@ class LiveDrive(
         mutable.value = DriveState()
     }
 
+    /** The user takes the location back: no position that waits goes to the server any more. */
+    fun forgetPositions() = outbox.forgetPositions()
+
     /** A position, a battery value, or both. Without a trip it only goes to the server. */
     fun add(sample: LiveSample) {
         val state = state.value
@@ -656,7 +659,8 @@ class LiveDrive(
         } catch (e: ServerException) {
             // The server keeps plans in memory, so it forgets them when it restarts.
             val vehicle = vehicleId()
-            if (e.code !in FORGOTTEN || vehicle == null) throw e
+            // The drive can have ended meanwhile, and then its position goes nowhere.
+            if (e.code !in FORGOTTEN || vehicle == null || state.value.plan !== old) throw e
             val rest = old.plan.stops.withIndex().filter { (i, stop) -> (stop.charger == null || stop.chargesNear) && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
                 // The driver goes there first already.
                 .filter { (_, stop) -> !stop.chargesNear || asked.via?.chargeNear?.chargerId != stop.charger!!.id }

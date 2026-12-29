@@ -1016,7 +1016,7 @@ class Model(
         set { copy(sound = sound) }
     }
 
-    /** A running drive goes on until its end. Only new plans and drives ask. */
+    /** No ends a running drive, see Driving. */
     fun setLocation(allowed: Boolean) {
         store["location"] = allowed.toString()
         set { copy(location = allowed) }

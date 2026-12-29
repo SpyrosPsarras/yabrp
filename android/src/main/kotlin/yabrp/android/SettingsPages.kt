@@ -61,6 +61,7 @@ import java.util.Locale
 import yabrp.android.drive.DongleSettings
 import yabrp.android.drive.DongleTest
 import yabrp.android.drive.LOCATION_CONSENT
+import yabrp.android.drive.askLocation
 import yabrp.android.drive.driving
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.FixedWeather
@@ -128,7 +129,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Heading("Sound during a drive")
             Segments("Sound", Sound.entries.map { it to it.label }, state.sound, model::setSound)
             Heading("Your location", LOCATION_CONSENT)
-            Segments("Your location", listOf(true to "Allow", false to "No"), state.location == true, model::setLocation)
+            Segments("Your location", listOf(true to "Allow", false to "No"), state.location == true, askLocation(model))
             if (LocalContext.current.driving.canDemo) ListBox(listOf({ Item(R.drawable.ic_plug_zap, "Dongle test") { pages.open(Page.DONGLE_TEST) } }))
             ListBox(listOf(
                 { Item(R.drawable.ic_server, "Server", value = state.server.substringAfter("://")) { pages.close(); model.openSetup() } },
