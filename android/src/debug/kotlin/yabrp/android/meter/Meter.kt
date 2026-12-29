@@ -39,7 +39,7 @@ import javax.net.SocketFactory
  * except one line in memory for each request of the map.
  */
 object Meter {
-    private class Request(val startMs: Long, val endMs: Long, val kind: String, val host: String, val upBytes: Long, val downBytes: Long, val code: Int)
+    private class Request(val startMs: Long, val endMs: Long, val kind: String, val host: String, val upBytes: Long, val downBytes: Long, val code: Int, val zoom: Int)
 
     private val requests = mutableListOf<Request>()
 
@@ -86,7 +86,7 @@ object Meter {
         val request = chain.request()
         val up = (request.body?.contentLength() ?: 0).coerceAtLeast(0)
         val response = chain.proceed(request)
-        val body = response.body ?: return response.also { keep(Request(start, System.currentTimeMillis(), kind(request.url.encodedPath), request.url.host, up, 0, response.code)) }
+        val body = response.body ?: return response.also { keep(Request(start, System.currentTimeMillis(), kind(request.url.encodedPath), request.url.host, up, 0, response.code, zoom(request.url.encodedPath))) }
         var down = 0L
         var kept = false
         val counted = object : ForwardingSource(body.source()) {
@@ -105,7 +105,7 @@ object Meter {
             fun done() {
                 if (kept) return
                 kept = true
-                keep(Request(start, System.currentTimeMillis(), kind(request.url.encodedPath), request.url.host, up, down, response.code))
+                keep(Request(start, System.currentTimeMillis(), kind(request.url.encodedPath), request.url.host, up, down, response.code, zoom(request.url.encodedPath)))
             }
         }
         return response.newBuilder().body(counted.buffer().asResponseBody(body.contentType(), body.contentLength())).build()
@@ -120,6 +120,9 @@ object Meter {
         path.endsWith("/planet") || path.endsWith(".json") -> "tilejson"
         else -> "other"
     }
+
+    /** The zoom of a tile, -1 for anything else. */
+    fun zoom(path: String) = Regex("/(\\d+)/\\d+/\\d+\\.pbf$").find(path)?.groupValues?.get(1)?.toInt() ?: -1
 
     @Synchronized private fun keep(request: Request) {
         requests += request
@@ -136,7 +139,7 @@ object Meter {
             "{\"tid\":${task.name},\"name\":${quote(name)},\"utime\":${rest[11]},\"stime\":${rest[12]}}"
         }
         val gc = Debug.getRuntimeStats().entries.joinToString(",") { "${quote(it.key)}:${quote(it.value.orEmpty())}" }
-        val lines = requests.joinToString(",") { "[${it.startMs},${it.endMs},${quote(it.kind)},${quote(it.host)},${it.upBytes},${it.downBytes},${it.code}]" }
+        val lines = requests.joinToString(",") { "[${it.startMs},${it.endMs},${quote(it.kind)},${quote(it.host)},${it.upBytes},${it.downBytes},${it.code},${it.zoom}]" }
         val text = "{\"label\":${quote(label)},\"elapsedMs\":${SystemClock.elapsedRealtime()},\"utcMs\":${System.currentTimeMillis()},\"pid\":${Process.myPid()}," +
             "\"processStartMs\":${Process.getStartElapsedRealtime()},\"cpuMs\":${Process.getElapsedCpuTime()}," +
             "\"uidRx\":${TrafficStats.getUidRxBytes(uid)},\"uidTx\":${TrafficStats.getUidTxBytes(uid)},\"uidRxPackets\":${TrafficStats.getUidRxPackets(uid)},\"uidTxPackets\":${TrafficStats.getUidTxPackets(uid)}," +

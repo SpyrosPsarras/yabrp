@@ -104,16 +104,27 @@ def parts_of(folder):
             routes[r["route"]][2] += r["down"]
         row["routes"] = dict(routes)
         kinds = defaultdict(lambda: [0, 0])
-        for start, end, kind, host, up, down, code in m.get("map", []):
+        for r in m.get("map", []):
+            kind, down = r[2], r[5]
             kinds[kind][0] += 1
             kinds[kind][1] += down
+            # Newer debug builds add the zoom of each tile.
+            if len(r) > 7 and r[7] >= 0:
+                kinds[f"tiles z{r[7]:02d}"][0] += 1
+                kinds[f"tiles z{r[7]:02d}"][1] += down
         row["kinds"] = dict(kinds)
+        if not restarted and "mapFrames" in m:
+            row["frames_phone"] = m["mapFrames"]["phone"] - p.get("mapFrames", {}).get("phone", 0)
+            row["frames_car"] = m["mapFrames"]["car"] - p.get("mapFrames", {}).get("car", 0)
+            if "notificationPosts" in m:
+                row["posts"] = m["notificationPosts"] - p.get("notificationPosts", 0)
         row["map_requests"] = len(m.get("map", []))
         row["requests"] = row["api_requests"] + row["map_requests"]
         row["wakeups"] = bursts([(r["t0"], r["t1"]) for r in window] + [(b[0], b[1]) for b in m.get("mapBursts", [])])
         frames = re.search(r"Total frames rendered: (\d+)", part["gfxinfo"])
         row["frames"] = int(frames[1]) if frames else 0
         row["logcat"] = part["logcatLines"]
+        row["tags"] = part.get("logTags", {})
         row.update(batterystats(part["batterystats"]))
         out.append(row)
         previous = part
@@ -126,9 +137,9 @@ def by_state(rows):
     for row in rows:
         total = out.setdefault(row["state"], {"threads": defaultdict(float), "routes": defaultdict(lambda: [0, 0, 0]), "kinds": defaultdict(lambda: [0, 0]), "restarted": False})
         for key, value in row.items():
-            if key == "threads":
+            if key in ("threads", "tags"):
                 for name, s in value.items():
-                    total["threads"][name] += s
+                    total.setdefault(key, defaultdict(float))[name] += s
             elif key == "routes":
                 for name, v in value.items():
                     total["routes"][name] = [a + b for a, b in zip(total["routes"][name], v)]
@@ -179,8 +190,8 @@ def main(args):
                   f"{spread(check)}% | {spread([per_hour(x, 'requests') for x in states])} | {spread([per_hour(x, 'wakeups') for x in states])} |")
 
     print("\n### Battery causes per part\n")
-    print("| Part | Version | App CPU s/h | Busiest threads, CPU s/h | Frames/s | GPS on | Wakelock s/h | Notifications/h | Wakeup alarms/h | GC/h | Allocated MB/h | Log lines/h |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| Part | Version | App CPU s/h | Busiest threads, CPU s/h | Frames/s | Map frames/s, phone and car | GPS on | Wakelock s/h | Notifications/h | Posts of the drive notification/h | Wakeup alarms/h | GC/h | Allocated MB/h | Log lines/h |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for s in STATES:
         for name, runs in versions.items():
             states = [r[s] for r in runs if s in r]
@@ -193,8 +204,24 @@ def main(args):
             top = sorted(names, key=lambda t: -statistics.median(names[t]))[:3]
             threads = "; ".join(f"{t} {statistics.median(names[t]):,.0f}" for t in top)
             print(f"| {NAMES[s]} | {name} | {spread([per_hour(x, 'cpu_s') for x in states])} | {threads} | {spread([x['frames'] / x['seconds'] for x in states], 1)} | "
-                  f"{spread([x.get('gps_s', 0) / x['seconds'] * 100 for x in states])}% | {spread([per_hour(x, 'wakelock_s') for x in states], 1)} | {spread([per_hour(x, 'notifications') for x in states])} | {spread([per_hour(x, 'wakeup_alarms') for x in states])} | "
+                  f"{spread([x['frames_phone'] / x['seconds'] if 'frames_phone' in x else None for x in states], 1)}, {spread([x['frames_car'] / x['seconds'] if 'frames_car' in x else None for x in states], 1)} | "
+                  f"{spread([x.get('gps_s', 0) / x['seconds'] * 100 for x in states])}% | {spread([per_hour(x, 'wakelock_s') for x in states], 1)} | {spread([per_hour(x, 'notifications') for x in states])} | {spread([per_hour(x, 'posts') for x in states])} | {spread([per_hour(x, 'wakeup_alarms') for x in states])} | "
                   f"{spread([per_hour(x, 'gc') for x in states])} | {spread([per_hour(x, 'alloc', 1e6) for x in states])} | {spread([per_hour(x, 'logcat') for x in states])} |")
+
+    print("\n### Log lines by tag, per hour of the part (runs with tags only)\n")
+    print("| Part | Version | Tags |")
+    print("|---|---|---|")
+    for s in STATES:
+        for name, runs in versions.items():
+            states = [r[s] for r in runs if s in r and r[s].get("tags")]
+            if not states:
+                continue
+            tags = defaultdict(list)
+            for x in states:
+                for tag, n in x["tags"].items():
+                    tags[tag].append(n / x["seconds"] * 3600)
+            top = sorted(tags, key=lambda t: -statistics.median(tags[t]))[:6]
+            print(f"| {NAMES[s]} | {name} | " + "; ".join(f"{t} {statistics.median(tags[t]):,.0f}" for t in top) + " |")
 
     print("\n### Requests to the yabrp server, whole run\n")
     print("| Version | Route | Requests | Up bytes | Down bytes | Down bytes per request |")
@@ -228,6 +255,17 @@ def main(args):
             print(f"| {name} | {kind} | {spread([x[0] for x in kinds[kind]])} | {spread([x[1] for x in kinds[kind]])} |")
         sockets = [sum(s.get("map_socket_down", 0) + s.get("map_socket_up", 0) for s in run.values()) for run in runs]
         print(f"| {name} | all, on the sockets with TLS and headers | | {spread(sockets)} |")
+
+    zooms = sorted({k for runs in versions.values() for run in runs for st in run.values() for k in st["kinds"] if k.startswith("tiles z")})
+    if zooms:
+        print("\n### Tiles by zoom per part, KB of body (requests)\n")
+        print("| Part | Version | " + " | ".join(z[6:] for z in zooms) + " |")
+        print("|---|---|" + "---|" * len(zooms))
+        for s in STATES:
+            for name, runs in versions.items():
+                states = [r[s] for r in runs if s in r]
+                if states:
+                    print(f"| {NAMES[s]} | {name} | " + " | ".join(f"{spread([x['kinds'].get(z, [0, 0])[1] / 1e3 for x in states])} ({spread([x['kinds'].get(z, [0, 0])[0] for x in states])})" for z in zooms) + " |")
 
     print("\n### Whole run\n")
     print("| Version | Minutes | UID down | UID up | Android's count down | yabrp API down | Map sockets down | Parts and 52 B a packet / UID | CPU s | Restarted |")
