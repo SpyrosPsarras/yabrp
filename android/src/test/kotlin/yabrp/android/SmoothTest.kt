@@ -221,7 +221,7 @@ class SmoothTest {
         return times
     }
 
-    class Result(val pauseMs: Double, val jumpM: Double, val jumpPx: Double, val turnDeg: Double, val worstM: Double, val p95M: Double, val back: Int, val fps: Double, val standing: Int)
+    class Result(val pauseMs: Double, val jumpM: Double, val jumpPx: Double, val turnDeg: Double, val worstM: Double, val p95M: Double, val back: Int, val fps: Double, val standing: Int, val lineM: Double)
 
     private fun gauss(random: Random, sigma: Double) = random.nextGaussian() * sigma
 
@@ -245,6 +245,17 @@ class SmoothTest {
         var movingMs = 0.0
         var standing = 0
         val standStart = car.indexOfFirst { it.second == 0.0 } * 10.0
+        // The line of the road as the map draws it: a new scene from the place that the trip knows, which gets a position each 5 s,
+        // each 500 m, at the turn and with a new plan half way. Between two scenes it is cut at the arrow, at most each 80 ms.
+        val whole = line.map { it.lat to it.lon }
+        var trip: LatLon? = null
+        var tripAt = -10_000L
+        var sceneKey: Any? = null
+        var near = emptyList<Pair<Double, Double>>()
+        var lineStart: LatLon? = null
+        var nearAt = 0L
+        var nearFrom: LatLon? = null
+        var lineGap = 0.0
         var t = 0.0
         while (t < endMs - 20) {
             t += vsyncMs
@@ -255,6 +266,20 @@ class SmoothTest {
                 val (x, y) = road.place(s)
                 val noisy = place(x + gauss(random, noiseM) to y + gauss(random, noiseM))
                 arrow.fix(now, noisy, max(0.0, v + gauss(random, 0.3)), if (v > 1) (road.heading(s) + gauss(random, 3.0)).mod(360.0) else null, late)
+                if (now - tripAt >= 4_500) {
+                    trip = noisy
+                    tripAt = now
+                    val key = listOf((s / 500).toInt(), s > road.length - 900, now > endMs / 2)
+                    if (key != sceneKey) {
+                        sceneKey = key
+                        near = (whole.from(noisy) ?: whole).splitAt(3_000.0).first
+                        // As LibreMap.fill: the new line is cut at the arrow at once.
+                        val at = drawn?.first ?: noisy
+                        lineStart = near.under(at, noisy).first().let { LatLon(it.first, it.second) }
+                        near = near.from(at, anywhere = false) ?: near
+                        nearAt = now
+                    }
+                }
             }
             val (s, v) = car[(now / 10).toInt().coerceIn(0, car.lastIndex)]
             val real = place(road.place(s))
@@ -280,6 +305,12 @@ class SmoothTest {
                     }
                 }
                 drawn = shown
+                if (near.size > 1 && nearAgain(now - nearAt, nearFrom, shown.first)) {
+                    nearAt = now
+                    nearFrom = shown.first
+                    lineStart = near.under(shown.first, trip ?: shown.first).first().let { LatLon(it.first, it.second) }
+                    near = near.from(shown.first, anywhere = false) ?: near
+                }
                 if (v > 0.5) frames++
                 if (t > standStart + standS * 1000 - 5_000 && t < standStart + standS * 1000 && v == 0.0) {
                     standing++
@@ -291,10 +322,11 @@ class SmoothTest {
             if (lastMove > 0 && t - movingSince > 6_000) {
                 pause = max(pause, t - lastMove)
                 drawn?.let { off += distanceM(it.first, real) }
+                drawn?.let { a -> lineStart?.let { lineGap = max(lineGap, distanceM(a.first, it)) } }
             }
         }
         off.sort()
-        return Result(pause, jumpM, jumpPx, turn, off.last(), off[(off.size * 0.95).toInt()], back, frames / (movingMs / 1000), standing)
+        return Result(pause, jumpM, jumpPx, turn, off.last(), off[(off.size * 0.95).toInt()], back, frames / (movingMs / 1000), standing, lineGap)
     }
 
     private val speeds = listOf(30.0, 50.0, 90.0, 120.0)
@@ -302,11 +334,11 @@ class SmoothTest {
 
     private fun table(name: String, arrow: () -> Arrow): Map<Pair<Double, String>, Result> {
         val all = LinkedHashMap<Pair<Double, String>, Result>()
-        val text = StringBuilder("| $name | Largest pause, ms | Largest jump, m | px | Turn in a frame, ° | Off the true place, worst m | 95% m | Backwards | Frames a second | Frames while standing |\n|---|---|---|---|---|---|---|---|---|---|\n")
+        val text = StringBuilder("| $name | Largest pause, ms | Largest jump, m | px | Turn in a frame, ° | Off the true place, worst m | 95% m | Backwards | Frames a second | Frames while standing | Line from the arrow, worst m |\n|---|---|---|---|---|---|---|---|---|---|---|\n")
         for (kmh in speeds) for (kind in rhythms) {
             val r = drive(arrow(), kmh, kind)
             all[kmh to kind] = r
-            text.append("| ${kmh.toInt()} km/h, $kind | ${r.pauseMs.toInt()} | ${"%.1f".format(r.jumpM)} | ${"%.0f".format(r.jumpPx)} | ${"%.1f".format(r.turnDeg)} | ${"%.0f".format(r.worstM)} | ${"%.1f".format(r.p95M)} | ${r.back} | ${"%.0f".format(r.fps)} | ${r.standing} |\n")
+            text.append("| ${kmh.toInt()} km/h, $kind | ${r.pauseMs.toInt()} | ${"%.1f".format(r.jumpM)} | ${"%.0f".format(r.jumpPx)} | ${"%.1f".format(r.turnDeg)} | ${"%.0f".format(r.worstM)} | ${"%.1f".format(r.p95M)} | ${r.back} | ${"%.0f".format(r.fps)} | ${r.standing} | ${"%.1f".format(r.lineM)} |\n")
         }
         File("build").mkdirs()
         File("build/smooth-$name.md").writeText(text.toString())
@@ -331,6 +363,8 @@ class SmoothTest {
             assertTrue("$name: ${r.standing} frames while it stands", r.standing <= 1)
             assertTrue("$name: ${r.jumpPx} px in one frame", r.jumpPx <= 12)
             assertTrue("$name: ${r.fps} frames a second", r.fps in 20.0..31.0)
+            // Under the arrow, which is 44 dp wide.
+            assertTrue("$name: the line begins ${r.lineM} m from the arrow", r.lineM <= 3)
             val old = before.getValue(case)
             assertTrue("$name: ${r.p95M} m off, before ${old.p95M}", r.p95M < old.p95M)
         }

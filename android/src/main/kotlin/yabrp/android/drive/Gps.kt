@@ -48,7 +48,9 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
     fun start() {
         if (listener != null) return
         val providers = manager.allProviders
-        val source = listOf("fused", LocationManager.GPS_PROVIDER).firstOrNull { it in providers } ?: return
+        // GPS itself, with the speed that it measures. Asked for a position each second while GPS gave one each 1 to 5 s, the fused
+        // provider of the emulator said 180 km/h and wrong directions for a car at 100.
+        val source = listOf(LocationManager.GPS_PROVIDER, "fused").firstOrNull { it in providers } ?: return
         this.source = source
         val new = LocationListenerCompat(::fix)
         listener = new
