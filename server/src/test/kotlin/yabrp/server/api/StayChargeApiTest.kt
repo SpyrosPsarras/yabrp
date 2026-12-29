@@ -56,8 +56,8 @@ class StayChargeApiTest {
         override suspend fun weather(points: List<LatLon>, times: List<Instant>) = points.map { Weather(10.0, 0.0, 0.0, 0.0) }
     }
 
-    private fun server(test: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
-        ChargerStore(database).replace("NO", listOf(charger))
+    private fun server(chargers: List<Charger> = listOf(charger), test: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
+        ChargerStore(database).replace("NO", chargers)
         val world = externalSources(database, fake)
         application { module(database, fake, ExternalSources(world.routes, world.elevation, weather, world.places), clock = { now }) }
         test()
@@ -119,5 +119,25 @@ class StayChargeApiTest {
         // Another charger, said the driver. The lunch stays.
         val other = post("/plans/${made.id}/replan", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":60,"without":["${charger.id}"]}""").read<PlanResponse>()
         assertEquals(null, other.plan.stops.single { it.name == "Lunch" }.walkM)
+    }
+
+    @Test
+    fun `another charger near the lunch takes the place of the first, and one far away is a stop of its own`() {
+        fun more(id: String, lon: Double) = charger.copy(id = id, name = id, position = LatLon(60.5, lon))
+        val others = listOf(more("test:west", 10.8950), more("test:far", 10.93))
+        server(listOf(charger) + others) {
+            val made = post("/plans", body(""","chargeNear":{"chargerId":"${charger.id}"}""")).read<PlanResponse>()
+            val line = decodePolyline(made.plan.polyline)
+            val here = line[line.size / 5]
+            suspend fun instead(other: Charger) = post(
+                "/plans/${made.id}/replan?why=others",
+                """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":60,"without":["${charger.id}"],"via":{"lat":${other.position.lat},"lon":${other.position.lon},"label":"${other.name}","chargeHere":true,"chargeNear":{"chargerId":"${other.id}"}}}""",
+            ).read<PlanResponse>().plan.stops
+            val near = instead(others[0])
+            assertEquals(listOf("Your position", "Lunch", "Cabin"), near.map { it.name })
+            assertEquals("test:west" to distanceM(lunch, others[0].position).roundToInt(), near[1].run { charger?.id to walkM })
+            assertEquals(65.0, near[1].stayMinutes)
+            assertEquals(listOf("test:far", "Lunch"), instead(others[1]).map { it.name }.subList(1, 3))
+        }
     }
 }

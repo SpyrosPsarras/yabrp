@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import yabrp.android.chargesNear
 import yabrp.android.App
 import yabrp.android.CarBattery
 import yabrp.android.Guidance
@@ -38,6 +39,7 @@ import yabrp.shared.api.Position
 import yabrp.shared.api.RoadRequest
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.encodePolyline
+import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
 import kotlin.math.max
@@ -230,9 +232,11 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
 
     fun goTo(found: FoundCharger) {
-        val missing = elsewhere.value?.missing?.charger?.id
+        val missing = elsewhere.value?.missing
         elsewhere.value = null
-        live.goNow(Stop(found.lat, found.lon, found.charger.name, chargeHere = true), missing)
+        // Near a place where the driver stays, the server only changes the charger when the walk is still short.
+        val near = ChargeNear(found.charger.id, found.charger.plug).takeIf { missing?.chargesNear == true }
+        live.goNow(Stop(found.lat, found.lon, found.charger.name, chargeHere = true, chargeNear = near), missing?.charger?.id)
     }
 
     /** Fixes in a row beside the road of the plan. */

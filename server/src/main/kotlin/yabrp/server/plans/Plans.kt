@@ -19,6 +19,7 @@ import yabrp.server.planner.Drive
 import yabrp.server.planner.ElevationSource
 import yabrp.server.planner.Landing
 import yabrp.server.planner.LatLon
+import yabrp.server.planner.NEAR_STOP_M
 import yabrp.server.planner.Planned
 import yabrp.server.planner.Planner
 import yabrp.server.planner.Replan
@@ -230,7 +231,7 @@ class Plans(
             val landing = trip.drive?.landing(driven)
             val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
             val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
-            val via = request.via?.let { place(old, it) }
+            val via = request.via?.let { place(old, it, request.without) }
             Triple(listOf(here) + listOfNotNull(via) + stopsAhead(old, driven, request).filterNot { stop -> via?.let { distanceM(LatLon(it.lat, it.lon), LatLon(stop.lat, stop.lon)) < SAME_PLACE_M } == true } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
         }
         val wishes = old.trace.request.preferences
@@ -248,12 +249,17 @@ class Plans(
         return response
     }
 
-    /** The app knows the charger near a stop and not the user's place, so [via] gets the place back. */
-    private fun place(old: Saved, via: Stop): Stop {
+    /**
+     * The app knows the charger near a stop and not the user's place, so [via] gets the place back. In place of a charger in [without]
+     * it can be another one that is a short walk from the same place. One further away is a charge stop of its own.
+     */
+    private fun place(old: Saved, via: Stop, without: Set<String>): Stop {
         val near = via.chargeNear?.chargerId ?: return via
         val stops = old.trace.request.stops
         val planned = old.response.plan.stops.filter { it.kind == StopKind.STOP }
-        return stops.subList(1, stops.lastIndex).zip(planned).firstOrNull { (_, visit) -> visit.walkM != null && visit.charger?.id == near }?.first?.copy(chargeNear = via.chargeNear) ?: via
+        return stops.subList(1, stops.lastIndex).zip(planned).firstOrNull { (stop, visit) ->
+            visit.walkM != null && (visit.charger?.id == near || visit.charger?.id in without && distanceM(LatLon(stop.lat, stop.lon), LatLon(via.lat, via.lon)) <= NEAR_STOP_M)
+        }?.first?.copy(chargeNear = via.chargeNear) ?: via
     }
 
     /** The user's stops between here and the destination. A charger near a stop that the plan chose stays, so the stop does not jump. */
