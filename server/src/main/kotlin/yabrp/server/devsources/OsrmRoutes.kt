@@ -232,8 +232,9 @@ class OsrmRoutes(
 
     private suspend fun ask(waypoints: List<LatLon>, direction: String): Route {
         val places = waypoints.joinToString(";") { "${it.lon},${it.lat}" }
+        // The car stops at each waypoint, so it can turn round there.
         val reply = server.get(
-            "$url/route/v1/driving/$places?overview=false&steps=true&geometries=polyline&annotations=duration,distance$direction",
+            "$url/route/v1/driving/$places?overview=false&steps=true&geometries=polyline&annotations=duration,distance&continue_straight=false$direction",
         )
         return orFail(NAME) { read(reply).first() }
     }

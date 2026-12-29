@@ -87,6 +87,14 @@ class DevSourcesTest {
     }
 
     @Test
+    fun `the car may turn round where it stops`() {
+        runBlocking { OsrmRoutes(http(osrmReply())).route(listOf(oslo, trondheim)) }
+
+        // It parks at a charger. Without this the way out of a rest area was 8 minutes longer.
+        assertEquals("false", requests.single().url.parameters["continue_straight"])
+    }
+
+    @Test
     fun `an OSRM route becomes legs and steps, with one line through all of them`() {
         val route = runBlocking { OsrmRoutes(http(osrmReply())).route(listOf(oslo, trondheim)) }
 
