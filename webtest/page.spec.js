@@ -314,6 +314,26 @@ test('learns the charging speed, and resets it', async ({ page, request }) => {
   await expect.poll(async () => (await call(request, `/vehicles/${egolf}/settings`)).charge).toBeNull()
 })
 
+test('a charger chosen by hand that needs seconds or nothing says so', async ({ page }) => {
+  // The server's answer with two such stops, as a charger chosen by hand can give.
+  await page.route('**/api/v1/plans', async route => {
+    const response = await route.fetch(), json = await response.json(), [few, none] = json.plan.stops.filter(stop => stop.charger)
+    Object.assign(few, { arrivalPercent: 49.4, departurePercent: 50.2, chargeMinutes: 0.4 })
+    Object.assign(none, { arrivalPercent: 61, departurePercent: 61, chargeMinutes: 0 })
+    await route.fulfill({ response, json })
+  })
+  await before(page, [places.oslo, places.trondheim])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  const stops = page.locator('.stops .card.stop').filter({ hasText: 'Test network' })
+  await expect(stops.first()).toContainText('49% to 50%< 1 min', { timeout: 45_000 })
+  await expect(stops.nth(1)).toContainText('61%No charge')
+  await expect(stops.first()).not.toContainText('0 min')
+  await stops.first().scrollIntoViewIfNeeded()
+  await picture(page, 'charge-seconds')
+})
+
 test('chargers on the way: places nearby, the filter Food nearby, and a charger of unknown power', async ({ page }) => {
   await before(page, [places.oslo, places.lillehammer])
   await page.goto('/')
@@ -336,6 +356,8 @@ test('chargers on the way: places nearby, the filter Food nearby, and a charger 
   const stop = page.locator('.stops .card.stop').filter({ hasText: 'Charger 40' })
   await expect(stop).toBeVisible({ timeout: 45_000 })
   await stop.click()
+  // Chosen by hand, it charges from 49% to 50%, which is never "0 min".
+  await expect(page.locator('#body .grid')).not.toContainText(/(^|\D)0 min/)
   await expect(page.locator('#body .facts').first()).toContainText('Food')
   await expect(page.locator('#body')).toContainText('Places nearby')
   await picture(page, 'stop-places')
