@@ -301,9 +301,12 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 | File | Holds |
 |---|---|
 | `LibreMap.kt` | MapLibre with the free maps of OpenFreeMap. The Vulkan build, because the OpenGL one shows no labels on our emulator. While the map follows the car, the car is a view on top of it, because the map draws a moved marker some frames after a moved camera |
+| `Glide.kt` | The arrow between two positions: along the road with the last speed, or straight on with its direction, slower before a sharp turn that the car may not take, and never backwards. `SmoothTest` plays made-up positions in the rhythms of a phone, frame by frame, and writes its numbers to `android/build/smooth-*.md` |
 | `assets/map-night.json` | Our night look for it |
 | `WebMap.kt`, `assets/webmap.js` | Google's website in a WebView. The script reads where the map pictures are and draws the route above them. The app moves the map only by touch, because each load brings back Google's "open the app?" page. The user answers Google's questions, never the app |
 | `OsrmTurns.kt` (server), `drive/Turns.kt` | The turns of the road server, in words, with lanes, and Android's voice. After leaving the road the drive asks for a new plan by itself |
+
+While a yabrp screen shows, on the phone or in the car, Android gives a position each second, for the arrow. The trip, the turns and the samples to the server keep one each 5 seconds, as their rules expect (`Gps.kt`). The map draws at most 30 frames a second, and none while nothing moves. Its zoom changes in steps of the speed, a few km/h past each edge, because a zoom that moves all the time loads the same place at each level of the tiles.
 
 `yabrp.stats` in the page counts slow frames and wrong places. The demo drive at 1x speaks the turns.
 

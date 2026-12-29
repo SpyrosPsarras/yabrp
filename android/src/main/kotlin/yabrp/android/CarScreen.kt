@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import yabrp.android.drive.DriveScreen
 import yabrp.android.drive.DriveState
+import yabrp.android.drive.Fix
 import yabrp.android.drive.atCharger
 import yabrp.android.drive.driveGoal
 import yabrp.android.drive.driveScene
@@ -79,7 +80,6 @@ import yabrp.android.drive.minutesToNext
 import yabrp.android.drive.rounded
 import yabrp.android.drive.turnBitmap
 import yabrp.shared.api.PlanResponse
-import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.Turn
 
 class CarService : CarAppService() {
@@ -457,6 +457,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
     private var stable: Rect? = null
     private var following = false
     private var car: Pair<Double, Double>? = null
+    private var fix: Fix? = null
 
     /** The drive that the map shows, null for the plan. */
     private var live: DriveState? = null
@@ -580,12 +581,13 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         draw()
     }
 
-    /** The car on the sketch. Google's map draws it by itself. */
-    fun car(position: LatLon?) {
+    /** Each position of GPS. Google's map draws the car by itself. */
+    fun car(position: Fix?) {
         keyless?.pace = live?.let { (it.speedKmh ?: 0.0) to carContext.driving.turn.value?.takeIf { turn -> turn.turn != null }?.metres }
+        fix = position
         car = position?.let { it.lat to it.lon }
         sketch?.car = car
-        keyless?.car(car, following)
+        keyless?.car(position, following)
     }
 
     fun follow(on: Boolean) {
@@ -595,7 +597,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
 
     @SuppressLint("MissingPermission") // Guidance runs only with the permission.
     fun camera() {
-        keyless?.let { if (following && car != null) it.car(car, true) else { it.car(car, false); it.fit(places()) } }
+        keyless?.let { if (following && fix != null) it.car(fix, true) else { it.car(fix, false); it.fit(places()) } }
         val ready = map ?: return
         val size = container ?: return
         if (following) ready.followMyLocation(GoogleMap.CameraPerspective.TILTED)

@@ -61,7 +61,8 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         }
         // shortcut: a new screen for each 10 m near a turn. A real car counts them, so that needs a look.
         lifecycleScope.launch { driving.turn.map { it?.run { turn to rounded(metres) } }.distinctUntilChanged().collect { invalidate() } }
-        lifecycleScope.launch { driving.live.state.map { it.position }.distinctUntilChanged().collect(map::car) }
+        // Every position of GPS, so that the arrow moves at every frame.
+        lifecycleScope.launch { driving.place.collect(map::car) }
         lifecycleScope.launch { driving.live.state.distinctUntilChanged { a, b -> a.sceneKey() == b.sceneKey() }.collect { map.drive(it.takeIf { state -> state.running }) } }
         lifecycleScope.launch { driving.live.state.map { state -> Triple(state.news?.run { Triple(kind, stopIndex, sinceUtc) }, state.offer?.response?.id, state.urgency?.level) }.distinctUntilChanged().collect { warn() } }
         lifecycleScope.launch { driving.live.state.map { it.message }.distinctUntilChanged().collect { it?.let(::tell) } }
