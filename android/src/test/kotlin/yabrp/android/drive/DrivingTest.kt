@@ -102,6 +102,8 @@ class DrivingTest {
         driving.end()
         wait(1.0)
         services.forEach { it.destroy() }
+        // The dongle is one for the whole app.
+        driving.dongle.show(sample = null)
     }
 
     private fun allow() {
@@ -357,6 +359,29 @@ class DrivingTest {
         // Every 50 m from 1 km to the turn, as fast as a car at 90 km/h.
         for (step in 0 until 19) goTo(49.0 + step * 0.05)
         assertTrue("${LiveService.posts - posts} posts", LiveService.posts - posts in 3..6)
+    }
+
+    @Test
+    fun `while the car says that it charges GPS is slow, and fast again when it stops, moves or says nothing`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        wait(0.1)
+        fun charges(on: Int) {
+            driving.dongle.show(LiveSample(System.currentTimeMillis() / 1000.0, 50.0, speed = 0.0, isCharging = on))
+            wait(0.1)
+        }
+        assertEquals(EVERY_MS, driving.gpsEveryMs)
+        charges(1)
+        assertEquals(CHARGING_EVERY_MS, driving.gpsEveryMs)
+        wait(75.0)
+        assertEquals("no value of the car for longer than its rhythm", EVERY_MS, driving.gpsEveryMs)
+        charges(1)
+        assertEquals(CHARGING_EVERY_MS, driving.gpsEveryMs)
+        charges(0)
+        assertEquals("the charge is over", EVERY_MS, driving.gpsEveryMs)
+        charges(1)
+        goTo(1.0)
+        assertEquals("GPS says that it drives", EVERY_MS, driving.gpsEveryMs)
     }
 
     @Test

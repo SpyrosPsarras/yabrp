@@ -53,6 +53,9 @@ val Context.driving get() = (applicationContext as App).driving
 /** Samples go to the server this often. Each call wakes the radio of the phone (docs/measuring.md). */
 internal const val FLUSH_MS = 30_000L
 
+/** A value of the car that says it charges counts this long. */
+private const val CHARGE_VALUE_S = 70.0
+
 /** So long the screen stays on when the car stands. */
 private const val SCREEN_MS = 10 * 60_000L
 
@@ -71,6 +74,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         if (oneMoreTry.now(dongle.state.value, sample, accuracyM)) dongle.retry()
     }
     private val notifier = Notifier(app)
+
+    /** For tests: the time between two positions now. */
+    internal val gpsEveryMs get() = gps.everyMs
 
     /** PROTOTYPE. Turns without Google. Null when Google guides, or the plan has no turns. */
     val turn = MutableStateFlow<NextTurn?>(null)
@@ -376,6 +382,16 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                     live.tick(utc())
                 }
             }
+        }
+        scope.launch {
+            // A car that charges cannot drive, so GPS may be slow until its next value: the dongle reads a charge every 30 s (DC) or 60 s (AC).
+            combine(trip, dongle.sample) { running, sample -> sample?.takeIf { running && it.isCharging == 1 && (it.speed ?: 0.0) < 1 }?.let { (it.utc ?: 0.0) + CHARGE_VALUE_S - utc() } ?: 0.0 }
+                .collectLatest { leftS ->
+                    gps.charging(leftS > 0)
+                    if (leftS <= 0) return@collectLatest
+                    delay((leftS * 1000).toLong())
+                    gps.charging(false)
+                }
         }
         val reading = dongle.state.map { it == DongleState.Reading }.distinctUntilChanged()
         val busy = combine(trip, reading) { running, reads -> running to reads }.distinctUntilChanged()
