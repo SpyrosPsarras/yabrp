@@ -1,6 +1,7 @@
 // The planning page in a browser, against the server of server.js. Nothing leaves this machine: the map library comes from
 // node_modules, and the map pictures are empty.
 const base = require('@playwright/test')
+const { readFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { CODE, UNKNOWN } = require('./server')
 
@@ -156,6 +157,17 @@ test('opens a trip link, and a link that only shows the plan', async ({ page, br
   await expect(page.locator('.stops .card.stop').first()).toContainText('70%')
 
   await page.getByRole('button', { name: 'Share' }).click()
+  // The plan for other apps: Google Maps with the stops, the calendar and text.
+  const share = page.getByRole('dialog', { name: 'Share this trip' })
+  await expect(share.getByRole('link', { name: /Google Maps/ })).toHaveAttribute('href', /^https:\/\/www\.google\.com\/maps\/dir\/\?api=1&travelmode=driving&origin=59\.911\d*%2C10\.75\d*&destination=\d+\.\d{6}%2C\d+\.\d{6}&waypoints=/)
+  await picture(page, 'share')
+  const download = page.waitForEvent('download')
+  await share.getByRole('button', { name: 'Calendar' }).click()
+  const calendar = readFileSync(await (await download).path(), 'utf8').replace(/\r\n /g, '')
+  expect(calendar).toContain('SUMMARY:Drive to Trondheim (fake)')
+  expect(calendar).toMatch(/DESCRIPTION:\d\d:\d\d  Oslo \(fake\)  70%\\n\d\d:\d\d  Charger \d+  \d+% to \d+%\\, \d+ min\\n/)
+  await share.getByRole('button', { name: 'Copy the plan as text' }).click()
+  await expect(page.locator('#live')).toHaveText('Copied')
   await page.getByRole('button', { name: 'A link that only shows this plan' }).click()
   await page.getByRole('button', { name: 'Make the link' }).click()
   const link = await page.getByLabel('The new link').inputValue()
