@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
 import yabrp.android.drive.AT_STOP_M
+import yabrp.android.drive.CardText
 import yabrp.android.drive.DriveState
 import yabrp.android.drive.askThenDrive
 import yabrp.android.drive.atCharger
@@ -228,7 +229,7 @@ fun ShareDrive(live: DriveState) {
 
 /** Why there is no turn on the screen, and the way back. */
 @Composable
-fun OtherLeads(google: Boolean, stale: Boolean, send: () -> Unit, show: () -> Unit, own: () -> Unit) {
+fun OtherLeads(google: Boolean, stale: Boolean, send: () -> Unit, show: () -> Unit, own: () -> Unit) = CardText {
     val c = LocalColours.current
     CardBox(color = c.card) {
         Row(Modifier.padding(bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -236,7 +237,7 @@ fun OtherLeads(google: Boolean, stale: Boolean, send: () -> Unit, show: () -> Un
             Text(if (stale) "New stops" else if (google) "Google Maps leads" else "Another app leads", Modifier.weight(1f), c.text, style = Type.title)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (google) WideButton(if (stale) "Send to Maps" else "Open", Modifier.weight(1f), main = true, tap = if (stale) send else show)
+            if (google) WideButton(if (stale) "Send" else "Open", Modifier.weight(1f), main = true, tap = if (stale) send else show)
             WideButton("Use yabrp", Modifier.weight(1f), tap = own)
         }
     }

@@ -92,20 +92,21 @@ private const val SHORT_NAME = 14
 /** "6 × 300 kW". */
 fun plugsAndPower(charger: PlanCharger) = listOfNotNull(charger.plugs?.let { "$it ×" }, "${charger.powerKw.roundToInt()} kW").joinToString(" ")
 
-/** No turn is left: this way to the charger. After driving past it the arrow turns back. */
+/** No turn is left: this way to the charger. After driving past it the arrow turns back. [compact] in the narrow column of a wide screen. */
 @Composable
-fun GoalCard(goal: Goal, missed: Boolean) = CardText {
+fun GoalCard(goal: Goal, missed: Boolean, compact: Boolean = false) = CardText {
+    val icon = if (compact) 64.dp else 96.dp
     val c = LocalColours.current
     Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(if (missed) c.bad else c.accent).semantics(mergeDescendants = true) { contentDescription = (if (missed) "You passed the charger, turn back. " else "Charge here. ") + "${goal.stop.name}, ${goal.where()}" + goal.stop.walkM?.let { ". Then walk $it m" }.orEmpty() }) {
         val ink = if (missed) c.badInk else c.onAccent
         Row(Modifier.padding(12.dp, 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            if (missed) Image(remember(ink) { turnBitmap(Turn(0.0, "", "turn", "uturn"), 280, ink.toArgb()).asImageBitmap() }, null, Modifier.size(96.dp))
-            else Icon(painterResource(R.drawable.ic_zap), null, Modifier.size(96.dp).padding(8.dp), ink)
+            if (missed) Image(remember(ink) { turnBitmap(Turn(0.0, "", "turn", "uturn"), 280, ink.toArgb()).asImageBitmap() }, null, Modifier.size(icon))
+            else Icon(painterResource(R.drawable.ic_zap), null, Modifier.size(icon).padding(8.dp), ink)
             Column(Modifier.weight(1f)) {
-                Text(glance(goal.metres), color = ink, style = Type.title.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+                Text(glance(goal.metres), color = ink, style = distance(compact), maxLines = 1)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (missed) Sign(R.drawable.ic_zap, ink, 26.dp)
-                    Text(chargerName(goal.stop), color = ink, style = SIGN, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(chargerName(goal.stop), color = ink, style = if (compact) SIGN_SMALL else SIGN, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 goal.stop.walkM?.let { NearCharge(goal.stop.charger!!, it, ink, ink) }
             }
@@ -123,7 +124,7 @@ fun GuessCard() = Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape
 
 /** The largest letters of Android would push the arrow off this card, and its numbers are large already. */
 @Composable
-private fun CardText(content: @Composable () -> Unit) = LocalDensity.current.let { CompositionLocalProvider(LocalDensity provides Density(it.density, it.fontScale.coerceAtMost(1.3f)), content = content) }
+internal fun CardText(content: @Composable () -> Unit) = LocalDensity.current.let { CompositionLocalProvider(LocalDensity provides Density(it.density, it.fontScale.coerceAtMost(1.3f)), content = content) }
 
 /** The number of a road, as on its signs. */
 @Composable
@@ -138,9 +139,10 @@ fun glance(metres: Double) = if (metres >= 9_950) "${(metres / 1000).roundToInt(
 /** What stands on the sign: the place, or the name of a road without a number. */
 fun sign(turn: Turn): String? = turn.toward ?: turn.street ?: if (turn.road != null) null else turn.text.substringBefore(" toward the charger ").substringAfter(" toward ", "").ifEmpty { turn.text.substringBefore(" toward the charger ").substringAfter(" onto ", "") }.substringBefore(". ").ifEmpty { null }
 
-/** The next turn, at the top of the map. For a glance: an arrow, how far, and the sign. The whole sentence is for the voice. */
+/** The next turn, at the top of the map. For a glance: an arrow, how far, and the sign. The whole sentence is for the voice. [compact] in the narrow column of a wide screen. */
 @Composable
-fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier) = CardText {
+fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier, compact: Boolean = false) = CardText {
+    val sign = if (compact) SIGN_SMALL else SIGN
     val c = LocalColours.current
     val turn = next.turn
     val close = turn != null && next.metres < CLOSE_M
@@ -157,15 +159,16 @@ fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier) = CardText {
         }
         val shown = if (next.far) Turn(turn.lineM, "", "straight") else turn
         Row(Modifier.padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Image(remember(shown, ink) { turnBitmap(shown, 280, ink).asImageBitmap() }, null, Modifier.size(if (next.far) 72.dp else 96.dp))
+            Image(remember(shown, ink) { turnBitmap(shown, 280, ink).asImageBitmap() }, null, Modifier.size(if (compact) 64.dp else if (next.far) 72.dp else 96.dp))
             Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
-                Text(glance(next.metres), color = color, style = Type.title.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+                Text(glance(next.metres), color = color, style = distance(compact), maxLines = 1)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     val words = if (next.far) null else sign(turn)
-                    if (next.far) Text(if (next.follow != null) "Follow" else "Straight on", color = color, style = SIGN)
-                    turn.exitNumber?.takeUnless { next.far }?.let { Text("Exit $it", color = color, style = SIGN, maxLines = 1) }
-                    (if (next.far) next.follow else turn.road)?.let { Shield(it) }
-                    words?.let { Text(it, color = color, style = SIGN, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    if (next.far) Text(if (next.follow != null) "Follow" else "Straight on", color = color, style = sign, maxLines = 1)
+                    // The road number stays whole, and the words get shorter.
+                    turn.exitNumber?.takeUnless { next.far }?.let { Text("Exit $it", Modifier.weight(1f, fill = false), color, style = sign, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    (if (next.far) next.follow else turn.road)?.let { Shield(it, if (compact) 24 else 30) }
+                    words?.let { Text(it, Modifier.weight(1f, fill = false), color, style = sign, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
         }
@@ -196,4 +199,7 @@ fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier) = CardText {
 }
 
 private val SIGN = Type.title.copy(fontSize = 25.sp, lineHeight = 32.sp)
+private val SIGN_SMALL = Type.title.copy(fontSize = 20.sp, lineHeight = 26.sp)
+
+private fun distance(compact: Boolean) = Type.title.copy(fontSize = if (compact) 34.sp else 44.sp, lineHeight = if (compact) 38.sp else 48.sp, fontWeight = FontWeight.Bold)
 private const val CLOSE_M = 1_000.0

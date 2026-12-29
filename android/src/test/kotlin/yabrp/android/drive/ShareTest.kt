@@ -56,7 +56,8 @@ class ShareTest {
         for (from in listOf("fused", "gps")) gps.simulateLocation(Location(from).apply {
             latitude = here.lat; longitude = here.lon; accuracy = 5f; speed = 25f; time = System.currentTimeMillis(); elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
         })
-        wait(1.0)
+        // The trip takes one position in 5 seconds.
+        wait(5.0)
     }
 
     private fun stop(i: Int) = PlanStop(StopKind.STOP, "Stop $i", 60.0 + i, 10.0, 0.0, 0.0, 50.0)

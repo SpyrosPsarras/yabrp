@@ -85,7 +85,7 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 
 This is what ABRP's app does, and yabrp follows it. What is still missing is in abrp-parity.md.
 
-**On the way.** The map fills the screen, tilted, with the car in the lower third at every speed. The camera follows the car, and the car is drawn on top at a fixed place, so it cannot run away from the picture. Only the road ahead is drawn. From top to bottom:
+**On the way.** The map fills the screen, tilted, with the car low in the free part, at about four fifths, so that most of the picture is the road ahead. Faster, the map tilts more and looks further. The camera follows the car, and the car is drawn on top at a fixed place, so it cannot run away from the picture. Only the road ahead is drawn. From top to bottom:
 
 1. Turn banner: arrow, distance, road signs, exit number. When they matter: lanes, and a darker second row with the turn after this one. Bright when the turn is close, dark when it is far.
 2. Battery now in a pill at the left. Speed limit with own speed at the right.
@@ -96,7 +96,7 @@ Pulled up, the sheet has the stops, the battery with - and +, Add stop, Settings
 
 **Share in the app** is on the page of a plan and a button on the map during a drive. It opens one choice: Google Maps, or Send with Android's list of apps. The text has the stops with time, battery and charging, and a link for Google Maps. It never has the start. The link to the plan on the user's own server is a switch, off at first.
 
-**D: Google Maps can lead.** It gets the stops that are left, in their order, from where the car is, and what the plan avoids. A place where the car charges nearby is sent as that charger. Google's app takes 10 stops and a browser 4, so with more it says "First 10 of 12 stops". yabrp then gives no turns, and battery, warnings, charging and the record of the drive go on. The card at the top says "Google Maps leads". When the stops of yabrp change, or the last one that Google got is reached, it says "New stops" with Send to Maps, and the voice says it once.
+**D: Google Maps can lead.** It gets the stops that are left, in their order, from where the car is, and what the plan avoids. A place where the car charges nearby is sent as that charger. Google's app takes 10 stops and a browser 4, so with more it says "First 10 of 12 stops". yabrp then gives no turns, and battery, warnings, charging and the record of the drive go on. The card at the top says "Google Maps leads". When the stops of yabrp change, or the last one that Google got is reached, it says "New stops" with Send, and the voice says it once.
 
 **Not enough battery.** The map zooms out to the rest of the way. The road is red, the destination has a warning sign with the percent, and the proposed charger has a plus with its minutes. The sheet says what is wrong in one line, what would change in the next (plus for a new charger, minus for one that goes), then Accept above Dismiss, both over the full width. After Dismiss the road stays red, and a strip above the time names the speed that still works.
 
@@ -108,7 +108,7 @@ Pulled up, the sheet has the stops, the battery with - and +, Add stop, Settings
 
 **Charging.** Starts by itself at the charger. It says "At the charger" and the planned target, and "Charging" only when the car or a typed battery value shows it. The banner goes away. The sheet shows battery now, minutes left, a bar with the target, and a button to end. The map shows the rest of the trip: the part that the battery reaches now in the road colour with its kilometres, the rest grey, and the percent at the destination. Both change while the car charges. Pulled up: Change charger, the next stops, Search along the route.
 
-**Landscape.** Banner and sheet in a column at the left, a bit over 40% wide. Battery at the upper right, buttons and speed at the lower right.
+**Landscape.** One column at the left, a third of the width and at most 360: the turn card on top, smaller than in portrait, and the low sheet at the bottom, pulled up for more. The map has all the rest from top to bottom, with battery and speed at its top and the buttons at its lower right. The car is low in the middle of that part.
 
 **D**, where yabrp does it differently on purpose:
 

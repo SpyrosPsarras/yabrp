@@ -12,6 +12,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -57,9 +59,11 @@ class ShareCardTest {
         }
         picture(name)
         app.onNodeWithText("Google Maps").assertIsDisplayed()
-        app.onNodeWithText("Send").assertIsDisplayed().performClick()
+        // The first one is on the card above.
+        val send = app.onAllNodesWithText("Send").onLast()
+        send.assertIsDisplayed().performClick()
         app.onNodeWithText("With plan link").assertIsOff().performClick()
-        app.onNodeWithText("Send").performClick()
+        send.performClick()
         assertEquals("the address of the server goes only with the switch on", listOf(false, true), sent)
     }
 
