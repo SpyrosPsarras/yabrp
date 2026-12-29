@@ -231,6 +231,26 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `a drive that ended while the network changed does not ask again with its position`() {
+        for (ends in listOf(false, true)) {
+            var asked = 0
+            replan = {
+                if (asked++ == 0) {
+                    if (ends) drive.stop()
+                    yabrp.android.networkChanged("another one")
+                }
+                200 to json.encodeToString(newPlan(it))
+            }
+            yabrp.android.networkChanged("one")
+            demo(roadPlan(), DemoKind.NORMAL, 10.0)
+            drive.replan()
+            main.idle()
+            assertEquals(if (ends) 1 else 2, asked)
+        }
+        yabrp.android.networkChanged(null)
+    }
+
+    @Test
     fun `after Ignore it is quiet, but not when the arrival gets clearly worse`() {
         demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
         waitFor { it.offer != null }

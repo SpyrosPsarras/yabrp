@@ -104,6 +104,35 @@ class ConsentTest {
     }
 
     @Test
+    fun `with a position each second the server still gets one in 5 seconds`() {
+        start()
+        flush()
+        server.asked.clear()
+        val places = mutableSetOf<Fix?>()
+        for (second in 1..60) {
+            val point = at(1 + second * 0.025)
+            for (provider in listOf("fused", "gps")) shadowOf(app.getSystemService(LocationManager::class.java)).simulateLocation(Location(provider).apply {
+                latitude = point.lat; longitude = point.lon; accuracy = 5f; speed = 25f; time = System.currentTimeMillis(); elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            })
+            wait(1.0)
+            places += driving.place.value
+        }
+        flush()
+        val sent = server.asked.flatMap { asked ->
+            when {
+                "/live" in asked.line -> json.decodeFromString<LiveRequest>(asked.body).samples
+                "/telemetry" in asked.line -> json.decodeFromString<List<LiveSample>>(asked.body)
+                else -> emptyList()
+            }
+        }.filter { it.lat != null }.distinct()
+        assertTrue("the arrow gets them all: ${places.size}", places.size >= 59)
+        assertTrue("${sent.size} in a minute", sent.size in 11..13)
+        // 25 m in each second.
+        val steps = sent.zipWithNext { a, b -> (kmOf(b.lat!!) - kmOf(a.lat!!)) * 1000 }
+        assertTrue("$steps", steps.all { it in 99.0..151.0 })
+    }
+
+    @Test
     fun `a request that fails after No does not bring its positions back`() {
         val outbox = Outbox()
         outbox.add("p1", LiveSample(1.0, lat = 60.0, lon = 10.0))

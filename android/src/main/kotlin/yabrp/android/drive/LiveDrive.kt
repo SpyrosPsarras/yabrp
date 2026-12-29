@@ -692,8 +692,8 @@ class LiveDrive(
     private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, why: PlanWhy, wish: (ReplanRequest) -> ReplanRequest = { it }): PlanResponse {
         val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
         try {
-            // The old network took the first question with it. The new one gets it again at once, not after the pause of a failure.
-            return try { client().replan(old.id, asked, why) } catch (e: ServerException) { if (e.code == NETWORK_CHANGED) client().replan(old.id, asked, why) else throw e }
+            // The old network took the first question with it. The new one gets it again at once, not after the pause of a failure. A drive that ended meanwhile asks nothing.
+            return try { client().replan(old.id, asked, why) } catch (e: ServerException) { if (e.code == NETWORK_CHANGED && state.value.plan === old) client().replan(old.id, asked, why) else throw e }
         } catch (e: ServerException) {
             // The server keeps plans in memory, so it forgets them when it restarts.
             val vehicle = vehicleId()
