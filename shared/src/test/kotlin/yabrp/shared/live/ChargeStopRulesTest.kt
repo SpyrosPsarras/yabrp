@@ -408,6 +408,30 @@ class ChargeStopRulesTest {
         assertEquals(StopVisit.UNSURE, t.status().visits[1])
     }
 
+    /** The phone repeats an old position 200 m away, and finds the right one in the middle of the charge. */
+    @Test
+    fun `a jump of the position alone does not end a charge`() {
+        for (speed in listOf(null, 0.0)) {
+            val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+            t.feed(1000.0, 19.8, 18.0, 30.0)
+            t.feed(1010.0, 19.8, null, speed)
+            t.feed(1012.0, null, 18.0, charging = 1)
+            repeat(10) {
+                t.feed(1015.0 + it * 5, 20.0, null, if (it == 4 && speed != null) 12.0 else speed)
+                assertFalse(t.low(), "speed $speed, ${t.status()}")
+            }
+        }
+    }
+
+    @Test
+    fun `a car that goes on from place to place does not charge`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 20.0, 18.0, 0.0)
+        t.feed(1002.0, null, 18.0, charging = 1)
+        repeat(6) { t.feed(1005.0 + it * 5, 20.12 + it * 0.12, null) }
+        assertTrue(t.low())
+    }
+
     @Test
     fun `a value typed after a long stand without values teaches nothing`() {
         val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 60.0), known = mapOf(1 to StopVisit.SKIPPED))
@@ -419,6 +443,24 @@ class ChargeStopRulesTest {
         t.add(LiveSample(3801.0, 41.0, source = "manual"))
         assertEquals(before, t.status().correction.driving, 0.01)
         assertEquals(41.0, t.status().batteryPercent, 0.1)
+    }
+
+    @Test
+    fun `GPS noise 100 m after the last place does not start the stand again`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 19.905, 18.0, 40.0)
+        for (s in 5..150 step 5) t.feed(1000.0 + s, if (s == 90) 20.007 else 20.0, 18.0, 0.0)
+        assertEquals(StopVisit.UNSURE, t.status().visits[1])
+    }
+
+    @Test
+    fun `a queue 300 m after a charge is no charger`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 40.0))
+        t.feed(1000.0, 19.9, 32.0, 90.0)
+        repeat(21) { t.feed(1005.0 + it * 30, 20.0, 32.0 + it * 0.4, 0.0) }
+        repeat(6) { t.feed(1610.0 + it * 5, 20.05 + it * 0.05, 40.0, 36.0) }
+        repeat(360) { t.feed(1640.0 + it * 5, 20.3, 40.0 - it * 0.025, 0.0) }
+        assertTrue(t.low(), "${t.status()}")
     }
 
     @Test

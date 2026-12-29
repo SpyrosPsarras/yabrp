@@ -678,7 +678,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     private fun arrivals(road: EnergyRoad, startWh: Double, correction: Correction, without: Int = -1): List<Arrival> {
         var at = along
         // Past the charger, the way back to it is on no plan.
-        val back = stops.pastStop?.let { max(0.0, (stops.away(it) ?: 0.0) * BESIDE - (stopM[it] - along)) } ?: 0.0
+        val back = stops.pastStop?.let { max(0.0, stops.away(it) * BESIDE - (stopM[it] - along)) } ?: 0.0
         var left = startWh - back * mean
         var care = 0.0
         return (nextStop()..plan.stops.lastIndex).map { i ->
@@ -786,7 +786,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val reach = if (off) null else reach(now)
         return LiveStatus(
             utc = time,
-            batteryPercent = if (live) soc!! else percent(now),
+            batteryPercent = soc?.takeIf { live } ?: percent(now),
             batteryLive = live,
             batteryAgeS = age?.toLong(),
             expectedPercent = expected(along),
@@ -852,8 +852,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
 
         // It goes on when the car gets to the next stop without a charge.
         val on = active.any { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }
-        // At the charger the next stop is always far. A warning that is on stays, and a new one waits until the car leaves.
-        if (!on && stops.isVisiting) return null
+        // At the charger the next stop is always far. A warning that is on stays, and a new one waits for the charge.
+        if (!on && stops.isQuiet) return null
         val doubt = doubt(arrival)
         /** Close to the minimum it waits for a sure estimate. Below the minimum it waits less and less, the nearer the place is. */
         fun isLow(percent: Double, limit: Double, minimum: Double, atM: Double) =
