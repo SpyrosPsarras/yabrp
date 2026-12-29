@@ -394,7 +394,8 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     fun tell(utc: Double, charges: Boolean?, parks: Boolean?, kmh: Double?) {
         time = utc
         drives(kmh)
-        if (charges != null) this.charges = charges && !isFast
+        // One speed does not end a charge, but none begins with a speed.
+        if (charges != null) this.charges = charges && !isFast && (isCharging || !drove || utc - kmhTime > FRESH_FIX_S)
         if (parks != null) this.parks = parks && !isFast
         if (parks != null) parksTime = utc
         if (charges != null) {
