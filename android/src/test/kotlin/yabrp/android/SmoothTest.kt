@@ -1,7 +1,9 @@
 package yabrp.android
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import yabrp.android.drive.Fix
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.eastM
@@ -75,6 +77,35 @@ class SmoothTest {
             drawn = LatLon(from.lat + (to.lat - from.lat) * part, from.lon + (to.lon - from.lon) * part)
             drawnHeading = (start + turn * min(1.0, part * 1.5)).mod(360.0)
             return drawn!! to drawnHeading
+        }
+    }
+
+    /** The arrow now, with the frames of the map: at most one in 30 ms, only when the picture moves by a pixel, none when nothing moves. */
+    inner class After(road: List<LatLon>) : Arrow {
+        private val glide = Glide().apply { road(road.map { it.lat to it.lon }) }
+        private var running = false
+        private var drawn: Pair<Double, Double>? = null
+        private var drawnHeading = 0.0
+        private var frameAt = -1_000L
+        private var zoom = 15.5
+
+        override fun fix(nowMs: Long, place: LatLon, speedMps: Double, headingDeg: Double?, ageMs: Long) {
+            glide.fix(nowMs, Fix(place.lat, place.lon, speedMps, headingDeg, ageMs))
+            zoom = followZoom(speedMps * 3.6 to null)
+            running = running || !glide.still
+        }
+
+        override fun frame(nowMs: Long): Pair<LatLon, Double>? {
+            if (!running) return null
+            val at = glide.at(nowMs) ?: return null
+            val place = at.lat to at.lon
+            val turned = (glide.heading - drawnHeading + 540).mod(360.0) - 180
+            running = !glide.still
+            if (drawn != null && !drawsFrame(nowMs - frameAt, shiftPx(drawn!!, place, zoom, turned, 0.0, density, 1_315.0), !running)) return null
+            drawn = place
+            drawnHeading = glide.heading
+            frameAt = nowMs
+            return at to glide.heading
         }
     }
 
@@ -190,7 +221,7 @@ class SmoothTest {
         return times
     }
 
-    class Result(val pauseMs: Double, val jumpM: Double, val jumpPx: Double, val turnDeg: Double, val worstM: Double, val p95M: Double, val back: Int, val fps: Double, val standing: Int)
+    class Result(val pauseMs: Double, val jumpM: Double, val jumpPx: Double, val turnDeg: Double, val worstM: Double, val p95M: Double, val back: Int, val fps: Double, val standing: Int, val lineM: Double)
 
     private fun gauss(random: Random, sigma: Double) = random.nextGaussian() * sigma
 
@@ -214,6 +245,17 @@ class SmoothTest {
         var movingMs = 0.0
         var standing = 0
         val standStart = car.indexOfFirst { it.second == 0.0 } * 10.0
+        // The line of the road as the map draws it: a new scene from the place that the trip knows, which gets a position each 5 s,
+        // each 500 m, at the turn and with a new plan half way. Between two scenes it is cut at the arrow, at most each 80 ms.
+        val whole = line.map { it.lat to it.lon }
+        var trip: LatLon? = null
+        var tripAt = -10_000L
+        var sceneKey: Any? = null
+        var near = emptyList<Pair<Double, Double>>()
+        var lineStart: LatLon? = null
+        var nearAt = 0L
+        var nearFrom: LatLon? = null
+        var lineGap = 0.0
         var t = 0.0
         while (t < endMs - 20) {
             t += vsyncMs
@@ -224,6 +266,20 @@ class SmoothTest {
                 val (x, y) = road.place(s)
                 val noisy = place(x + gauss(random, noiseM) to y + gauss(random, noiseM))
                 arrow.fix(now, noisy, max(0.0, v + gauss(random, 0.3)), if (v > 1) (road.heading(s) + gauss(random, 3.0)).mod(360.0) else null, late)
+                if (now - tripAt >= 4_500) {
+                    trip = noisy
+                    tripAt = now
+                    val key = listOf((s / 500).toInt(), s > road.length - 900, now > endMs / 2)
+                    if (key != sceneKey) {
+                        sceneKey = key
+                        near = (whole.from(noisy) ?: whole).splitAt(3_000.0).first
+                        // As LibreMap.fill: the new line is cut at the arrow at once.
+                        val at = drawn?.first ?: noisy
+                        lineStart = near.under(at, noisy).first().let { LatLon(it.first, it.second) }
+                        near = near.from(at, anywhere = false) ?: near
+                        nearAt = now
+                    }
+                }
             }
             val (s, v) = car[(now / 10).toInt().coerceIn(0, car.lastIndex)]
             val real = place(road.place(s))
@@ -249,6 +305,12 @@ class SmoothTest {
                     }
                 }
                 drawn = shown
+                if (near.size > 1 && nearAgain(now - nearAt, nearFrom, shown.first)) {
+                    nearAt = now
+                    nearFrom = shown.first
+                    lineStart = near.under(shown.first, trip ?: shown.first).first().let { LatLon(it.first, it.second) }
+                    near = near.from(shown.first, anywhere = false) ?: near
+                }
                 if (v > 0.5) frames++
                 if (t > standStart + standS * 1000 - 5_000 && t < standStart + standS * 1000 && v == 0.0) {
                     standing++
@@ -260,10 +322,11 @@ class SmoothTest {
             if (lastMove > 0 && t - movingSince > 6_000) {
                 pause = max(pause, t - lastMove)
                 drawn?.let { off += distanceM(it.first, real) }
+                drawn?.let { a -> lineStart?.let { lineGap = max(lineGap, distanceM(a.first, it)) } }
             }
         }
         off.sort()
-        return Result(pause, jumpM, jumpPx, turn, off.last(), off[(off.size * 0.95).toInt()], back, frames / (movingMs / 1000), standing)
+        return Result(pause, jumpM, jumpPx, turn, off.last(), off[(off.size * 0.95).toInt()], back, frames / (movingMs / 1000), standing, lineGap)
     }
 
     private val speeds = listOf(30.0, 50.0, 90.0, 120.0)
@@ -271,11 +334,11 @@ class SmoothTest {
 
     private fun table(name: String, arrow: () -> Arrow): Map<Pair<Double, String>, Result> {
         val all = LinkedHashMap<Pair<Double, String>, Result>()
-        val text = StringBuilder("| $name | Largest pause, ms | Largest jump, m | px | Turn in a frame, ° | Off the true place, worst m | 95% m | Backwards | Frames a second | Frames while standing |\n|---|---|---|---|---|---|---|---|---|---|\n")
+        val text = StringBuilder("| $name | Largest pause, ms | Largest jump, m | px | Turn in a frame, ° | Off the true place, worst m | 95% m | Backwards | Frames a second | Frames while standing | Line from the arrow, worst m |\n|---|---|---|---|---|---|---|---|---|---|---|\n")
         for (kmh in speeds) for (kind in rhythms) {
             val r = drive(arrow(), kmh, kind)
             all[kmh to kind] = r
-            text.append("| ${kmh.toInt()} km/h, $kind | ${r.pauseMs.toInt()} | ${"%.1f".format(r.jumpM)} | ${"%.0f".format(r.jumpPx)} | ${"%.1f".format(r.turnDeg)} | ${"%.0f".format(r.worstM)} | ${"%.1f".format(r.p95M)} | ${r.back} | ${"%.0f".format(r.fps)} | ${r.standing} |\n")
+            text.append("| ${kmh.toInt()} km/h, $kind | ${r.pauseMs.toInt()} | ${"%.1f".format(r.jumpM)} | ${"%.0f".format(r.jumpPx)} | ${"%.1f".format(r.turnDeg)} | ${"%.0f".format(r.worstM)} | ${"%.1f".format(r.p95M)} | ${r.back} | ${"%.0f".format(r.fps)} | ${r.standing} | ${"%.1f".format(r.lineM)} |\n")
         }
         File("build").mkdirs()
         File("build/smooth-$name.md").writeText(text.toString())
@@ -283,11 +346,96 @@ class SmoothTest {
         return all
     }
 
+    private val line get() = road.points.map(::place)
+
     @Test
-    fun `the arrow before stood still between positions`() {
+    fun `the arrow moves at every frame, near the true place, and never backwards`() {
         val before = table("before", ::Before)
         // What the owner saw on the road: with a position each 5 s the arrow stands for 4 of them.
-        assertTrue(before.getValue(50.0 to "5 s").pauseMs > 3_500)
+        check(before.getValue(50.0 to "5 s").pauseMs > 3_500)
+        val after = table("after") { After(line) }
+        for ((case, r) in after) {
+            val name = "${case.first.toInt()} km/h, ${case.second}"
+            // With 5 s between positions it waits at a turn or a roundabout exit until it knows which way the car went.
+            assertTrue("$name: a pause of ${r.pauseMs} ms", r.pauseMs <= if (case.second == "5 s" || case.second == "1 to 5 s") 2_500 else 500)
+            assertEquals("$name: backwards", 0, r.back)
+            // At most the last frame of its way to the place where the car stopped.
+            assertTrue("$name: ${r.standing} frames while it stands", r.standing <= 1)
+            assertTrue("$name: ${r.jumpPx} px in one frame", r.jumpPx <= 12)
+            assertTrue("$name: ${r.fps} frames a second", r.fps in 20.0..31.0)
+            // Under the arrow, which is 44 dp wide.
+            assertTrue("$name: the line begins ${r.lineM} m from the arrow", r.lineM <= 3)
+            val old = before.getValue(case)
+            assertTrue("$name: ${r.p95M} m off, before ${old.p95M}", r.p95M < old.p95M)
+        }
+    }
+
+    /** The arrow on a straight road, positions each [everyS] s at 50 km/h, none from [silentS]. Each frame: metres north, metres east, and whether it is a frame. */
+    private fun straight(plan: Road, everyS: Int, silentS: IntRange = IntRange.EMPTY, seconds: Int = 60): List<Triple<Double, Double, Boolean>> {
+        val glide = After(plan.points.map(::place))
+        val out = ArrayList<Triple<Double, Double, Boolean>>()
+        var t = 0.0
+        var last = 0.0 to 0.0
+        while (t < seconds * 1000) {
+            val now = t.toLong()
+            if (now % (everyS * 1000) < vsyncMs && (now / 1000).toInt() !in silentS) glide.fix(now, place(0.0 to 50 / 3.6 * now / 1000), 50 / 3.6, 0.0, 0)
+            val shown = glide.frame(now)
+            if (shown != null) last = eastM(origin, shown.first) to northM(origin, shown.first)
+            out += Triple(last.second, last.first, shown != null)
+            t += vsyncMs
+        }
+        return out
+    }
+
+    @Test
+    fun `a direction of GPS that is always north, or far off, does not turn the arrow`() {
+        val plan = Builder().run { corner(90.0); straight(3_000.0); Road(points) }
+        // The emulator says north. Its fused provider mixes that with the way, and says 300 to 345 on a road to the west.
+        for (told in listOf({ _: Int -> 0.0 }, { second: Int -> 0.0 + (second * 37) % 60 })) {
+            val glide = Glide().apply { road(plan.points.map { place(it).let { p -> p.lat to p.lon } }) }
+            for (second in 0..20) {
+                glide.fix(second * 1_000L, place(50 / 3.6 * second to 0.0).let { Fix(it.lat, it.lon, 50 / 3.6, told(second)) })
+                for (frame in 1..30) glide.at(second * 1_000L + frame * 33L)
+            }
+            assertEquals(90.0, glide.heading, 5.0)
+            assertEquals(50 / 3.6 * 21, eastM(origin, glide.at(21_000)!!), 10.0)
+        }
+    }
+
+    @Test
+    fun `not into a turn that the car does not take`() {
+        // The plan turns right at a crossing after 300 m, and the car goes straight on.
+        val plan = Builder().run { straight(300.0); corner(90.0); straight(300.0); Road(points) }
+        for (every in listOf(1, 2, 5)) {
+            val frames = straight(plan, every)
+            val into = frames.maxOf { it.second }
+            assertTrue("$every s: ${"%.1f".format(into)} m into the turn", into < 1.0)
+            assertTrue("$every s: backwards", frames.zipWithNext().none { (a, b) -> b.first < a.first - 0.05 })
+            assertTrue("$every s: on along the straight road", frames.last().first > 700)
+        }
+    }
+
+    @Test
+    fun `through a tunnel it goes on along the road for a while, then stands until the next position`() {
+        val plan = Builder().run { straight(3_000.0); Road(points) }
+        val frames = straight(plan, 1, 20 until 50)
+        fun at(seconds: Double) = frames[(seconds * 60).toInt()].first
+        val truth = { seconds: Double -> 50 / 3.6 * seconds }
+        assertEquals("on at its speed in the tunnel", truth(30.0), at(30.0), 15.0)
+        assertEquals("it stands after 15 s", at(40.0), at(48.0), 0.01)
+        assertTrue("and draws nothing then", frames.subList(38 * 60, 48 * 60).none { it.third })
+        assertTrue("never backwards", frames.zipWithNext().none { (a, b) -> b.first < a.first - 0.05 })
+        assertEquals("with the car again after it", truth(55.0), at(55.0), 10.0)
+    }
+
+    @Test
+    fun `the zoom rests while the speed is steady, and changes in steps`() {
+        var band = speedBand(78.0)
+        val steady = (0 until 600).map { band = speedBand(78 + 6 * sin(it / 7.0), band); followZoom(78.0 to null, band) }
+        assertEquals("78 km/h, give or take 6", 1, steady.toSet().size)
+        val faster = (50..110).map { band = speedBand(it.toDouble(), band); followZoom(it.toDouble() to null, band) }
+        assertEquals("50 to 110 km/h", 2, faster.zipWithNext().count { (a, b) -> a != b })
+        assertTrue("closer at a turn", followZoom(110.0 to 200.0) > followZoom(110.0 to null))
     }
 
     private companion object {

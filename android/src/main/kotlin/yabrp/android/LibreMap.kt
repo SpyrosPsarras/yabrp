@@ -1,6 +1,5 @@
 package yabrp.android
 
-import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -12,10 +11,10 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.os.SystemClock
+import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.compose.ui.graphics.toArgb
@@ -63,12 +62,14 @@ import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import yabrp.android.drive.Fix
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.Spot
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.nearest
 import yabrp.shared.geo.eastM
 import yabrp.shared.geo.northM
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -88,6 +89,19 @@ class LibreMap(private val context: Context, private val density: Float, private
             drawCar()
         }
     override var pace: Pair<Double, Double?>? = null
+        set(value) {
+            if (field == value) return
+            val goal = zoomGoal()
+            field = value
+            band = speedBand(value?.first ?: 0.0, band)
+            // The zoom goes to the new step also when the car stands.
+            if (following && map != null && zoomGoal() != goal) loop()
+        }
+
+    /** The step of the speed for the zoom. */
+    private var band = 0
+
+    private fun zoomGoal() = followZoom(pace, band)
 
     /** Goes to its goal bit by bit, so the map does not jump. */
     private var closeness = FOLLOW_ZOOM
@@ -103,14 +117,16 @@ class LibreMap(private val context: Context, private val density: Float, private
     private var dark: Boolean? = null
     private var loading = false
     private var sides = Rect()
-    private var car: Pair<Double, Double>? = null
-    private var heading = 0.0
+    private var car: Fix? = null
 
-    /** Where the car is drawn. It glides from one position to the next, and the camera with it, so the car never leaves its place on the screen. */
+    /** Where the car is drawn. It moves at every frame between two positions, and the camera with it, so the car never leaves its place on the screen. */
     private var drawn: Pair<Double, Double>? = null
     private var drawnHeading = 0.0
-    private var movedAt = 0L
-    private var glide: ValueAnimator? = null
+    private val glide = Glide()
+    private var frameAt = 0L
+    private var zoomAt = 0L
+    private var looping = false
+    private val frames = Choreographer.FrameCallback { frame(it / 1_000_000) }
     private var following = false
     private var userAt = 0L
     private var fitted: List<Pair<Double, Double>>? = null
@@ -258,6 +274,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         source("rest")?.setGeoJson(lines(listOf(scene.rest)))
         // An estimate is no road, so it is dashed like a crossing.
         scene.road.splitAt(NEAR_ROAD_M).let { (first, rest) -> near = first; far = rest }
+        glide.road(if (scene.driving && !scene.estimate) near else emptyList())
         val parts = scene.parts.ifEmpty { listOf((if (scene.driving) far else scene.road).takeUnless { scene.estimate }.orEmpty()) }
         source("near")?.setGeoJson(lines(listOf(near.takeIf { scene.driving && !scene.estimate }.orEmpty())))
         nearDrawnAt = 0
@@ -283,10 +300,10 @@ class LibreMap(private val context: Context, private val density: Float, private
         drawCar()
     }
 
-    /** With the camera behind the car, or as a part of the map. */
-    private fun drawCar() {
+    /** With the camera behind the car, or as a part of the map. [zoomMs] is the time that the zoom moves on. */
+    private fun drawCar(zoomMs: Double = FRAME_STEP_MS) {
         drawNear()
-        val leads = look()
+        val leads = look(zoomMs)
         mark.visibility = if (leads) View.VISIBLE else View.GONE
         source("car")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(drawn?.takeUnless { leads }?.let { (lat, lon) -> Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addNumberProperty("heading", drawnHeading) } })))
     }
@@ -354,52 +371,66 @@ class LibreMap(private val context: Context, private val density: Float, private
         map.easeCamera(CameraUpdateFactory.newLatLngBounds(box, 0.0, 0.0, sides.left + room, sides.top + room, sides.right + room, sides.bottom + room))
     }
 
-    override fun car(position: Pair<Double, Double>?, follow: Boolean) {
-        val before = car
-        car = position
+    override fun car(position: Fix?, follow: Boolean) {
         if (following && !follow) map?.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().tilt(0.0).bearing(0.0).padding(0.0, 0.0, 0.0, 0.0).build()))
         val began = follow && !following
         following = follow
-        glide?.cancel()
-        val from = drawn
-        if (position == null || from == null || before == null) {
-            drawn = position
-            return drawCar()
-        }
-        val metres = LatLon(before.first, before.second) to LatLon(position.first, position.second)
-        val (east, north) = eastM(metres.first, metres.second) to northM(metres.first, metres.second)
-        if (hypot(east, north) > 3) heading = Math.toDegrees(atan2(east, north))
         val now = SystemClock.uptimeMillis()
-        // As long as the last step took, so the next one starts where this one ends.
-        val time = (now - movedAt).coerceIn(100, 1_000)
-        movedAt = now
-        if (began || hypot(east, north) > JUMP_M) {
-            drawn = position
-            drawnHeading = heading
+        if (position == null) {
+            car = null
+            glide.clear()
+            drawn = null
             return drawCar()
         }
-        val turn = (heading - drawnHeading + 540).mod(360.0) - 180
-        val start = drawnHeading
-        var frameAt = 0L
-        glide = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = time
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                val part = it.animatedFraction.toDouble()
-                val at = SystemClock.uptimeMillis()
-                if (part < 1 && at - frameAt < FRAME_MS) return@addUpdateListener
-                frameAt = at
-                drawn = from.first + (position.first - from.first) * part to from.second + (position.second - from.second) * part
-                // A turn is over sooner than the way, or the map would swing late.
-                drawnHeading = (start + turn * min(1.0, part * 1.5)).mod(360.0)
-                drawCar()
-            }
-            start()
+        if (position !== car) {
+            val far = car?.let { distanceM(LatLon(it.lat, it.lon), LatLon(position.lat, position.lon)) > JUMP_M } ?: true
+            car = position
+            glide.fix(now, position)
+            if (far) glide.snap(now)
+            if (glide.still && !began) return
+        }
+        if (began) glide.snap(now)
+        if (drawn == null || began) {
+            drawn = glide.at(now)?.let { it.lat to it.lon }
+            drawnHeading = glide.heading
+            frameAt = now
+            zoomAt = now
+            drawCar()
+        }
+        loop()
+    }
+
+    private fun loop() {
+        if (looping) return
+        looping = true
+        Choreographer.getInstance().postFrameCallback(frames)
+    }
+
+    /** One refresh of the screen: a frame when the picture moves by a pixel, at most one in [FRAME_MS]. Nothing while the car stands. */
+    private fun frame(now: Long) {
+        looping = false
+        val at = glide.at(now) ?: return
+        val place = at.lat to at.lon
+        val from = drawn ?: place
+        val corner = hypot(shown.width.toDouble(), shown.height.toDouble()) / 2
+        val turned = (glide.heading - drawnHeading + 540).mod(360.0) - 180
+        val zoomBy = if (following && scene.goal == null) ease(closeness, zoomGoal(), (now - zoomAt).toDouble()) - closeness else 0.0
+        val settled = glide.still && abs(zoomBy) < 0.001
+        if (drawsFrame(now - frameAt, shiftPx(from, place, closeness, turned, zoomBy, density, corner), settled)) {
+            drawn = place
+            drawnHeading = glide.heading
+            drawCar((now - zoomAt).toDouble())
+            frameAt = now
+            zoomAt = now
+        }
+        if (!settled) {
+            looping = true
+            Choreographer.getInstance().postFrameCallback(frames)
         }
     }
 
     /** Puts the camera behind the car: the car low in the free part, the road ahead above it. False when the camera is elsewhere. */
-    private fun look(): Boolean {
+    private fun look(zoomMs: Double): Boolean {
         val (lat, lon) = drawn ?: return false
         val map = map ?: return false
         // The driver moved the map. It stays there for a while.
@@ -420,7 +451,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         }
         mark.translationY = sides.top + (shown.height - sides.top - sides.bottom) * (if (northUp) 0.5f else CAR_AT.toFloat()) - mark.height / 2f
         val top = sides.top + if (northUp) 0.0 else (shown.height - sides.top - sides.bottom) * (2 * CAR_AT - 1)
-        camera(map, lat, lon, glide(followZoom(pace)), if (northUp) 0.0 else 50.0, bearing, top)
+        closeness = ease(closeness, zoomGoal(), zoomMs)
+        camera(map, lat, lon, closeness, if (northUp) 0.0 else 50.0, bearing, top)
         return true
     }
 
@@ -431,6 +463,7 @@ class LibreMap(private val context: Context, private val density: Float, private
     /** The first part of the road. It is drawn from the car on, again with every step. The rest is drawn once. */
     private var near = emptyList<Pair<Double, Double>>()
     private var nearDrawnAt = 0L
+    private var nearFrom: LatLon? = null
 
     private var far = emptyList<Pair<Double, Double>>()
 
@@ -438,17 +471,13 @@ class LibreMap(private val context: Context, private val density: Float, private
     private fun drawNear() {
         val now = SystemClock.uptimeMillis()
         val at = drawn?.let { LatLon(it.first, it.second) } ?: return
-        if (!scene.driving || near.size < 2 || now - nearDrawnAt < 80) return
+        if (!scene.driving || near.size < 2 || !nearAgain(now - nearDrawnAt, nearFrom, at)) return
         nearDrawnAt = now
-        source("near")?.setGeoJson(lines(listOf(if (scene.estimate) emptyList() else near.under(at, car?.let { LatLon(it.first, it.second) } ?: at))))
+        nearFrom = at
+        source("near")?.setGeoJson(lines(listOf(if (scene.estimate) emptyList() else near.under(at, car?.let { LatLon(it.lat, it.lon) } ?: at))))
         // The next scene can be far away, so the line gets shorter here. Only what is next to the car counts, or a car park would cut it at a later corner.
         near = near.from(at, anywhere = false) ?: near
         if (scene.turn.size > 1) source("turn")?.setGeoJson(lines(listOf(scene.turn.from(at, anywhere = false) ?: scene.turn)))
-    }
-
-    private fun glide(to: Double): Double {
-        closeness += (to - closeness) * 0.04
-        return closeness
     }
 
     private fun moved() {
@@ -471,7 +500,8 @@ class LibreMap(private val context: Context, private val density: Float, private
     override fun tap(x: Float, y: Float) = Unit
 
     override fun close() {
-        glide?.cancel()
+        Choreographer.getInstance().removeFrameCallback(frames)
+        looping = false
         map = null
         shown.onPause()
         shown.onStop()
@@ -482,7 +512,6 @@ class LibreMap(private val context: Context, private val density: Float, private
         /** The car is this far down in the free part of the map. */
         const val CAR_AT = 0.72
         const val FOLLOW_ZOOM = 15.5
-        const val FRAME_MS = 30L
 
         /** A step this long is no drive. */
         const val JUMP_M = 3_000.0
@@ -490,6 +519,28 @@ class LibreMap(private val context: Context, private val density: Float, private
 }
 
 private const val GROUND_M = 40_075_017.0
+
+/** At most one frame in this time while the camera follows the car: 30 frames a second. */
+internal const val FRAME_MS = 30L
+internal const val FRAME_STEP_MS = 1000 / 30.0
+
+/** Less movement on the screen than this is no frame. */
+internal const val MIN_SHIFT_PX = 1.0
+
+/** The zoom goes to [goal] by 4% of the way in each 33 ms: the 4% a frame that it had at 30 frames a second, also when frames are left out. */
+internal fun ease(zoom: Double, goal: Double, ms: Double) = goal + (zoom - goal) * 0.96.pow(ms / FRAME_STEP_MS)
+
+/**
+ * How far the picture moves on the screen, in pixels, when the camera goes from [a] to [b] at [zoom], turns by [turnDeg] and zooms by
+ * [zoomBy]: at the car for the way, and at [cornerPx] from it for the turn and the zoom.
+ */
+internal fun shiftPx(a: Pair<Double, Double>, b: Pair<Double, Double>, zoom: Double, turnDeg: Double, zoomBy: Double, density: Float, cornerPx: Double): Double {
+    val metresPerPx = cos(Math.toRadians(a.first)) * GROUND_M / (512 * 2.0.pow(zoom)) / density
+    return distanceM(LatLon(a.first, a.second), LatLon(b.first, b.second)) / metresPerPx + cornerPx * (abs(Math.toRadians(turnDeg)) + abs(2.0.pow(zoomBy) - 1))
+}
+
+/** A frame when the picture has moved by a pixel, at most one in [FRAME_MS], and the last one of a movement when it moves at all. */
+internal fun drawsFrame(sinceMs: Long, shiftPx: Double, last: Boolean) = if (last) shiftPx > 0 else sinceMs >= FRAME_MS && shiftPx >= MIN_SHIFT_PX
 
 /** What a flat map shows: its [middle], and where the car is on it, in dp from there. */
 internal class Frame(val middle: LatLon, val zoom: Double, val rightDp: Double, val downDp: Double)
@@ -541,23 +592,45 @@ internal fun List<Pair<Double, Double>>.from(car: LatLon, anywhere: Boolean = tr
  * The nearest piece can then be a much later one, around the corner of a car park.
  */
 internal fun List<Pair<Double, Double>>.under(drawn: LatLon, newest: LatLon): List<Pair<Double, Double>> {
-    val rest = from(drawn, anywhere = false) ?: this
+    val on = from(drawn, anywhere = false)
+    // On the road the line begins exactly at the arrow, also when the arrow is a few metres beside the line or cuts a corner.
+    if (on != null && on.first() != first() && distanceM(drawn, LatLon(on.first().first, on.first().second)) in 0.5..ON_LINE_M) return listOf(drawn.lat to drawn.lon) + on
+    val rest = on ?: this
     // Further away it would be a line across the map and no road.
     return if (rest.first() == first() && distanceM(drawn, newest) > 1 && distanceM(drawn, LatLon(first().first, first().second)) < LAG_M) listOf(drawn.lat to drawn.lon) + rest else rest
 }
 
+/** The line is drawn from the arrow again once it moved by a metre, and at least every 80 ms. */
+internal fun nearAgain(sinceMs: Long, from: LatLon?, at: LatLon) = sinceMs >= 80 || from == null || distanceM(from, at) >= 1.0
+
 /** What a fast car drives between two positions, and some more. */
 private const val LAG_M = 60.0
+
+/** The arrow is on the line, a bit beside it at most. */
+private const val ON_LINE_M = 15.0
 
 /** So much of the road ahead is drawn again with every step of the car. */
 private const val NEAR_ROAD_M = 3_000.0
 
 private val NIGHT_ROADS = listOf(Triple("motorway", 0xFFC3C7CF, 0xFF6B717D), Triple("trunk", 0xFFA5AAB4, 0xFF646A75), Triple("primary", 0xFF868B95, 0xFF5B606A), Triple("secondary", 0xFF666B75, 0xFF50555E), Triple("ramp", 0xFF7B7F88, 0xFF575C66))
 
-/** Far ahead when the car is fast, and close at a turn, so that the driver sees which way. */
-internal fun followZoom(pace: Pair<Double, Double?>?): Double {
-    val (kmh, turn) = pace ?: return 15.5
-    val road = 16.2 - (kmh.coerceIn(30.0, 110.0) - 30) / 80 * 2.0
-    if (turn == null || turn > 700) return road
-    return maxOf(road, 15.4 + (1 - turn / 700) * 1.6)
+/**
+ * Far ahead when the car is fast, and close at a turn, so that the driver sees which way. In steps: a zoom that moves all the time loads the
+ * same place again at each level of the tiles. [band] is the step of the speed, see [speedBand].
+ */
+internal fun followZoom(pace: Pair<Double, Double?>?, band: Int = speedBand(pace?.first ?: 0.0)): Double {
+    val turn = (pace ?: return 15.5).second
+    val road = ROAD_ZOOMS[band]
+    return if (turn == null || turn > 700) road else maxOf(road, if (turn > 300) 16.0 else 16.6)
+}
+
+private val ROAD_ZOOMS = listOf(16.2, 15.6, 15.0, 14.4)
+private val BAND_KMH = listOf(45.0, 75.0, 100.0)
+
+/** The step of the speed. It changes from the one [before] only when the speed is clearly in another, so a steady speed keeps its zoom. */
+internal fun speedBand(kmh: Double, before: Int? = null): Int {
+    val plain = BAND_KMH.count { kmh >= it }
+    if (before == null || plain == before) return plain
+    // Some km/h past the edge, or the zoom would go back and forth at 75 km/h.
+    return if (plain > before && kmh >= BAND_KMH[plain - 1] + 6 || plain < before && kmh < BAND_KMH[plain] - 6) plain else before
 }

@@ -42,6 +42,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import yabrp.android.drive.Fix
 
 /** What webmap.js says about the page. Pixels are those of the page. [z], [x], [y] name the picture at [l], [t] that is [w] wide. */
 @Serializable
@@ -227,7 +228,8 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
         call("scene($json)")
     }
 
-    override fun car(position: Pair<Double, Double>?, follow: Boolean) {
+    override fun car(fix: Fix?, follow: Boolean) {
+        val position = fix?.let { it.lat to it.lon }
         car = position
         if (following && !follow) aim = null
         following = follow
