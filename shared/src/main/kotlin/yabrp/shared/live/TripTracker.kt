@@ -455,10 +455,19 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
             if (seconds > drive * 1.2 + FRESH_FIX_S || stopM.indices.any { stopM[it] > along && stopM[it] < at && plan.stops[it].chargeMinutes > 0 }) relevel = true
         }
         // The way back and forth again is on no plan, but in the battery.
-        if (at < along - BACK_M) relevel = true
+        if (at < along - BACK_M) {
+            battery -= step * mean
+            relevel = true
+        }
         // GPS swings a few metres back and forth.
         if (at > along || jumped) along = at
         if (along < markM) markM = along
+        // What the car told since the last position is newer than what the model knows from there.
+        soc?.takeIf { relevel && socTime > (before ?: startTime) + FRESH_FIX_S }?.let {
+            battery = wh(it)
+            markM = along
+            markTime = time
+        }
         aboard = crossings.any { along > it.start + ON_BOARD_M && along < it.endInclusive - LANDED_M }
         if (!aboard) roadSoc = soc
         fixTime = time

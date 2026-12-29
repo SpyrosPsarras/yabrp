@@ -657,4 +657,39 @@ class ChargeStopRulesTest {
         drive(9.2, 14.0)
         assertEquals(before, t.status().correction.driving, 0.05)
     }
+
+    /** Seed 90591: to a charger and back on the same road, without values. */
+    @Test
+    fun `the way back on the same road takes from the battery too`() {
+        val t = TripTracker(plan(chargerKm = 40, endKm = 60, start = 60.0))
+        for (i in 0..80) t.feed(1000.0 + i * 5, i * 0.125, 60.0 - i * 0.0625, 90.0)
+        for (i in 1..64) t.feed(1400.0 + i * 5, 10.0 - i * 0.125, null, 90.0)
+        assertEquals(51.0, t.status().batteryPercent, 1.0)
+    }
+
+    /** Seed 90591: a new plan, then only values, and then only positions. */
+    @Test
+    fun `a value from the time before the first position counts`() {
+        val t = TripTracker(plan(chargerKm = 40, endKm = 60, start = 60.0))
+        // 10 km somewhere, and it is found 2 km after the start.
+        for (i in 0..75) t.feed(1000.0 + i * 5, null, 60.0 - i * 0.0625)
+        for (i in 0..10) t.feed(1385.0 + i * 5, 2.0 + i * 0.125, null, 90.0)
+        assertEquals(37.5, t.status().stops.first().arrivalPercent, 1.0)
+    }
+
+    /** Seed 94085: two chargers 800 m apart, and no position on the way from one to the other. */
+    @Test
+    fun `the planned time of a charge begins when the car stands there`() {
+        val base = plan(chargerKm = 20, endKm = 60, start = 28.0)
+        val second = at(20.8)
+        val p = base.copy(stops = listOf(base.stops[0], base.stops[1], base.stops[1].copy(name = "Second", lat = second.lat, lon = second.lon, distanceM = 800.0), base.stops[2].copy(distanceM = 39_200.0)))
+        val t = TripTracker(p)
+        t.feed(1000.0, 19.9, 18.0, 60.0)
+        for (s in 5..1_800 step 5) t.feed(1000.0 + s, 20.0, null, 0.0)
+        // 200 seconds later it stands at the second one.
+        for (s in 0..2_000 step 5) {
+            t.feed(3000.0 + s, 20.8, null, 0.0)
+            assertFalse(t.low(), "after $s s, ${t.status().visits}")
+        }
+    }
 }

@@ -300,7 +300,7 @@ class RandomDrivesTest {
             val speedKnown = speedTold && (gps || !apart)
             // The tracker can know a bit earlier that it is there. An old position without a speed that jumps looks like driving on.
             if (utc < frozenUntil + 10) oldUtc = utc
-            plannedStay = at != null && utc - cameUtc.getOrPut(at) { utc } <= planned * 60 && (speedKnown || oldUtc < cameUtc.getValue(at))
+            plannedStay = at != null && gps && utc - cameUtc.getOrPut(at) { utc } <= planned * 60 && (speedKnown || oldUtc < cameUtc.getValue(at))
             val near = stopOf.keys.firstOrNull { kmh == 0.0 && here.to(charger(it)) < 0.215 }
             silentStay = near != null && utc - toldUtc > 120 && utc - (if (gps) cameUtc.getOrPut(near) { utc } else utc) <= 120 + (planned + 10) * 60
             val value = dongle && (!charges || utc.toInt() % dongleS == 0)

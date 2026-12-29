@@ -232,7 +232,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
             stillSince = utc
         }
         // With a speed of zero, a jump is the phone that finds the right place again, and no way that the car drove.
-        val jumped = moved && kmh != null && !drives
+        val jumped = moved && kmh != null && !drives && utc - placeTime <= FRESH_FIX_S
         if (moved && !jumped) parks = false
         if (jumped) flagPlace = position
         val toldM = distanceM(flagPlace ?: position.also { flagPlace = it }, position)
@@ -430,11 +430,11 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         // The stops before it are behind the car, and nobody saw a charge there.
         for (stop in visits.keys) if (stop < visit.stop && visits[stop] == OPEN) visits[stop] = UNSURE
         if (visits[visit.stop] != CHARGED) visits[visit.stop] = state
-        // The place moves only when it stands at the charger, or the way out of it would take the place along.
-        if (visit.stood == null || !visit.left && (isCharging || isStanding && away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else stand
+        if (visit.stood == null || !visit.left && (isCharging || away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else stand
         val stood = visit.stood ?: at(visit.stop)
         stoodAt[visit.stop] = stood
-        quietSince.getOrPut(visit.stop) { if (isStanding) min(time, standSince + STAND_S) else time }
+        // Without positions it can only be known that it was near, and its time begins when it stands there.
+        if (isStanding && !visit.left) quietSince.getOrPut(visit.stop) { min(time, standSince + STAND_S) }
         if (isPlaced(visit)) visit.placed = true
         doubtful = true
         passed = null
