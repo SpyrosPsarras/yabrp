@@ -237,4 +237,119 @@ class ChargeStopRulesTest {
         t.add(LiveSample(1635.0, 32.0, source = "manual"))
         assertEquals(1.0, t.status().correction.driving, 0.001)
     }
+
+    @Test
+    fun `question survives a five minute wait after leaving charger`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        repeat(40) { t.feed(1000.0 + it * 5, 20.0, null, 0.0) }
+        t.feed(1205.0, 20.60, null, 0.0)
+        assertEquals(1, t.unseenCharge)
+        repeat(90) { t.feed(1210.0 + it * 5, 20.60, null, 0.0) }
+        assertEquals(1, t.unseenCharge, "the unresolved question disappeared after a new stand")
+    }
+
+    @Test
+    fun `new low warning starts during traffic wait eight hundred metres after charge`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 40.0))
+        t.feed(1000.0, 19.9, 32.0, 90.0)
+        // Charge from 32 to 40 with the normal 30-second dongle interval.
+        repeat(21) { t.feed(1005.0 + it * 30, 20.0, 32.0 + it * 0.4, 0.0) }
+        assertEquals(StopVisit.CHARGED, t.status().visits[1])
+        repeat(7) { t.feed(1610.0 + it * 5, 20.1 + it * 0.1, 40.0, 72.0) }
+        // A winter traffic queue with about 5.8 kW of heating, not another charger.
+        repeat(360) { t.feed(1645.0 + it * 5, 20.8, 40.0 - it * 0.025, 0.0) }
+        val waiting = t.status()
+        val wasLow = t.low()
+        t.feed(3445.0, 20.925, 31.0, 90.0)
+        assertTrue(t.low(), "control: explicit movement should stop charger suppression")
+        assertTrue(waiting.stops.last().arrivalPercent < 15.0)
+        assertTrue(wasLow, "a traffic wait away from the actual charger must not suppress a new low warning")
+    }
+
+    @Test
+    fun `high speed charging flag does not accept two high values`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 34.0))
+        t.feed(1000.0, 20.0, 26.0, 0.0, charging = 1)
+        repeat(5) { t.feed(1005.0 + it * 5, 20.0, 26.0, 0.0, charging = 1) }
+        t.feed(1030.0, 20.125, 90.0, 90.0, charging = 1, parked = 1)
+        t.feed(1035.0, 20.25, 90.0, 90.0, charging = 1, parked = 1)
+        assertTrue(t.status().batteryPercent < 40.0, "two high values while driving were accepted ${t.status()}")
+    }
+
+    @Test
+    fun `separate gps samples must not start warnings between charging values`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 19.9, 18.0, 90.0)
+        t.feed(1005.0, 20.0, null, 0.0)
+        t.feed(1006.0, null, 18.0, charging = 1)
+        assertTrue(!t.low(), "a new warning waits at the charger")
+        t.feed(1010.0, 20.0, null, 0.0)
+        assertTrue(!t.low(), "GPS has no charging flag, not evidence charging stopped")
+    }
+
+    @Test
+    fun `normal thirty second charging observations do not start a low warning`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 19.9, 18.0, 90.0)
+        repeat(40) { t.feed(1005.0 + it * 30, 20.0, 18.0 + it * 0.2, 0.0, charging = 1) }
+        assertEquals(StopVisit.CHARGED, t.status().visits[1])
+        assertTrue(!t.low(), "a new warning started while charging")
+        t.feed(2210.0, 20.125, 25.8, 90.0)
+        assertTrue(t.low(), "the too-short charge must warn on departure")
+    }
+
+    @Test
+    fun `a charger reached after a queue on the way in is visited`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 19.4, 18.3, 60.0)
+        repeat(70) { t.feed(1005.0 + it * 5, 19.5, 18.0, 0.0) }
+        repeat(4) { t.feed(1360.0 + it * 5, 19.6 + it * 0.1, 18.0, 60.0) }
+        repeat(20) { t.feed(1380.0 + it * 30, 20.0, 18.0 + it, 0.0) }
+        assertEquals(StopVisit.CHARGED, t.status().visits[1])
+    }
+
+    @Test
+    fun `an old charging flag does not outlive the opposite value`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 20.0, 18.0, 0.0, charging = 1)
+        t.feed(1010.0, null, 18.0, charging = 0)
+        assertTrue(t.low())
+    }
+
+    @Test
+    fun `a flag from a descent is no charge at the next stand`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 19.9, null, 40.0)
+        t.feed(1002.0, null, 18.0, charging = 1)
+        t.feed(1005.0, 20.0, null, 0.0)
+        assertEquals(StopVisit.OPEN, t.status().visits[1])
+    }
+
+    @Test
+    fun `a fast charge with a value each minute is followed`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 20.0, 18.0, 0.0, charging = 1)
+        repeat(4) { t.feed(1060.0 + it * 60, null, 26.0 + it * 8, charging = 1) }
+        // At most one value behind.
+        assertTrue(t.status().batteryPercent >= 42.0)
+    }
+
+    @Test
+    fun `the first value of a car counts at once when it charges`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 40.0))
+        t.feed(1000.0, 20.0, null, 0.0)
+        t.feed(1002.0, null, 12.0, charging = 1)
+        assertEquals(12.0, t.status().batteryPercent, 0.1)
+    }
+
+    @Test
+    fun `some metres of GPS noise do not end a charge`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 19.9, 18.0, 30.0)
+        t.feed(1010.0, 19.995, null, 0.0)
+        t.feed(1012.0, null, 18.0, charging = 1)
+        // More than 100 m from the place on the road, and 10 m from the charger.
+        t.feed(1015.0, 20.005, null, 0.0)
+        assertFalse(t.low())
+    }
 }
