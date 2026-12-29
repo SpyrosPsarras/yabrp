@@ -195,11 +195,12 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
         get("/vehicles/{id}/settings") { call.respond(cars.get(car().id)) }
         put("/vehicles/{id}/settings") {
             val car = car()
-            val settings = decode<CarSettings>(json())
+            val body = json()
+            val settings = decode<CarSettings>(body)
             for (values in listOf(CarValues(settings.referenceWhPerKm, settings.usableKwh), settings.values())) car.facts.problem(values)?.let { throw badRequest(it) }
             // A clock that is far ahead must not lock everybody out.
             if (settings.changedMs > System.currentTimeMillis() + MAX_AHEAD_MS) throw badRequest("The clock of this device is wrong")
-            call.respond(cars.put(car.id, settings))
+            call.respond(cars.put(car.id, settings, knowsCharge = "charge" in (body as JsonObject)))
         }
         post("/vehicles/{id}/shown") {
             val average = read<ShownAverage>()
