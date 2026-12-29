@@ -599,7 +599,8 @@ class LiveDrive(
             } catch (e: ServerException) {
                 if (e.code == "UNREACHABLE") offlineAdvice(plan.plan, status) else e.message
             }
-            if (message != null) mutable.update { it.copy(message = message, replanning = false) }
+            // Also when another plan came meanwhile, or Replan and the new roads after a missed turn would wait for ever.
+            mutable.update { it.copy(message = message ?: it.message, replanning = false) }
         }
     }
 
