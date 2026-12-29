@@ -303,6 +303,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     init {
         watchNetwork()
+        // A plan that waits for a pause after answers that brought nothing goes out at once with the network back.
+        scope.launch { offline.collect { if (!it) live.wake() } }
         dongle.movement = { gps.moving }
         scope.launch {
             // Null without a drive.

@@ -198,8 +198,39 @@ class LiveDriveTest {
         assertTrue("the warning stays", state.asks)
         assertNull(state.offer)
         replan = { 200 to json.encodeToString(newPlan(it)) }
-        car.driveTo(63.0)
-        waitFor { it.offer != null }
+        // After each answer without a plan it waits longer, up to 15 minutes (PausesTest).
+        var km = 60.0
+        while (state.offer == null && km < 100) car.driveTo(++km)
+        assertNotNull(state.offer)
+    }
+
+    private val noPlan: (ReplanRequest) -> Pair<Int, String> = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(status = PlanStatus.NOTFOUND, reason = "No charger in reach") }) }
+
+    @Test
+    fun `when no plan works, it asks after 1, 2, 4 and 8 minutes and not every minute`() {
+        val asked = mutableListOf<Double>()
+        replan = { asked += state.status!!.utc; noPlan(it) }
+        val car = demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        val first = waitFor { !it.seeking }.status!!.utc
+        car.driveTo(140.0)
+        val waits = asked.zipWithNext { a, b -> b - a }
+        println("Asked at ${asked.map { (it - first).toInt() }} s, ${state.status!!.utc - first} s in all")
+        assertTrue("$waits", waits.isNotEmpty() && waits.zipWithNext().all { (a, b) -> b >= a - 5 } && waits.first() >= 60)
+        assertTrue("${asked.size}", asked.size < (state.status!!.utc - first) / 60 / 2)
+    }
+
+    @Test
+    fun `after plans that did not work for the warning, leaving the road still gets a new road at once`() {
+        replan = noPlan
+        val car = demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        car.driveTo(70.0)
+        waitFor { !it.seeking }
+        val before = server.asked.count { "/replan" in it.line }
+        val utc = state.status!!.utc
+        for (i in 0..2) drive.add(at(71.0 + i, eastKm = 3.0).let { LiveSample(utc + 5 + i * 5, lat = it.lat, lon = it.lon) })
+        main.idle()
+        assertTrue(state.status!!.offRoute)
+        assertEquals(before + 1, server.asked.count { "/replan" in it.line })
     }
 
     @Test
