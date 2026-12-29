@@ -352,4 +352,31 @@ class ChargeStopRulesTest {
         t.feed(1015.0, 20.005, null, 0.0)
         assertFalse(t.low())
     }
+
+    /** From 20%, with a position each 5 seconds, a value each [everyS], and one speed of 12 km/h between two values. */
+    private fun chargeWithSpike(everyS: Int, perMinute: Double) {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 30.0))
+        t.feed(1000.0, 19.9, null, 40.0)
+        for (s in 5..600 step 5) {
+            t.feed(1000.0 + s, 20.0, null, if (s == 2 * everyS + 15) 12.0 else 0.0)
+            if (s % everyS == 5) t.feed(1002.0 + s, null, 20.0 + s / 60 * perMinute, charging = 1)
+            if (s > 5) assertFalse(t.low(), "after $s s ${t.status()}")
+        }
+    }
+
+    @Test
+    fun `one wrong speed does not end a DC charge`() = chargeWithSpike(30, 2.0)
+
+    @Test
+    fun `one wrong speed does not end an AC charge`() = chargeWithSpike(60, 0.35)
+
+    @Test
+    fun `a stuck charging flag ends with the second speed`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(1000.0, 20.0, 18.0, 0.0, charging = 1)
+        assertFalse(t.low())
+        t.feed(1005.0, 20.0, 18.0, 90.0, charging = 1)
+        t.feed(1010.0, 20.0, 18.0, 90.0, charging = 1)
+        assertTrue(t.low())
+    }
 }

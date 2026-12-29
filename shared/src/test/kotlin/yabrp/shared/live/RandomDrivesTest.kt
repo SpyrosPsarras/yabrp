@@ -179,6 +179,7 @@ class RandomDrivesTest {
         private var tellsFlags = false
         private var saysChargesUtc = -1e9
         private var wasLow = false
+        private var spike = false
         private var speedKnownBefore = false
         private var givenBefore = 0.0
         private var inQueues = 0.0
@@ -260,7 +261,9 @@ class RandomDrivesTest {
             val lies = lie > 0 && speedKnown && speedKnownBefore && kmh > 10
             speedKnownBefore = speedKnown && kmh > 10
             if (lie > 0) lie--
-            val position = LiveSample(utc, lat = (place.lat + shake()).takeIf { gps }, lon = (place.lon + shake()).takeIf { gps }, speed = kmh.takeIf { speedKnown })
+            // A phone that stands says a wrong speed now and then, but not twice in a row.
+            spike = !spike && kmh == 0.0 && utc - saysChargesUtc <= 60 && noise.nextInt(30) == 0
+            val position = LiveSample(utc, lat = (place.lat + shake()).takeIf { gps }, lon = (place.lon + shake()).takeIf { gps }, speed = (if (spike) noise.nextDouble(8.0, 15.0) else kmh).takeIf { speedKnown })
             if ((charging == true || parked) && (value || !apart)) tellsFlags = true
             fun flag(on: Boolean) = if (on) 1 else if (tellsFlags) 0 else null
             val car = LiveSample(utc, shown.takeIf { value }, isCharging = flag(lies && lie % 2 == 0 || charging == true), isParked = flag(parked || lies))
@@ -479,6 +482,7 @@ class RandomDrivesTest {
             if (utc < noValuesUntil) valueKnown = false
             freshAt = utc
             wasLow = false
+            speedKnownBefore = false
             newsAt = utc
             asks = false
             answered.clear()
@@ -497,6 +501,7 @@ class RandomDrivesTest {
             valueKnown = true
             freshAt = utc
             wasLow = false
+            speedKnownBefore = false
             newsAt = utc
             expected = Double.MAX_VALUE
             along = 0.0
