@@ -72,4 +72,15 @@ class OwnCarsTest {
         assertEquals(0, database.read { db -> db.createStatement().use { it.executeQuery("SELECT count(*) FROM car_settings").use { row -> row.next(); row.getInt(1) } } })
         assertTrue(!cars.delete(van.id))
     }
+
+    @Test
+    fun `a car of the catalogue cannot be deleted, and keeps its settings`() = kotlinx.coroutines.runBlocking {
+        val settings = yabrp.server.plans.CarSettingsStore(database)
+        val mine = yabrp.shared.car.CarSettings(automatic = false, referenceWhPerKm = 210.0, changedMs = 123)
+        for (id in listOf("vw-e-golf-2019", "own-nobody")) {
+            settings.put(id, mine)
+            assertEquals(false, OwnCars(database).delete(id))
+            assertEquals(mine, settings.get(id))
+        }
+    }
 }
