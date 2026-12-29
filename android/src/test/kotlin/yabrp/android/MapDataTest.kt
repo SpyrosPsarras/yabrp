@@ -15,6 +15,9 @@ class MapDataTest {
     }
 
     @Test
+    fun `no log line for each tile`() = assertTrue("HttpRequestUtil.setLogEnabled(false)" in source)
+
+    @Test
     fun `the cache is larger than MapLibre's own 50 MB`() {
         val bytes = Regex("""CACHE_BYTES = ([\d_]+)L""").find(source)!!.groupValues[1].replace("_", "").toLong()
         assertTrue("$bytes", bytes >= 200_000_000)

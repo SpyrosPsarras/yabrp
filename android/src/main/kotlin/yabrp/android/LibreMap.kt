@@ -31,6 +31,7 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.module.http.HttpRequestUtil
 import org.maplibre.android.offline.OfflineManager
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
@@ -136,6 +137,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         MapLibre.getInstance(context)
         if (!cacheSet) {
             cacheSet = true
+            // MapLibre's HTTP client writes a line for each tile and each request that it cancels, also when the map stops.
+            HttpRequestUtil.setLogEnabled(false)
             // Room for about 20 runs of the standard drive of docs/measuring.md. OpenFreeMap changes the address of all tiles with each new map, about once a week.
             OfflineManager.getInstance(context).setMaximumAmbientCacheSize(
                 CACHE_BYTES,
