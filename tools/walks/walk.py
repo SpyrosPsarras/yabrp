@@ -28,7 +28,7 @@ PORT, LINE_PORT = 8099, 8098
 CODE = "made-up-code-for-tests"
 # Where the trip starts: 1.7 km south of the made-up charger at 63.4 N 10.5 E, on the way to Trondheim (fake).
 START = (63.385, 10.50)
-START_BATTERY = 10
+START_BATTERY = 12
 # Words that may never show while the car stands at a planned charger without values.
 FALSE_PAGES = ["Not enough battery", "Arrive with only", "Did you charge", "Find a charger before"]
 
@@ -140,14 +140,24 @@ def scroll_to(text, seconds=40, up=True):
     """Swipes the sheet or list until the text shows."""
     end = time.time() + seconds
     size = screen_size()
+    pulled = False
     while time.time() < end:
         screen = dump()
         node = screen.find(text)
         if node and node.bounds[3] < size[1] - 20:
             return screen
-        x = size[0] // 2
-        a, b = int(size[1] * 0.75), int(size[1] * 0.35)
-        sh("input", "swipe", str(x), str(a if up else b), str(x), str(b if up else a), "500")
+        handle = screen.find("Height of the panel", exact=True)
+        lists = sorted((n for n in screen.nodes if n.scrollable), key=lambda n: (n.bounds[3] - n.bounds[1]) * (n.bounds[2] - n.bounds[0]))
+        if handle and not pulled and up:
+            # The sheet first goes up to its full height.
+            x, y = handle.centre
+            sh("input", "swipe", str(x), str(y), str(x), str(int(size[1] * 0.1)), "600")
+            pulled = True
+        else:
+            b = lists[-1].bounds if lists else [0, int(size[1] * 0.2), size[0], int(size[1] * 0.9)]
+            x = (b[0] + b[2]) // 2
+            top, bottom = b[1] + (b[3] - b[1]) // 5, b[3] - (b[3] - b[1]) // 5
+            sh("input", "swipe", str(x), str(bottom if up else top), str(x), str(top if up else bottom), "500")
         time.sleep(1)
     raise Failed(f"not found by scrolling: {text}")
 
