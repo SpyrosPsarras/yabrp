@@ -75,4 +75,16 @@ class ReplanStopsTest {
             assertEquals(15.0, second.plan.stops[1].stayMinutes!!, 0.1)
         }
     }
+
+    @Test
+    fun `to go to a place first moves the visit that is meant, and not another one at the same place`() {
+        val near = ChargeNear(there.id)
+        val made = make(stop(0.0, "Home"), lunch.copy(chargeNear = near), stop(100.0, "Museum"), stop(50.0, "Dinner").copy(stayMinutes = 65.0, chargeNear = near), stop(120.0, "End"))
+        fun names(plan: PlanResponse) = stops(plan).map { it.label }
+
+        assertEquals(listOf("Your position", "Lunch", "Museum", "Dinner", "End"), names(again(made, 10.0, 80.0, via = lunch.copy(chargeNear = near))))
+        assertEquals(listOf("Your position", "Dinner", "Lunch", "Museum", "End"), names(again(made, 10.0, 80.0, via = stop(50.0, "Dinner").copy(chargeNear = near))))
+        // The app can know only the name of the charger. Then it is the next visit, and lunch is over at 70 km.
+        assertEquals(listOf("Your position", "Dinner", "Museum", "End"), names(again(made, 70.0, 80.0, via = stop(50.0, "There").copy(chargeNear = near))))
+    }
 }

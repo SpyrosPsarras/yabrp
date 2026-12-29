@@ -253,8 +253,11 @@ class Plans(
             val landing = trip.drive?.landing(driven)
             val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
             val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
-            val via = request.via?.let { place(old, it, request.without) }
-            Triple(listOf(here) + listOfNotNull(via) + stopsAhead(old, driven, request) { trip.minutesAt(it, now) }.filterNot { stop -> via?.let { distanceM(LatLon(it.lat, it.lon), LatLon(stop.lat, stop.lon)) < SAME_PLACE_M } == true } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
+            val via = request.via?.let { place(old, it, request.without, driven) }
+            val ahead = stopsAhead(old, driven, request) { trip.minutesAt(it, now) }
+            // Going there first is that visit, and not one more. A later visit to the same place stays.
+            val meant = via?.let { place -> ahead.filter { distanceM(LatLon(it.lat, it.lon), LatLon(place.lat, place.lon)) < SAME_PLACE_M }.let { same -> same.find { it.label == place.label } ?: same.firstOrNull() } }
+            Triple(listOf(here) + listOfNotNull(via) + ahead.filterNot { it === meant } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
         }
         val wishes = old.trace.request.preferences
         val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + request.without))
@@ -273,15 +276,20 @@ class Plans(
 
     /**
      * The app knows the charger near a stop and not the user's place, so [via] gets the place back. In place of a charger in [without]
-     * it can be another one that is a short walk from the same place. One further away is a charge stop of its own.
+     * it can be another one that is a short walk from the same place. One further away is a charge stop of its own. A place can be in the trip
+     * twice: then it is the visit with this name, or else the next one.
      */
-    private fun place(old: Saved, via: Stop, without: Set<String>): Stop {
+    private fun place(old: Saved, via: Stop, without: Set<String>, drivenM: Double): Stop {
         val near = via.chargeNear?.chargerId ?: return via
         val stops = old.trace.request.stops
-        val planned = old.response.plan.stops.filter { it.kind == StopKind.STOP }
-        return stops.subList(1, stops.lastIndex).zip(planned).firstOrNull { (stop, visit) ->
+        val along = old.response.plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
+        val planned = old.response.plan.stops.zip(along).filter { (stop, _) -> stop.kind == StopKind.STOP }
+        val same = stops.subList(1, stops.lastIndex).zip(planned).filter { (stop, there) ->
+            val visit = there.first
             visit.walkM != null && (visit.charger?.id == near || visit.charger?.id in without && distanceM(LatLon(stop.lat, stop.lon), LatLon(via.lat, via.lon)) <= NEAR_STOP_M)
-        }?.first?.copy(chargeNear = via.chargeNear) ?: via
+        }
+        val ahead = same.filter { (_, there) -> there.second > drivenM - AT_STOP_M }.ifEmpty { same }
+        return (ahead.find { it.first.label == via.label } ?: ahead.firstOrNull())?.first?.copy(chargeNear = via.chargeNear) ?: via
     }
 
     /**
