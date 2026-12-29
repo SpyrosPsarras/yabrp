@@ -141,6 +141,7 @@ The names are those in `style.css` and in the app's `Theme.kt`. Text on its back
 | line | `#3b404c` | `#d5d9e2` | Divider |
 | text / muted | `#f1f3f7` / `#aeb5c2` | `#171a21` / `#555d6c` | Text, second text |
 | accent / on-accent | `#b7a3ff` / `#1a1430` | `#5a3fc0` / `#ffffff` | Main button, choice, road, focus |
+| route / route-next / route-edge | `#9478ff` / `#4a2fb5` / `#f1ecff` | `#5a3fc0` / `#a78cff` / `#ffffff` | Road of a plan on the map: every second part in route-next, so that each stop splits it, each with an edge |
 | accent-soft / on-accent-soft | `#352c5c` / `#d9ceff` | `#e4ddff` / `#412c94` | Badge |
 | charge | `#5fd0c5` | `#0c746b` | Battery, charger power |
 | bad / bad-soft | `#ff8f87` / `#4a1f20` | `#a8231c` / `#fde4e2` | Error, failing part |

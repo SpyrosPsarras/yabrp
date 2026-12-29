@@ -92,7 +92,11 @@ test('plans a trip', async ({ page }) => {
   await expect(page.locator('.plans .badge').first()).toHaveText('Best plan')
   await expect(page.locator('.stops .card.stop').filter({ hasText: 'Test network' }).first()).toBeVisible()
   await expect(page.locator('#map .leaflet-overlay-pane path').first()).toBeAttached()
+  // The parts beside each stop in two shades, each with a light edge.
+  for (const stroke of ['#9478ff', '#4a2fb5', '#f1ecff']) await expect(page.locator(`#map path[stroke="${stroke}"]`).first()).toBeAttached()
   await picture(page, 'plan')
+  await page.locator('.stops .card.stop').filter({ hasText: 'Test network' }).first().click()
+  await picture(page, 'plan-stop')
 })
 
 test('edits a trip', async ({ page }) => {
