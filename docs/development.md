@@ -40,6 +40,8 @@ The Google cache (`google-cache.db`, design 9.1) does not use these migrations. 
 
 GitHub's machines are slower than most, so no test of the app may wait for a time. `MainThread.kt` has what a test needs instead: `Calls` knows how many answers of a server are on their way, and `MainThread` is the one queue that the app has too. With Robolectric, `wait()` of `DrivingTest.kt` lets every answer arrive before it moves the clock of the test. Where the order matters, the small server of the test holds its answer until the test lets it go.
 
+What the app costs the battery and the mobile data of a phone, and how to measure it again: [measuring.md](measuring.md).
+
 ## Run a server for tests
 
 ```sh
