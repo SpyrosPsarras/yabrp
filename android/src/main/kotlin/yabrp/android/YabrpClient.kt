@@ -20,6 +20,8 @@ import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
+import yabrp.shared.api.ShareLink
+import yabrp.shared.api.ShareRequest
 import yabrp.shared.api.ShownAverage
 import yabrp.shared.api.ShownReply
 import yabrp.shared.api.Status
@@ -69,6 +71,9 @@ class YabrpClient(private val server: String, private val code: String, private 
 
     /** A plan can need several slow sources. */
     suspend fun plan(request: PlanRequest, why: PlanWhy = PlanWhy.START): PlanResponse = call("plans?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
+
+    /** A page with the plan for somebody without the access code. The start stays hidden. */
+    suspend fun shareLink(planId: String): ShareLink = call("plans/$planId/links", json.encodeToString(ShareRequest()))
 
     suspend fun live(planId: String, request: LiveRequest): LiveReply = call("plans/$planId/live", json.encodeToString(request))
     suspend fun replan(planId: String, request: ReplanRequest, why: PlanWhy): PlanResponse = call("plans/$planId/replan?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)

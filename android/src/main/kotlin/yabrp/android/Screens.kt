@@ -245,10 +245,15 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
         Modifier.padding(start = side(covered.left) + 8.dp, top = side(covered.top) + 8.dp, end = side(covered.right) + 8.dp).width(minOf(wide - 16.dp, 480.dp)).onSizeChanged { high(it.height) },
         Arrangement.spacedBy(8.dp),
     ) {
+        val context = LocalContext.current
+        val driving = context.driving
+        val handed by driving.handed.collectAsState()
+        val leads = driving.yielded.collectAsState().value && !live.asks && !live.atCharger && !live.arrived
         // The turns lead to the charger. The arrow to the charger itself comes when none is left, or when the car has passed it.
         val goal = live.goal().takeUnless { google || live.asks }?.takeIf { turn?.turn == null || turn.turn.type == "arrive" }
         if (goal != null) GoalCard(goal, live.missed)
-        else if (turn != null) TurnCard(turn, live, Modifier) else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
+        else if (turn != null) TurnCard(turn, live, Modifier) else if (leads) OtherLeads(handed != null, handed?.let(live::leavesMaps) == true, context::leadWithMaps, context::showMaps, driving::takeTurns)
+        else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
         // Google draws its own card at the top.
         if (!google) Between { BatteryPill(live); SpeedPill(live) }
         // The drive goes on, so it is a sign and not a warning.
@@ -257,6 +262,7 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
     Column(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = side(covered.bottom) + 12.dp), Arrangement.spacedBy(8.dp), Alignment.End) {
         if (google) BatteryPill(live)
         if (!live.asks) {
+            ShareDrive(live)
             if (!google && !live.atCharger) {
                 // One button, three views in turn: with the car, north at the top, the whole way.
                 val north = model.state.collectAsState().value.northUp
