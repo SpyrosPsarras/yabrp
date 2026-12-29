@@ -657,6 +657,14 @@ class Walk:
             x += (percent - shown) * (b[2] - b[0]) / 100
         return shown
 
+    def battery_now(self, screen):
+        """The battery % of the drive, from "Battery now 11%, ..."."""
+        for word in screen.all_words():
+            hit = re.match(r"Battery now (\d+)%", word)
+            if hit:
+                return int(hit[1])
+        return None
+
     def battery_shown(self):
         words = dump().all_words()
         for i, w in enumerate(words):
@@ -847,7 +855,7 @@ def make_drive(plan):
     for n, (stop, mark) in enumerate(zip(stops[1:], marks)):
         leg = line[begin:mark + 1]
         if n == 0 and len(leg) > 4:
-            # The missed exit: 800 m before the first stop the car leaves the road for 1.1 km, turns and comes back.
+            # The missed exit: 800 m before the first stop the car leaves the road for 1.8 km, turns and comes back.
             back = 0
             acc = 0.0
             for j in range(len(leg) - 1, 0, -1):
@@ -861,7 +869,7 @@ def make_drive(plan):
             north, east = (b[0] - a[0]) / k, (b[1] - a[1]) / k
             # Sideways from the road, to the right.
             side = (-east * math.cos(math.radians(b[0])), north / math.cos(math.radians(b[0])))
-            out = [(b[0] + side[0] * s, b[1] + side[1] * s) for s in range(0, 1101, 100)]
+            out = [(b[0] + side[0] * s, b[1] + side[1] * s) for s in range(0, 1801, 100)]
             d.along(out, 80, tag="missed")
             d.stand(3)
             d.rows[-1] = d.rows[-1][:4] + ("off",)
@@ -892,7 +900,7 @@ def walk_drive(w, player, events, state):
         end = time.time() + 30
         while time.time() < end:
             screen = dump()
-            if screen.has("Off the planned road", "Off the road of the plan", "Drive to the road", "Way back"):
+            if screen.has("Off the planned road", "Off the road of the plan", "Drive to the road", "Way back", "turn back", "Looking for a new road"):
                 return "the app sees the car off the road"
             time.sleep(1)
         raise Failed("no sign of the missed exit: " + ", ".join(screen.all_words()[:12]))
@@ -945,30 +953,52 @@ def walk_drive(w, player, events, state):
 
     def values():
         player.wait("values")
-        # The battery row is in the sheet of the drive, below the facts.
-        scroll_to("Battery one higher", 20)
+        # The battery row is in the sheet of the drive, below the facts. A person taps quickly, so it is one value.
+        screen = scroll_to("Battery one higher", 20)
+        before = w.battery_now(screen)
+        x, y = screen.find("Battery one higher").centre
         for _ in range(8):
-            tap("Battery one higher")
-            time.sleep(5)
+            tap_xy(x, y)
+        time.sleep(4)
         screen = dump()
+        after = w.battery_now(screen)
+        w.check(before is not None and after == min(100, before + 8), f"the battery went from {before}% to {after}%, not 8 more")
         w.check(screen.has("typed by you", "You"), "the battery does not say that it is typed")
-        return "typed 8 points more: " + ", ".join(t for t in screen.all_words() if "%" in t)[:160]
+        state["typed"] = after
+        return f"typed {before}% + 8 = {after}%"
 
     w.step("charge with values typed by the driver (no fake dongle)", values, stop_on_fail=False)
 
     def shops():
-        player.wait("shops")
-        time.sleep(15)
+        typed = state.get("typed")
+        lowest = None
+        # On the way the battery may only go down by what the road needs, not back to the estimate from before the charge.
+        while "shops" not in player.passed:
+            now = w.battery_now(dump())
+            lowest = now if lowest is None or (now is not None and now < lowest) else lowest
+            time.sleep(6)
+        time.sleep(10)
         screen = dump()
+        asked = question(screen)
         w.check(not screen.has("Off the planned road"), "off the road at the shops")
-        return "at the shops: " + ", ".join(screen.all_words()[:8])[:200]
+        w.check(typed is None or lowest is None or lowest >= typed - 4, f"typed {typed}% at the charger, then {lowest}% on the 4 km to the shops")
+        return f"at the shops; battery on the way down to {lowest}% from {typed}%" + (f"; question: {asked}" if asked else "")
 
     w.step("drive on to the shops", shops, stop_on_fail=False)
 
     def destination():
         player.wait("destination")
-        wait_for("You have arrived", 40, "Arrived")
-        return "arrived"
+        asked = []
+        end = time.time() + 40
+        while time.time() < end:
+            screen = dump()
+            q = question(screen)
+            if q:
+                asked.append(q)
+            elif screen.has("You have arrived", "Arrived"):
+                return "arrived" + (f"; answered Ignore to: {'; '.join(asked)}" if asked else "")
+            time.sleep(2)
+        raise Failed("not on the screen after 40 s: You have arrived" + (f"; questions: {'; '.join(asked)}" if asked else ""))
 
     w.step("destination", destination)
 
@@ -1220,6 +1250,16 @@ def job_interrupt(w):
     w.step("the app killed during the drive", killed, stop_on_fail=False)
     player.stopped = True
     end_drive_step(w)
+
+
+def question(screen):
+    """A question of the drive, answered as a driver who goes on: Ignore. Returns its title."""
+    if not screen.find("Ignore", exact=True):
+        return None
+    title = next((n.words for n in screen.nodes if n.words and n.words not in ("Accept", "Ignore") and ("%" in n.words or "?" in n.words) and "Battery now" not in n.words), "a question")
+    tap("Ignore", True, screen)
+    time.sleep(1)
+    return title
 
 
 JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "demo": job_demo, "interrupt": job_interrupt}
