@@ -273,6 +273,7 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 | `LiveDrive.kt` | The trip: `TripTracker`, warnings, replan. Plain Kotlin, one thread, no Android |
 | `DriveText.kt` | Every text about the drive, and the advice for a replan without a server |
 | `Outbox.kt` | Samples on their way to the server. They wait in the file `outbox` until the server wants them |
+| `Pauses.kt` | After a new plan that brought nothing, the next one waits 1, 2, 4, 8, then 15 minutes, unless the battery rises, the car charges, the driver taps or the network is back |
 | `Driving.kt` | Joins GPS, dongle, guidance, service and demo |
 | `LiveService.kt` | The foreground service and the notifications |
 | `DrivePanel.kt`, `DriveParts.kt` | The phone |
@@ -327,7 +328,7 @@ Settings, Appearance, Map chooses the map: the official one with a key, Google's
 
 | File | Holds |
 |---|---|
-| `LibreMap.kt` | MapLibre with the free maps of OpenFreeMap. The Vulkan build, because the OpenGL one shows no labels on our emulator. While the map follows the car, the car is a view on top of it, because the map draws a moved marker some frames after a moved camera |
+| `LibreMap.kt` | MapLibre with the free maps of OpenFreeMap. Nobody sees it: it stops. While it follows the car it draws a frame only when the picture moves by a pixel (`FramesTest`). The Vulkan build, because the OpenGL one shows no labels on our emulator. While the map follows the car, the car is a view on top of it, because the map draws a moved marker some frames after a moved camera |
 | `assets/map-night.json` | Our night look for it |
 | `WebMap.kt`, `assets/webmap.js` | Google's website in a WebView. The script reads where the map pictures are and draws the route above them. The app moves the map only by touch, because each load brings back Google's "open the app?" page. The user answers Google's questions, never the app |
 | `OsrmTurns.kt` (server), `drive/Turns.kt` | The turns of the road server, in words, with lanes, and Android's voice. After leaving the road the drive asks for a new plan by itself |
