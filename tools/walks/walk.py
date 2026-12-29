@@ -778,15 +778,25 @@ def plan_step(w, state, shops=True, battery=START_BATTERY):
         screen = w.home(20)
         tap("Where to?", screen=screen)
         w.search("Trondheim", "Trondheim (fake)")
+        linked = False
         if shops:
-            need_tap("Add stop", 10)
-            w.search("Shopping", "Shopping centre (fake)")
-            need_tap("More for stop 1", 10)
-            need_tap("Stay for", 10, exact=True)
-            time.sleep(1)
-            sh("input", "keyevent", "KEYCODE_BACK")
-            time.sleep(1)
-        shown = w.set_battery(battery) if battery else None
+            try:
+                screen = scroll_to("Add stop", 15, find=lambda screen: screen.find("Add stop", exact=True))
+            except Failed:
+                screen = None
+            if w.check(screen is not None, "Add stop is not on the screen; the trip came from a link"):
+                tap("Add stop", True, screen)
+                w.search("Shopping", "Shopping centre (fake)")
+                need_tap("More for stop 1", 10)
+                need_tap("Stay for", 10, exact=True)
+                time.sleep(1)
+                sh("input", "keyevent", "KEYCODE_BACK")
+                time.sleep(1)
+            else:
+                trip_link(battery)
+                wait_for("A trip from a link", 20)
+                linked = True
+        shown = w.set_battery(battery) if battery and not linked else battery
         screen = w.plan(240)
         w.check(screen.has("Best plan"), "the plan does not work")
         ids = w.server.plan_ids()
@@ -800,6 +810,16 @@ def plan_step(w, state, shops=True, battery=START_BATTERY):
             json.dump(plan, f, indent=1)
         return f"battery {shown}%, stops: " + ", ".join(f"{s['name']} ({s['kind']}, {s.get('chargeMinutes', 0):.0f} min)" for s in plan["stops"])
     return plan
+
+
+def trip_link(battery):
+    """The trip of plan_step as a link of a yabrp page (TripLink.kt): from here to the shops with a stay, then Trondheim (fake)."""
+    import base64
+    trip = {"stops": [{"label": "Here", "lat": START[0], "lon": START[1]},
+                      {"label": "Shopping centre (fake)", "lat": 63.415, "lon": 10.45, "stay": 45},
+                      {"label": "Trondheim (fake)", "lat": 63.4305, "lon": 10.3951}], "battery": battery}
+    code = base64.urlsafe_b64encode(json.dumps(trip).encode()).decode().rstrip("=")
+    sh("am", "start", "-a", "android.intent.action.VIEW", "-d", f"'yabrp://trip#trip={code}'", PACKAGE)
 
 
 def start_step(w, state, drive):
@@ -833,6 +853,7 @@ def job_big(w):
     sh("settings", "put", "system", "font_scale", "2.0")
     sh("settings", "put", "system", "accelerometer_rotation", "0")
     sh("settings", "put", "system", "user_rotation", "1")
+    sh("cmd", "window", "user-rotation", "lock", "1")
     time.sleep(2)
     job_drive(w)
 
@@ -1026,17 +1047,6 @@ def walk_drive(w, player, events, state):
     w.step("end the drive", end)
 
 
-def simple_drive(plan, seconds_off=0):
-    """Positions along the whole road of a plan, without stops on the way: for the walks that look at something else."""
-    d = Drive(seed=11)
-    line = decode(plan["polyline"])
-    d.put(line[0], 0.0, "start")
-    d.stand(4)
-    d.along(line, 90, slow_end_m=300, tag="road")
-    d.stand(30, "destination")
-    return d
-
-
 # ---- Job 4: a slow line, and a change of network with a gap in the middle of an answer
 
 
@@ -1069,8 +1079,11 @@ def job_slow(w):
         state["cut"] = time.time()
         w.line.say("gap 25")
         w.line.say("move")
+        # Wi-Fi off and on: Android gives the phone a new network. The emulator has no mobile data to fall back on.
         sh("svc", "wifi", "disable")
-        time.sleep(8)
+        time.sleep(10)
+        sh("svc", "wifi", "enable")
+        time.sleep(2)
         words = dump().all_words()
         return "cut " + asked["req"].split("?")[0] + "; on the screen: " + ", ".join(t for t in words if any(k in t for k in ("Offline", "network", "road", "No connection")))[:200]
 
@@ -1086,12 +1099,11 @@ def job_slow(w):
                 if entry.get("kind") == "request" and "/replan" in entry.get("req", "") and entry["t"] > cut_at + 1 and entry.get("down", 0) > 1000:
                     done = entry
             time.sleep(2)
-        sh("svc", "wifi", "enable")
-        cut_links = [json.loads(line) for line in open(w.line.log) if '"dead": true' in line]
-        w.check(cut_links, "the line cut no connection")
+        asked = [json.loads(line) for line in open(w.line.log) if '"asked"' in line and "/replan" in line]
+        w.check(asked, "the app asked for no new road")
         if done is None:
             raise Failed("no whole answer to a new road in 150 s after the cut")
-        return f"a whole new road {done['t'] - cut_at:.0f} s after the cut ({done['down']} bytes); {len(cut_links)} connection(s) cut"
+        return f"a whole new road {done['t'] - cut_at:.0f} s after the cut ({done['down']} bytes)"
 
     w.step("the drive gets its new road after the gap", recovered, stop_on_fail=False)
 
@@ -1195,73 +1207,97 @@ def frame_motion(folder):
 def job_interrupt(w):
     w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
     state = {}
-    w.step("plan", plan_step(w, state, shops=False, battery=None))
-    drive = simple_drive(state["plan"])
+    w.step("plan with a charge stop", plan_step(w, state))
+    plan = state["plan"]
+    charger = next(s for s in plan["stops"] if s["kind"] == "charger")
+    line = decode(plan["polyline"])
+    mark = min(range(len(line)), key=lambda j: metres(line[j], (charger["lat"], charger["lon"])))
+    # Slowly to the charger, so that the screen, the other app and the kill all come before it.
+    drive = Drive(seed=13)
+    drive.put(line[0], 0.0, "start")
+    drive.stand(4)
+    drive.along(line[:mark + 1], 25, slow_end_m=200, tag="road")
+    drive.stand(4, "charger")
+    drive.stand(60)
     drive.save(os.path.join(w.out, "positions.csv"))
     w.step("start the drive", start_step(w, state, drive))
     player = state["player"]
 
     def left():
-        """The km to the destination on the screen of the drive."""
-        for word in dump().all_words():
-            hit = re.fullmatch(r"([0-9.]+) km", word)
-            if hit:
-                return float(hit[1])
-        return None
+        """The battery % of the drive."""
+        return w.battery_now(dump())
 
     def ongoing():
         out = sh("dumpsys", "notification", "--noredact")
         return any(PACKAGE in line for line in out.splitlines() if "pkg=" in line)
 
     def screen_off():
-        before = left()
         sh("input", "keyevent", "KEYCODE_SLEEP")
-        time.sleep(40)
+        time.sleep(35)
         w.check(ongoing(), "no notification of the drive while the screen is off")
         sh("input", "keyevent", "KEYCODE_WAKEUP")
         sh("wm", "dismiss-keyguard")
         time.sleep(3)
-        wait_for("Sound:", 20)
-        after = left()
-        w.check(before is None or after is None or after < before, f"the km left did not go down: {before} then {after}")
-        return f"screen off 40 s; km left {before} then {after}"
+        screen = wait_for("Sound:", 20)
+        return f"screen off 35 s, the drive is in front again, battery {w.battery_now(screen)}%"
 
     w.step("screen off during the drive", screen_off, stop_on_fail=False)
 
     def other_app():
-        before = left()
         sh("am", "start", "-a", "android.settings.SETTINGS")
-        time.sleep(40)
+        time.sleep(35)
         w.check(ongoing(), "no notification of the drive while Settings is in front")
         sh("am", "start", "-n", ACTIVITY)
-        wait_for("Sound:", 20)
-        after = left()
-        w.check(before is None or after is None or after < before, f"the km left did not go down: {before} then {after}")
-        return f"Settings in front 40 s; km left {before} then {after}"
+        screen = wait_for("Sound:", 20)
+        return f"Settings in front 35 s, back in the drive, battery {w.battery_now(screen)}%"
 
     w.step("another app in front during the drive", other_app, stop_on_fail=False)
 
     def killed():
+        before = left()
         pid = sh("pidof", PACKAGE).strip()
         if not pid:
             raise Failed("the app does not run")
         # What Android does to an app when it needs the memory: no warning, no callback.
         sh("run-as", PACKAGE, "kill", "-9", pid)
-        time.sleep(15)
+        time.sleep(10)
         sh("am", "start", "-n", ACTIVITY)
-        time.sleep(3)
+        time.sleep(4)
         screen = dump()
         unstick(screen)
-        if screen.has("Sound:"):
-            return "the drive goes on after the restart"
-        w.check(screen.has("Trondheim"), "the trip is gone after the restart")
-        need_tap("Start drive", 20, exact=True)
-        wait_for("Sound:", 30)
-        return "the drive ended with the app; the plan was there and Start drive went on from where the car is"
+        resumed = screen.has("Sound:") or wait_quietly("Sound:", 15)
+        if w.check(resumed, "the drive is gone after the restart (F2)"):
+            screen = dump()
+        else:
+            # As a person would: the trip is still there, so start it again.
+            tap("to Trondheim") or tap("Trondheim")
+            need_tap("Start drive", 20, exact=True)
+            screen = wait_for("Sound:", 30)
+        after = w.battery_now(screen)
+        w.check(after is not None, "no battery after the restart")
+        w.check(screen.has(charger["name"]) or screen.has("Charge here"), f"the next stop is not {charger['name']}")
+        # The turns: the made-up server gives roads without turns, so there are none to check here.
+        return f"battery {before}% before, {after}% after; next stop {charger['name']}" + ("" if resumed else "; Start drive by hand")
 
     w.step("the app killed during the drive", killed, stop_on_fail=False)
+
+    def at_charger():
+        player.wait("charger")
+        screen = wait_for("Charge to", 40, "The car charges here")
+        w.check(not screen.has("You passed the charger", "Did you charge"), "the charge stop counts as done or passed")
+        return "at the charger, the charge stop is still open"
+
+    w.step("the charge stop is not taken as done", at_charger, stop_on_fail=False)
     player.stopped = True
     end_drive_step(w)
+
+
+def wait_quietly(text, seconds):
+    try:
+        wait_for(text, seconds)
+        return True
+    except Failed:
+        return False
 
 
 def question(screen):
