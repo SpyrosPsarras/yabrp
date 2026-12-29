@@ -435,6 +435,7 @@ class LiveDrive(
         if (old.status == null || old.position == null || old.seeking) return
         key?.let { asked[it] = Double.MAX_VALUE }
         mutable.update { it.copy(seeking = true) }
+        val before = networks
         scope.launch {
             var message: String? = null
             val offer = try {
@@ -449,7 +450,7 @@ class LiveDrive(
                 null
             }
             // No plan works from here. A few minutes later one may.
-            if (offer == null) key?.let { asked[it] = time + AGAIN_S }
+            if (offer == null) key?.let { asked[it] = if (networks != before) 0.0 else time + AGAIN_S }
             // The trip ended, or it has another plan now.
             if (state.value.plan !== plan) return@launch mutable.update { it.copy(seeking = false) }
             val good = offer != null && (kind != NoticeKind.SURPLUS || offer.savedMinutes >= WORTH_MINUTES)
@@ -486,6 +487,7 @@ class LiveDrive(
         val plan = old.plan ?: return
         if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < againAt) return
         mutable.update { it.copy(rerouting = true) }
+        val before = networks
         scope.launch {
             val response = try {
                 // The first time it asks once more, because the car has gone on. After that the server has said all it knows.
@@ -494,7 +496,7 @@ class LiveDrive(
                 null
             }
             // A real road instead of a guess must not wait long.
-            againAt = time + if (plan.plan.estimated) GUESS_S else min(LONGEST_AGAIN_S, AGAIN_S * (1 shl min(refused, 5)))
+            againAt = if (response == null && networks != before) 0.0 else time + if (plan.plan.estimated) GUESS_S else min(LONGEST_AGAIN_S, AGAIN_S * (1 shl min(refused, 5)))
             refused = if (response == null) refused + 1 else 0
             refusedAtM = old.status.distanceM
             if (response != null && state.value.plan === plan) adopt(response)
@@ -526,6 +528,20 @@ class LiveDrive(
     val lineEndM get() = tracker?.lineEndM
 
     private var againAt = 0.0
+
+    /** Goes up with each network that comes. */
+    private var networks = 0
+
+    /**
+     * The phone has a network again. Between Wi-Fi and the mobile network there is often none for some seconds, and what failed then must
+     * not wait for the pause after a failure.
+     */
+    fun online() {
+        networks++
+        againAt = 0.0
+        asked.entries.removeAll { it.value != Double.MAX_VALUE }
+        refresh()
+    }
 
     /** New roads in a row that did not fit where the car is. */
     private var refused = 0

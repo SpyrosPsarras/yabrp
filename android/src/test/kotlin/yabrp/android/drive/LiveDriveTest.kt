@@ -257,6 +257,25 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `a new road that failed between two networks is asked for again at once`() {
+        // A road where the car really is.
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = encodePolyline(List(40) { km -> at(20.0 + km, eastKm = 3.0) }), totals = PlanTotals(120_000.0, 500.0, 0.0, 500.0)) }) }
+        demo(roadPlan(), DemoKind.NORMAL, 20.0)
+        val good = url
+        url = "http://127.0.0.1:1"
+        var utc = 3_000.0
+        fun beside(km: Double) { utc += 5; drive.add(at(km, eastKm = 3.0).let { LiveSample(utc, 80.0, lat = it.lat, lon = it.lon) }); main.idle() }
+        for (i in 0..3) beside(21.0 + i * 0.1)
+        assertTrue("it asked and got nothing", state.status!!.offRoute && state.noRoad == 1)
+        url = good
+        beside(21.5)
+        assertEquals("without a new network it waits", "p1", state.plan?.id)
+        drive.online()
+        main.idle()
+        assertEquals("p2", state.plan?.id)
+    }
+
+    @Test
     fun `a drive that ended while the network changed does not ask again with its position`() {
         for (ends in listOf(false, true)) {
             var asked = 0
