@@ -232,6 +232,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         }
     }
 
+    /** The driver looked at the others and keeps the charger of the plan. */
+    fun stay() { elsewhere.value = null }
+
     fun goTo(found: FoundCharger) {
         val missing = elsewhere.value?.missing
         elsewhere.value = null

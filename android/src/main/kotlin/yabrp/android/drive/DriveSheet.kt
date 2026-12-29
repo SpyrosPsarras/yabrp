@@ -396,11 +396,13 @@ private fun NotHere(stop: PlanStop, live: DriveState) {
     val other = elsewhere?.takeIf { it.missing.charger?.id == stop.charger?.id }
     // Nobody looks for a small button when the car stands, and nobody needs a large one while it moves.
     val stands = (live.speedKmh ?: 0.0) < STANDS_KMH
-    if (other == null) return Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
         val high = Modifier.weight(1f).heightIn(if (stands) 64.dp else 48.dp)
-        WideButton("Others", high.semantics { contentDescription = "The charger is not here, show others near it" }, icon = R.drawable.ic_replace) { driving.notHere(stop) }
+        if (other == null) WideButton("Others", high.semantics { contentDescription = "The charger is not here, show others near it" }, icon = R.drawable.ic_replace) { driving.notHere(stop) }
+        else WideButton("Back", high.semantics { contentDescription = "Back, keep this charger" }, icon = R.drawable.ic_back) { driving.stay() }
         WideButton("Skip", high.semantics { contentDescription = "Skip this stop and leave without a charge" }, icon = R.drawable.ic_ban) { driving.goOn(live.ahead.firstOrNull()?.index) }
     }
+    if (other == null) return
     Heading("Other chargers near")
     if (other.found == null) Note("Looking for chargers")
     other.problem?.let { Message(it) }
