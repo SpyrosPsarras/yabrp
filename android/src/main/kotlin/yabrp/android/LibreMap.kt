@@ -164,6 +164,9 @@ class LibreMap(private val context: Context, private val density: Float, private
             ready.uiSettings.isCompassEnabled = false
             ready.uiSettings.isAttributionEnabled = info
             ready.uiSettings.setAttributionTintColor(android.graphics.Color.GRAY)
+            // MapLibre loads the tiles 4 zooms out as well, to show something while the right ones load: a z10 tile under the car at z14, one
+            // of 700 KB at z2 under the overview of a long trip. They are no part of the picture, and on a road driven before the cache has the right ones.
+            ready.prefetchZoomDelta = 0
             ready.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) moved() }
             ready.addOnMapClickListener { place ->
                 val at = ready.projection.toScreenLocation(place)
