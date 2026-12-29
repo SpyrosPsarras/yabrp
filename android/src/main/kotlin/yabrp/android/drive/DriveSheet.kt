@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -115,19 +116,23 @@ private fun OnTheWay(live: DriveState) = Column(Modifier.fillMaxWidth()) {
     val facts = facts(live)
     // Also after Ignore, as long as the battery does not last.
     if (live.low != null) live.slowerText()?.let { Slower(it, Modifier.padding(bottom = 8.dp)) }
-    if (live.looksForRoad) return@Column Grey()
-    val minutes = live.minutesToNext()
-    val now = System.currentTimeMillis()
-    Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
-    Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
-        // The card has the name when the charger is near. Then its plugs are here.
-        Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = HEAD, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (live.demo) Badge("Demo")
-        Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
-        Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW)
+    // A new road is on its way. What the old one says stays, paler, because the battery goes on all the same.
+    val looking = live.looksForRoad
+    if (looking) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 6.dp).semantics { contentDescription = "Looking for a new road" }, color = c.muted)
+    Column(Modifier.alpha(if (looking) 0.5f else 1f)) {
+        val minutes = live.minutesToNext()
+        val now = System.currentTimeMillis()
+        Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
+        Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
+            // The card has the name when the charger is near. Then its plugs are here.
+            Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = HEAD, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (live.demo) Badge("Demo")
+            Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
+            Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW)
+        }
+        facts.then?.takeIf { it.startsWith(FERRY_FIRST) || live.atPort }?.let { Text(it, Modifier.padding(top = 6.dp), c.text, style = Type.text) }
     }
-    facts.then?.takeIf { it.startsWith(FERRY_FIRST) || live.atPort }?.let { Text(it, Modifier.padding(top = 6.dp), c.text, style = Type.text) }
 }
 
 @Composable
@@ -154,12 +159,6 @@ fun Numbers(values: List<String>) = BoxWithConstraints(Modifier.fillMaxWidth()) 
 }
 
 /** Stands in for numbers that are on their way. */
-@Composable
-private fun Grey() = Column(Modifier.semantics { contentDescription = "Looking for a new road" }, Arrangement.spacedBy(10.dp)) {
-    val c = LocalColours.current
-    for ((wide, high) in listOf(0.45f to 38, 0.35f to 20, 1f to 20)) Box(Modifier.fillMaxWidth(wide).height(high.dp).background(c.control, CircleShape))
-}
-
 @Composable
 private fun Trouble(live: DriveState) {
     val driving = LocalContext.current.driving
