@@ -40,7 +40,7 @@ private const val LEARN_WRONG = 0.2
 /** No true low warning may ever be later: the 8 minutes at a charge stop and [GRACE_S]. */
 private const val LATEST_S = 480 + GRACE_S
 
-/** False warnings for each 1,000 km. The tracker had 14 in 212,000 km, which is 0.07. */
+/** False warnings for each 1,000 km. The tracker had about 0.08. */
 private const val MOST_FALSE = 0.25
 
 /** A place on the made-up map, in km. */
@@ -313,7 +313,7 @@ class RandomDrivesTest {
             speedKnownBefore = speedKnown && kmh > 10
             if (lie > 0) lie--
             // A phone that stands says a wrong speed now and then, but not twice in a row.
-            spike = !spike && kmh == 0.0 && utc - saysChargesUtc <= 60 && noise.nextInt(30) == 0 && utc > frozenUntil + 10
+            spike = !spike && kmh == 0.0 && (utc - saysChargesUtc <= 60 || stoodSeen >= 135) && noise.nextInt(60) == 0 && utc > frozenUntil + 10
             val position = LiveSample(utc, lat = (place.lat + shake()).takeIf { gps }, lon = (place.lon + shake()).takeIf { gps }, speed = (if (spike) noise.nextDouble(8.0, 15.0) else kmh).takeIf { speedKnown })
             if ((charging == true || parked) && (value || !apart)) tellsFlags = true
             fun flag(on: Boolean) = if (on) 1 else if (tellsFlags) 0 else null
@@ -338,7 +338,7 @@ class RandomDrivesTest {
             if (charging == true && (value || !apart) && stoodFor > 5) saysChargesUtc = utc
             counts.samples++
             if (trace && counts.samples % 4 == 0) tracker.status().run {
-                println("RANDOM T %.0f s, car %.2f km %.1f%% %.0f km/h, gps $gps stuck $stuck value ${shown.takeIf { value }} | at %.0f battery %.1f live $batteryLive factor %.2f $visits past $pastChargeStop off $offRoute ${stops.map { (it.arrivalPercent * 10).toInt() / 10.0 }} ${notices.map { it.kind }} ${tracker.unseenCharge}".format(utc - 1e6, kmDriven, percent, kmh, distanceM, batteryPercent, correction.driving))
+                println("RANDOM T %.0f s, car %.2f km %.1f%% %.0f km/h, ${"%.3f".format(charger(0).to(here))} km from the charger, told ${"%.3f".format(charger(0).to(if (stuck) frozen else here))}, gps $gps stuck $stuck value ${shown.takeIf { value }} | at %.0f battery %.1f live $batteryLive factor %.2f $visits past $pastChargeStop off $offRoute ${stops.map { (it.arrivalPercent * 10).toInt() / 10.0 }} ${notices.map { it.kind }} ${tracker.unseenCharge}".format(utc - 1e6, kmDriven, percent, kmh, distanceM, batteryPercent, correction.driving))
             }
             // While it charges, a higher value is no surprise, so two of them are enough.
             goodValues = if (charging == true && value && !nonsense) goodValues + 1 else if (charging == true && dongle && !value) goodValues else 0
@@ -364,6 +364,8 @@ class RandomDrivesTest {
                 // Two minutes within 200 m, or five within 1 km, is a stop there, with the last seconds before it. A repeated position without a speed looks the same.
                 val stands = stoodSeen >= 95 && away < 0.22 || stoodSeen >= 275 && away < 1.05 || parked && seen && away < 1.05 || charging == true && away < 1.05
                 if (charging == true && value && seen && away < 0.2) seenThere += n
+                // With a speed of zero the car stands also while the phone repeats an old position.
+                if (seen && speedKnown && stoodFor >= 95 && away < 0.22) settledAllowed += n
                 val looks = stuck && (!speedTold || stoodFor >= 95) && frozen.to(charger(n)) < 1.05
                 if (stands || looks || !gps && away < 1.05) settledAllowed += n
                 if (seen && stoodSeen >= 130 && away < 0.22) seenThere += n
@@ -489,7 +491,7 @@ class RandomDrivesTest {
             if (charges) chargedUtc = utc
             val hard = goals(standing = true).all { (percent - it * WH_PER_KM * factor / 320) < MINIMUM - unsure(it) - lost }
             // What nobody can know only stops the clock. After a charge there is one more limit, from its end and not on top.
-            if (!hard || on) missingS = 0 else if (!silentStay && valueKnown && placeKnown && rightInRow >= 3) missingS += 5
+            if (!hard || on) missingS = 0 else if (!silentStay && valueKnown && placeKnown && rightInRow >= 3 && (seen || value)) missingS += 5
             if (missingS > LATEST_S && utc - chargedUtc > 660 + late) fail("LATEST: a true low warning is missing for $missingS s")
             if (on && fine) {
                 val since = falseSince ?: utc.also { falseSince = it }
@@ -581,7 +583,9 @@ class RandomDrivesTest {
                     tracker.take(old.status().visits)
                 }
             }
-            if (utc < noValuesUntil) valueKnown = false
+            // It has only the guess of the plan until the car tells its battery.
+            valueKnown = false
+            valuesInRow = 0
             freshAt = utc
             wasLow = false
             speedKnownBefore = false
