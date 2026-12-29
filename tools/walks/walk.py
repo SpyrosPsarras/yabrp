@@ -895,15 +895,27 @@ def make_drive(plan):
 
 def walk_drive(w, player, events, state):
     def missed():
-        player.wait("off")
-        screen = None
-        end = time.time() + 30
-        while time.time() < end:
+        """Off the road the app either says so, or has already asked for a new road from where the car is."""
+        player.wait("missed")
+        seen = []
+        while "back" not in player.passed:
             screen = dump()
-            if screen.has("Off the planned road", "Off the road of the plan", "Drive to the road", "Way back", "turn back", "Looking for a new road"):
-                return "the app sees the car off the road"
+            seen = [t for t in ("Off the planned road", "Off the road of the plan", "Drive to the road", "Way back", "turn back", "Looking for a new road") if screen.has(t)]
+            new = [i for i in w.server.plan_ids() if i not in state["ids"]]
+            if seen or new:
+                break
             time.sleep(1)
-        raise Failed("no sign of the missed exit: " + ", ".join(screen.all_words()[:12]))
+        if not seen and not new:
+            raise Failed("no sign of the missed exit, and no new road: " + ", ".join(screen.all_words()[:12]))
+        if seen:
+            return "the app sees the car off the road: " + seen[0]
+        replan = w.server.call(f"/plans/{new[-1]}")["plan"]
+        first = decode(replan["polyline"])[0]
+        with player.lock:
+            near = min(metres(first, (lat, lon)) for _, lat, lon in player.history[-30:])
+            off = min(metres(player.where, q) for q in decode(state["plan"]["polyline"]))
+        w.check(near < 300, f"the new road begins {near:.0f} m from the car")
+        return f"a new road {off:.0f} m off the old one, beginning {near:.0f} m from the car"
 
     w.step("missed exit", missed, stop_on_fail=False)
 
