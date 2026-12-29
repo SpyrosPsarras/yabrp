@@ -302,6 +302,8 @@ private fun questionPage(live: DriveState): SheetPage {
         },
         foot = {
             val driving = LocalContext.current.driving
+            // First, because at a charger it is the most likely answer. Accept and Ignore stay where they always are.
+            if (live.mayCharge) WideButton("Charging", Modifier.heightIn(56.dp).semantics { contentDescription = "The car charges here" }, icon = R.drawable.ic_zap, tap = driving.live::charges)
             WideButton("Accept", Modifier.heightIn(56.dp), main = true, enabled = offer != null, tap = driving.live::accept)
             WideButton("Ignore", Modifier.heightIn(56.dp), tap = driving.live::ignore)
             if (live.demo) DemoPause()

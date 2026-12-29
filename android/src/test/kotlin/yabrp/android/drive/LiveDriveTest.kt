@@ -208,6 +208,32 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `a slow charge that nobody sees - one tap says it, and by itself plans nothing meanwhile`() {
+        var utc = 1_000.0
+        var byItself = false
+        val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add, autoReplan = { byItself }, onTaken = taken::add) { utc }
+        fun go(km: Double, kmh: Double, percent: Double) { utc += 20; drive.add(at(km).let { LiveSample(utc, percent, speed = kmh, lat = it.lat, lon = it.lon) }); main.idle() }
+        // It needs much more than planned and arrives with 5%. The least is 10%.
+        drive.start(roadPlan(chargerKm = 40, endKm = 100, start = 35.0))
+        for (i in 0..79) go(i * 0.5, 90.0, 35 - i * 30.0 / 79)
+        for (i in 0..12) go(40.0, 0.0, 5.0)
+        byItself = true
+        for (i in 0..30) go(40.0, 0.0, 5.0)
+        assertTrue("the low page is there: ${drive.state.value.copy(plan = null)}", drive.state.value.mayCharge && drive.state.value.offer != null)
+        assertEquals("by itself waits at a charger", "p1", drive.state.value.plan?.id)
+        assertEquals(emptyList<String>(), taken)
+        drive.charges()
+        main.idle()
+        assertTrue(drive.state.value.charging)
+        assertFalse(drive.state.value.asks)
+        for (i in 0..90) {
+            go(40.0, 0.0, 5.0 + i / 45)
+            assertFalse("after ${i * 20} s", drive.state.value.asks)
+            assertTrue(drive.state.value.charging)
+        }
+    }
+
+    @Test
     fun `by itself waits while yabrp asks whether the car charged`() {
         val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add, autoReplan = { true }, onTaken = taken::add)
         val plan = roadPlan(chargerKm = 40, endKm = 175)

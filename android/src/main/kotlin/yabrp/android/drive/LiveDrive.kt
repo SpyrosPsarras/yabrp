@@ -405,11 +405,11 @@ class LiveDrive(
     private var mayHaveCharged = false
 
     /**
-     * "By itself": the new plan for a low battery counts without a question. Not a guess, not while yabrp asks about a charge, because the
-     * answer changes the battery, and not two in a row, because then something is wrong and the driver should look.
+     * "By itself": the new plan for a low battery counts without a question. Not a guess, not at a charger, where a slow charge can
+     * look like none, not while yabrp asks about a charge, because the answer changes the battery, and not two in a row, because then something is wrong and the driver should look.
      */
     private fun takes(offer: Offer) = autoReplan() && offer.kind in LOW && !offer.response.plan.estimated && time - tookAt > TOOK_S &&
-        !mayHaveCharged && state.value.run { unseenCharge == null && notice?.kind == offer.kind }
+        !mayHaveCharged && state.value.run { !atCharger && unseenCharge == null && notice?.kind == offer.kind }
 
     private fun take(offer: Offer) {
         accept(offer)
@@ -563,6 +563,14 @@ class LiveDrive(
         tracker?.answer(charged = false)
         mayHaveCharged = false
         refresh()
+    }
+
+    /** The driver says that the car charges here. That counts until it moves, and the warning about the battery is answered. */
+    fun charges() {
+        val state = state.value
+        val here = state.position ?: return
+        add(LiveSample(if (state.demo) time else now(), lat = here.lat, lon = here.lon, isCharging = 1, source = "manual"))
+        ignore()
     }
 
     fun clearMessage() = mutable.update { it.copy(message = null) }
