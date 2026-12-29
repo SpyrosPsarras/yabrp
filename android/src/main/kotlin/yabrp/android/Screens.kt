@@ -63,6 +63,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -76,6 +77,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
+import yabrp.android.drive.BatteryCover
 import yabrp.android.drive.BatteryPill
 import yabrp.android.drive.DemoButton
 import yabrp.android.drive.DriveFacts
@@ -164,6 +166,7 @@ fun YabrpApp(model: Model) {
             }
         }
         if (asksLocation(state, live.running || drive.running)) LocationQuestion(model)
+        if (app.canDemo) BatteryCover(app.batteryTest)
     }
 }
 
@@ -229,7 +232,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
             state.screen == Screen.FORM && road != null -> { from, to -> model.dragRoad(road.line, from, to) }
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }
             else -> null
-        }, northUp = state.northUp, pace = if (drives) (live.speedKmh ?: 0.0) to turn?.takeIf { it.turn != null }?.metres else null, fixes = app.driving.place.takeIf { drives })
+        }, northUp = state.northUp, pace = if (drives) (live.speedKmh ?: 0.0) to turn?.takeIf { it.turn != null }?.metres else null, fixes = app.driving.place.takeIf { drives }, hidden = pages.hidesAll(LocalConfiguration.current.screenWidthDp))
         if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort }, covered, column, overview, state.sound, model, { cardPx = it }) { overview = it }
     }
 }
@@ -253,15 +256,21 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
         // Google draws its own card at the top.
         if (!google) Between { BatteryPill(live); SpeedPill(live) }
         // The drive goes on, so it is a sign and not a warning.
-        if (LocalContext.current.driving.offline.collectAsState().value) OfflinePill()
+        if (LocalContext.current.driving.offline.collectAsState().value) OfflinePill() else if (slowNetwork.collectAsState(false).value) OfflinePill("Slow network")
     }
     Column(if (column != null) Modifier.padding(start = column.start, top = side(covered.top) + 8.dp).width(column.width) else top.width(minOf(wide - 16.dp, 480.dp)), Arrangement.spacedBy(8.dp)) {
         // Only the card counts for the camera. The pills are small and at the sides, where the road is not.
         Column(Modifier.onSizeChanged { high(it.height + with(density) { 8.dp.roundToPx() }) }) {
+            val context = LocalContext.current
+            val driving = context.driving
+            val handed by driving.handed.collectAsState()
+            val leads = driving.yielded.collectAsState().value && !live.asks && !live.atCharger && !live.arrived
             // The turns lead to the charger. The arrow to the charger itself comes when none is left, or when the car has passed it.
             val goal = live.goal().takeUnless { google || live.asks }?.takeIf { turn?.turn == null || turn.turn.type == "arrive" }
             if (goal != null) GoalCard(goal, live.missed, compact = column != null)
-            else if (turn != null) TurnCard(turn, live, Modifier, compact = column != null) else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
+            else if (turn != null) TurnCard(turn, live, Modifier, compact = column != null)
+            else if (leads) OtherLeads(handed != null, handed?.let(live::leavesMaps) == true, context::leadWithMaps, context::showMaps, driving::takeTurns)
+            else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
         }
         if (column == null) Pills()
     }
@@ -269,6 +278,7 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
     Column(Modifier.align(Alignment.BottomEnd).padding(end = side(covered.right) + 12.dp, bottom = side(covered.bottom) + 12.dp), Arrangement.spacedBy(8.dp), Alignment.End) {
         if (google) BatteryPill(live)
         if (!live.asks) {
+            ShareDrive(live)
             if (!google && !live.atCharger) {
                 // One button, three views in turn: with the car, north at the top, the whole way.
                 val north = model.state.collectAsState().value.northUp
@@ -528,7 +538,15 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
     val here = live.follows(state)
     return SheetPage(
         "plan ${state.plan.id}", first = Stand.LOW,
-        head = { TopRow(plan.stops.last().name.substringBefore(','), back, { OptionsButton(pages) }) },
+        head = {
+            TopRow(plan.stops.last().name.substringBefore(','), back, {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // During a drive it is on the map.
+                    if (!here) RoundButton(R.drawable.ic_share_2, "Share", tap = askShare(state))
+                    OptionsButton(pages)
+                }
+            })
+        },
         summary = {
             if (here) DriveFacts(live)
             Messages(state, model)

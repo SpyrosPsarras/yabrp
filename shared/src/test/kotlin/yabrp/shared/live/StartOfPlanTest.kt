@@ -49,4 +49,13 @@ class StartOfPlanTest {
         repeat(12) { i -> back(1.0 - i * 0.125).let { t.add(LiveSample(1000.0 + i * 5, 32.0, lat = it.lat, lon = it.lon, speed = 90.0)) } }
         assertEquals(15.4, t.status().distanceM / 1000, 1.0)
     }
+
+    /** Seed 83374: no position for minutes after the new plan, and then the car waits. */
+    @Test
+    fun `a car that is found long after the start is where it is seen`() {
+        val t = TripTracker(plan)
+        t.add(LiveSample(1000.0, 40.0))
+        repeat(12) { i -> back(-0.8).let { t.add(LiveSample(1900.0 + i * 5, 31.0, lat = it.lat, lon = it.lon, speed = 0.0)) } }
+        assertEquals(16.8, t.status().distanceM / 1000, 0.3)
+    }
 }

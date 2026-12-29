@@ -124,7 +124,7 @@ fun GuessCard() = Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape
 
 /** The largest letters of Android would push the arrow off this card, and its numbers are large already. */
 @Composable
-private fun CardText(content: @Composable () -> Unit) = LocalDensity.current.let { CompositionLocalProvider(LocalDensity provides Density(it.density, it.fontScale.coerceAtMost(1.3f)), content = content) }
+internal fun CardText(content: @Composable () -> Unit) = LocalDensity.current.let { CompositionLocalProvider(LocalDensity provides Density(it.density, it.fontScale.coerceAtMost(1.3f)), content = content) }
 
 /** The number of a road, as on its signs. */
 @Composable
@@ -163,10 +163,11 @@ fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier, compact: Bool
             Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
                 Text(glance(next.metres), color = color, style = distance(compact), maxLines = 1)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val words = if (next.far) null else sign(turn)
+                    // In the narrow column the numbers of the exit and the road have no room for a word beside them. "Exi…" helps nobody.
+                    val words = sign(turn)?.takeUnless { next.far || compact && turn.exitNumber != null && turn.road != null }
                     if (next.far) Text(if (next.follow != null) "Follow" else "Straight on", color = color, style = sign, maxLines = 1)
-                    // The road number stays whole, and the words get shorter.
-                    turn.exitNumber?.takeUnless { next.far }?.let { Text("Exit $it", Modifier.weight(1f, fill = false), color, style = sign, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    // The numbers stay whole, and the words get shorter.
+                    turn.exitNumber?.takeUnless { next.far }?.let { Text("Exit $it", color = color, style = sign, maxLines = 1, softWrap = false) }
                     (if (next.far) next.follow else turn.road)?.let { Shield(it, if (compact) 24 else 30) }
                     words?.let { Text(it, Modifier.weight(1f, fill = false), color, style = sign, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }

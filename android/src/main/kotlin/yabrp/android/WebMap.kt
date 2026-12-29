@@ -347,8 +347,14 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
         }
     }
 
+    private var hidden = false
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (!hidden) wake()
+    }
+
+    private fun wake() {
         web.onResume()
         post(steps)
     }
@@ -357,6 +363,13 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
         super.onDetachedFromWindow()
         removeCallbacks(steps)
         web.onPause()
+    }
+
+    override fun seen(on: Boolean) {
+        if (hidden != on) return
+        hidden = !on
+        removeCallbacks(steps)
+        if (on && isAttachedToWindow) wake() else web.onPause()
     }
 
     // ---- Our own fingers. The car sends no touches, and only a touch moves the page without a new load.

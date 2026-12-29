@@ -2,6 +2,7 @@ package yabrp.android
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -56,6 +57,13 @@ fun learnedText(learned: Learned?, facts: CarFacts, zone: ZoneId = ZoneId.system
     return "$from. The profile says ${consumption(facts.referenceWhPerKm)}."
 }
 
+/** The same in a few words, for the page. */
+fun learnedShort(learned: Learned?) = when {
+    learned == null -> "From the profile"
+    learned.drives == 0 -> "From what your car showed"
+    else -> "From ${learned.km.roundToInt()} km in ${if (learned.drives == 1) "1 drive" else "${learned.drives} drives"}"
+}
+
 /** How fast the car charges, for the user. */
 fun chargeText(charge: ChargeLearned?, zone: ZoneId = ZoneId.systemDefault()): String {
     val how = "The server compares fast charges with the power your car tells, warm and below 80%. A slower charge moves it by at most 5%, a faster one by 2% and only after two of them."
@@ -85,12 +93,13 @@ fun CarNumbers(state: AppState, model: Model) {
             // The manual mode starts with the number that counted until now.
             model.changeCar { copy(automatic = automatic, referenceWhPerKm = referenceWhPerKm ?: reference.takeIf { !automatic }) }
         }
-        Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(10.dp), Alignment.Bottom) {
+        // With large letters the second number goes below the first one.
+        FlowRow(Modifier.padding(top = 12.dp), Arrangement.spacedBy(10.dp)) {
             Text(consumption(reference), Modifier.alignByBaseline(), c.text, style = Type.title)
             Text("${reference.roundToInt()} Wh/km", Modifier.alignByBaseline(), c.muted, style = Type.text)
         }
         if (settings.automatic) {
-            Text(learnedText(settings.learned, facts), Modifier.padding(top = 8.dp, bottom = 8.dp), c.text, style = Type.text)
+            Note(learnedShort(settings.learned), learnedText(settings.learned, facts))
             settings.learned?.let { learned ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (learned.drives > 0) WideButton("Undo last drive", Modifier.weight(1f)) { model.changeCar { undo(changedMs) } }

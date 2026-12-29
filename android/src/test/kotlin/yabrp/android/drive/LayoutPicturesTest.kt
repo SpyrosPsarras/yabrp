@@ -34,6 +34,7 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter
 import yabrp.android.MainActivity
 import yabrp.android.RouteSketch
 import yabrp.shared.api.LiveSample
+import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.Turn
 import yabrp.shared.plan.TurnLane
 import java.io.File
@@ -178,6 +179,16 @@ class LayoutPicturesTest {
         if (wanted("far")) { turn(far, 9_000.0, follow = "E 6"); picture("1-far") }
         if (wanted("lanes")) { turn(lanes, 450.0); picture("2-lanes") }
         if (wanted("then")) { turn(left, 180.0, then = right); picture("3-then") }
+        if (wanted("maps")) {
+            turn(null, 0.0)
+            driving.handOver(state.ahead.map { ahead -> plan.plan.stops[ahead.index].let { LatLon(it.lat, it.lon) } })
+            repeat(2) { page() }
+            picture("9-maps-leads")
+            driving.handed.value = emptyList()
+            repeat(2) { page() }
+            picture("9b-maps-new-stops")
+            driving.takeTurns()
+        }
         if (wanted("offline")) {
             turn(far, 9_000.0, follow = "E 6")
             driving.offline.value = true
@@ -237,13 +248,13 @@ class LayoutPicturesTest {
 
     /** As the emulated phone, 1600 x 720 pixels with 320 dpi. */
     @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi")
-    fun `a phone with a camera hole and bars in landscape`() { prefix = "land-800x360-bars-"; bars = true; walk(setOf("charger"), holeLeft = 65) }
+    fun `a phone with a camera hole and bars in landscape`() { prefix = "land-800x360-bars-"; bars = true; walk(setOf("charger", "maps"), holeLeft = 65) }
 
     @Test @Config(qualifiers = "w930dp-h430dp-land-xhdpi")
     fun `a large phone in landscape`() { prefix = "land-930x430-"; walk(setOf("far", "charger")) }
 
     @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi", fontScale = 2.0f)
-    fun `the largest letters in landscape`() { prefix = "land-640x360-largest-"; walk(setOf("far", "lanes", "charger", "charging")) }
+    fun `the largest letters in landscape`() { prefix = "land-640x360-largest-"; walk(setOf("far", "lanes", "charger", "charging", "maps")) }
 
     @Test
     fun `a camera hole at the left`() { prefix = "land-914x411-hole-left-"; walk(setOf("far", "lanes"), holeLeft = 32) }
@@ -255,7 +266,7 @@ class LayoutPicturesTest {
     fun `portrait, every state`() { prefix = "port-411x914-"; walk() }
 
     @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
-    fun `a small phone in portrait with the largest letters`() { prefix = "port-360x640-largest-"; walk(setOf("far", "lanes", "charger", "charging")) }
+    fun `a small phone in portrait with the largest letters`() { prefix = "port-360x640-largest-"; walk(setOf("far", "lanes", "charger", "charging", "maps")) }
 
     private companion object {
         const val CHARGER_KM = 20.0

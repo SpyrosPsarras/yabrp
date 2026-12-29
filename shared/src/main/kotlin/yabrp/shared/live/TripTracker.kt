@@ -113,6 +113,7 @@ private const val TYPED_NOISE = 1.0
 private const val OFF_ROUTE_M = 1_000.0
 private const val BACK_ON_ROUTE_M = 500.0
 private const val AT_STOP_M = 500.0
+private const val BACK_M = 200.0
 
 /** A new plan starts where the car is some seconds after the question, so it can still be this far before the start, or behind it when the answer took long. */
 private const val START_M = 2_000.0
@@ -203,6 +204,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     private val stopM = plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
 
     private var time = 0.0
+    private var startTime = 0.0
     private var along = 0.0
     private var fixTime: Double? = null
     private var farFixes = 0
@@ -349,6 +351,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val position = if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) LatLon(lat, lon) else null
         if (battery == null && position == null) return false
         if (time == 0.0) {
+            startTime = utc
             markTime = utc
             // A new plan starts on the way.
             drivingSince = if ((sample.speed ?: 0.0) > 30) utc - LATE_S else utc
@@ -445,14 +448,26 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         if (aboard || crossings.any { along < it.endInclusive && at > it.start + ON_BOARD_M }) relevel = true
         // No car is that fast, so the last positions were old ones, and the battery has moved on without them. When it seemed to stand, all of it has.
         if (before != null && at > along && road.between(along, at).seconds / speed > if (levelShown) seconds + 10 else 2 * seconds + FRESH_FIX_S) relevel = true
+        // Much longer than this road takes, so it has driven somewhere else too, or stood.
+        if (seconds > FRESH_FIX_S && seconds > road.between(along, max(at, along)).seconds / speed * 1.2 + FRESH_FIX_S) relevel = true
         if (seconds > GAP_S) {
             gapSinceMark = true
-            val drive = road.between(along, max(at, along)).seconds / speed
-            if (seconds > drive * 1.5 + GAP_S || stopM.indices.any { stopM[it] > along && stopM[it] < at && plan.stops[it].chargeMinutes > 0 }) relevel = true
+            if (stopM.indices.any { stopM[it] > along && stopM[it] < at && plan.stops[it].chargeMinutes > 0 }) relevel = true
+        }
+        // The way back and forth again is on no plan, but in the battery.
+        if (at < along - BACK_M) {
+            battery -= step * mean
+            relevel = true
         }
         // GPS swings a few metres back and forth.
         if (at > along || jumped) along = at
         if (along < markM) markM = along
+        // What the car told since the last position is newer than what the model knows from there.
+        soc?.takeIf { relevel && socTime > (before ?: startTime) + FRESH_FIX_S }?.let {
+            battery = wh(it)
+            markM = along
+            markTime = time
+        }
         aboard = crossings.any { along > it.start + ON_BOARD_M && along < it.endInclusive - LANDED_M }
         if (!aboard) roadSoc = soc
         fixTime = time
@@ -469,6 +484,11 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val later = line.nearest(position)
         if (start.distanceM > ON_LINE_M && start.distanceM > later.distanceM + 50) {
             if (later.distanceM > OFF_ROUTE_M || distanceM(position, line.first()) > START_M) return along
+            // Found after minutes without a position, it is not on its way to the start any more.
+            if (laterFrom == null && time - startTime > GAP_S) {
+                fresh = false
+                return road.distanceAt(at(later))
+            }
             val from = min(laterFrom ?: at(later), at(later)).also { laterFrom = it }
             if (at(later) - from < GOES_ON_M) return null
             fresh = false

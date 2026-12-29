@@ -30,6 +30,8 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.module.http.HttpRequestUtil
+import org.maplibre.android.offline.OfflineManager
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.Layer
@@ -116,6 +118,13 @@ class LibreMap(private val context: Context, private val density: Float, private
     private var map: MapLibreMap? = null
     private var scene = Scene()
     private var dark: Boolean? = null
+
+    /** The look that [show] asked for. A hidden map takes it when it is seen again. */
+    private var wanted: Boolean? = null
+    private var seen = true
+
+    /** A fit or the end of following came while the map was hidden. */
+    private var missed = false
     private var loading = false
     private var sides = Rect()
     private var car: Fix? = null
@@ -142,6 +151,19 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     init {
         MapLibre.getInstance(context)
+        if (!cacheSet) {
+            cacheSet = true
+            // MapLibre's HTTP client writes a line for each tile and each request that it cancels, also when the map stops.
+            HttpRequestUtil.setLogEnabled(false)
+            // Room for about 20 runs of the standard drive of docs/measuring.md. OpenFreeMap changes the address of all tiles with each new map, about once a week.
+            OfflineManager.getInstance(context).setMaximumAmbientCacheSize(
+                CACHE_BYTES,
+                object : OfflineManager.FileSourceCallback {
+                    override fun onSuccess() = Unit
+                    override fun onError(message: String) { android.util.Log.w(TAG, "Map cache: $message") }
+                },
+            )
+        }
         // Without a texture the map lies in a window of its own, which a car surface does not have.
         shown = MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true).foregroundLoadColor(0xFF101114.toInt()).logoEnabled(false).pixelRatio(density))
         // Android would lay a pale film over the whole map when it has the focus of a keyboard.
@@ -152,6 +174,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         shown.onResume()
         shown.addOnDidFailLoadingMapListener { loading = false; onNote("The map did not load: $it") }
         shown.addOnDidFinishLoadingMapListener { onNote(null) }
+        shown.addOnDidFinishRenderingFrameListener { _, _, _ -> if (info) MapFrames.phone++ else MapFrames.car++ }
         shown.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob -> if (r - l != or - ol || b - t != ob - ot) shown.post { fitted?.let(::fit) } }
         listen()
         shown.getMapAsync { ready ->
@@ -160,6 +183,9 @@ class LibreMap(private val context: Context, private val density: Float, private
             ready.uiSettings.isCompassEnabled = false
             ready.uiSettings.isAttributionEnabled = info
             ready.uiSettings.setAttributionTintColor(android.graphics.Color.GRAY)
+            // MapLibre loads the tiles 4 zooms out as well, to show something while the right ones load: a z10 tile under the car at z14, one
+            // of 700 KB at z2 under the overview of a long trip. They are no part of the picture, and on a road driven before the cache has the right ones.
+            ready.prefetchZoomDelta = 0
             ready.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) moved() }
             ready.addOnMapClickListener { place ->
                 val at = ready.projection.toScreenLocation(place)
@@ -219,6 +245,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         map.setStyle(look) { style ->
             loading = false
             dimmed = null
+            carOnMap = Unit
             if (this.dark != dark) return@setStyle style()
             val c = colours(dark)
             if (dark) style.addImage("shield", shield(), listOf(ImageStretches(6 * density, 18 * density)), listOf(ImageStretches(5 * density, 11 * density)), ImageContent(4 * density, 2 * density, 20 * density, 14 * density))
@@ -301,12 +328,19 @@ class LibreMap(private val context: Context, private val density: Float, private
         drawCar()
     }
 
+    /** The car as a part of the map, null while the camera follows it. Set only when it changes, because each change costs a frame. */
+    private var carOnMap: Any? = Unit
+
     /** With the camera behind the car, or as a part of the map. [zoomMs] is the time that the zoom moves on. */
     private fun drawCar(zoomMs: Double = FRAME_STEP_MS) {
         drawNear()
         val leads = look(zoomMs)
         mark.visibility = if (leads) View.VISIBLE else View.GONE
-        source("car")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(drawn?.takeUnless { leads }?.let { (lat, lon) -> Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addNumberProperty("heading", drawnHeading) } })))
+        val onMap = drawn?.takeUnless { leads }?.let { it to drawnHeading }
+        if (onMap == carOnMap) return
+        val source = source("car") ?: return
+        carOnMap = onMap
+        source.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(onMap?.let { (at, heading) -> Feature.fromGeometry(Point.fromLngLat(at.second, at.first)).apply { addNumberProperty("heading", heading) } })))
     }
 
     private var dimmed: Boolean? = null
@@ -350,6 +384,8 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     override fun show(scene: Scene, dark: Boolean) {
         this.scene = scene
+        wanted = dark
+        if (!seen) return
         if (this.dark == dark) return fill()
         this.dark = dark
         style()
@@ -357,23 +393,34 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     override fun cover(sides: Rect) {
         this.sides = sides
-        drawCar()
+        if (seen) drawCar()
         // The credits stay in the free part.
         map?.uiSettings?.setAttributionMargins(sides.left + 12, 0, 0, sides.bottom + 12)
     }
 
-    override fun fit(points: List<Pair<Double, Double>>) {
+    override fun fit(points: List<Pair<Double, Double>>) = fit(points, ease = true)
+
+    private fun fit(points: List<Pair<Double, Double>>, ease: Boolean) {
         fitted = points
+        if (!seen) {
+            missed = true
+            return
+        }
         if (points.isEmpty() || shown.width == 0) return
         val map = map ?: return
         val room = min((44 * density).toInt(), min(shown.width - sides.left - sides.right, shown.height - sides.top - sides.bottom) / 4)
-        if (points.distinct().size == 1) return map.easeCamera(CameraUpdateFactory.newLatLngZoom(LatLng(points[0].first, points[0].second), if (scene.driving) 16.0 else 11.0))
-        val box = LatLngBounds.Builder().apply { points.forEach { include(LatLng(it.first, it.second)) } }.build()
-        map.easeCamera(CameraUpdateFactory.newLatLngBounds(box, 0.0, 0.0, sides.left + room, sides.top + room, sides.right + room, sides.bottom + room))
+        val goal = if (points.distinct().size == 1) CameraUpdateFactory.newLatLngZoom(LatLng(points[0].first, points[0].second), if (scene.driving) 16.0 else 11.0)
+        else CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().apply { points.forEach { include(LatLng(it.first, it.second)) } }.build(), 0.0, 0.0, sides.left + room, sides.top + room, sides.right + room, sides.bottom + room)
+        // An animation over several zooms loads the tiles of each one it passes, for a moment that nobody can read.
+        if (ease && abs((goal.getCameraPosition(map)?.zoom ?: 0.0) - map.cameraPosition.zoom) <= 1) map.easeCamera(goal) else map.moveCamera(goal)
     }
 
+    private fun flat() = map?.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().tilt(0.0).bearing(0.0).padding(0.0, 0.0, 0.0, 0.0).build()))
+
     override fun car(position: Fix?, follow: Boolean) {
-        if (following && !follow) map?.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().tilt(0.0).bearing(0.0).padding(0.0, 0.0, 0.0, 0.0).build()))
+        if (following && !follow) {
+            if (seen) flat() else missed = true
+        }
         val began = follow && !following
         following = follow
         val now = SystemClock.uptimeMillis()
@@ -381,13 +428,15 @@ class LibreMap(private val context: Context, private val density: Float, private
             car = null
             glide.clear()
             drawn = null
-            return drawCar()
+            return if (seen) drawCar() else Unit
         }
         if (position !== car) {
             val far = car?.let { distanceM(LatLon(it.lat, it.lon), LatLon(position.lat, position.lon)) > JUMP_M } ?: true
             car = position
             glide.fix(now, position)
             if (far) glide.snap(now)
+            // Nobody sees it glide. It is at the car when it is seen again.
+            if (!seen) return
             if (glide.still && !began) return
         }
         if (began) glide.snap(now)
@@ -501,12 +550,42 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     override fun tap(x: Float, y: Float) = Unit
 
+    override fun seen(on: Boolean) {
+        if (seen == on) return
+        seen = on
+        if (!on) {
+            Choreographer.getInstance().removeFrameCallback(frames)
+            looping = false
+            // Stops the drawing, and the downloads when no other map is seen. The car has a map of its own.
+            shown.onPause()
+            shown.onStop()
+            return
+        }
+        shown.onStart()
+        shown.onResume()
+        val now = SystemClock.uptimeMillis()
+        glide.snap(now)
+        drawn = glide.at(now)?.let { it.lat to it.lon }
+        drawnHeading = glide.heading
+        closeness = zoomGoal()
+        if (missed && !following) {
+            flat()
+            fitted?.let { fit(it, ease = false) }
+        }
+        missed = false
+        wanted?.let { show(scene, it) }
+        drawCar()
+        if (following) loop()
+    }
+
     override fun close() {
         Choreographer.getInstance().removeFrameCallback(frames)
         looping = false
         map = null
-        shown.onPause()
-        shown.onStop()
+        if (seen) {
+            shown.onPause()
+            shown.onStop()
+        }
         shown.onDestroy()
     }
 
@@ -517,10 +596,20 @@ class LibreMap(private val context: Context, private val density: Float, private
 
         /** A step this long is no drive. */
         const val JUMP_M = 3_000.0
+
+        /** The tiles, styles and letters that the phone and the car share. MapLibre keeps 50 MB without it. */
+        const val CACHE_BYTES = 200_000_000L
+        var cacheSet = false
     }
 }
 
 private const val GROUND_M = 40_075_017.0
+
+/** The frames that the maps of the phone and the car drew, for the meter of debug builds (docs/measuring.md). Main thread only. */
+object MapFrames {
+    var phone = 0L
+    var car = 0L
+}
 
 /** At most one frame in this time while the camera follows the car: 30 frames a second. */
 internal const val FRAME_MS = 30L
@@ -528,6 +617,14 @@ internal const val FRAME_STEP_MS = 1000 / 30.0
 
 /** Less movement on the screen than this is no frame. */
 internal const val MIN_SHIFT_PX = 1.0
+
+/** One step of the car on the map, from [from] to [to], turning by [turn] degrees from [start]. [place] and [heading] at a [part] of it. */
+internal class Step(val from: Pair<Double, Double>, val to: Pair<Double, Double>, val start: Double, val turn: Double) {
+    fun place(part: Double) = from.first + (to.first - from.first) * part to from.second + (to.second - from.second) * part
+
+    // A turn is over sooner than the way, or the map would swing late.
+    fun heading(part: Double) = (start + turn * min(1.0, part * 1.5)).mod(360.0)
+}
 
 /** The zoom goes to [goal] by 4% of the way in each 33 ms: the 4% a frame that it had at 30 frames a second, also when frames are left out. */
 internal fun ease(zoom: Double, goal: Double, ms: Double) = goal + (zoom - goal) * 0.96.pow(ms / FRAME_STEP_MS)

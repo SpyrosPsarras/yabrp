@@ -165,7 +165,7 @@ fun DongleSettings() {
             else -> Text(text, Modifier.padding(top = 4.dp, bottom = 6.dp), c.muted, style = Type.small)
         }
         ReadWhileCharging()
-        if (!whileCharging && !state.asksToReadCharge && charge == null) Note(UNPLUG)
+        if (!whileCharging && !state.asksToReadCharge && charge == null) Note("Unplug while charging", UNPLUG)
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             WideButton("Try now", Modifier.weight(1f), enabled = state != DongleState.Checking && state != DongleState.Reading) { dongle.retry() }
             WideButton("Remove", Modifier.weight(1f)) { dongle.choose(null); chosen = null }
@@ -173,7 +173,7 @@ fun DongleSettings() {
     }
     CardBox {
         Text("A Vgate vLinker MC+ reads the battery while the car is on.", Modifier.padding(bottom = 6.dp), c.text, style = Type.text)
-        if (!whileCharging) Note(UNPLUG)
+        if (!whileCharging) Note("Unplug while charging", UNPLUG)
         // Vgate's guide: vLinker MC-Android is the Classic side, vLinker MC-IOS the Low Energy side.
         if (allowed) Note("Pair it in Android's Bluetooth settings first: \"vLinker MC-Android\" or \"vLinker MC\", code 1234.")
     }

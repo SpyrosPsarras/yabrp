@@ -30,6 +30,7 @@ private const val LEFT_M = 500.0
 
 /** Less movement than this for [STAND_S], with a position at least every [FRESH_FIX_S], is standing. */
 private const val STAND_M = 100.0
+private const val STILL_M = 50.0
 private const val STAND_S = 120.0
 internal const val FRESH_FIX_S = 60.0
 private const val WALKING_KMH = 7.0
@@ -98,6 +99,10 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     /** Where the car stands or stood last, and since when it is seen there without a break. */
     private var stand: LatLon? = null
     private var standSince = 0.0
+
+    /** The same with a smaller circle, which GPS noise can leave. */
+    private var still: LatLon? = null
+    private var stillSince = 0.0
     val standsSince get() = standSince
 
     /**
@@ -220,11 +225,14 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         place = position
         question?.let { (_, at) -> if (distanceM(position, at) > LEFT_M) farFromIt = true }
         val moved = stand.let { it == null || distanceM(it, position) > STAND_M }
-        // The place where it stopped, and not one up to 100 m before it, or GPS noise at that border starts the time again.
         val drives = kmh != null && (drove || kmh > WALKING_KMH)
-        if (moved || drives) stand = position
+        if (moved) stand = position
+        if (still?.let { distanceM(it, position) <= STILL_M } != true || !(utc - placeTime <= FRESH_FIX_S)) {
+            still = position
+            stillSince = utc
+        }
         // With a speed of zero, a jump is the phone that finds the right place again, and no way that the car drove.
-        val jumped = moved && kmh != null && !drives
+        val jumped = moved && kmh != null && !drives && utc - placeTime <= FRESH_FIX_S
         if (moved && !jumped) parks = false
         if (jumped) flagPlace = position
         val toldM = distanceM(flagPlace ?: position.also { flagPlace = it }, position)
@@ -240,7 +248,8 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         hiddenM = if (!same) 0.0 else hiddenM + (kmh ?: 0.0) / 3.6 * min(utc - placeTime, FRESH_FIX_S)
         // A phone sleeps while the car charges. At the same place it has stood there all the time.
         val stays = !drives && visit?.run { stood != null && !left } == true
-        if (moved && !jumped || !(utc - placeTime <= FRESH_FIX_S) && !stays) standSince = utc
+        // The last place can be up to 100 m before the one where it stopped. When GPS noise passes that border, it has not driven.
+        if (moved && !jumped || !(utc - placeTime <= FRESH_FIX_S) && !stays) standSince = stillSince
         placeTime = utc
         drives(kmh)
         // As long as it stands, everything belongs to the same stop.
@@ -262,6 +271,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         speedTime = time
         if (!fast) return
         standSince = time
+        stillSince = time
         parks = false
         charges = false
     }
@@ -417,16 +427,14 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
 
     private fun settle(state: StopVisit) {
         val visit = visit ?: return
-        // From now on a swing of the position is measured from where it stands, and not from the last place on its way in.
-        if (visit.stood == null && !visit.left && isStanding) stand = place
         // The stops before it are behind the car, and nobody saw a charge there.
         for (stop in visits.keys) if (stop < visit.stop && visits[stop] == OPEN) visits[stop] = UNSURE
         if (visits[visit.stop] != CHARGED) visits[visit.stop] = state
-        // The place moves only when it stands at the charger, or the way out of it would take the place along.
-        if (visit.stood == null || !visit.left && (isCharging || isStanding && away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else stand
+        if (visit.stood == null || !visit.left && (isCharging || away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else stand
         val stood = visit.stood ?: at(visit.stop)
         stoodAt[visit.stop] = stood
-        quietSince.getOrPut(visit.stop) { time }
+        // Without positions it can only be known that it was near, and its time begins when it stands there.
+        if (isStanding && !visit.left) quietSince.getOrPut(visit.stop) { min(time, standSince + STAND_S) }
         if (isPlaced(visit)) visit.placed = true
         doubtful = true
         passed = null

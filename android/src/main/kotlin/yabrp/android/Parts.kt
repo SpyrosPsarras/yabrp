@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -263,7 +264,8 @@ fun TopRow(title: String, left: (@Composable () -> Unit)?, right: (@Composable (
     Row(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Box(Modifier.size(48.dp)) { left?.invoke() }
         Text(title, Modifier.weight(1f).semantics { heading() }, LocalColours.current.text, style = style, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Box(Modifier.size(48.dp)) { right?.invoke() }
+        // Two buttons fit too, and the title gets less room.
+        Box(Modifier.defaultMinSize(48.dp, 48.dp)) { right?.invoke() }
     }
 
 @Composable

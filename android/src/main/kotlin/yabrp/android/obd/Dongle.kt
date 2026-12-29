@@ -47,7 +47,7 @@ class Dongle private constructor(private val context: Context) {
 
     /** For tests of the screens: a sample as if the dongle read it. */
     @VisibleForTesting
-    internal fun show(sample: LiveSample) {
+    internal fun show(sample: LiveSample?) {
         _sample.value = sample
     }
 
