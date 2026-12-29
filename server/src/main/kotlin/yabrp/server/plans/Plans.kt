@@ -55,6 +55,7 @@ import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -128,11 +129,26 @@ class Plans(
     private class Saved(val response: PlanResponse, val trace: PlanTrace, val vehicle: VehicleProfile, val created: Instant, @Volatile var trip: Trip?)
 
     /** A plan the car drives. Use it under its [lock]. After a restart it has no [drive], so a replan asks for the road again. */
-    private inner class Trip(private val id: String, plan: Plan, val drive: Drive?, var weatherAt: Instant) {
+    private inner class Trip(private val id: String, plan: Plan, val drive: Drive?, var weatherAt: Instant, onTheWay: Boolean) {
         val lock = Mutex()
         val steps = CopyOnWriteArrayList<LiveStep>()
         /** After a restart nobody here knows about the charge stops, until the phone tells it. */
         val tracker = TripTracker(plan, known = if (drive == null) null else emptyMap()) { note(it) }
+
+        /** When the car got to each stop, by its place in the plan. */
+        private val reached = HashMap<Int, Instant>()
+        private val stopM = plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
+
+        /** The car is [drivenM] along the plan at [at]. */
+        fun reach(drivenM: Double, at: Instant) = stopM.forEachIndexed { stop, metres -> if (abs(metres - drivenM) <= AT_STOP_M) reached.putIfAbsent(stop, at) }
+
+        init {
+            // A plan made during a stay starts at its stop.
+            if (onTheWay) reach(0.0, weatherAt)
+        }
+
+        /** How many minutes the car has been at this stop at [at]. */
+        fun minutesAt(stop: Int, at: Instant) = reached[stop]?.let { Duration.between(it, at).toMillis() / 60_000.0 } ?: 0.0
 
         /** The road with each forecast so far. The first is the one of the plan. */
         val profiles = mutableListOf(plan.profile!!)
@@ -170,7 +186,7 @@ class Plans(
 
     private suspend fun saved(id: String): Saved? = saved[id] ?: store?.let { withContext(Dispatchers.IO) { it.find(id) } }?.let {
         val created = Instant.ofEpochMilli(it.createdMs)
-        val back = Saved(it.response, it.trace, it.vehicle, created, if (it.followed) Trip(id, it.response.plan, null, created) else null)
+        val back = Saved(it.response, it.trace, it.vehicle, created, if (it.followed) Trip(id, it.response.plan, null, created, it.trace.replanOf != null) else null)
         saved.putIfAbsent(id, back) ?: back
     }
 
@@ -190,7 +206,12 @@ class Plans(
         val trip = trip(plan)
         return trip.lock.withLock {
             val now = clock()
-            val dropped = request.samples.count { it.isAhead(now) || !trip.tracker.add(it.copy(utc = it.utc ?: now.seconds())) }
+            val dropped = request.samples.count { sample ->
+                val utc = sample.utc ?: now.seconds()
+                val good = !sample.isAhead(now) && trip.tracker.add(sample.copy(utc = utc))
+                if (good) trip.reach(trip.tracker.distanceM, Instant.ofEpochMilli((utc * 1000).toLong()))
+                !good
+            }
             trip.tracker.take(request.visits)
             if (Duration.between(trip.weatherAt, now) >= WEATHER_EVERY && !trip.tracker.isOffRoute) trip.newWeather()
             val version = trip.profiles.lastIndex
@@ -222,6 +243,7 @@ class Plans(
             val tracker = trip.tracker
             tracker.add(LiveSample(now.seconds(), request.batteryPercent, lat = request.lat, lon = request.lon))
             val driven = request.distanceM ?: tracker.distanceM
+            trip.reach(driven, now)
             // The planner asks for the weather too. This call tells how much of the correction was weather.
             trip.newWeather()
             val learned = request.correction?.let { given ->
@@ -232,7 +254,7 @@ class Plans(
             val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
             val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
             val via = request.via?.let { place(old, it, request.without) }
-            Triple(listOf(here) + listOfNotNull(via) + stopsAhead(old, driven, request).filterNot { stop -> via?.let { distanceM(LatLon(it.lat, it.lon), LatLon(stop.lat, stop.lon)) < SAME_PLACE_M } == true } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
+            Triple(listOf(here) + listOfNotNull(via) + stopsAhead(old, driven, request) { trip.minutesAt(it, now) }.filterNot { stop -> via?.let { distanceM(LatLon(it.lat, it.lon), LatLon(stop.lat, stop.lon)) < SAME_PLACE_M } == true } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
         }
         val wishes = old.trace.request.preferences
         val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + request.without))
@@ -262,21 +284,26 @@ class Plans(
         }?.first?.copy(chargeNear = via.chargeNear) ?: via
     }
 
-    /** The user's stops between here and the destination. A charger near a stop that the plan chose stays, so the stop does not jump. */
-    private fun stopsAhead(old: Saved, drivenM: Double, request: ReplanRequest): List<Stop> {
+    /**
+     * The user's stops between here and the destination. A charger near a stop that the plan chose stays, so the stop does not jump.
+     * Of a stay that has begun only the rest is left. [minutesAt] is how long the car has been at a stop of the plan.
+     */
+    private fun stopsAhead(old: Saved, drivenM: Double, request: ReplanRequest, minutesAt: (Int) -> Double): List<Stop> {
         val stops = old.trace.request.stops
         val along = old.response.plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
-        val planned = old.response.plan.stops.zip(along).filter { (stop, _) -> stop.kind == StopKind.STOP }
-        return stops.subList(1, stops.lastIndex).zip(planned).filter { (stop, there) ->
-            val (visit, at) = there
+        val planned = old.response.plan.stops.zip(along).withIndex().filter { (_, there) -> there.first.kind == StopKind.STOP }
+        return stops.subList(1, stops.lastIndex).zip(planned).filter { (_, there) ->
+            val (visit, at) = there.value
             // At a charger it may still have to charge.
             val charges = visit.charger != null && request.batteryPercent < (visit.departurePercent ?: 0.0) - 5
             // Without the charger near a place, the place stays.
             if (visit.charger?.id in request.without && visit.walkM == null) return@filter false
             at > drivenM + if (charges) -AT_STOP_M else AT_STOP_M
         }.map { (stop, there) ->
-            val charger = there.first.charger?.takeIf { there.first.walkM != null && it.id !in request.without }
-            if (charger == null) stop else stop.copy(chargeNear = ChargeNear(charger.id, charger.plug))
+            val (visit, at) = there.value
+            val charger = visit.charger?.takeIf { visit.walkM != null && it.id !in request.without }
+            val rest = if (at > drivenM + AT_STOP_M) stop else stop.copy(stayMinutes = stop.stayMinutes?.let { (it - minutesAt(there.index)).coerceAtLeast(0.0) })
+            if (charger == null) rest else rest.copy(chargeNear = ChargeNear(charger.id, charger.plug))
         }
     }
 
@@ -336,7 +363,7 @@ class Plans(
         val trace = PlanTrace(id, created.toString(), request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction, why = why)
         // The reason can name a place, so it is only in the trace.
         log.info("plan {} {} {} stops={} calls={} ms={} why={} by={}", id, plan.status.name.lowercase(), plan.code ?: "-", plan.stops.size, trace.calls.size, durationMs, why?.name?.lowercase() ?: "-", why?.run { if (byDriver) "driver" else "yabrp" } ?: "-")
-        val trip = planned.drive?.let { Trip(id, plan, it, created) }
+        val trip = planned.drive?.let { Trip(id, plan, it, created, replan != null) }
         metrics.add("yabrp_plans_total", "status", plan.status.name.lowercase())
         metrics.add("yabrp_plan_seconds_sum", amount = durationMs / 1000.0)
         metrics.add("yabrp_plan_seconds_count")
