@@ -38,6 +38,9 @@ fun colours(dark: Boolean) = if (dark) DARK else LIGHT
 
 val LocalColours = staticCompositionLocalOf { DARK }
 
+/** Around the sign of a speed camera and its place on the map. Neither the battery nor a speed limit has this colour. */
+val CAMERA_EDGE = Color(0xFFFFA000)
+
 object Type {
     val title = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
     val large = TextStyle(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)

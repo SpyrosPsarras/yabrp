@@ -192,10 +192,11 @@ fun drawPin(canvas: Canvas, context: Context, x: Float, y: Float, density: Float
     paint.setShadowLayer(4 * density, 0f, density, 0x66000000)
     canvas.drawPath(shape, paint)
     paint.clearShadowLayer()
-    if (pin.failed) {
+    val camera = pin.icon == R.drawable.ic_cctv
+    if (pin.failed || camera) {
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2 * density
-        paint.color = c.bad.toArgb()
+        paint.strokeWidth = (if (camera) 3 else 2) * density
+        paint.color = (if (camera) CAMERA_EDGE else c.bad).toArgb()
         canvas.drawRoundRect(box, 14 * density, 14 * density, paint)
         paint.style = Paint.Style.FILL
     }

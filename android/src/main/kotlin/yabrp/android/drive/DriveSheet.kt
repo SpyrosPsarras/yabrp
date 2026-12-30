@@ -56,6 +56,7 @@ import yabrp.android.Item
 import yabrp.android.ListBox
 import yabrp.android.LocalColours
 import yabrp.android.BUTTONS
+import yabrp.android.CAMERA_EDGE
 import yabrp.android.LocalColumnRoom
 import yabrp.android.ONE_ROW
 import yabrp.android.TWO_ROWS
@@ -479,9 +480,6 @@ fun OfflinePill(text: String = "Offline") {
         Text(text, color = c.text, style = Type.strong)
     }
 }
-
-/** Neither the battery nor a speed limit has this colour. */
-private val CAMERA_EDGE = Color(0xFFFFA000)
 
 /** A fixed speed camera ahead: a round sign like one beside the road, below the speed, and the metres in steps of 50. */
 @Composable
