@@ -458,7 +458,7 @@ function carPage(then, make, model) {
   input.addEventListener('input', show)
   return Object.assign(() => { show(); return { title: [make, model].filter(Boolean).join(' ') || 'Choose your car', side: true, content: [input, found, content] } }, { cars: true })
 }
-const origins = { estimate: 'Estimate', specification: 'From the maker', 'open-ev-data': 'open-ev-data', own: 'Yours' }
+const origins = { estimate: 'Estimate', specification: 'From the maker', 'open-ev-data': 'open-ev-data', rdw: 'Dutch vehicle register', own: 'Yours' }
 const PLUGS = [['TYPE2', 'Type 2'], ['CCS2', 'CCS'], ['CHADEMO', 'CHAdeMO']]
 /** A new own car starts from the chosen car, or [empty]. [change] changes the chosen own car. */
 function ownCarPage(change, empty) {

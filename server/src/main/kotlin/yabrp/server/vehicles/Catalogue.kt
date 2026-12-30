@@ -17,11 +17,11 @@ private const val OWN = "vw-e-golf-2019"
 @Serializable
 private class Dataset(val source: String, val cars: List<Car>)
 
-/** [estimates] are the fields that do not come from the dataset. */
+/** [estimates] are the fields that do not come from the dataset, [rdw] those from the Dutch vehicle register. */
 @Serializable
 private class Car(
     val id: String, val name: String, val grossKwh: Double, val usableKwh: Double, val massKg: Double, val plugs: Set<VehiclePlug>, val acKw: Double, val dcKw: Double,
-    val referenceWhPerKm: Double, val regenMaxKw: Double, val estimates: Set<String>,
+    val referenceWhPerKm: Double, val regenMaxKw: Double, val estimates: Set<String>, val rdw: Set<String> = emptySet(),
     val make: String, val model: String, val version: String, val firstYear: Int, val lastYear: Int,
 )
 
@@ -43,8 +43,14 @@ val catalogue: List<VehicleProfile> = Json.decodeFromString<VehicleProfile>(reso
         // The rest is guessed as for the e-Golf. Only the knee is the generic one of design 8.3, because it is about its small battery.
         own.copy(
             id = car.id, name = car.name, grossKwh = car.grossKwh, usableKwh = car.usableKwh, massKg = car.massKg, plugs = car.plugs, acKw = car.acKw, dcKw = car.dcKw,
-            referenceWhPerKm = car.referenceWhPerKm, regenMaxKw = car.regenMaxKw, chargeKneePercent = 60.0, source = data.source,
-            origins = fields.associateWith { if (it in known && it !in car.estimates) ValueOrigin.OPEN_EV_DATA else ValueOrigin.ESTIMATE },
+            referenceWhPerKm = car.referenceWhPerKm, regenMaxKw = car.regenMaxKw, chargeKneePercent = 60.0, source = data.source + if (car.rdw.isEmpty()) "" else ". Weight: RDW, CC0",
+            origins = fields.associateWith {
+                when (it) {
+                    in car.rdw -> ValueOrigin.RDW
+                    in known - car.estimates -> ValueOrigin.OPEN_EV_DATA
+                    else -> ValueOrigin.ESTIMATE
+                }
+            },
         )
     }
 }

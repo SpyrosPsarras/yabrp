@@ -68,11 +68,22 @@ class CatalogueTest {
         for (car in catalogue.drop(1)) {
             // open-ev-data has none of these.
             for (guess in listOf("referenceWhPerKm", "airShare", "driveEfficiency", "regenMaxKw", "auxTable", "chargeKneePercent")) assertEquals(ValueOrigin.ESTIMATE, car.origins[guess], "${car.name} $guess")
-            assertEquals(ValueOrigin.OPEN_EV_DATA, car.origins["massKg"])
+            assertEquals(if ("RDW" in car.source!!) ValueOrigin.RDW else ValueOrigin.OPEN_EV_DATA, car.origins["massKg"], car.name)
             assertTrue("open-ev-data" in car.source!!)
         }
         val leaf = assertNotNull(catalogue.find { it.id == "nissan-leaf-2023" })
         assertEquals(ValueOrigin.ESTIMATE, leaf.origins["usableKwh"])
+    }
+
+    @Test
+    fun `a weight that open-ev-data lacks is from the Dutch vehicle register`() {
+        val enyaq = assertNotNull(catalogue.find { it.id == "skoda-enyaq-iv-80-2023" })
+        assertEquals(2111.0, enyaq.massKg)
+        assertEquals(ValueOrigin.RDW, enyaq.origins["massKg"])
+        assertEquals(ValueOrigin.OPEN_EV_DATA, enyaq.origins["usableKwh"])
+        assertTrue("CC0" in enyaq.source!!)
+        assertTrue(catalogue.any { it.id.startsWith("skoda-elroq") } && catalogue.any { it.id.startsWith("jaguar-i-pace") })
+        assertTrue("opendata.rdw.nl" in java.io.File("../NOTICE").readText())
     }
 
     @Test

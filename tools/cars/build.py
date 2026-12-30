@@ -42,6 +42,15 @@ POSSIBLE = 100, 250
 
 WRONG = {"Tesla Model Y Long Range AWD": "goes further than the lighter Model 3 with the same battery, so the range is of another test"}
 
+# Weights that the dataset lacks, from the open data of the Dutch vehicle register RDW (CC0), read on 30 December 2026: the median of
+# massa_rijklaar over the cars of this trade name first registered in 2023 to 2025, for the I-Pace since 2018. It is the weight that fits
+# the others here: 1,615 kg for the e-Golf. RDW has one name for the Enyaq with and without the coupé roof.
+RDW = "https://opendata.rdw.nl/d/m9d7-ebf2"
+RDW_KG = {
+    "Škoda Enyaq iV 60": 1999, "Škoda Enyaq iV 80": 2111, "Škoda Enyaq iV 80x": 2205, "Škoda Enyaq iV RS": 2264,
+    "Škoda Elroq Base": 2119, "Škoda Elroq RS RS": 2229, "Jaguar I-PACE Base": 2244,
+}
+
 
 def reference(usable_kwh, wltp_km, mass_kg):
     """Wh/km at a steady 110 km/h, an estimate."""
@@ -64,6 +73,8 @@ def main():
         wltp = [one["range_km"] for one in car["range"].get("rated", []) if one["cycle"] == "wltp"]
         gross, usable = battery.get("pack_capacity_kwh_gross"), battery["pack_capacity_kwh_net"]
         mass, dc = car.get("weights", {}).get("curb_weight_kg"), charging.get("dc", {}).get("max_power_kw")
+        weighed = None if mass else RDW_KG.get(f"{car['make']['name']} {car['model']['name']} {car['trim']['name']}".replace(" Coupé", ""))
+        mass = mass or weighed
         found = {port["connector"] for port in car["charge_ports"]}
         why = (
             "not sold in Europe" if not EUROPE & set(car["markets"])
@@ -97,6 +108,7 @@ def main():
             "grossKwh": gross, "usableKwh": usable, "massKg": round(mass), "plugs": sorted({"TYPE2"} | {PLUGS[one] for one in found if one in PLUGS}),
             "acKw": charging["ac"]["max_power_kw"], "dcKw": dc, "referenceWhPerKm": wh,
             "regenMaxKw": round(min(150, max(40, 0.4 * car["powertrain"].get("system_power_kw", 100)))), "estimates": sorted(estimates),
+            **({"rdw": ["massKg"]} if weighed else {}),
         }
         cars.setdefault((make, model, json.dumps(profile, sort_keys=True)), []).append((name, car["year"], kind))
     # The same numbers over several years and trims are one car, with the shortest name.
@@ -127,7 +139,11 @@ def main():
             odd.append(f"{car['name']}: twice")
             continue
         result.append(car)
-    result.sort(key=lambda car: car["name"].lower())
+    result.sort(key=lambda car: car["name"].lower().replace("š", "s"))
+    # Saved plans and settings know a car by its ID.
+    lost = {car["id"] for car in json.loads(OUT.read_text())["cars"]} - {car["id"] for car in result}
+    if lost:
+        sys.exit(f"These IDs are gone: {sorted(lost)}")
     lines = ",\n".join(json.dumps(car, ensure_ascii=False) for car in result)
     OUT.write_text(f'{{"source": "open-ev-data v{VERSION}, CDLA-Permissive-2.0", "cars": [\n{lines}\n]}}\n')
     print(f"{len(result)} cars, {OUT.stat().st_size} bytes. Left out: {dict(left_out)}")

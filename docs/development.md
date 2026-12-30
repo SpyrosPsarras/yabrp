@@ -161,9 +161,9 @@ It learns for the car of the newest plan. The e-Golf over the dongle tells nothi
 
 ## Cars
 
-`yabrp.server.vehicles.catalogue` has the e-Golf, made by hand, and the cars of `vehicles/open-ev-data.json`. `tools/cars/build.py` makes that file from a release of [open-ev-data](https://github.com/open-ev-data/open-ev-data-dataset) (CDLA-Permissive-2.0) and prints what it left out. The dataset has cars from 2023 on, only what a maker publishes, and mistakes. So the script keeps the cars that are sold in Europe, gives them the European plugs, and leaves out cars without a WLTP range, a weight or fast charging, and those with an impossible range.
+`yabrp.server.vehicles.catalogue` has the e-Golf, made by hand, and the cars of `vehicles/open-ev-data.json`. `tools/cars/build.py` makes that file from a release of [open-ev-data](https://github.com/open-ev-data/open-ev-data-dataset) (CDLA-Permissive-2.0) and prints what it left out. The dataset has cars from 2023 on, only what a maker publishes, and mistakes. So the script keeps the cars that are sold in Europe, gives them the European plugs, and leaves out cars without a WLTP range, a weight or fast charging, and those with an impossible range. The weights of Škoda and Jaguar are missing there and come from the open data of [RDW](https://opendata.rdw.nl/d/m9d7-ebf2), the Dutch vehicle register (CC0). The script stops when the ID of a car would disappear, because saved plans and settings use it.
 
-`GET /api/v1/vehicles/{id}` lists every value with its origin: `specification`, `open-ev-data` (nobody has checked it) or `estimate`. The consumption at 110 km/h is always an estimate:
+`GET /api/v1/vehicles/{id}` lists every value with its origin: `specification`, `open-ev-data` (nobody has checked it), `rdw` (the Dutch vehicle register) or `estimate`. The consumption at 110 km/h is always an estimate:
 
 1. The force in the WLTP test follows from the usable battery and the WLTP range.
 2. Rolling follows from the weight. The rest is air, and at 110 km/h there is 2.03 times as much of it as in the test. Both numbers are set so that the e-Golf gets its 190 Wh/km.
