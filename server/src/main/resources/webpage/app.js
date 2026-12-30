@@ -802,10 +802,11 @@ function openSpot(lat, lon) {
       button('secondary', 'go to this place', () => { kept.trip[kept.trip.length - 1] = place; keep(); closeDialog(); go('edit') }, icon('navigation'), 'Go here'), h('p', { style: 'height: 8px' }),
       button('secondary', 'chargers near this place', () => openChargers('Chargers nearby', encode([[lat, lon]]), 10000, one => { kept.trip.splice(kept.trip.at(-1) ? -1 : kept.trip.length - 1, kept.trip.at(-1) ? 0 : 1, asPlace(one)); keep(); go('edit') }, 0), icon('zap'), 'Chargers nearby'),
       h('h2', {}, 'Save as'),
-      h('div', { class: 'chips' }, ['Home', 'Work', shortName(place.label)].map((name, i) => {
+      h('div', { class: 'chips' }, ['Home', 'Work', cut(shortName(place.label), 60)].map((name, i) => {
         const on = saved.places.some(one => one.name === name && one.value.lat === lat && one.value.lon === lon)
         return pressed(button('chip', `save as ${i < 2 ? name : 'bookmark'}`, () => changeSaved('places', name, on ? null : place), icon(savedIcon(i < 2 ? name : '')), i < 2 ? name : 'Bookmark'), on)
       })),
+      notSaved && message(notSaved),
     ],
   })
   openDialog(page)
@@ -948,16 +949,23 @@ async function openLinks() {
 let saved = { places: [], trips: [] }
 const loadSaved = () => api('/saved').then(found => { saved = found }).catch(() => { /* the page works without them */ })
 const savedIcon = name => ({ Home: 'house', Work: 'briefcase' })[name] ?? 'bookmark'
-const tripName = () => `${shortName(kept.trip[0].label)} to ${shortName(kept.trip.at(-1).label)}`
+const cut = (text, most) => text.length > most ? `${text.slice(0, most - 1)}…` : text
+/** At most 60 characters, as the server allows. */
+const tripName = () => `${cut(shortName(kept.trip[0].label), 28)} to ${cut(shortName(kept.trip.at(-1).label), 28)}`
+/** Why the last save failed, shown where it was tapped. */
+let notSaved = null
 /** This trip as it is now. Another one of the same name is replaced by Save. */
 const tripSaved = () => saved.trips.some(one => one.name === tripName() && JSON.stringify(one.value) === JSON.stringify(kept.trip))
 /** Keeps [value] under [name], or forgets it without one. */
 async function changeSaved(kind, name, value) {
   try {
     await (value ? api(`/saved/${kind}`, { name, value }, undefined, 'PUT') : api(`/saved/${kind}?name=${encodeURIComponent(name)}`, undefined, undefined, 'DELETE'))
-  } catch (error) { problem = { title: 'Not saved', text: error.message } }
+    notSaved = null
+  } catch (error) { notSaved = { title: value ? 'Not saved' : 'Not forgotten', text: error.message } }
   await loadSaved()
   $('dialog').open ? drawDialog() : render(true)
+  // On a phone the message is below the low sheet.
+  if (notSaved && !$('dialog').open && phone.matches) sheet.set(true)
 }
 /** A position from Google goes after 29 days. Then the user searches for it again. */
 function goSaved(place) {
@@ -974,6 +982,7 @@ function openTrip(places) {
 const savedRow = (name, text, open, forget) => h('div', { class: 'saved-row' }, item(name, text, '', open), round('trash-2', `Forget ${text}`, forget))
 const savedPage = () => ({
   title: 'Saved', side: true, content: saved.places.length || saved.trips.length ? [
+    notSaved && message(notSaved),
     saved.trips.length > 0 && [h('h2', {}, 'Trips'), h('div', { class: 'list' }, saved.trips.map(({ name, value }) => savedRow('route', name, () => { closeDialog(); openTrip(value) }, () => changeSaved('trips', name))))],
     saved.places.length > 0 && [h('h2', {}, 'Places'), h('div', { class: 'list' }, saved.places.map(({ name, value }) => savedRow(savedIcon(name), name, () => { closeDialog(); goSaved(value) }, () => changeSaved('places', name))))],
   ] : [note('None yet', 'Press long on the map, or click it with the right button, to save a place. Tap Save under a plan to save the trip. Your server keeps them for every browser.')],
@@ -1132,6 +1141,7 @@ const views = {
           h('span', { class: 'grow' }, `Max ${tripKmh()} km/h on this trip`), icon('x'))),
         h('div', { class: 'chips', style: 'margin-top: 12px' }, button('chip', 'chargers along', openAlong, 'Chargers on the way'), button('chip', 'share', () => openDialog(sharePage), 'Share'),
           pressed(button('chip', 'save trip', () => changeSaved('trips', tripName(), tripSaved() ? null : kept.trip), icon('bookmark'), 'Save'), tripSaved())),
+        notSaved && message(notSaved),
         plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
         note && message({ info: true, text: note + '.' }),
         picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: '~ Estimate\nThe dotted line is the road of the best plan.' })
@@ -1615,6 +1625,7 @@ function loadingText(loading) {
 }
 
 async function plan() {
+  notSaved = null
   const missing = kept.trip.findIndex(place => !place)
   if (missing >= 0) return go('search', missing)
   if (!kept.car) return openDialog(carPage(plan))

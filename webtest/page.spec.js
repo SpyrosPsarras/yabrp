@@ -672,3 +672,31 @@ test('a plan with own weather says the temperature on its card', async ({ page }
   await expect(page.locator('.plans .tried').first()).toHaveText('Weather-5 °C', { timeout: 45_000 })
   await picture(page, 'own-plan')
 })
+
+test('a trip between long names is saved with a short name, and a refusal shows on the plan', async ({ page, errors }) => {
+  const long = name => ({ ...places[name], label: `${places[name].label.replace(' (fake)', '')} lufthavn avgangshall og terminal (fake)` })
+  await before(page, [long('oslo'), long('lillehammer')])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('#head h1')).toHaveText(/Lillehammer/, { timeout: 45_000 })
+  const save = page.getByRole('button', { name: 'Save', exact: true })
+  await save.click()
+  await expect(save).toHaveAttribute('aria-pressed', 'true')
+  const name = (await (await page.request.get('/api/v1/saved', { headers: { Authorization: `Bearer ${CODE}` } })).json()).trips[0].name
+  expect(name.length).toBeLessThanOrEqual(60)
+  expect(name).toMatch(/^Oslo lufthavn.*… to Lillehammer lufthavn.*…$/)
+
+  // The server refuses, for example because 200 are saved already.
+  await save.click()
+  await expect(save).toHaveAttribute('aria-pressed', 'false')
+  await page.route('**/api/v1/saved/trips', route => route.fulfill({ status: 400, json: { code: 'BAD_REQUEST', message: 'There are 200 saved places and trips. Forget some first' } }))
+  await save.click()
+  const alert = page.getByRole('alert').filter({ hasText: 'Not saved' })
+  await expect(alert).toContainText('200 saved')
+  await expect(alert).toBeInViewport()
+  await expect(save).toHaveAttribute('aria-pressed', 'false')
+  await picture(page, 'not-saved')
+  // The browser writes the refusal in the console. Here it is wanted.
+  errors.splice(0, errors.length, ...errors.filter(error => !error.includes('/api/v1/saved/trips')))
+})
