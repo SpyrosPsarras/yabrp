@@ -1499,20 +1499,24 @@ def job_dongle(w):
     w.step("the battery comes from the car", from_car, stop_on_fail=False)
 
     def low():
-        seen, kept = None, False
+        seen, kept, shown = None, False, []
         while "charger" not in player.passed and not seen:
             screen = dump()
             seen = next((n.words for n in screen.nodes if re.match(r"(Arrive with only|Not enough battery|Down to)", n.words)), None)
             now = w.battery_now(screen)
+            with player.lock:
+                told = player.cars[len(player.history) - 1].split("soc=")[1].split()[0]
+            # The battery on the screen against what the car told last, for the note of the step.
+            shown.append(f"{now}/{float(told):.0f}")
             if not seen and not kept and now is not None and now <= 8:
                 # The screen when the car is clearly too low, for the report of a missing warning.
                 w.shot("low-without-warning")
                 kept = True
             time.sleep(2)
         if not seen:
-            raise Failed("no low warning before the charger, though the car told 6%")
+            raise Failed(f"no low warning before the charger, though the car told 6%; shown/told: {' '.join(shown)}")
         question(dump())
-        return f"warned: {seen}"
+        return f"warned: {seen}; shown/told: {' '.join(shown)}"
 
     w.step("low arrival from the car's values", low, stop_on_fail=False)
 
