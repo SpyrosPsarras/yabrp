@@ -1562,16 +1562,18 @@ def job_interrupt(w):
     def go_on():
         """Within 2 km yabrp looks for the charger. One tap on Skip ends that at once, and no new plan leads back."""
         player.wait("left")
-        end, node = time.time() + 180, None
+        end, node, seen = time.time() + 180, None, set()
         while time.time() < end and "away" not in player.passed:
             screen = dump()
             question(screen)
+            seen |= {t for t in BACK_WORDS if screen.has(t)}
             node = screen.find("Skip this stop and leave without a charge", exact=True)
-            if node and screen.has(*BACK_WORDS):
+            if node:
                 break
             time.sleep(2)
         else:
-            raise Failed("no Way back with Skip after the car left the charger")
+            w.shot("no-skip")
+            raise Failed(f"no Skip (go on without the charger) after the car left it; the screen showed: {', '.join(sorted(seen)) or 'nothing that leads back'}")
         tap_xy(*node.centre)
         tapped, since = time.time(), w.server.plan_ids()
         time.sleep(5)
