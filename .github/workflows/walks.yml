@@ -115,7 +115,7 @@ jobs:
           path: walk-build
       - run: |
           tar -xf walk-build/server.tar -C walk-build
-          python3 -m pip install --quiet --user --break-system-packages pillow==11.3.0 imageio-ffmpeg==0.7.0
+          for try in 1 2 3; do python3 -m pip install --quiet --user --break-system-packages pillow==11.3.0 imageio-ffmpeg==0.7.0 && break; sleep 10; done
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
