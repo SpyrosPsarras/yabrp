@@ -301,7 +301,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 private const val NO_LIMIT = 160
 
 /** docs/speed-cameras.md has the law of each country. */
-const val SPEED_CAMERAS = "A sign and a short sound before a fixed speed camera on your road. Only in Norway and Sweden. In Germany, France and Switzerland such a warning while driving is forbidden, and other countries are not checked, so yabrp gives none there. The cameras come from OpenStreetMap with each plan, so the drive needs no network for them. Your server needs the setting YABRP_SPEED_CAMERAS=1."
+const val SPEED_CAMERAS = "A sign and a short sound 500 m before a fixed speed camera. Only in Norway and Sweden: in Germany, France and Switzerland it is forbidden, and other countries are not checked. The cameras come from OpenStreetMap. Your server needs YABRP_SPEED_CAMERAS=1."
 
 /** The test sources refuse to avoid tolls and motorways. */
 private val AppState.canAvoid get() = status?.sources == "google"
