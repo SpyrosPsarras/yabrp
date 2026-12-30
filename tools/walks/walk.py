@@ -1036,13 +1036,17 @@ def walk_drive(w, player, events, state):
         while "shops" not in player.passed:
             screen = dump()
             state.setdefault("turns", set()).update(turn_words(screen))
+            charged_question(state, screen)
             now = w.battery_now(screen)
             lowest = now if lowest is None or (now is not None and now < lowest) else lowest
             time.sleep(6)
         time.sleep(10)
         screen = dump()
+        charged_question(state, screen)
         asked = question(screen)
         w.check(not screen.has("Off the planned road"), "off the road at the shops")
+        # The typed value at the charger is the driver saying that the car charged (F6).
+        w.check(typed is None or not state.get("charged_asked"), f"typed {typed}% at the charger, and still asked: {state.get('charged_asked')}")
         w.check(typed is None or lowest is None or lowest >= typed - 4, f"typed {typed}% at the charger, then {lowest}% on the 4 km to the shops")
         turns = sorted(state.get("turns", ()))
         w.check(any(t.startswith(("Turn", "At the roundabout")) for t in turns), f"no turn card on the way to the shops: {turns}")
@@ -1053,8 +1057,11 @@ def walk_drive(w, player, events, state):
     def destination():
         state["turns"] = set()
         while "destination" not in player.passed:
-            state["turns"].update(turn_words(dump()))
+            screen = dump()
+            state["turns"].update(turn_words(screen))
+            charged_question(state, screen)
             time.sleep(3)
+        w.check(state.get("typed") is None or not state.get("charged_asked"), f"typed {state.get('typed')}% at the charger, and still asked: {state.get('charged_asked')}")
         w.check(any(t.startswith("Arrive at") for t in state["turns"]), f"the line did not end with Arrive at: {sorted(state['turns'])}")
         asked = []
         end = time.time() + 40
@@ -1396,6 +1403,14 @@ def wait_quietly(text, seconds):
 def turn_words(screen):
     """The texts of the turn card on the screen."""
     return {n.desc for n in screen.nodes if re.match(r"(Turn (left|right)|At the roundabout|Arrive at|Drive$)", n.desc)}
+
+
+def charged_question(state, screen):
+    """Remembers the first question "Charged at ...?" on the screen, with the answer that it offers."""
+    node = screen.find("Charged at")
+    if node and "charged_asked" not in state:
+        offer = next((n.words for n in screen.nodes if n.words.startswith("Yes, to")), "")
+        state["charged_asked"] = f"{node.words} {offer}".strip()
 
 
 def question(screen):
