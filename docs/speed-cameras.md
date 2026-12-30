@@ -38,7 +38,7 @@ The border error was measured on 30 December 2026 against the borders of OpenStr
 ## What the app does
 
 - `SpeedCameras.kt` on the server puts the cameras within 25 m of the road into each plan, `Plan.cameras`, when their cars drive within 45° of the road's direction. A road that comes back passes a camera again after 500 m.
-- `Cameras.kt` in the app follows them with the metres of the drive. The sign and the pin come 500 m before a camera and go when the car is past it. The tone sounds once for each camera, unless the sound is off.
+- `Cameras.kt` in the app follows them with the metres of the drive. The sign and the pin come 500 m before a camera and go when the car is past it. Only while the car is within 40 m of the planned road. The tone sounds once for each camera, also when a new plan comes, unless the sound is off. It sounds again when the car was more than 1 km away and comes back.
 - Never at the same time as a turn within 1.5 km, a stop within 1 km, a battery warning or a question. Those come first, and the camera stays quiet.
 - The cameras come with each plan from the user's own server. The phone asks nobody for them during the drive, so they cost no network then, and the server does not learn whether the driver uses them.
 - The car screen shows the pin on its map and plays the tone. It has no sign, because Google's templates have no place for one.

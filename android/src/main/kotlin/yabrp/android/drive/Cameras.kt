@@ -26,23 +26,41 @@ private const val ON_ROAD_M = 40.0
 /** The place on the line comes from the same position, so the car is close to it, unless it turned round. */
 private const val AROUND_M = 100.0
 
-/** The cameras of the [plan] that the server sent, from the phone's own data, so a drive needs no network for them. Plain Kotlin. */
-class CameraWatch(private val plan: Plan) {
-    private val toLine = plan.profile?.toLine()
-    private val line = decodePolyline(plan.polyline)
-    private val lineM = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
-    private val sounded = HashSet<SpeedCamera>()
+/** Further away than this from a camera, the next way past it is a new one, with a sound. */
+private const val AGAIN_M = 2 * WARN_M
+
+/** The cameras of the plan that the server sent, from the phone's own data, so a drive needs no network for them. One for all plans of a drive. Plain Kotlin. */
+class CameraWatch {
+    private var cameras = emptyList<SpeedCamera>()
+    private var toLine: ((Double) -> Double)? = null
+    private var line = emptyList<LatLon>()
+    private var lineM = emptyList<Double>()
+
+    /** By their places, because the same camera is at another metre of the next plan. */
+    private val sounded = HashSet<LatLon>()
+
+    /** Another plan of the same drive. Null at its end. */
+    fun follow(plan: Plan?) {
+        if (plan == null) sounded.clear()
+        cameras = plan?.cameras.orEmpty()
+        toLine = plan?.profile?.toLine()
+        line = if (cameras.isEmpty()) emptyList() else decodePolyline(plan!!.polyline)
+        lineM = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+    }
 
     /** Null when no camera is near or the car is beside the planned road, and while a turn, a stop, a battery warning or a question is: those come first, never a camera. */
     fun at(state: DriveState, turn: NextTurn?): CameraAhead? {
+        val place = state.position ?: return null
+        sounded.removeAll { distanceM(it, place) > AGAIN_M }
+        if (cameras.isEmpty()) return null
         val status = state.status ?: return null
         if (status.offRoute || state.asks || state.low != null || (state.ahead.firstOrNull()?.distanceM ?: Double.MAX_VALUE) < STOP_M) return null
         if (turn?.turn != null && turn.metres < TURN_M) return null
         val here = toLine?.invoke(status.distanceM) ?: return null
-        if (!isOnRoad(state.position ?: return null, here)) return null
-        val camera = plan.cameras.firstOrNull { it.lineM >= here } ?: return null
+        if (!isOnRoad(place, here)) return null
+        val camera = cameras.firstOrNull { it.lineM >= here } ?: return null
         val metres = camera.lineM - here
-        return if (metres > WARN_M) null else CameraAhead(camera, metres, sounded.add(camera))
+        return if (metres > WARN_M) null else CameraAhead(camera, metres, sounded.add(LatLon(camera.lat, camera.lon)))
     }
 
     /** The drive counts a car up to 1 km beside the road as on it. */

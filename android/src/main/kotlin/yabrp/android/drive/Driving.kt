@@ -93,7 +93,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     /** The fixed speed camera ahead, when the driver wants to know. Null when there is none, or something else comes first. */
     val camera = MutableStateFlow<CameraAhead?>(null)
-    private var cameras: CameraWatch? = null
+    private val cameras = CameraWatch()
 
     /** yabrp gives turns now, without Google. The car has to know, because only one app may. */
     val guiding = MutableStateFlow(false)
@@ -221,7 +221,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     private fun guide(response: PlanResponse) {
         guide = TurnGuide(response.plan).takeIf { it.hasTurns && !googleGuides(app.model.state.value.mapKey) }
-        cameras = CameraWatch(response.plan).takeIf { response.plan.cameras.isNotEmpty() }
+        cameras.follow(response.plan)
         lost = 0
         if (guide == null) turn.value = null
         guiding.value = guide != null && !yielded.value
@@ -250,7 +250,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     private var toldPast = false
 
     private fun watchCameras() {
-        val ahead = cameras?.takeIf { app.model.state.value.speedCameras }?.at(live.state.value, turn.value)
+        val ahead = if (app.model.state.value.speedCameras) cameras.at(live.state.value, turn.value) else null
         camera.value = ahead
         if (ahead?.sound == true && app.model.state.value.sound != Sound.OFF) beep?.startTone(ToneGenerator.TONE_PROP_BEEP, BEEP_MS)
     }
@@ -705,7 +705,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         roads.value = emptyList()
         roadsFor = null
         turn.value = null
-        cameras = null
+        cameras.follow(null)
         camera.value = null
         place.value = null
         elsewhere.value = null
