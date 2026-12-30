@@ -1287,11 +1287,11 @@ BACK_WORDS = ("turn back", "Way back", "You passed the charger")
 
 
 def past_step(w, player, state, charger, at, after):
-    """The car passes [charger] at [at] and drives on to [after] and a minute more: the battery may not jump down, and nothing leads back."""
+    """The car passes [charger] at [at] and drives on to [after]. The battery may not jump down. Within 2 km of the charger the app may
+    look for it (docs/development.md, Skipped), so from 2.2 km on no new plan and no text may lead back to it."""
     def past():
         player.wait(at)
-        since = w.server.plan_ids()
-        shown, said = [], set()
+        shown, said, since, far_at = [], set(), None, None
         end_tag = None
         while True:
             screen = dump()
@@ -1299,18 +1299,25 @@ def past_step(w, player, state, charger, at, after):
             now = w.battery_now(screen)
             if now is not None:
                 shown.append(now)
-            said |= {t for t in BACK_WORDS if screen.has(t)}
+            with player.lock:
+                away = metres(player.where, (charger["lat"], charger["lon"]))
+            if since is None and away > 2_200:
+                since, far_at = w.server.plan_ids(), time.time()
+            if since is not None:
+                said |= {t for t in BACK_WORDS if screen.has(t)}
             if after in player.passed:
                 end_tag = end_tag or time.time()
                 if time.time() - end_tag > 60 or "end" in player.passed:
                     break
             time.sleep(3)
         drops = [a - b for a, b in zip(shown, shown[1:])]
-        new, back = no_way_back(w, state, charger, since)
         w.check(not drops or max(drops) <= 2, f"the battery jumped down by {max(drops, default=0)} points: {shown}")
-        w.check(not back, f"{len(back)} new plan(s) lead back to {charger['name']}")
-        w.check(not said, f"the screen leads back: {', '.join(sorted(said))}")
-        return f"battery {shown[0] if shown else None}% to {shown[-1] if shown else None}%, largest drop {max(drops, default=0)}; {len(new)} new plan(s), none back to {charger['name']}"
+        if since is None:
+            raise Failed(f"the car never got 2.2 km away from {charger['name']}")
+        new, back = no_way_back(w, state, charger, since)
+        w.check(not back, f"{len(back)} of {len(new)} new plan(s) from 2.2 km after {charger['name']} on lead back to it")
+        w.check(not said, f"from 2.2 km after the charger on the screen leads back: {', '.join(sorted(said))}")
+        return f"battery {shown[0] if shown else None}% to {shown[-1] if shown else None}%, largest drop {max(drops, default=0)}; from 2.2 km on {len(new)} new plan(s), none back to {charger['name']}"
     return past
 
 
@@ -1471,7 +1478,11 @@ def job_interrupt(w):
     drive.stand(4, "charger")
     drive.stand(60)
     # Early, before the planned end of the charge, the car drives on without a dongle that could tell what it charged.
-    after = min(len(line) - 1, mark + max(1, (len(line) - mark) // 3))
+    # 3.5 km on the road out, past the 2 km within which the app may still look for the charger.
+    after, gone = mark, 0.0
+    while after < len(line) - 1 and gone < 3_500:
+        gone += metres(line[after], line[after + 1])
+        after += 1
     drive.along(line[mark:after + 1], 60, tag="left")
     drive.stand(20, "away")
     drive.save(os.path.join(w.out, "positions.csv"))
