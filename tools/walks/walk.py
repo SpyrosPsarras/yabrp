@@ -991,8 +991,9 @@ def landscape():
     return False
 
 
-def make_drive(plan):
-    """The positions of the walk: to the charger with a missed exit and back, a charge longer than planned, the shops, the destination."""
+def make_drive(plan, past=False):
+    """The positions of the walk: to the charger with a missed exit and back, a charge longer than planned, the shops, the destination.
+    With [past] the car drives past the charger beside the road, without a stop."""
     line = decode(plan["polyline"])
     stops = plan["stops"]
     # The index of each stop on the line, in order.
@@ -1028,11 +1029,13 @@ def make_drive(plan):
             d.stand(3)
             d.rows[-1] = d.rows[-1][:4] + ("off",)
             d.along(list(reversed(out)), 80, tag="turned")
-            d.along(leg[back:], 100, slow_end_m=300, tag="back")
+            d.along(leg[back:], 100, slow_end_m=0 if past else 300, tag="back")
         else:
             d.along(leg, 100, slow_end_m=300, tag=f"leg{n}")
         kind = "arrive" if n == len(marks) - 1 else stop["kind"]
-        if kind == "charger":
+        if kind == "charger" and past:
+            d.rows[-1] = d.rows[-1][:4] + ("charger",)
+        elif kind == "charger":
             planned = stop.get("chargeMinutes", 0) * 60
             d.stand(4, "charger")
             # Without values for a minute longer than planned, then with values.
@@ -1210,10 +1213,11 @@ def job_slow(w, validated=True):
     state = {}
     w.line.say("net N3")
     w.step("plan on a weak line (100 kbit/s, 500 ms)", plan_step(w, state))
-    drive, events = make_drive(state["plan"])
+    drive, events = make_drive(state["plan"], past=True)
     drive.save(os.path.join(w.out, "positions.csv"))
     w.step("start the drive", start_step(w, state, drive))
     player = state["player"]
+    charger = next(s for s in state["plan"]["stops"] if s["kind"] == "charger")
 
     def cut():
         """The line cuts the first answer to a new road after its first segment, and nothing passes for 25 s. Then the phone changes network."""
@@ -1263,8 +1267,51 @@ def job_slow(w, validated=True):
 
     w.step("back on the road", back, stop_on_fail=False)
     w.line.say("net N0")
+    w.step("drive past the charger beside the road", past_step(w, player, state, charger, "charger", "leg1"), stop_on_fail=False)
     player.stopped = True
     end_drive_step(w)
+
+
+def no_way_back(w, state, charger, since):
+    """The new plans since [since] (plan ids before), and the ones of them that lead back to [charger]."""
+    new = [i for i in w.server.plan_ids() if i not in since]
+    back = []
+    for i in new:
+        plan = w.server.call(f"/plans/{i}")["plan"]
+        if any(metres((s["lat"], s["lon"]), (charger["lat"], charger["lon"])) < 300 for s in plan["stops"][1:]):
+            back.append(i)
+    return new, back
+
+
+BACK_WORDS = ("turn back", "Way back", "You passed the charger")
+
+
+def past_step(w, player, state, charger, at, after):
+    """The car passes [charger] at [at] and drives on to [after] and a minute more: the battery may not jump down, and nothing leads back."""
+    def past():
+        player.wait(at)
+        since = w.server.plan_ids()
+        shown, said = [], set()
+        end_tag = None
+        while True:
+            screen = dump()
+            question(screen)
+            now = w.battery_now(screen)
+            if now is not None:
+                shown.append(now)
+            said |= {t for t in BACK_WORDS if screen.has(t)}
+            if after in player.passed:
+                end_tag = end_tag or time.time()
+                if time.time() - end_tag > 60 or "end" in player.passed:
+                    break
+            time.sleep(3)
+        drops = [a - b for a, b in zip(shown, shown[1:])]
+        new, back = no_way_back(w, state, charger, since)
+        w.check(not drops or max(drops) <= 2, f"the battery jumped down by {max(drops, default=0)} points: {shown}")
+        w.check(not back, f"{len(back)} new plan(s) lead back to {charger['name']}")
+        w.check(not said, f"the screen leads back: {', '.join(sorted(said))}")
+        return f"battery {shown[0] if shown else None}% to {shown[-1] if shown else None}%, largest drop {max(drops, default=0)}; {len(new)} new plan(s), none back to {charger['name']}"
+    return past
 
 
 def end_drive_step(w):
@@ -1423,6 +1470,10 @@ def job_interrupt(w):
     drive.along(line[:mark + 1], 25, slow_end_m=200, tag="road")
     drive.stand(4, "charger")
     drive.stand(60)
+    # Early, before the planned end of the charge, the car drives on without a dongle that could tell what it charged.
+    after = min(len(line) - 1, mark + max(1, (len(line) - mark) // 3))
+    drive.along(line[mark:after + 1], 60, tag="left")
+    drive.stand(20, "away")
     drive.save(os.path.join(w.out, "positions.csv"))
     w.step("start the drive", start_step(w, state, drive))
     player = state["player"]
@@ -1497,6 +1548,7 @@ def job_interrupt(w):
         return "at the charger, the charge stop is still open"
 
     w.step("the charge stop is not taken as done", at_charger, stop_on_fail=False)
+    w.step("leave the charger early, without a dongle", past_step(w, player, state, charger, "left", "away"), stop_on_fail=False)
     player.stopped = True
     end_drive_step(w)
 
