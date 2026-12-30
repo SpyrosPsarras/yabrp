@@ -1164,7 +1164,7 @@ def end_drive_step(w):
 # ---- Job 5: the demo at each pace, frames 100 ms apart
 
 
-PACES = ["1x, turns", "5x", "20x", "100x"]
+PACES = ["1x", "5x", "20x", "100x"]
 
 
 # 60 km before Trondheim (fake), so that even the demo at 100x drives for the whole recording.
@@ -1245,9 +1245,14 @@ def arrow_faults(path, pace):
     for key in sorted(halves)[1:-1]:
         pairs = halves[key]
         seconds = (pairs[-1][1][0] - pairs[0][0][0]) / 1000
-        car = next((f[3] for f in reversed(fixes) if f[0] <= pairs[0][0][0]), None)
-        if seconds > 0.2 and car and car * pace > 1:
-            ratios.append(sum(metres(a[1:], b[1:]) for a, b in pairs) / seconds / (car * pace))
+        start, end = pairs[0][0][0], pairs[-1][1][0]
+        # The speed that the car told before the half second and during it: the planned speed can change in the middle.
+        told = [f[3] for f in fixes if start <= f[0] <= end] + [next((f[3] for f in reversed(fixes) if f[0] < start), None)]
+        told = [v for v in told if v]
+        if seconds > 0.2 and told and max(told) * pace > 1:
+            v = sum(metres(a[1:], b[1:]) for a, b in pairs) / seconds / pace
+            # 1 within the speeds told, else how far outside them.
+            ratios.append(v / min(told) if v < min(told) else v / max(told) if v > max(told) else 1.0)
     uneven = [r for r in ratios if not 0.75 <= r <= 1.33]
     return back, uneven, ratios
 
