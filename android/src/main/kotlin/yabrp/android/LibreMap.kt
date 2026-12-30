@@ -181,6 +181,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         shown.addView(mark, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         shown.onStart()
         shown.onResume()
+        // For the walks of tools/walks, with the arrow below: each frame that MapLibre really drew.
+        shown.addOnDidFinishRenderingFrameListener { _, _, _ -> if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "frame ${SystemClock.uptimeMillis()}") }
         shown.addOnDidFailLoadingMapListener { loading = false; onNote("The map did not load: $it") }
         shown.addOnDidFinishLoadingMapListener { onNote(null) }
         shown.addOnDidFinishRenderingFrameListener { _, _, _ -> watch.rest(); if (info) MapFrames.phone++ else MapFrames.car++ }
@@ -347,7 +349,7 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     /** With the camera behind the car, or as a part of the map. [zoomMs] is the time that the zoom moves on. */
     private fun drawCar(zoomMs: Double = FRAME_STEP_MS) {
-        // For the walks of tools/walks: `adb shell setprop log.tag.yabrpArrow VERBOSE` logs where each frame draws the arrow, and each position (car).
+        // For the walks of tools/walks: `adb shell setprop log.tag.yabrpArrow VERBOSE` logs where each frame draws the arrow, each position (car), each frame MapLibre drew and when the map is seen.
         if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) drawn?.let { Log.v(ARROW_LOG, "arrow ${SystemClock.uptimeMillis()} ${it.first} ${it.second}") }
         drawNear()
         val leads = look(zoomMs)
@@ -566,6 +568,7 @@ class LibreMap(private val context: Context, private val density: Float, private
     override fun seen(on: Boolean) {
         if (seen == on) return
         seen = on
+        if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "seen ${SystemClock.uptimeMillis()} $on")
         loop.seen = on
         watch.rest()
         if (!on) {
@@ -591,6 +594,7 @@ class LibreMap(private val context: Context, private val density: Float, private
     }
 
     override fun close() {
+        if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "seen ${SystemClock.uptimeMillis()} false")
         loop.seen = false
         map = null
         if (seen) {
