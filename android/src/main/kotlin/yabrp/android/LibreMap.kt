@@ -254,6 +254,8 @@ class LibreMap(private val context: Context, private val density: Float, private
             loading = false
             dimmed = null
             carOnMap = Unit
+            pinImages = emptySet()
+            pinsBefore = emptySet()
             if (this.dark != dark) return@setStyle style()
             val c = colours(dark)
             if (dark) style.addImage("shield", shield(), listOf(ImageStretches(6 * density, 18 * density)), listOf(ImageStretches(5 * density, 11 * density)), ImageContent(4 * density, 2 * density, 20 * density, 14 * density))
@@ -328,13 +330,23 @@ class LibreMap(private val context: Context, private val density: Float, private
         source("end")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(scene.end?.let { Feature.fromGeometry(point(it)) })))
         source("failed")?.setGeoJson(lines(scene.failed))
         source("sea")?.setGeoJson(lines(scene.crossings.map { it.line } + listOf(scene.road.takeIf { scene.estimate }.orEmpty())))
+        // Named after what it shows. Under a name that stays, the map can keep the label that a stop had in the scene before.
+        val names = scene.pins.map { "pin-$dark-${it.copy(lat = 0.0, lon = 0.0).hashCode()}" }
         val pins = scene.pins.mapIndexed { i, pin ->
-            style.addImage("pin$i", pinBitmap(context, density, pin, colours(dark == true)).apply { density = (160 * this@LibreMap.density).toInt() })
-            Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addStringProperty("image", "pin$i"); addNumberProperty("i", i); addProperty("offset", JsonArray().apply { add(if (pin.beside) 46 else 0); add(if (pin.beside) 22 else 0) }) }
+            if (names[i] !in pinImages) style.addImage(names[i], pinBitmap(context, density, pin, colours(dark == true)).apply { density = (160 * this@LibreMap.density).toInt() })
+            Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addStringProperty("image", names[i]); addNumberProperty("i", i); addProperty("offset", JsonArray().apply { add(if (pin.beside) 46 else 0); add(if (pin.beside) 22 else 0) }) }
         }
         source("pins")?.setGeoJson(FeatureCollection.fromFeatures(pins))
+        // The map can still draw the scene before, so only the images from before that one go.
+        (pinImages - pinsBefore - names.toSet()).forEach(style::removeImage)
+        pinImages = pinsBefore + names
+        pinsBefore = names.toSet()
         drawCar()
     }
+
+    /** The images of the labels in this style, and those of the scene that is drawn now. */
+    private var pinImages = emptySet<String>()
+    private var pinsBefore = emptySet<String>()
 
     /** The car as a part of the map, null while the camera follows it. Set only when it changes, because each change costs a frame. */
     private var carOnMap: Any? = Unit
