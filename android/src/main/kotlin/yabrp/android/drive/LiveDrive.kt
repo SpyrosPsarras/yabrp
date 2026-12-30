@@ -59,6 +59,10 @@ private const val END_AFTER_ARRIVAL_S = 1_800
 /** After Dismiss, a warning comes back when the arrival gets this much worse. */
 private const val WORSE_POINTS = 5.0
 
+/** The same for a low arrival that the driver knew when he took the plan. Below [ALWAYS_WARN_PERCENT] it is always a question. */
+private const val WORSE_THAN_TAKEN_POINTS = 2.0
+private const val ALWAYS_WARN_PERCENT = 5.0
+
 /** A plan that saves less time is not worth a question. */
 private const val WORTH_MINUTES = 3.0
 
@@ -170,6 +174,8 @@ data class DriveState(
     val urgency: Urgency? = null,
     /** Why the warning has no offer. Null when nothing is known. */
     val noOffer: NoOffer? = null,
+    /** The next arrival is below the minimum, and the driver took the plan with it. No question, but nobody may forget it. */
+    val tookLow: Boolean = false,
 ) {
     val running get() = plan != null
 
@@ -181,6 +187,9 @@ data class DriveState(
 
     /** The battery does not last, also when the driver dismissed the question. */
     val low get() = status?.notices?.firstOrNull { it.kind in LOW }
+
+    /** The battery and the next arrival are in the colour of a warning, also while the tracker is not sure yet. */
+    val isLow get() = low != null || tookLow
 
     /** What is worth telling. More battery than planned is news only when it makes the trip faster. */
     val news get() = notice?.takeIf { it.kind != NoticeKind.SURPLUS || offer != null }
@@ -225,6 +234,19 @@ class LiveDrive(
 
     /** The dismissed warnings, with the arrival at that moment. */
     private val ignored = mutableMapOf<Triple<NoticeKind, Int?, Double>, Double>()
+
+    /** The arrivals below the minimum of the plan that the driver took, or that yabrp took and told him, by the place. */
+    private val took = mutableMapOf<String, Double>()
+    private val PlanStop.place get() = charger?.id ?: "$lat,$lon"
+
+    /** He knows this arrival. When it gets clearly worse it is news again, and stays it. */
+    private fun knows(notice: Notice, status: LiveStatus): Boolean {
+        val place = notice.stopIndex?.takeIf { notice.kind == NoticeKind.LOW_ARRIVAL }?.let { state.value.plan?.plan?.stops?.getOrNull(it)?.place } ?: return false
+        val said = took[place] ?: return false
+        if (status.arrival(notice) >= max(ALWAYS_WARN_PERCENT, said - WORSE_THAN_TAKEN_POINTS)) return true
+        took -= place
+        return false
+    }
 
     /** More battery than planned from a charge that the driver made, see [DriveState.justCharged]. It stays no news. */
     private val known = mutableSetOf<Triple<NoticeKind, Int?, Double>>()
@@ -278,6 +300,7 @@ class LiveDrive(
         tookAt = Double.NEGATIVE_INFINITY
         tookRoadAt = Double.NEGATIVE_INFINITY
         mayHaveCharged = false
+        took.clear()
         refused = 0
         wake()
         // In a demo the clock of the car runs faster than that of the server.
@@ -346,7 +369,7 @@ class LiveDrive(
 
     private fun refresh() {
         val status = tracker?.status() ?: return
-        val open = status.notices.filter { notice -> notice.kind != NoticeKind.OFF_ROUTE && ignored[notice.key].let { it == null || status.arrival(notice) < it - WORSE_POINTS } }
+        val open = status.notices.filter { notice -> notice.kind != NoticeKind.OFF_ROUTE && !knows(notice, status) && ignored[notice.key].let { it == null || status.arrival(notice) < it - WORSE_POINTS } }
         // It got worse, so the old answer does not count.
         open.forEach { if (ignored.remove(it.key) != null) asked -= it.key }
         if (state.value.copy(status = status).justCharged) open.filter { it.kind == NoticeKind.SURPLUS }.mapTo(known) { it.key }
@@ -363,6 +386,7 @@ class LiveDrive(
                 arrived = arrivedAt != null,
                 unseenCharge = tracker?.unseenCharge,
                 unseenInstead = tracker?.instead == true,
+                tookLow = it.copy(status = status).ahead.firstOrNull()?.let { next -> it.plan?.plan?.stops?.getOrNull(next.index)?.place in took } == true,
             )
         }
         leave(status)
@@ -446,7 +470,7 @@ class LiveDrive(
             asked.clear()
             return if (offer.kind == null) seek(null, PlanWhy.LATE, wish = offer.wish) else refresh()
         }
-        adopt(offer.response)
+        adopt(offer.response, chosen = true)
         // Only what the driver does not know yet.
         val note = offer.response.plan.note?.takeIf { it != old.plan.note }
         mutable.update { it.copy(message = note?.let { text -> "$text." }) }
@@ -660,11 +684,16 @@ class LiveDrive(
     private var refusedAtM = 0.0
 
     /** Follows a new plan from here. */
-    private fun adopt(response: PlanResponse) {
+    private fun adopt(response: PlanResponse, chosen: Boolean = false) {
         val old = state.value
         val status = old.status ?: return
         val here = old.position ?: return
         keepLesson()
+        // A new road to the same charger changes nothing of what he knows.
+        if (chosen) {
+            took.clear()
+            for (stop in response.plan.stops.drop(1)) stop.arrivalPercent?.takeIf { it >= ALWAYS_WARN_PERCENT && it < (stop.minimumPercent ?: response.plan.profile?.floorPercent ?: 0.0) }?.let { took[stop.place] = it }
+        }
         follow(response)
         mutable.update { DriveState(response, it.demo, position = it.position, typed = it.typed, speedKmh = it.speedKmh, replanning = it.replanning, rerouting = it.rerouting, headingDeg = it.headingDeg, toRoad = !response.plan.startsOnShip && !onRoad(response.plan, here)) }
         // The plan starts at this battery %. Only a value of the car may count as live.

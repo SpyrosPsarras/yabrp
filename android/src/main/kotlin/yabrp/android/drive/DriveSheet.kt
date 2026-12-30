@@ -139,9 +139,9 @@ private fun OnTheWay(live: DriveState) = SmallScreen { Column(Modifier.fillMaxWi
             // The card has the name when the charger is near. Then its plugs are here.
             Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = if (LocalColumnRoom.current == null) HEAD else HEAD.copy(fontSize = 19.sp, lineHeight = 26.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (live.demo) DemoBadge()
-            Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
+            Sign(R.drawable.ic_battery_medium, if (live.isLow) c.bad else c.text, 28.dp, "Battery on arrival")
             // A number is never broken. The name before it gets shorter.
-            Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW, maxLines = 1, softWrap = false)
+            Text(percent(next.arrivalPercent), color = if (live.isLow) c.bad else c.text, style = ROW, maxLines = 1, softWrap = false)
         }
         facts.then?.takeIf { it.startsWith(FERRY_FIRST) || live.atPort }?.let { Text(it, Modifier.padding(top = 6.dp), c.text, style = Type.text) }
     }
@@ -277,7 +277,7 @@ private fun BatteryRow(live: DriveState) {
             val mine = !status.batteryLive || live.typed
             if (mine) RoundButton(R.drawable.ic_minus, "Battery one lower") { typed = (shown - 1).coerceAtLeast(0) }
             Box(Modifier.weight(1f).height(48.dp).clip(CircleShape).background(c.control), Alignment.Center) {
-                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(shown / 100f).height(48.dp).background(if (live.low != null) c.bad else c.charge))
+                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(shown / 100f).height(48.dp).background(if (live.isLow) c.bad else c.charge))
                 Text("$shown%", Modifier.background(c.card, CircleShape).padding(12.dp, 2.dp), c.text, style = Type.title)
             }
             if (mine) RoundButton(R.drawable.ic_add, "Battery one higher") { typed = (shown + 1).coerceAtMost(100) }
@@ -465,7 +465,7 @@ fun BatteryPill(live: DriveState) {
     val sample by LocalContext.current.driving.dongle.sample.collectAsState()
     val battery = percent(live.batteryNow(sample, nowS()))
     Pill(Modifier.semantics(mergeDescendants = true) { contentDescription = "Battery now $battery, $source" }) {
-        Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.charge, 24.dp)
+        Sign(R.drawable.ic_battery_medium, if (live.isLow) c.bad else c.charge, 24.dp)
         Text(battery, color = c.text, style = Type.title)
         Box(Modifier.padding(start = 2.dp).background(if (status.batteryLive && !live.typed) c.charge else c.muted, CircleShape).padding(4.dp))
     }

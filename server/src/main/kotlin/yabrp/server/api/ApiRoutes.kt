@@ -366,7 +366,8 @@ private val sampleFields = LiveSample.serializer().descriptor.elementNames.toSet
 private fun unknownFields(samples: JsonElement?) = (samples as? JsonArray).orEmpty().sumOf { sample -> (sample as? JsonObject)?.keys.orEmpty().count { it !in sampleFields } }
 
 /** Anything else counts as not said, so that nothing foreign gets into the log. */
-private fun RoutingContext.why() = call.request.queryParameters["why"]?.let { said -> PlanWhy.entries.find { it.name.lowercase() == said } }
+/** Apps up to 9.1 say "no_turns", which is misleading: the car was beside the road, and the plan had its turns. */
+private fun RoutingContext.why() = call.request.queryParameters["why"]?.let { said -> if (said == "no_turns") PlanWhy.BESIDE_ROAD else PlanWhy.entries.find { it.name.lowercase() == said } }
 
 private suspend inline fun <reified T> RoutingContext.read(): T = decode(json(), Json)
 

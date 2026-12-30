@@ -292,6 +292,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     /** Then the plan does not say what the battery had where this tracker started. */
     private var startedOnTheWay = false
 
+    /** Made for this drive now, and not found again in the middle of it. */
+    private val isNew = known?.isEmpty() == true
+
     /** The charge stop where the car stood without a battery value. The driver has to say whether it charged. Null again with the next value. */
     val unseenCharge get() = stops.asks
 
@@ -422,7 +425,14 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val steady = (soc ?: 0.0) >= (roadSoc ?: soc ?: 0.0) - STEADY_POINTS
         val step = lastPlace?.let { distanceM(it, position) } ?: 0.0
         lastPlace = position
-        if (fresh && along == 0.0 && !plan.startsOnShip) along = begin(position) ?: return
+        if (fresh && along == 0.0 && !plan.startsOnShip) {
+            along = begin(position) ?: return
+            // A new plan from here, and the car is not on its first road. So it left out what is before, as below.
+            if (isNew && along > START_M) {
+                battery -= distanceM(line.first(), position) * mean
+                markM = along
+            }
+        }
         val end = stops.move(position, time, kmh)
         if (stops.past) {
             // Neither off the route nor on the way out. What it drives now is not in the plan.

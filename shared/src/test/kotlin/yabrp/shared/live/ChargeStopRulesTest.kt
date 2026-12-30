@@ -64,6 +64,21 @@ class ChargeStopRulesTest {
         }
     }
 
+    /** The new plan leaves the road at once, for a charger 7 km beside it, and the car is past that exit already. */
+    @Test
+    fun `a new plan that begins with a detour takes no energy for it from who drives past`() {
+        val line = (0..7).map { at(0.0, eastKm = it.toDouble()) } + (6 downTo 0).map { at(0.0, eastKm = it.toDouble()) } + (1..46).map { at(it.toDouble()) }
+        val straight = plan(chargerKm = 7, endKm = 60, start = 40.0)
+        val p = straight.copy(
+            polyline = encodePolyline(line),
+            stops = straight.stops.mapIndexed { i, stop -> if (i == 0) stop else (if (i == 1) at(0.0, eastKm = 7.0) else at(46.0)).let { stop.copy(lat = it.lat, lon = it.lon) } },
+        )
+        val t = TripTracker(p)
+        for (i in 1..200) t.feed(1_000.0 + i * 4, i * 0.1, null, 90.0)
+        near(20_000.0 + 14_000, t.status().distanceM, 300.0, "along")
+        near(40 - 20 * 150 / BATTERY_WH * 100, t.status().batteryPercent, 1.5, "battery")
+    }
+
     @Test
     fun `slow cumulative charge is detected`() {
         val p = plan(chargerKm = 20, endKm = 60, start = 28.0)

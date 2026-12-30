@@ -174,6 +174,60 @@ class LiveDriveTest {
         assertEquals(listOf("p2"), shown.map { it.id })
     }
 
+    /**
+     * The battery is low, and the best new plan arrives at its charger with [arrives] %, below the 10% of the driver. He takes it, or yabrp
+     * does [byItself], and the car uses [use] times the plan. Returns the arrival at each question after that, and how many plans came.
+     */
+    private fun inNeed(arrives: Double, use: Double, byItself: Boolean = false): Pair<List<Double>, Int> {
+        var plans = 0
+        replan = { from ->
+            plans++
+            val km = ((from.batteryPercent - arrives) * 32_000 / 100 / 150).toInt()
+            200 to json.encodeToString(roadPlan(chargerKm = km, endKm = km + 60, start = from.batteryPercent, fromKm = kmOf(from.lat)).copy(id = "need $plans"))
+        }
+        val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add, autoReplan = { byItself }, onTaken = {})
+        drive.start(roadPlan(chargerKm = 60, endKm = 120, start = 40.0))
+        var utc = 1_000.0
+        var percent = 40.0
+        var km = 0.0
+        fun go(use: Double) {
+            utc += 5
+            km += 0.125
+            percent -= 0.125 * 150 / 320 * use
+            drive.add(at(km).let { LiveSample(utc, percent, speed = 90.0, lat = it.lat, lon = it.lon) })
+            main.idle()
+        }
+        while (drive.state.value.run { offer == null && plan?.id == "p1" } && km < 55) go(1.4)
+        if (!byItself) drive.accept()
+        main.idle()
+        assertEquals("need 1", drive.state.value.plan?.id)
+        val chargerM = drive.state.value.plan!!.plan.stops[1].distanceM
+        val questions = mutableListOf<Double>()
+        while ((drive.state.value.status?.distanceM ?: 0.0) < chargerM - 1_000 && drive.state.value.plan?.id == "need 1") {
+            go(use)
+            val now = drive.state.value
+            assertTrue("the low number stays marked", now.isLow)
+            if (now.notice != null) questions += now.status!!.stops.first().arrivalPercent
+            if (questions.size > 3) break
+        }
+        return questions to plans
+    }
+
+    @Test
+    fun `a low arrival that the driver took with its plan is no question any more, but stays marked`() {
+        // The new plan counts with what the car really uses, so the car drives as this plan says.
+        for (byItself in listOf(false, true)) assertEquals("by itself $byItself", emptyList<Double>() to 1, inNeed(7.5, use = 1.0, byItself))
+    }
+
+    @Test
+    fun `it is one again when it gets two points worse, and below five percent always`() {
+        val (questions, plans) = inNeed(7.5, use = 1.3)
+        assertEquals(5.4, questions.first(), 0.5)
+        assertTrue("it looks for another plan", plans >= 2)
+        assertTrue("${inNeed(5.5, use = 1.3).first}", inNeed(5.5, use = 1.3).first.first() in 4.0..5.0)
+        assertTrue("the plan itself is below", inNeed(4.0, use = 1.0).first.isNotEmpty())
+    }
+
     private val taken = mutableListOf<String>()
     private fun byItself(kind: DemoKind, toKm: Double, plan: PlanResponse = roadPlan(chargerKm = 150, endKm = 200), each: (LiveDrive) -> Unit = {}): LiveDrive {
         val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add, autoReplan = { true }, onTaken = taken::add)
@@ -529,7 +583,7 @@ class LiveDriveTest {
             val before = server.asked.count { "/replan" in it.line }
             drive.add(at(km, eastKm).let { LiveSample(utc, 80.0, speed = 80.0, lat = it.lat, lon = it.lon) })
             // As Driving does after three positions without a turn of the plan.
-            if (check) drive.reroute(PlanWhy.NO_TURNS)
+            if (check) drive.reroute(PlanWhy.BESIDE_ROAD)
             main.idle()
             if (server.asked.count { "/replan" in it.line } > before) asked += utc
         }

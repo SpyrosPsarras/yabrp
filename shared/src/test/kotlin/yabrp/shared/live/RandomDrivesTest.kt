@@ -78,6 +78,8 @@ class RandomDrivesTest {
             5 -> Shape("two chargers", line(0.0 to 0.0, 0.0 to c, side to c, 0.0 to c, 0.0 to c + 0.8, side to c + 0.8, 0.0 to c + 0.8, 0.0 to 48.0), listOf(2, 5), listOf(1 to 3, 4 to 6))
             // After a missed exit: on to the next one, and back on the other side of the same road, past the place where the plan began.
             7 -> Shape("way back", line(0.0 to 0.0, 0.0 to c - 10, -0.055 to c - 10, -0.055 to -3.0, -0.055 - side to -3.0, -0.055 to -3.0, -0.055 to -25.0), listOf(4), listOf(3 to 5))
+            // The way to it costs as much as many km of the trip, for who drives past it.
+            8 -> random.nextDouble(2.0, 8.0).let { far -> Shape("far charger", line(0.0 to 0.0, 0.0 to c, far to c, 0.0 to c, 0.0 to 45.0), listOf(2), listOf(1 to 3)) }
             else -> Shape("ferry", line(0.0 to 0.0, 0.0 to 5.0, 0.0 to 9.0, 0.0 to c, side to c, 0.0 to c, 0.0 to 45.0), listOf(4), listOf(3 to 5), 1..2)
         }
     }
@@ -150,10 +152,13 @@ class RandomDrivesTest {
         DONE,
     }
 
-    private inner class Drive(private val seed: Int, private val counts: Counts, private val trace: Boolean = false, private val few: Boolean = false) {
+    private inner class Drive(private val seed: Int, private val counts: Counts, private val trace: Boolean = false, private val few: Boolean = false,
+        /** Nobody reads the battery of the car. It is typed at the start, and perhaps later. */
+        private val silent: Boolean = false,
+    ) {
         private val random = Random(seed)
         private val noiseless = Random(seed + 3_000_000)
-        private val shape = random.nextInt(7).let { shape(if (Random(seed + 2_000_000).nextInt(8) == 0) 7 else it, random) }
+        private val shape = random.nextInt(7).let { shape(if (silent && seed % 2 == 0) 8 else if (Random(seed + 2_000_000).nextInt(8) == 0) 7 else it, random) }
 
         /** The plan starts where the car is some seconds after the question. */
         private val lead = if (shape.name == "way back") noiseless.nextDouble(-0.3, 0.9).coerceAtLeast(0.0) else 0.0
@@ -182,6 +187,10 @@ class RandomDrivesTest {
         private var frozenUntil = 0.0
         private var frozen = here
         private var noValuesUntil = 0.0
+            set(value) {
+                // Once it is silent, it stays silent.
+                field = max(field, if (silent && value > 0) Double.MAX_VALUE else value)
+            }
         private var speedTold = random.nextBoolean()
 
         /** The car tells its battery so many seconds late. */
@@ -205,6 +214,9 @@ class RandomDrivesTest {
 
         /** Back and forth on the road of the plan without a value. No tracker counts that. */
         private var kmBackUnseen = 0.0
+        /** Without a position since the last value. */
+        private var kmHidden = 0.0
+        private var speedKnownNow = false
         private var goesBack = false
         private val net = Random(seed + 4_000_000)
         private val typing = Random(seed + 6_000_000)
@@ -316,6 +328,7 @@ class RandomDrivesTest {
             val shown = if (nonsense) noise.nextInt(101).toDouble() else (told.first() + noise.nextDouble(-0.45, 0.45)).roundToInt().toDouble().coerceIn(0.0, 100.0)
             val lies = lie > 0 && speedKnown && speedKnownBefore && kmh > 10
             speedKnownBefore = speedKnown && kmh > 10
+            speedKnownNow = speedKnown
             if (lie > 0) lie--
             // A phone that stands says a wrong speed now and then, but not twice in a row.
             spike = !spike && kmh == 0.0 && (utc - saysChargesUtc <= 60 || stoodSeen >= 135) && noise.nextInt(60) == 0 && utc > frozenUntil + 10
@@ -353,7 +366,7 @@ class RandomDrivesTest {
             val seen = gps && !stuck
             if (seen) kmWithoutPlace = 0.0
             valuesInRow = if (value) valuesInRow + 1 else if (dongle) valuesInRow else 0
-            if (value) { kmWithoutValue = 0.0; heatedUnseen = 0.0; if (gps) kmBackUnseen = 0.0 }
+            if (value) { kmWithoutValue = 0.0; kmHidden = 0.0; heatedUnseen = 0.0; if (gps) kmBackUnseen = 0.0 }
             // After a silence the tracker believes the first value. When that one is nonsense, it takes three right ones.
             if (value) rightInRow = if (nonsense) 0 else rightInRow + 1
             if (rightInRow < 3) needSince = needSince?.plus(5)
@@ -430,12 +443,25 @@ class RandomDrivesTest {
             asks = tracker.unseenCharge != null
             // What it learns lies between the plan and the real car.
             val learned = status.correction.driving
-            val wrong = LEARN_WRONG + late / 60 * 0.05
+            // Typed values are whole numbers. The heating of a queue between two of them is unseen, and a part of it counts as driving.
+            val wrong = LEARN_WRONG + late / 60 * 0.05 + if (silent) 0.1 else 0.0
             // An empty car does not drive on, and only this one does.
-            if (percent > 0 && (learned < min(1.0, factor) - wrong || learned > max(1.0, factor) + wrong)) fail("LEARN: the car uses %.2f, and the tracker says %.2f".format(factor, learned))
+            if (percent > 0 && !(silent && inQueues > 0) && (learned < min(1.0, factor) - wrong || learned > max(1.0, factor) + wrong)) fail("LEARN: the car uses %.2f, and the tracker says %.2f".format(factor, learned))
             if (charged.isEmpty() && mixedUp.isEmpty() && status.distanceM >= along - 1 && status.expectedPercent > expected + 0.2) fail("RULE A: the expected battery rises from $expected without a charge")
             expected = status.expectedPercent
             along = status.distanceM
+            // The battery is what the car really drove, and not what the plan has between two places. Off by the consumption that nobody knows.
+            if (silent && seen && valueKnown && placeKnown && charged.isEmpty() && mixedUp.isEmpty() && utc - newsAt > GRACE_S) {
+                val off = abs(status.batteryPercent - percent)
+                if (off > 2.5 + kmWithoutValue * WH_PER_KM / 320 * (abs(factor - 1) + 0.1) + heatedUnseen + kmBackUnseen * 0.94 + kmHidden * 0.7) fail("ENERGY: the tracker is %.1f points off".format(off))
+            }
+            for ((n, stop) in stopOf) {
+                val left = tracker.hasLeft(stop)
+                if (left && truth[n] == Truth.AHEAD && n !in settledAllowed) fail("LEFT: the car was not at stop $stop")
+                // A wrong speed comes alone, so it takes two.
+                if (left && kmh == 0.0 && min(stoodSeen, stoodFor) >= 135 && speedKnownNow && here.to(charger(n)) < 0.01) fail("LEFT: the car stands at stop $stop")
+                if (!left && n in seenThere && n in beyond && seen && here.to(charger(n)) in 0.25..5.0 && kmh > 10) fail("LEFT: the car has left stop $stop, and the tracker does not know it")
+            }
             low(tracker.status(), seen, value, kmh)
         }
 
@@ -552,6 +578,7 @@ class RandomDrivesTest {
                     counts.km += km / count
                     val gps = utc >= noGpsUntil && utc >= frozenUntil
                     if (!gps) kmWithoutPlace += km / count
+                    if (!gps) kmHidden += km / count
                     if ((utc < noValuesUntil || !gps) && goesBack) kmBackUnseen += km / count
                     if (utc < noValuesUntil) kmWithoutValue += km / count else if (gps) knownKm += km / count
                 }
@@ -665,7 +692,7 @@ class RandomDrivesTest {
                 0, 1 -> {
                     event("wait at the charger")
                     if (random.nextInt(4) == 0) noValues(random.nextDouble(100.0, 1_500.0))
-                    stand(random.nextInt(30, 1_200), parked = random.nextInt(4) == 0)
+                    stand(random.nextInt(30, 1_200), parked = random.nextInt(4) == 0 && !silent)
                 }
                 2 -> event("touch and go")
                 in 3..9 if after == 1 -> {
@@ -711,7 +738,7 @@ class RandomDrivesTest {
         }
 
         private fun charge(n: Int, need: Int) {
-            val kind = random.nextInt(5)
+            val kind = random.nextInt(5).let { if (silent) 3 else it }
             // Without any value, as with most cars, and as long as the plan says.
             val asPlanned = kind == 3 && noise.nextBoolean()
             val some = if (kind == 2) random.nextInt(40, 90) else random.nextInt(if (need == 3) 3 else 12, 35)
@@ -748,6 +775,10 @@ class RandomDrivesTest {
         }
 
         fun run() {
+            if (silent) {
+                noValues(1.0)
+                tracker.add(here.latLon().let { LiveSample(utc, percent.roundToInt().toDouble(), lat = it.lat, lon = it.lon, source = "manual") }.also { unsent += it })
+            }
             sample(0.0)
             if (lead > 0) drive(shape.road.first(), 85.0)
             next = 1
@@ -822,21 +853,27 @@ class RandomDrivesTest {
     }
 
     @Test
-    fun `no drive breaks a rule of the charge stops`() {
+    fun `no drive breaks a rule of the charge stops`() = drives(silent = false)
+
+    /** As most cars: he charges less than planned, or drives past the charger, and only he knows it. */
+    @Test
+    fun `no drive without battery values breaks a rule either`() = drives(silent = true)
+
+    private fun drives(silent: Boolean) {
         val counts = Counts()
-        val wanted = System.getProperty("drives") ?: "1..300"
+        val wanted = System.getProperty("drives") ?: if (silent) "1..150" else "1..300"
         val seeds = wanted.split(",").flatMap { part -> part.split("..").let { it.first().toInt()..it.last().toInt() } }
         val broken = mutableListOf<String>()
         for (seed in seeds) {
             try {
-                Drive(seed, counts, trace = seeds.size == 1, few = seeds.size <= 30).run()
+                Drive(seed, counts, trace = seeds.size == 1, few = seeds.size <= 30, silent = silent).run()
             } catch (e: Broken) {
-                broken += "seed $seed: ${e.message}"
+                broken += "seed $seed${if (silent) " silent" else ""}: ${e.message}"
                 println("RANDOM BROKEN ${broken.last()}")
             }
         }
         val falsePer1000 = counts.falseLow * 1000 / counts.km
-        println("RANDOM drives $wanted, ${counts.samples} samples, ${counts.km.toInt()} km, ${counts.charges} charges, ${counts.seenCharges} of them seen, to the door ${counts.ended}, samples that need a warning ${counts.needed}, false low ${counts.falseLow} = %.2f per 1,000 km, asked ${counts.asked}, answered ${counts.answered}, seconds from a charger to the warning ${counts.afterCharger}, events ${counts.events}, broken ${broken.size}".format(falsePer1000))
+        println("RANDOM drives $wanted${if (silent) " silent" else ""}, ${counts.samples} samples, ${counts.km.toInt()} km, ${counts.charges} charges, ${counts.seenCharges} of them seen, to the door ${counts.ended}, samples that need a warning ${counts.needed}, false low ${counts.falseLow} = %.2f per 1,000 km, asked ${counts.asked}, answered ${counts.answered}, seconds from a charger to the warning ${counts.afterCharger}, events ${counts.events}, broken ${broken.size}".format(falsePer1000))
         broken.groupingBy { it.substringAfter(": ").substringBefore(" |").replace(Regex("[-0-9.\\[\\], ]+"), " ") }.eachCount().forEach { println("RANDOM $it") }
         broken.take(25).forEach { println("RANDOM $it") }
         assertTrue(broken.isEmpty(), "${broken.size} of ${seeds.size} drives. ${broken.firstOrNull()}")
