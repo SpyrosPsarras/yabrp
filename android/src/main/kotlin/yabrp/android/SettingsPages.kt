@@ -46,6 +46,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -220,7 +221,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Heading("Ferries")
             Ferries(state, model)
             if (state.canAvoid) { Heading("Avoid on route"); Avoid(state, model) }
-            Heading("Weather")
+            Heading("Weather", WEATHER)
             Weather(state, model)
             Heading("Replan while driving", "When the next stop gets too low, yabrp asks before it plans again. By itself it takes the new plan and says so. After a charge that yabrp did not see, it still asks.")
             Segments("Replan while driving", listOf(false to "Ask me", true to "By itself"), state.autoReplan, model::setAutoReplan)
@@ -333,6 +334,8 @@ fun NetworkChoice(name: String, state: AppState, model: Model) {
     Segments(name, listOf(2 to "Favorite", 1 to "Prefer", 0 to "None", -1 to "Avoid"), now) { model.setNetwork(name, if (it == 0) null else it > 0, favorite = it == 2) }
 }
 
+private const val WEATHER = "Month is the usual temperature of that month along the road, from 30 years of weather, without wind and on dry roads. Own is weather to try out. Both are only for planning: a drive uses the forecast."
+
 /** The forecast, the usual weather of a month, or weather to try out. On the road yabrp always uses the forecast. */
 @Composable
 private fun Weather(state: AppState, model: Model) {
@@ -342,8 +345,10 @@ private fun Weather(state: AppState, model: Model) {
         model.prefer { copy(weather = FixedWeather(0.0).takeIf { _ -> it == 2 }, month = LocalDate.now().monthValue.takeIf { _ -> it == 1 }) }
     }
     if (month != null) {
-        SlideRow("Month", month, 1..12, text = { Month.of(it).getDisplayName(TextStyle.SHORT, Locale.ENGLISH) }) { model.prefer { copy(month = it) } }
-        Note("For planning only", "The usual temperature of this month along the road, from 30 years of weather. No wind, dry roads. During a drive yabrp uses the forecast.")
+        // All in sight, one tap each. Large letters need more rows.
+        (1..12).chunked(if (LocalDensity.current.fontScale > 1.3f) 4 else 6).forEach { row ->
+            Segments("Month", row.map { it to Month.of(it).getDisplayName(TextStyle.SHORT, Locale.ENGLISH) }, month) { model.prefer { copy(month = it) } }
+        }
     }
     if (wish == null) return
     CardBox {
@@ -351,7 +356,6 @@ private fun Weather(state: AppState, model: Model) {
         SlideRow("Wind", wish.headWindMs.roundToInt(), -20..20, text = { if (it == 0) "None" else if (it > 0) "$it m/s against you" else "${-it} m/s behind you" }) { model.prefer { copy(weather = wish.copy(headWindMs = it.toDouble())) } }
     }
     Segments("Road", listOf(false to "Dry", true to "Rain"), wish.rain) { model.prefer { copy(weather = wish.copy(rain = it)) } }
-    Note("For planning only", "During a drive yabrp uses the forecast.")
 }
 
 /** A busy phone can tell only where a fast swipe came down and where it left. Compose takes that for a tap. */
