@@ -11,6 +11,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.os.SystemClock
+import android.util.Log
 import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -353,6 +354,8 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     /** With the camera behind the car, or as a part of the map. [zoomMs] is the time that the zoom moves on. */
     private fun drawCar(zoomMs: Double = FRAME_STEP_MS) {
+        // For the walks of tools/walks: `adb shell setprop log.tag.yabrpArrow VERBOSE` logs where each frame draws the arrow, and each position (car).
+        if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) drawn?.let { Log.v(ARROW_LOG, "arrow ${SystemClock.uptimeMillis()} ${it.first} ${it.second}") }
         drawNear()
         val leads = look(zoomMs)
         mark.visibility = if (leads) View.VISIBLE else View.GONE
@@ -451,6 +454,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             return if (seen) drawCar() else Unit
         }
         if (position !== car) {
+            if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "fix $now ${position.lat} ${position.lon} ${position.speedMps}")
             val far = car?.let { distanceM(LatLon(it.lat, it.lon), LatLon(position.lat, position.lon)) > JUMP_M } ?: true
             car = position
             if (position.track == null) glide.fix(now, position)
@@ -638,6 +642,7 @@ internal class FrameLoop(
 }
 
 private const val GROUND_M = 40_075_017.0
+private const val ARROW_LOG = "yabrpArrow"
 
 /** The frames that the maps of the phone and the car drew, for the meter of debug builds (docs/measuring.md). Main thread only. */
 object MapFrames {
