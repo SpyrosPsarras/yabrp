@@ -1508,8 +1508,9 @@ def job_long(w):
         d.along(line[begin:cut + 1], 95)
         if cut == stop_at:
             d.stand(4, "charger")
-            # Without values, longer than planned: the labels of the charge stop change.
-            d.stand(max(120, charger.get("chargeMinutes", 0) * 60 + 60))
+            # Three minutes without values, then on before the planned end: the labels of the charge stop change. The planned charge
+            # can be half an hour, which would leave no time for the rest of the drive.
+            d.stand(180)
         else:
             detour(d, line, cut, 95)
         begin = cut
