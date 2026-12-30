@@ -82,7 +82,7 @@ jobs:
       fail-fast: false
       matrix:
         # A small real phone: 720x1600 at density 320 is 360 x 800 dp.
-        job: ${{ fromJSON(inputs.long && '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "long"]' || '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far"]') }}
+        job: ${{ fromJSON(inputs.long && '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "long"]' || '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap"]') }}
         size: [720x1600]
         density: [320]
         include:

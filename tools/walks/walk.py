@@ -1850,6 +1850,86 @@ def job_long(w):
     end_drive_step(w)
 
 
+def job_charge_tap(w):
+    """Arrive low at a charger whose car tells nothing, tap Charging on the warning, and stand there 7 minutes: no red page comes back."""
+    def setup():
+        w.install(os.environ["WALK_NEW_APK"])
+        fake_car(car_line(1, START_BATTERY, 20))
+        return w.setup()
+
+    w.step("install, a fake dongle, set up", setup)
+    state = {}
+    w.step("plan with a charge stop", plan_step(w, state, shops=False, battery=None))
+    plan = state["plan"]
+    charger = next(s for s in plan["stops"] if s["kind"] == "charger")
+    line = decode(plan["polyline"])
+    mark = min(range(len(line)), key=lambda j: metres(line[j], (charger["lat"], charger["lon"])))
+    d, cars = Drive(seed=29), []
+
+    def put_rows(make, car):
+        before = len(d.rows)
+        make()
+        cars.extend(car(i, len(d.rows) - before) for i in range(len(d.rows) - before))
+    put_rows(lambda: (d.put(line[0], 0.0, "start"), d.stand(4)), lambda i, n: car_line(1, START_BATTERY, 20))
+    # Down to 6% before the charger, as in the walk dongle, so that the arrival is low.
+    put_rows(lambda: d.along(line[:mark + 1], 50, slow_end_m=200, tag="road"), lambda i, n: car_line(1, max(6.0, START_BATTERY - 6.0 * i / max(1, n * 0.7)), 60))
+    # At the charger the car tells nothing: no state, so the dongle reads no value.
+    put_rows(lambda: (d.stand(4, "charger"), d.stand(11 * 60, "")), lambda i, n: "volts=13.5")
+    d.save(os.path.join(w.out, "positions.csv"))
+    with open(os.path.join(w.out, "car.txt"), "w") as f:
+        f.write("\n".join(cars) + "\n")
+
+    def start():
+        need_tap("Start drive", 20, exact=True)
+        time.sleep(2)
+        if dump().has("Your trip starts where you are"):
+            tap("Continue", True)
+        w.parked.stopped = True
+        state["player"] = Player(d.rows, cars)
+        state["player"].start()
+        wait_driving(30)
+        return "driving"
+
+    w.step("start the drive", start)
+    player = state["player"]
+
+    def tap_charging():
+        player.wait("charger")
+        end = time.time() + 180
+        while time.time() < end:
+            screen = dump()
+            node = screen.find("The car charges here", exact=True)
+            if node:
+                tap_xy(*node.centre)
+                state["tapped"] = time.time()
+                time.sleep(3)
+                return "the warning at the charger offered Charging, and the driver tapped it"
+            question_seen = next((n.words for n in screen.nodes if re.match(r"(Arrive with only|Not enough battery|Down to)", n.words)), None)
+            if question_seen and time.time() - player.passed["charger"] > 120:
+                break
+            time.sleep(2)
+        raise Failed("no warning with Charging at the charger in 3 minutes")
+
+    w.step("tap Charging on the warning at the charger", tap_charging)
+
+    def quiet():
+        seen, looks = None, 0
+        end = state["tapped"] + 7 * 60
+        while time.time() < end and not seen:
+            screen = dump()
+            looks += 1
+            seen = next((n.words for n in screen.nodes if re.match(r"(Arrive with only|Not enough battery|Down to)", n.words)), None)
+            time.sleep(10)
+        if seen:
+            w.shot("red-page-while-it-charges")
+            raise Failed(f"{(time.time() - state['tapped']) / 60:.1f} min after Charging, the warning came back: {seen}")
+        return f"no red page in 7 minutes after Charging ({looks} looks)"
+
+    w.step("7 minutes at the charger after Charging: no red page", quiet, stop_on_fail=False)
+    player.stopped = True
+    end_drive_step(w)
+
+
 FAKE_DONGLE = "Fake dongle (file)"
 
 
@@ -1884,7 +1964,7 @@ def question(screen):
     return title
 
 
-JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "dongle": job_dongle, "dongle-far": job_dongle_far, "long": job_long}
+JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "dongle": job_dongle, "dongle-far": job_dongle_far, "charge-tap": job_charge_tap, "long": job_long}
 
 
 def main(job, out):
