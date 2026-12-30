@@ -80,7 +80,7 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 import yabrp.android.drive.BatteryCover
 import yabrp.android.drive.BatteryPill
-import yabrp.android.drive.CameraPill
+import yabrp.android.drive.CameraSign
 import yabrp.android.drive.DemoButton
 import yabrp.android.drive.DriveFacts
 import yabrp.android.drive.DriveState
@@ -262,7 +262,6 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
     @Composable
     fun Signs() {
         WentOnPill()
-        LocalContext.current.driving.camera.collectAsState().value?.let { CameraPill(it) }
         // The drive goes on, so it is a sign and not a warning.
         if (LocalContext.current.driving.offline.collectAsState().value) OfflinePill() else if (slowNetwork.collectAsState(false).value) OfflinePill("Slow network")
     }
@@ -272,6 +271,7 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
             if (column == null) DriveCard(live, turn, compact = false, Modifier.onSizeChanged { high(it.height + with(density) { 8.dp.roundToPx() }) })
             // Google draws its own card at the top.
             if (!google) Between { BatteryPill(live); SpeedPill(live) }
+            LocalContext.current.driving.camera.collectAsState().value?.let { CameraSign(it, Modifier.align(Alignment.End)) }
         }
     }, signs = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Signs() } }) {
         if (google) BatteryPill(live)

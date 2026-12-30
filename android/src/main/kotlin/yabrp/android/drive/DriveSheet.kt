@@ -480,13 +480,17 @@ fun OfflinePill(text: String = "Offline") {
     }
 }
 
-/** A fixed speed camera ahead: its sign and the metres, in steps of 50. */
+/** Neither the battery nor a speed limit has this colour. */
+private val CAMERA_EDGE = Color(0xFFFFA000)
+
+/** A fixed speed camera ahead: a round sign like one beside the road, below the speed, and the metres in steps of 50. */
 @Composable
-fun CameraPill(ahead: CameraAhead) {
+fun CameraSign(ahead: CameraAhead, modifier: Modifier = Modifier) = CardText {
+    val c = LocalColours.current
     val metres = ((ahead.metres / 50).roundToInt() * 50).coerceAtLeast(50)
-    Pill(Modifier.semantics(mergeDescendants = true) { contentDescription = "Speed camera in $metres m" }) {
-        Sign(R.drawable.ic_cctv, LocalColours.current.text, 28.dp)
-        Text("$metres m", color = LocalColours.current.text, style = Type.title)
+    Column(modifier.semantics(mergeDescendants = true) { contentDescription = "Speed camera in $metres m" }, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.shadow(6.dp, CircleShape).size(60.dp).background(CAMERA_EDGE, CircleShape).padding(6.dp).background(c.card, CircleShape), Alignment.Center) { Sign(R.drawable.ic_cctv, c.text, 32.dp) }
+        Text("$metres m", Modifier.padding(top = 2.dp).background(c.card, CircleShape).padding(horizontal = 8.dp), c.text, style = Type.title, maxLines = 1)
     }
 }
 
