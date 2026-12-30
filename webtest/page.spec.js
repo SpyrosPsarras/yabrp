@@ -270,6 +270,9 @@ async function driveAlong(request, from, to, end, hoursAgo) {
 }
 
 test('finds a car in steps and with the search', async ({ page }) => {
+  // The rows follow the catalogue of the server, which grows with each new car.
+  const catalogue = await (await page.request.get('/api/v1/vehicles/catalogue', { headers: { Authorization: `Bearer ${CODE}` } })).json()
+  const of = (make, model) => catalogue.filter(car => car.kind?.make === make && (!model || car.kind.model === model))
   await before(page, [])
   await page.goto('/')
   await page.getByRole('button', { name: 'Vehicle settings' }).click()
@@ -279,12 +282,18 @@ test('finds a car in steps and with the search', async ({ page }) => {
   // A few rows and not all 250 cars.
   expect(await dialog.locator('.item').count()).toBeLessThan(60)
   await picture(page, 'cars-makes')
-  await dialog.getByRole('button', { name: /^Volkswagen, \d+ cars/ }).click()
+  await dialog.getByRole('button', { name: `Volkswagen, ${of('Volkswagen').length} cars` }).click()
   await expect(title).toHaveText('Volkswagen')
   await picture(page, 'cars-models')
-  await dialog.getByRole('button', { name: /^ID\.3, \d+ cars/ }).click()
+  const id3 = of('Volkswagen', 'ID.3')
+  await dialog.getByRole('button', { name: `ID.3, ${id3.length} cars` }).click()
   await expect(title).toHaveText('Volkswagen ID.3')
-  await expect(dialog.getByRole('button', { name: /^PRO S.*77 kWh.*135 kW.*2023/ })).toBeVisible()
+  // Each version once, and two of the same name tell apart by battery, power or years.
+  const rows = dialog.locator('.list .item')
+  await expect(rows).toHaveCount(id3.length)
+  const texts = (await rows.allInnerTexts()).map(text => text.replace(/\s+/g, ' ').trim())
+  expect(new Set(texts).size, texts.join(' | ')).toBe(texts.length)
+  for (const car of id3) await expect(dialog.locator(`[data-key="${car.id}"]`)).toContainText(String(car.kind.firstYear))
   await picture(page, 'cars-versions')
   await dialog.getByRole('button', { name: 'Back' }).click()
   await expect(title).toHaveText('Volkswagen')
@@ -297,7 +306,7 @@ test('finds a car in steps and with the search', async ({ page }) => {
   await search.fill('model3')
   await expect(dialog.locator('.item').first()).toContainText('Tesla Model 3')
   await picture(page, 'cars-search')
-  await search.fill('quattroporte')
+  await search.fill('zzqx')
   await expect(dialog.getByText('No such car')).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'New own car' })).toBeVisible()
   await search.fill('')
@@ -309,11 +318,13 @@ test('finds a car in steps and with the search', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Back' }).click()
   expect((await tesla.boundingBox()).y).toBeCloseTo(was, 0)
   await tesla.click()
-  await dialog.getByRole('button', { name: /^Model 3, \d+ cars/ }).click()
-  await dialog.getByRole('button', { name: /^Performance/ }).click()
+  const model3 = of('Tesla', 'Model 3')
+  const chosen = model3.filter(car => car.kind.version.startsWith('Performance')).sort((a, b) => b.kind.lastYear - a.kind.lastYear)[0]
+  await dialog.getByRole('button', { name: `Model 3, ${model3.length} cars` }).click()
+  await dialog.locator(`[data-key="${chosen.id}"]`).click()
   // Back at the page of the car, however deep the choice was.
   await expect(title).toHaveText('Vehicle')
-  await dialog.getByRole('button', { name: 'Tesla Model 3 Performance 2024 to 2025' }).click()
+  await dialog.getByRole('button', { name: chosen.name }).click()
   await expect(dialog.locator('.item').nth(0)).toContainText('Tesla Model 3 Performance')
   await expect(dialog.locator('.item').nth(1)).toContainText('Volkswagen e-Golf')
 })
