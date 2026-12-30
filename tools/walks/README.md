@@ -16,6 +16,7 @@ It runs by hand (Actions, Walks, Run workflow), on a pull request with the label
 | `big` | `drive` in landscape, with the largest letters of Android (font scale 2) |
 | `slow` | Plans on N3 of `docs/development.md` (100 kbit/s, 500 ms). When the app asks for a new road after the missed exit, the answer is cut halfway: the phone changes from Wi-Fi to mobile data and nothing passes for 25 s. The new road must arrive whole afterwards |
 | `blind` | `slow` on a Wi-Fi that Android never calls validated: the line refuses Android's own check (`generate_204`), so the app gets no callback for the new network. In `slow` the line answers that check itself, as a real network does |
+| `dongle` | A drive with the fake dongle of debug builds (`FileDongle.kt`), whose values the walk writes into `files/fake-dongle.txt` as the car drives (`car.txt` of the artifact). The dongle reads the car at home, the drive shows the battery from the car, a car that empties faster than planned gives a low warning before the charger, a DC charge waits for Read, then shows 38 kW and offers Always, the battery rises with the charge, the end of the charge needs no question, and Always has turned on "Read battery while charging" |
 | `narrow` | `drive` at 720x1600 and density 420, 274 dp wide, narrower than any phone. It may look ugly, but no step may fail |
 | `demo` | The demo of debug builds on a plan of 60 km, at 1x, 5x, 20x and 100x. 6 s of each as frames 100 ms apart (`frames/<pace>/strip.png`), and the screen must change in at least a quarter of them. With `setprop log.tag.yabrpArrow VERBOSE` the map logs where each frame draws the arrow (`frames/<pace>/arrow.txt`). In each half second the arrow must drive 0.75 to 1.33 times the speed that the car tells, times the pace; at most one half second may be off, and it may never step back by more than 3 m |
 | `interrupt` | On the way to the charge stop: screen off for 35 s, Settings in front for 35 s, then the app killed as Android does when it needs the memory, and opened again. The drive must go on with its battery and its next stop, and the charge stop must still be open when the car gets there |
@@ -39,9 +40,7 @@ It needs Node 24, Java 21, adb with exactly one emulator, Pillow for the contact
 
 ## What the walks cannot see
 
-- The app has no fake dongle in debug builds. "With values" are values that the driver types with "Battery one higher". A
-  dongle that replays a recording (`ReplayDongle` of the tests) behind a switch of debug builds would let a walk test the car's
-  own values.
+- The fake dongle answers as an ELM327 in an e-Golf with the formulas of `EGolf.kt`. A real car, its timing and its faults are not in it.
 - The map has no tiles, only the road line, the pins and the arrow. On a blank map a road that moves along itself does not change the picture, so the frames alone cannot show a jerky arrow. That is why the demo walk reads the arrow from the log.
 - Where a new road begins comes from the plan on the server, not from the screen.
 - The turns come from the made-up server: right, left, a roundabout and the arrival on each leg. Google's guidance needs a key and is not walked.
