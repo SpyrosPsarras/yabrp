@@ -207,8 +207,11 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     /** It charges now, or stands where it stopped for the charger. */
     val isVisiting get() = isCharging || isStanding && visit?.run { stood != null && !left } == true
 
+    /** Found at the open charge stop after a time without positions, and since when. It takes [STAND_S] to see whether it stands there. */
+    private var found: Pair<Double, LatLon>? = null
+
     /** A new low battery warning waits: the car charges, or it has just come to the charger. */
-    val isQuiet get() = isCharging || isVisiting && visit?.run {
+    val isQuiet get() = isCharging || found?.let { (since) -> time - since <= STAND_S + FRESH_FIX_S / 2 } == true || isVisiting && visit?.run {
         val since = quietSince[stop] ?: time
         val planned = plan.stops[stop].run { chargeMinutes + waitMinutes } * 60
         if (time - carTime > NO_VALUE_S) time - since <= planned + QUIET_AFTER_PLAN_S
@@ -234,6 +237,9 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         time = utc
         val unseen = placeTime.isNaN() || utc - placeTime > UNSEEN_S
         if (placeTime.isNaN()) watched = known?.isEmpty() == true && distanceM(position, line.first()) < LEFT_M else if (unseen) watched = false
+        // Before the lines below decide about the stop.
+        if ((kmh ?: 0.0) > WALKING_KMH || found?.let { (_, at) -> distanceM(at, position) > STAND_M } == true) found = null
+        else if (unseen) found = open?.takeIf { distanceM(position, at(it)) <= AT_CHARGER_M }?.let { utc to position }
         val before = place
         place = position
         question?.let { (_, at) -> if (distanceM(position, at) > LEFT_M) farFromIt = true }
@@ -266,7 +272,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         placeTime = utc
         drives(kmh)
         // As long as it stands, everything belongs to the same stop.
-        if (moved || drives || visit?.left.let { it == null || it && isCharging }) come(position)
+        if (moved || drives || visit.let { it == null || it.left && (isCharging || isStanding && away(it.stop) <= AT_CHARGER_M) }) come(position)
         // It was near before and after the time in which nobody saw it.
         if (unseen && before != null) open?.takeIf { distanceM(before, at(it)) < INSTEAD_M && distanceM(position, at(it)) < INSTEAD_M && visit?.stop == it }?.let { settle(UNSURE) }
         return end(position)

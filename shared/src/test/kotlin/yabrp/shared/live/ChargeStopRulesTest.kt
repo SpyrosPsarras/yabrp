@@ -13,6 +13,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -314,6 +315,7 @@ class ChargeStopRulesTest {
     @Test
     fun `an old charging flag does not outlive the opposite value`() {
         val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(990.0, 19.9, 18.0, 30.0)
         t.feed(1000.0, 20.0, 18.0, 0.0, charging = 1)
         t.feed(1010.0, null, 18.0, charging = 0)
         assertTrue(t.low())
@@ -925,5 +927,32 @@ class ChargeStopRulesTest {
         }
         for (i in 1..8) t.feed(4490.0 + i * 5, 20.0 + i * 0.125, 7.5, 90.0)
         assertTrue(t.low(), "it left with too little")
+    }
+
+    /** The phone had no position for 7 minutes, or the app was closed, and then it is at the charger. It needs 2 minutes to know that the car stands. */
+    @Test
+    fun `a car found at a planned charger gets no low warning for the stop after it`() {
+        for (restarted in listOf(false, true)) for (told in listOf(false, true)) for (beside in listOf(0.0, 0.12)) {
+            val name = "restarted $restarted, speed $told, $beside km beside it"
+            val p = plan(chargerKm = 20, endKm = 60, start = 24.0)
+            var t = TripTracker(p)
+            for (i in 0..136) t.feed(1000.0 + i * 5, i * 0.125, 24.0 - i * 0.12, 90.0)
+            if (restarted) t = TripTracker(p, t.correction, null).also { new -> new.take(t.status().visits) }
+            for (s in 0..500 step 5) {
+                t.feed(2100.0 + s, 20.0 + beside + s % 10 / 1000.0, 5.0, 0.0.takeIf { told })
+                assertNotEquals(2, t.lowStop(), "$name: $s s after it was found, ${t.status().visits}")
+            }
+            for (i in 1..8) t.feed(2600.0 + i * 5, 20.12 + i * 0.125, 5.0 - i * 0.06, 90.0)
+            assertEquals(2, t.lowStop(), "$name: it left with too little")
+        }
+    }
+
+    @Test
+    fun `a car found on its way past the charger is warned as before`() {
+        for (told in listOf(false, true)) {
+            val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 24.0), known = null)
+            for (i in 0..12) t.feed(2100.0 + i * 5, 20.02 + i * 0.125, 5.0, 90.0.takeIf { told })
+            assertEquals(2, t.lowStop(), "speed $told: ${t.status().visits}")
+        }
     }
 }
