@@ -228,8 +228,9 @@ def scroll_to(text, seconds=40, up=True, find=None):
                 up = not up
             b = (node.box if node and node.box else None) or (lists[-1].bounds if lists else [0, int(size[1] * 0.2), size[0], int(size[1] * 0.9)])
             x = (b[0] + b[2]) // 2
-            top, bottom = b[1] + (b[3] - b[1]) // 3, b[3] - (b[3] - b[1]) // 3
-            sh("input", "swipe", str(x), str(bottom if up else top), str(x), str(top if up else bottom), "800")
+            # Most of the list in one swipe, slowly, so that it does not fling. A small list in landscape needs it.
+            top, bottom = b[1] + (b[3] - b[1]) // 8, b[3] - (b[3] - b[1]) // 8
+            sh("input", "swipe", str(x), str(bottom if up else top), str(x), str(top if up else bottom), "1000")
         last = screen.xml
         time.sleep(1)
     raise Failed(f"not found by scrolling: {text}")
@@ -648,7 +649,7 @@ class Walk:
 
     def set_battery(self, percent):
         """The slider "Battery now" of the car card: a tap at its place, then the keys for the rest."""
-        screen = scroll_to("Battery now", 30, find=slider)
+        screen = scroll_to("Battery now", 60, find=slider)
         trace("battery-found")
         b = slider(screen).bounds
         x = b[0] + (b[2] - b[0]) * percent / 100
