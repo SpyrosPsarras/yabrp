@@ -268,6 +268,7 @@ class LiveDrive(
         }
         time = 0.0
         tookAt = Double.NEGATIVE_INFINITY
+        tookRoadAt = Double.NEGATIVE_INFINITY
         mayHaveCharged = false
         refused = 0
         wake()
@@ -329,6 +330,7 @@ class LiveDrive(
             fixTime = time
             val here = LatLon(lat, lon)
             state.position?.takeIf { distanceM(it, here) > 10 }?.let { heading = Math.toDegrees(atan2(eastM(it, here), northM(it, here))) }
+            turns(here)
             mutable.update { it.copy(position = here, headingDeg = heading, noGps = false, toRoad = it.toRoad && it.plan?.plan?.let { plan -> onRoad(plan, here) } == false) }
         }
         refresh()
@@ -540,6 +542,7 @@ class LiveDrive(
         val old = state.value
         val plan = old.plan ?: return
         if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < roadPauses.nextAt(ROAD, situation())) return
+        if (time < tookRoadAt + NEXT_ROAD_S && !turned && old.status.let { it.offRoute || old.guess || it.distanceM < FOLLOWED_M }) return
         mutable.update { it.copy(rerouting = true) }
         val before = networks
         scope.launch {
@@ -561,7 +564,13 @@ class LiveDrive(
             }
             refused = if (response == null) refused + 1 else 0
             refusedAtM = if (response != null && state.value.plan === plan) 0.0 else old.status.distanceM
-            if (response != null && state.value.plan === plan) adopt(response)
+            if (response != null && state.value.plan === plan) {
+                adopt(response)
+                tookRoadAt = time
+                tookHeading = heading
+                turnFrom = null
+                turned = false
+            }
             mutable.update { it.copy(rerouting = false, noRoad = refused) }
         }
     }
@@ -753,6 +762,21 @@ class LiveDrive(
     private var thinkS = THINK_S
     private var heading: Double? = null
 
+    /**
+     * A new road that the car took and left again is no refusal, but the next one waits [NEXT_ROAD_S], or a car beside the road asks every
+     * few seconds. Not when the car followed the new road, or turned into another one: more than [TURNED_DEG] from the heading then, for [TURNED_M].
+     */
+    private var tookRoadAt = Double.NEGATIVE_INFINITY
+    private var tookHeading: Double? = null
+    private var turnFrom: LatLon? = null
+    private var turned = false
+
+    private fun turns(here: LatLon) {
+        val (now, then) = (heading ?: return) to (tookHeading ?: return)
+        if (abs((now - then + 540) % 360 - 180) <= TURNED_DEG) turnFrom = null
+        else if (distanceM(turnFrom ?: here.also { turnFrom = it }, here) >= TURNED_M) turned = true
+    }
+
     /** Beside the road of the plan, but not yet the kilometre of [LiveStatus.offRoute]. */
     private fun lostRoad(now: DriveState) = now.rerouting
 
@@ -845,6 +869,10 @@ class LiveDrive(
     }
 }
 
+private const val NEXT_ROAD_S = 30.0
+private const val FOLLOWED_M = 200.0
+private const val TURNED_DEG = 60.0
+private const val TURNED_M = 50.0
 private const val GOES_ON = "Drive goes on."
 private const val TOO_LATE = "The car was past the first new turn before the plan came, two times. The old plan stays. Tap again."
 private const val BESIDE_WH_PER_M = 0.2

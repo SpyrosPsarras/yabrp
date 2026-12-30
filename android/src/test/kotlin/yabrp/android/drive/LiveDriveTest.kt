@@ -20,6 +20,7 @@ import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.PlanRequest
@@ -504,6 +505,35 @@ class LiveDriveTest {
             main.idle()
             after()
         }
+    }
+
+    @Test
+    fun `a car beside each new road asks at most every 30 s, and at once when it turns into another road`() {
+        // Each new road leads east from the car, and the car goes on to the north beside it.
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = encodePolyline(List(40) { i -> at(kmOf(it.lat), eastKm = i.toDouble()) })) }) }
+        drive.start(roadPlan())
+        val asked = mutableListOf<Double>()
+        var utc = 1_000.0
+        fun fix(km: Double, eastKm: Double = 0.0, check: Boolean = true) {
+            utc += 5
+            val before = server.asked.count { "/replan" in it.line }
+            drive.add(at(km, eastKm).let { LiveSample(utc, 80.0, speed = 80.0, lat = it.lat, lon = it.lon) })
+            // As Driving does after three positions without a turn of the plan.
+            if (check) drive.reroute(PlanWhy.NO_TURNS)
+            main.idle()
+            if (server.asked.count { "/replan" in it.line } > before) asked += utc
+        }
+        for (i in 0 until 30) fix(1.0 + i * 0.11)
+        val waits = asked.zipWithNext { a, b -> b - a }
+        assertTrue("$waits", asked.size in 3..6 && waits.all { it >= 30 })
+        // Right after a question it turns west, into another road.
+        var km = 4.3
+        repeat(12) { if (asked.last() != utc) fix(km.also { km += 0.11 }) }
+        assertEquals(utc, asked.last(), 0.0)
+        val last = asked.last()
+        fix(km - 0.11, eastKm = -0.11, check = false)
+        fix(km - 0.11, eastKm = -0.22)
+        assertEquals("at once after the turn", last + 10, asked.last(), 0.0)
     }
 
     @Test
