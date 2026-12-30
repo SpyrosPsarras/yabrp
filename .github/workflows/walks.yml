@@ -1,0 +1,142 @@
+name: Walks
+
+# The app on emulated phones, driven from outside as a person would, against a server with the made-up world. See tools/walks/README.md.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, opened, reopened, synchronize]
+  # For image.yml, before a release
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Runs by hand may go side by side, to find a flaky step.
+  group: walks-${{ github.ref }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'walk')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # main and the tags, for the app that users have now
+          fetch-depth: 0
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - id: old
+        run: echo "commit=$(tools/walks/last-release)" >> "$GITHUB_OUTPUT"
+      # The app that users have now (main) and the debug key that signed it. An update needs the same key.
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: walk-old
+          key: walk-old-${{ steps.old.outputs.commit }}-1
+      - if: steps.cache.outputs.cache-hit == 'true'
+        run: mkdir -p ~/.android && cp walk-old/debug.keystore ~/.android/debug.keystore
+      # Google's copy of Maven Central first, see ci.yml
+      - run: ./gradlew :server:installDist :android:assembleDebug -I .github/gradle/mirror.init.gradle.kts
+      - if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          OLD: ${{ steps.old.outputs.commit }}
+        run: |
+          git worktree add ../old "$OLD"
+          (cd ../old && ./gradlew :android:assembleDebug -I "$GITHUB_WORKSPACE/.github/gradle/mirror.init.gradle.kts")
+          mkdir -p walk-old
+          cp ../old/android/build/outputs/apk/debug/android-debug.apk walk-old/old.apk
+          cp ~/.android/debug.keystore walk-old/debug.keystore
+      - run: |
+          mkdir walk-build
+          cp android/build/outputs/apk/debug/android-debug.apk walk-build/new.apk
+          cp walk-old/old.apk walk-build/old.apk
+          tar -cf walk-build/server.tar -C server/build/install server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: walk-build
+          path: walk-build
+          retention-days: 1
+
+  walk:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # A small real phone: 720x1600 at density 320 is 360 x 800 dp.
+        job: [update, drive, big, slow, blind, demo, interrupt]
+        size: [720x1600]
+        density: [320]
+        include:
+          # The owner's kind of phone: 411 x 914 dp.
+          - job: drive
+            size: 1080x2400
+            density: 420
+          - job: interrupt
+            size: 1080x2400
+            density: 420
+          # Narrower than any phone, 274 dp: it may look ugly, but no step may fail.
+          - job: narrow
+            size: 720x1600
+            density: 420
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      # node:sqlite, for the made-up chargers of webtest/server.js
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: walk-build
+          path: walk-build
+      - run: |
+          tar -xf walk-build/server.tar -C walk-build
+          python3 -m pip install --quiet --user --break-system-packages pillow==11.3.0 imageio-ffmpeg==0.7.0
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          WALK_NEW_APK: walk-build/new.apk
+          WALK_OLD_APK: walk-build/old.apk
+          WALK_SERVER_DIST: walk-build/server
+          WALK_DENSITY: ${{ matrix.density }}
+          WALK_SIZE: ${{ matrix.size }}
+        with:
+          api-level: 34
+          # Without Google's apps and services
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 3072M
+          disk-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -skin ${{ matrix.size }}
+          disable-animations: true
+          script: python3 tools/walks/walk.py ${{ matrix.job }} walk-out
+      - if: always()
+        run: cat walk-out/table.md >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: walk-${{ matrix.job }}-${{ matrix.density }}dpi-${{ matrix.size }}
+          path: |
+            walk-out
+            !walk-out/server-data
+          retention-days: 7

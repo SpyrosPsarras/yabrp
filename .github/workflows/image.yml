@@ -17,6 +17,12 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci.yml
 
+  # The app on emulated phones, see tools/walks/README.md.
+  walks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/walks.yml
+
   version:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -34,7 +40,7 @@ jobs:
         run: scripts/release-check "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
   image:
-    needs: [test, version]
+    needs: [test, walks, version]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
