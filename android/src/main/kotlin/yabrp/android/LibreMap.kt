@@ -442,7 +442,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             return if (seen) drawCar() else Unit
         }
         if (position !== car) {
-            if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "fix $now ${position.lat} ${position.lon}")
+            if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "fix $now ${position.lat} ${position.lon} ${position.speedMps}")
             val far = car?.let { distanceM(LatLon(it.lat, it.lon), LatLon(position.lat, position.lon)) > JUMP_M } ?: true
             car = position
             if (position.track == null) glide.fix(now, position)

@@ -1204,14 +1204,14 @@ def demo_step(w, pace):
         arrow = arrow_path(adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30))
         with open(os.path.join(frames, "arrow.txt"), "w") as f:
             f.write("\n".join(" ".join(map(str, p)) for p in arrow) + "\n")
-        back, uneven, usual, driving = arrow_faults(arrow)
-        w.check(len(driving) >= 4, f"the arrow drove in only {len(driving)} half seconds")
+        back, uneven, ratios = arrow_faults(arrow, int(re.match(r"\d+", pace)[0]))
+        w.check(len(ratios) >= 4, f"the arrow and the car drove together in only {len(ratios)} half seconds")
         w.check(not back, f"the arrow went backwards {len(back)} times, up to {max(back, default=0):.0f} m")
-        w.check(len(uneven) <= 1, f"the arrow did not keep its pace: {len(uneven)} of {len(driving)} half seconds off 0.75 to 1.33 times its usual {usual:.0f} m/s, speeds {[round(v) for v in driving]}")
+        w.check(len(uneven) <= 1, f"the arrow did not keep up with the car: {len(uneven)} of {len(ratios)} half seconds off 0.75 to 1.33 times its speed, {[round(r, 2) for r in ratios]}")
         if not tap("End drive", True):
             sh("am", "start", "-a", "android.intent.action.VIEW", "-d", "'geo.action:?act=exit_navigation'", PACKAGE)
         time.sleep(2)
-        return f"{count} frames 100 ms apart, {moving} changed, longest still {still * 100} ms; arrow {usual:.0f} m/s, even in {len(driving) - len(uneven)} of {len(driving)} half seconds, {len(back)} steps back"
+        return f"{count} frames 100 ms apart, {moving} changed, longest still {still * 100} ms; arrow with the car in {len(ratios) - len(uneven)} of {len(ratios)} half seconds ({min(ratios, default=0):.2f} to {max(ratios, default=0):.2f} of its speed), {len(back)} steps back"
     return demo
 
 
@@ -1219,15 +1219,18 @@ def arrow_path(log):
     """What LibreMap logs: each frame's arrow and each position of the car, as (kind, ms, lat, lon)."""
     out = []
     for line in log.splitlines():
-        hit = re.search(r"yabrpArrow\s*:\s*(arrow|fix) (\d+) (-?[\d.]+) (-?[\d.]+)", line)
+        hit = re.search(r"yabrpArrow\s*:\s*(arrow|fix) (\d+) (-?[\d.]+) (-?[\d.]+)(?: (\S+))?", line)
         if hit:
-            out.append((hit[1], int(hit[2]), float(hit[3]), float(hit[4])))
+            speed = float(hit[5]) if hit[5] and hit[5] != "null" else None
+            out.append((hit[1], int(hit[2]), float(hit[3]), float(hit[4])) + ((speed,) if hit[1] == "fix" else ()))
     return out
 
 
-def arrow_faults(path):
-    """Steps of the arrow back by over 3 m, and its speed in each half second against the usual speed. A gliding arrow keeps its pace."""
-    arrow = [p[1:] for p in path if p[0] == "arrow"]
+def arrow_faults(path, pace):
+    """Steps of the arrow back by over 3 m, and its speed in each half second against that of the car times the pace of the demo.
+    The car tells its speed with each position. A gliding arrow keeps up with it, also where the planned speed changes."""
+    arrow = [p[1:4] for p in path if p[0] == "arrow"]
+    fixes = [p[1:] for p in path if p[0] == "fix" and len(p) > 4 and p[4] is not None]
     steps = [(metres(a[1:], b[1:]), (b[1] - a[1], b[2] - a[2])) for a, b in zip(arrow, arrow[1:])]
     back = []
     for (m0, d0), (m1, d1) in zip(steps, steps[1:]):
@@ -1237,18 +1240,16 @@ def arrow_faults(path):
     halves = {}
     for a, b in zip(arrow, arrow[1:]):
         halves.setdefault((b[0] - arrow[0][0]) // 500, []).append((a, b))
-    speeds = []
-    for pairs in (halves[k] for k in sorted(halves)):
+    ratios = []
+    # Not the first and the last half second: the demo starts there, or the recording ends in the middle.
+    for key in sorted(halves)[1:-1]:
+        pairs = halves[key]
         seconds = (pairs[-1][1][0] - pairs[0][0][0]) / 1000
-        if seconds > 0.2:
-            speeds.append(sum(metres(a[1:], b[1:]) for a, b in pairs) / seconds)
-    # Not the first and the last half second: the demo starts there, or stops at a charger.
-    middle = speeds[1:-1]
-    moving = sorted(v for v in middle if v > 1)
-    usual = moving[len(moving) // 2] if moving else 0.0
-    driving = [v for v in middle if v > usual * 0.1]
-    uneven = [v for v in driving if not usual * 0.75 <= v <= usual * 1.33]
-    return back, uneven, usual, driving
+        car = next((f[3] for f in reversed(fixes) if f[0] <= pairs[0][0][0]), None)
+        if seconds > 0.2 and car and car * pace > 1:
+            ratios.append(sum(metres(a[1:], b[1:]) for a, b in pairs) / seconds / (car * pace))
+    uneven = [r for r in ratios if not 0.75 <= r <= 1.33]
+    return back, uneven, ratios
 
 
 def frame_motion(folder):
