@@ -181,6 +181,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
                 SlideRow("Charge to at most", wishes.maxChargePercent.roundToInt(), 50..100) { model.prefer { copy(maxChargePercent = it.toDouble()) } }
                 SlideRow("Extra time per stop", wishes.stopOverheadMinutes.roundToInt(), 0..30, text = { "$it min" }) { model.prefer { copy(stopOverheadMinutes = it.toDouble()) } }
             }
+            Heading("A station with one plug", "One plug can be taken or broken. So a station with one plug costs 3 to 6 minutes when yabrp chooses. That is a guess. The times in the plan do not have it in them.")
+            Segments("A station with one plug", listOf(true to "Rather not", false to "Like any other"), wishes.avoidSinglePlug) { model.prefer { copy(avoidSinglePlug = it) } }
             Heading("Lowest battery on arrival")
             CardBox {
                 SlideRow("At a charger", wishes.minArrivalChargerPercent.roundToInt(), 0..50) { model.prefer { copy(minArrivalChargerPercent = it.toDouble()) } }

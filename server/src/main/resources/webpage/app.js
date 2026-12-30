@@ -4,7 +4,7 @@ const phone = matchMedia('(max-width: 800px)'), deviceDark = matchMedia('(prefer
 // What the browser remembers. The numbers are the defaults of PlanRequest.
 const usual = {
   minArrivalChargerPercent: 10, minArrivalDestinationPercent: 10, maxChargePercent: 100, chargeStops: 'optimal', minChargerKw: 0,
-  favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, weather: null, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
+  favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, avoidSinglePlug: true, weather: null, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
 }
 const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
@@ -480,6 +480,8 @@ const chargingPage = () => ({
       slider('Plugs at a station', kept.settings.minPlugs, { min: 1, max: 12, text: v => v === 1 ? 'Any number' : `${v} or more` }, set('minPlugs')),
       slider('Charge to at most', kept.settings.maxChargePercent, { min: 50 }, set('maxChargePercent')),
       slider('Extra time per stop', kept.settings.stopOverheadMinutes, { max: 30, unit: ' min' }, set('stopOverheadMinutes'))),
+    subhead('A station with one plug', 'One plug can be taken or broken. So a station with one plug costs 3 to 6 minutes when yabrp chooses. That is a guess. The times in the plan do not have it in them.'),
+    segments('A station with one plug', [[true, 'Rather not'], [false, 'Like any other']], kept.settings.avoidSinglePlug, set('avoidSinglePlug')),
     h('h2', {}, 'Lowest battery on arrival'),
     card(slider('At a charger', kept.settings.minArrivalChargerPercent, { max: 50 }, set('minArrivalChargerPercent')),
       slider('At the destination', kept.settings.minArrivalDestinationPercent, { max: 80 }, set('minArrivalDestinationPercent'))),

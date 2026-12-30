@@ -100,6 +100,22 @@ test('plans a trip', async ({ page }) => {
   await picture(page, 'plan-stop')
 })
 
+test('a station with one plug can be like any other', async ({ page }) => {
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Charging' }).click()
+  await dialog.getByRole('button', { name: /One plug can be taken/ }).click()
+  await expect(page.getByText('That is a guess.').last()).toBeVisible()
+  await picture(page, 'one-plug')
+  await page.keyboard.press('Escape')
+  await dialog.getByText('Like any other').click()
+  expect(await page.evaluate(() => JSON.parse(localStorage.yabrp).changed)).toEqual({ avoidSinglePlug: false })
+  await dialog.getByText('Rather not').click()
+  expect(await page.evaluate(() => JSON.parse(localStorage.yabrp).changed)).toEqual({})
+})
+
 test('edits a trip', async ({ page }) => {
   await before(page, [places.oslo, places.trondheim])
   await page.goto('/')

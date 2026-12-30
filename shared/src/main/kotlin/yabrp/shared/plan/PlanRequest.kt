@@ -97,6 +97,8 @@ data class Preferences(
     val excludedChargers: Set<String> = emptySet(),
     /** Stations with fewer plugs for the car do not count. One with an unknown number counts as 1. */
     val minPlugs: Int = 1,
+    /** A station with one plug costs some minutes in the search, because the plug can be taken or broken. False looks at the time alone. */
+    val avoidSinglePlug: Boolean = true,
     val stopOverheadMinutes: Double = 5.0,
     /** 100 is the speed of the traffic. */
     val speedPercent: Double = 100.0,
