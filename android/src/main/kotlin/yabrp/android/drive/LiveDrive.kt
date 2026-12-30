@@ -851,7 +851,7 @@ class LiveDrive(
     }
 
     private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, why: PlanWhy, wish: (ReplanRequest) -> ReplanRequest = { it }) =
-        ask(old, status, here, why, wish).withMeals(old.plan.meals)
+        ask(old, status, here, why, wish).withMeals(old.plan.meals(from = state.value.passed + 1))
 
     private suspend fun ask(old: PlanResponse, status: LiveStatus, here: LatLon, why: PlanWhy, wish: (ReplanRequest) -> ReplanRequest): PlanResponse {
         val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))

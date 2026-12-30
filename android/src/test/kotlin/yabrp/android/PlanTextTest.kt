@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import yabrp.shared.api.ErrorCode
+import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.plan.Plan
@@ -58,14 +59,26 @@ class PlanTextTest {
     fun `a stop to eat keeps its mark, and old plans have none`() {
         val old = """{"id":"p1","plan":{"status":"ok","stops":[{"kind":"origin","name":"A","lat":60.0,"lon":10.0,"distanceM":0.0,"driveMinutes":0.0},{"kind":"stop","name":"Kafé","lat":60.5,"lon":10.0,"distanceM":50000.0,"driveMinutes":40.0},{"kind":"destination","name":"Kafé","lat":61.0,"lon":10.0,"distanceM":50000.0,"driveMinutes":40.0}]}}"""
         val plan = json.decodeFromString<yabrp.shared.api.PlanResponse>(old)
-        assertEquals(emptySet<String>(), plan.plan.meals)
+        assertEquals(emptySet<StopKey>(), plan.plan.meals())
         assertTrue("the server never writes it", "meal" !in kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(plan))
-        val marked = plan.withMeals(setOf("Kafé"))
+        val marked = plan.withMeals(setOf("Kafé" to 1))
         assertEquals("the destination has the same name", listOf(false, true, false), marked.plan.stops.map { it.meal })
         assertEquals("it stays through a restart", marked, json.decodeFromString<yabrp.shared.api.PlanResponse>(json.encodeToString(marked)))
         // The next plan of the drive comes from the server without it.
-        assertEquals(marked, plan.withMeals(marked.plan.meals))
+        assertEquals(marked, plan.withMeals(marked.plan.meals()))
         assertEquals(listOf(R.drawable.ic_navigate, R.drawable.ic_utensils, R.drawable.ic_flag), scene(marked.plan).pins.map { it.icon })
+    }
+
+    @Test
+    fun `of two stops with the same name only the meal gets the fork and knife`() {
+        val stops = TRIP.take(2) + listOf("Mall, Town", "Mall, Town").mapIndexed { i, name -> TRIP[2].copy(name = name, lat = 61.0 + i) } + TRIP.last()
+        val plan = PlanResponse("p", FERRY.copy(stops = stops))
+        val first = plan.withMeals(setOf("Mall, Town" to 1))
+        assertEquals(listOf(false, false, true, false, false), first.plan.stops.map { it.meal })
+        assertEquals(listOf(false, false, false, true, false), plan.withMeals(setOf("Mall, Town" to 2)).plan.stops.map { it.meal })
+        // After the first stop, the meal is the first of the stops of that name ahead.
+        assertEquals(emptySet<StopKey>(), first.plan.meals(from = 3))
+        assertEquals(setOf("Mall, Town" to 1), first.plan.meals(from = 2))
     }
 
     @Test

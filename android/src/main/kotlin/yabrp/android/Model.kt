@@ -817,7 +817,9 @@ class Model(
     private fun departure(state: AppState) = state.leaveAt?.takeIf { it > now() }?.let(Instant::fromEpochMilliseconds)
 
     private fun show(asked: AppState, answer: PlanResponse) {
-        val response = answer.withMeals(asked.stops.filter { it?.meal == true }.map { it!!.label }.toSet())
+        // The places between start and destination without a charger are the stops of the plan, in their order.
+        val mine = asked.stops.drop(1).dropLast(1).filterNotNull().filter { it.charger == null }
+        val response = answer.withMeals(keys(mine.map { it.label }).filterIndexed { i, _ -> mine[i].meal }.toSet())
         val start = departure(asked)?.toEpochMilliseconds() ?: now()
         if (response.plan.status == PlanStatus.OK) write("plan", SavedPlan(now(), response, start, asked.stops))
         remember((listOf(response.plan.stops) + response.plan.alternatives.map { it.stops }).flatten().mapNotNull { it.charger?.network })

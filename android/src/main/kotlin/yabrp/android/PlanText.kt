@@ -72,16 +72,28 @@ val PlanStop.roadM get() = distanceM - ferries.sumOf { it.distanceM }
 val PlanStop.chargesNear get() = walkM != null
 
 /** To go to this charger. Near a place of the user the stay goes on, and the server knows where the place is. */
-/** The names of the stops for a meal. */
-val Plan.meals get() = stops.filter { it.meal }.map { it.name }.toSet()
+/** A stop of the user by its name and how many of that name come before it. Two stops can have the same name. */
+typealias StopKey = Pair<String, Int>
+
+/** The keys of [names] in their order. */
+fun keys(names: List<String>): List<StopKey> {
+    val seen = HashMap<String, Int>()
+    return names.map { it to seen.merge(it, 1, Int::plus)!! }
+}
+
+/** The stops for a meal, from the stop [from] on. */
+fun Plan.meals(from: Int = 0): Set<StopKey> = stops.drop(from).filter { it.kind == StopKind.STOP }.let { mine -> keys(mine.map { it.name }).filterIndexed { i, _ -> mine[i].meal }.toSet() }
 
 /**
  * The same plan with its [meals] marked. An older server refuses a question with a field that it does not know, so no question says what a
  * stop is for, and the phone marks each answer. The server gives a stop back with the name that it got.
  */
-fun PlanResponse.withMeals(meals: Set<String>): PlanResponse {
+fun PlanResponse.withMeals(meals: Set<StopKey>): PlanResponse {
     if (meals.isEmpty()) return this
-    fun mark(stops: List<PlanStop>) = stops.map { if (it.kind == StopKind.STOP && it.name in meals) it.copy(meal = true) else it }
+    fun mark(stops: List<PlanStop>): List<PlanStop> {
+        val mine = keys(stops.filter { it.kind == StopKind.STOP }.map { it.name }).iterator()
+        return stops.map { if (it.kind == StopKind.STOP && mine.next() in meals) it.copy(meal = true) else it }
+    }
     return copy(plan = plan.copy(stops = mark(plan.stops), alternatives = plan.alternatives.map { it.copy(stops = mark(it.stops)) }))
 }
 
