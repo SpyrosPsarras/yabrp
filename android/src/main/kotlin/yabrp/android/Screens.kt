@@ -88,6 +88,7 @@ import yabrp.android.drive.KeptQuestion
 import yabrp.android.drive.LocationQuestion
 import yabrp.android.drive.driveGoal
 import yabrp.android.drive.follows
+import yabrp.android.drive.isOver
 import yabrp.android.drive.others
 import yabrp.android.drive.NextTurn
 import yabrp.android.drive.OTHER_ROADS
@@ -237,7 +238,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }
             else -> null
         }, northUp = state.northUp, pace = if (drives) (live.speedKmh ?: 0.0) to turn?.takeIf { it.turn != null }?.metres else null, fixes = app.driving.place.takeIf { drives }, hidden = pages.hidesAll(LocalConfiguration.current.screenWidthDp))
-        if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort }, covered, column, overview, state.sound, model, { cardPx = it }) { overview = it }
+        if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort || it?.isOver(live) == true }, covered, column, overview, state.sound, model, { cardPx = it }) { overview = it }
     }
 }
 

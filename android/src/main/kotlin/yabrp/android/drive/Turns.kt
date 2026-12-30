@@ -33,6 +33,9 @@ data class NextTurn(val turn: Turn?, val metres: Double, val then: Turn? = null,
     val far get() = turn != null && metres > FAR_M
 }
 
+/** The car stands at the destination, and "Now" above "Arrived" says nothing. While it still rolls the last arrow stays. */
+fun NextTurn.isOver(live: DriveState) = live.arrived && turn?.type == "arrive" && metres < 50 && (live.speedKmh ?: 0.0) < 3
+
 private const val ON_ROAD_M = 60.0
 private const val FAR_M = 3_000.0
 
