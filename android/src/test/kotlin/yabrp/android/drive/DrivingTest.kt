@@ -369,6 +369,9 @@ class DrivingTest {
     @Test
     fun `the demo drives on during a warning, slower, and only Pause stops it`() {
         demoUntil(DemoKind.MORE_USE) { it.notice?.kind == NoticeKind.LOW_ARRIVAL }
+        // It gets slower within a second.
+        wait(1.5)
+        assertEquals(5, driving.demoPace.value)
         val place = state.status!!.distanceM
         wait(10.0)
         val driven = state.status!!.distanceM - place

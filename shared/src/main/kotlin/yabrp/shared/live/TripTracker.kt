@@ -460,11 +460,13 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
             relevel = true
         }
         // GPS swings a few metres back and forth.
+        val wayM = max(0.0, at - along)
         if (at > along || jumped) along = at
         if (along < markM) markM = along
         // What the car told since the last position is newer than what the model knows from there.
         soc?.takeIf { relevel && socTime > (before ?: startTime) + FRESH_FIX_S }?.let {
-            battery = wh(it)
+            // The rest of the way came after that value.
+            battery = wh(it) - wayM * mean * (time - socTime) / (time - (before ?: startTime))
             markM = along
             markTime = time
         }

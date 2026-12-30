@@ -165,7 +165,8 @@ test('opens a trip link, and a link that only shows the plan', async ({ page, br
   await share.getByRole('button', { name: 'Calendar' }).click()
   const calendar = readFileSync(await (await download).path(), 'utf8').replace(/\r\n /g, '')
   expect(calendar).toContain('SUMMARY:Drive to Trondheim (fake)')
-  expect(calendar).toMatch(/DESCRIPTION:\d\d:\d\d  Oslo \(fake\)  70%\\n\d\d:\d\d  Charger \d+  \d+% to \d+%\\, \d+ min\\n/)
+  // Late in the evening the charger is on the next day.
+  expect(calendar).toMatch(/DESCRIPTION:\d\d:\d\d  Oslo \(fake\)  70%\\n(\w{3} )?\d\d:\d\d  Charger \d+  \d+% to \d+%\\, \d+ min\\n/)
   await share.getByRole('button', { name: 'Copy the plan as text' }).click()
   await expect(page.locator('#live')).toHaveText('Copied')
   await page.getByRole('button', { name: 'A link that only shows this plan' }).click()

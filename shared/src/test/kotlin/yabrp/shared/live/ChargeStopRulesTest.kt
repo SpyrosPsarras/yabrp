@@ -713,4 +713,48 @@ class ChargeStopRulesTest {
             assertFalse(t.low(), "after $s s")
         }
     }
+
+    /** Seed 151435. Some cars say "charging" on a descent, and here it is the first sample on the way. */
+    @Test
+    fun `charging does not begin with a speed`() {
+        val t = atPlannedCharge()
+        for (s in 5..200 step 5) t.feed(1040.0 + s, 20.0, 18.0, 0.0)
+        assertEquals(StopVisit.UNSURE, t.status().visits[1])
+        t.feed(1245.0, 20.05, null, 40.0)
+        t.feed(1246.0, null, 18.0, charging = 1)
+        t.feed(1250.0, 20.1, 18.0, 40.0, charging = 1)
+        assertEquals(StopVisit.UNSURE, t.status().visits[1])
+    }
+
+    /** Seed 152990: nothing at all from the phone for 10 minutes, in the middle of 20 without a position. */
+    @Test
+    fun `the way since the last value counts when the car is found again`() {
+        val t = TripTracker(plan(chargerKm = 40, endKm = 60, start = 60.0))
+        for (i in 0..120) t.feed(1000.0 + i * 5, null, 60.0 - i * 0.0625)
+        // 15 km with values, and 15 km in silence.
+        for (i in 0..10) t.feed(2200.0 + i * 5, 30.0 + i * 0.125, null, 90.0)
+        assertEquals(41.0, t.status().stops.first().arrivalPercent, 1.5)
+    }
+
+    /** Seed 157010: the first word about charging comes right after a wrong speed of the standing phone. */
+    @Test
+    fun `charging begins also after one wrong speed`() {
+        val t = atPlannedCharge()
+        for (s in 5..1_200 step 5) {
+            t.feed(1040.0 + s, 20.0, null, if (s == 600) 12.0 else 0.0)
+            if (s >= 600 && s % 60 == 0) t.feed(1041.0 + s, null, 19.0, charging = 1)
+            assertFalse(t.low(), "after $s s")
+        }
+        assertEquals(StopVisit.CHARGED, t.status().visits[1])
+    }
+
+    /** The same when it is the only word for a minute. */
+    @Test
+    fun `the first charging flag counts at once at the place of the stand`() {
+        val t = atPlannedCharge()
+        for (s in 5..300 step 5) t.feed(1040.0 + s, 20.0, null, 0.0)
+        t.feed(1345.0, 20.0, null, 12.0)
+        t.feed(1346.0, null, 19.0, charging = 1)
+        assertEquals(StopVisit.CHARGED, t.status().visits[1])
+    }
 }

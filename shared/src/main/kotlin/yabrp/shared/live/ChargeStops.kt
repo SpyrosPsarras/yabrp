@@ -31,6 +31,9 @@ private const val LEFT_M = 500.0
 /** Less movement than this for [STAND_S], with a position at least every [FRESH_FIX_S], is standing. */
 private const val STAND_M = 100.0
 private const val STILL_M = 50.0
+
+/** GPS moves a car that stands by less than this. */
+private const val SWING_M = 30.0
 private const val STAND_S = 120.0
 internal const val FRESH_FIX_S = 60.0
 private const val WALKING_KMH = 7.0
@@ -394,7 +397,9 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     fun tell(utc: Double, charges: Boolean?, parks: Boolean?, kmh: Double?) {
         time = utc
         drives(kmh)
-        if (charges != null) this.charges = charges && !isFast
+        // One speed does not end a charge, but none begins on the way out of the place. At the place itself the speed was a wrong one.
+        val leaves = drove && utc - kmhTime <= FRESH_FIX_S && visit?.stood?.let { stood -> place?.let { distanceM(it, stood) > SWING_M } } != false
+        if (charges != null) this.charges = charges && !isFast && (isCharging || !leaves)
         if (parks != null) this.parks = parks && !isFast
         if (parks != null) parksTime = utc
         if (charges != null) {
