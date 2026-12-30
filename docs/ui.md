@@ -34,7 +34,7 @@ Back, the back gesture and Escape go one step back.
 ## Reading a plan
 
 - **Alternatives.** Wide: a row of chips with the total time. Phone: swipe the summary card, with dots below it. **D**: Previous and Next buttons beside the dots, because a swipe does not work for everybody.
-- **Summary card.** Total time large, a badge at the right, then driving, charging, distance and number of charge stops and kWh as icons with numbers.
+- **Summary card.** Total time large, a badge at the right, then driving, charging, distance and number of charge stops and kWh as icons with numbers. A plan with a month or own weather adds a brighter line, "December weather" or "-5 °C". In the app its main button is Use the forecast.
 - **Tags and labels.** A plan that is not the best one says why somebody could want it: Fewer stops, Saves energy, Less charging, Shorter. On the map it has a pale label with the difference, "+4 min", and a tap chooses it. A label never covers another pin. Without a free place there is none, and the Alternatives page still has the plan.
 - **D**: alternatives with other chargers are estimates. They show `~` and the badge Estimate, and the map keeps the road of the first plan as a dotted line. The way with or without a ferry is worked out in full, with its own name and road.
 - **Stops.** One card per stop. Charger: power and time of arrival, network, name, then battery "34% to 75%" and minutes. Between the cards: driving time and distance to the next stop.

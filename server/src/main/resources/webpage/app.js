@@ -302,6 +302,12 @@ function request() {
   }
 }
 const changed = () => result && kept.trip.every(Boolean) && JSON.stringify(request()) !== result.asked
+/** What weather the plan has when it is not the forecast: "December weather" or "-5 °C". */
+function triedWeather() {
+  if (!result.plan.weatherToTry) return null
+  const { weather, month } = JSON.parse(result.asked).preferences
+  return weather ? `${Math.round(weather.temperatureC)} °C` : month ? `${new Date(2000, month - 1).toLocaleString('en-GB', { month: 'long' })} weather` : 'Not the forecast'
+}
 
 // ---- Controls
 
@@ -502,23 +508,24 @@ const routingPage = () => ({
   ],
 })
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const WEATHER = 'Month is the usual temperature of that month along the road, from 30 years of weather, without wind and on dry roads. Own is weather to try out. Both are only for planning this trip: a drive and a new trip use the forecast.'
 /** The forecast, the usual weather of a month, or weather to try out, for this trip. */
 function weatherCards() {
   const weather = tripWish()?.weather, month = tripWish()?.month
   const put = (weather, month) => { tripWeather = weather || month ? { goal: goal(), weather, month } : null }
   const change = part => put({ ...weather, ...part }, null)
   return [
-    h('h2', {}, 'Weather'),
+    subhead('Weather on this trip', WEATHER),
     segments('Weather', [['forecast', 'Forecast'], ['month', 'Month'], ['own', 'Own']], weather ? 'own' : month ? 'month' : 'forecast', how => {
       put(how === 'own' ? { temperatureC: 0, headWindMs: 0, rain: false } : null, how === 'month' ? new Date().getMonth() + 1 : null)
       setTimeout(drawDialog)
     }),
-    month && h('div', { style: 'margin-top: 12px' }, card(slider('Month', month, { min: 1, max: 12, text: v => MONTHS[v - 1] }, value => put(null, value))),
-      note('This trip only', 'The usual temperature of this month along the road, from 30 years of weather. No wind, dry roads. A new trip and every drive use the forecast.')),
+    // All twelve in sight, one tap each.
+    month && h('div', { style: 'margin-top: 8px' }, withClass(segments('Month', MONTHS.map((name, i) => [i + 1, name]), month, value => put(null, value)), 'months')),
     weather && h('div', { style: 'margin-top: 12px' }, card(
       slider('Temperature', weather.temperatureC, { min: -30, max: 40, text: v => `${v} °C` }, temperatureC => change({ temperatureC })),
       slider('Wind', weather.headWindMs, { min: -20, max: 20, text: v => v ? `${Math.abs(v)} m/s ${v > 0 ? 'against you' : 'behind you'}` : 'None' }, headWindMs => change({ headWindMs })),
-      segments('Road', [[false, 'Dry'], [true, 'Rain']], weather.rain, rain => change({ rain }))), note('This trip only', 'A new trip and every drive use the forecast.')),
+      segments('Road', [[false, 'Dry'], [true, 'Rain']], weather.rain, rain => change({ rain })))),
   ]
 }
 const excludedPage = () => ({
@@ -988,6 +995,7 @@ const subhead = (title, more) => h('div', { class: 'row subhead' }, h('h2', { cl
 /** A few words, and the explanation behind an info button. */
 const note = (text, more) => h('div', { class: 'row note' }, h('span', { class: 'grow' }, text), info(more))
 const withLabel = (element, label) => { element.setAttribute('aria-label', label); return element }
+const withClass = (element, name) => { element.classList.add(name); return element }
 const optionsButton = () => round('sliders-horizontal', 'Plan options', () => openDialog(optionsPage))
 const heading = text => h('h1', { tabindex: -1 }, text)
 const vehicleCard = () => card(
@@ -1093,7 +1101,9 @@ const views = {
         h('span', { class: i || plan.status === 'ok' ? 'badge' : 'badge fails' }, i ? tag(one) ?? 'Estimate' : plan.status === 'ok' ? 'Best plan' : 'Does not work')),
       h('div', { class: 'facts' }, fact('car', minutes(one.totals.driveMinutes - ferryMinutes(one)), 'Driving'), ferryMinutes(one) > 0 && fact('ship', minutes(ferryMinutes(one)), 'Ferry'), fact('battery-charging', minutes(one.totals.chargeMinutes), 'Charging'),
         fact('route', km(one.totals.distanceM - sum(ferriesOf(one), ferry => ferry.distanceM)), 'Distance'), fact('plug-zap', count(one.stops.filter(stop => stop.charger).length, 'charge stop'), ''),
-        one.totals.energyWh > 0 && fact('zap', `${Math.round(one.totals.energyWh / 1000)} kWh`, 'Energy')))
+        one.totals.energyWh > 0 && fact('zap', `${Math.round(one.totals.energyWh / 1000)} kWh`, 'Energy')),
+      // Brighter than the numbers above, because they are not those of a drive today.
+      triedWeather() && h('div', { class: 'row tried' }, icon('cloud-sun'), h('span', { class: 'hidden' }, 'Weather'), triedWeather()))
       if (i !== picked) box.classList.add('phone')
       return box
     }))

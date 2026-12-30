@@ -521,7 +521,14 @@ for (const look of ['dark', 'light']) {
     await dialog.getByRole('button', { name: 'Routing' }).click()
     await dialog.getByRole('button', { name: 'Month', exact: true }).click()
     await look_('routing-month')
-    await dialog.getByRole('button', { name: 'Back' }).click()
+    // The plan with it says which weather it has.
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.locator('#foot').getByRole('button', { name: 'Plan again' }).click()
+    await expect(page.locator('.plans .tried').first()).toContainText(' weather', { timeout: 45_000 })
+    await page.locator('#handle').click()
+    await expect(page.locator('.plans .tried').first()).toBeInViewport()
+    await look_('month-plan')
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
     await dialog.getByRole('button', { name: 'Your drives' }).click()
     await look_('drives')
     await dialog.getByRole('button', { name: /^Oslo \(fake\) to Lillehammer/ }).first().click()
@@ -568,9 +575,16 @@ test('plans with the usual weather of a month, for this trip only', async ({ pag
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: 'Routing' }).click()
   await dialog.getByRole('button', { name: 'Month', exact: true }).click()
-  await expect(dialog.getByRole('slider', { name: 'Month' })).toHaveValue(String(new Date().getMonth() + 1))
-  await dialog.getByRole('slider', { name: 'Month' }).fill('1')
-  await expect(dialog.locator('output')).toHaveText('Jan')
+  const months = dialog.locator('.months button')
+  await expect(months).toHaveText(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'])
+  await expect(months.nth(new Date().getMonth())).toHaveAttribute('aria-pressed', 'true')
+  // Two rows of six, in a phone and beside the map.
+  const tops = await months.evaluateAll(all => all.map(one => Math.round(one.getBoundingClientRect().top)))
+  expect(new Set(tops).size).toBe(2)
+  await dialog.getByRole('button', { name: 'Jan', exact: true }).click()
+  await expect(months.first()).toHaveAttribute('aria-pressed', 'true')
+  // The explanation is behind the info button only.
+  await expect(dialog).not.toContainText('30 years')
   await picture(page, 'weather-month')
   await dialog.getByRole('button', { name: 'Close' }).click()
   await page.locator('[data-key="last trip"]').click()
@@ -579,6 +593,8 @@ test('plans with the usual weather of a month, for this trip only', async ({ pag
   const preferences = JSON.parse((await asked).postData()).preferences
   expect([preferences.month, preferences.weather]).toEqual([1, null])
   await expect(page.locator('.message.info').filter({ hasText: 'usual weather of January' })).toBeVisible({ timeout: 45_000 })
+  await expect(page.locator('.plans .tried').first()).toHaveText('WeatherJanuary weather')
+  await picture(page, 'month-plan')
 
   // After a reload, or for another destination, it is the forecast again.
   await page.reload()
@@ -588,6 +604,7 @@ test('plans with the usual weather of a month, for this trip only', async ({ pag
   const later = JSON.parse((await again).postData()).preferences
   expect([later.month, later.weather]).toEqual([null, null])
   await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
+  await expect(page.locator('.plans .tried')).toHaveCount(0)
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await dialog.getByRole('button', { name: 'Routing' }).click()
   await expect(dialog.getByRole('button', { name: 'Forecast', exact: true })).toHaveAttribute('aria-pressed', 'true')
@@ -638,4 +655,20 @@ test('keeps Home and a trip on the server, for every browser', async ({ page, br
   await page.reload()
   await expect(page.getByRole('button', { name: 'Where to?' })).toBeVisible()
   await expect(page.locator('[data-key="saved Home"]')).toHaveCount(0)
+})
+
+test('a plan with own weather says the temperature on its card', async ({ page }) => {
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Routing' }).click()
+  await dialog.getByRole('button', { name: 'Own', exact: true }).click()
+  await dialog.getByRole('slider', { name: 'Temperature' }).fill('-5')
+  await picture(page, 'weather-own')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('.plans .tried').first()).toHaveText('Weather-5 °C', { timeout: 45_000 })
+  await picture(page, 'own-plan')
 })
