@@ -4,6 +4,7 @@ import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -35,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -107,6 +109,9 @@ val PAGES = listSaver<PageStack, String>({ it.names.toList() }, { PageStack(it) 
 fun Pages(pages: PageStack, state: AppState, model: Model) {
     val page = pages.top ?: return
     var search by rememberSaveable { mutableStateOf("") }
+    // Where each step of the cars stands, because people go in and out of the makes.
+    val spots = remember { mutableMapOf<String, ScrollState>() }
+    if (page != Page.CARS) spots.clear()
     // Back leaves the search first, and then goes one step up.
     val back = { if (search.isNotEmpty() && page == Page.CARS) search = "" else pages.back() }
     BackHandler { back() }
@@ -125,8 +130,9 @@ fun Pages(pages: PageStack, state: AppState, model: Model) {
             if (page == Page.CARS && state.vehicles.isNotEmpty()) Box(Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp)) { CarSearch(search) { search = it } }
             // Each page starts at its top.
             key(pages.names.size, page, search.isEmpty()) {
-                Column(Modifier.weight(1f, !low).verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
-                    if (page == Page.CARS) CarList(state, model, pages.step, search, { search = ""; pages.open(Page.CARS, step = it) }, { search = ""; pages.open(Page.OWN_CAR, it.ordinal) }) { search = ""; while (pages.top == Page.CARS) pages.back() }
+                val scroll = if (page == Page.CARS && search.isEmpty()) spots.getOrPut(pages.step) { ScrollState(0) } else rememberScrollState()
+                Column(Modifier.weight(1f, !low).verticalScroll(scroll).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
+                    if (page == Page.CARS) CarList(state, model, pages.step, search, { search = ""; spots -= it; pages.open(Page.CARS, step = it) }, { search = ""; pages.open(Page.OWN_CAR, it.ordinal) }) { search = ""; while (pages.top == Page.CARS) pages.back() }
                     else Content(page, pages, state, model)
                 }
             }

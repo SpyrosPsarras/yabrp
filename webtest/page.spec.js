@@ -301,7 +301,14 @@ test('finds a car in steps and with the search', async ({ page }) => {
   await expect(dialog.getByText('No such car')).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'New own car' })).toBeVisible()
   await search.fill('')
-  await dialog.getByRole('button', { name: /^Tesla, \d+ cars/ }).click()
+  // After Back the makes stand where they were.
+  const tesla = dialog.getByRole('button', { name: /^Tesla, \d+ cars/ })
+  await tesla.scrollIntoViewIfNeeded()
+  const was = (await tesla.boundingBox()).y
+  await tesla.click()
+  await dialog.getByRole('button', { name: 'Back' }).click()
+  expect((await tesla.boundingBox()).y).toBeCloseTo(was, 0)
+  await tesla.click()
   await dialog.getByRole('button', { name: /^Model 3, \d+ cars/ }).click()
   await dialog.getByRole('button', { name: /^Performance/ }).click()
   // Back at the page of the car, however deep the choice was.

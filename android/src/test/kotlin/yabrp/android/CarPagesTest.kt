@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -131,6 +132,24 @@ class CarPagesTest {
         assertEquals("back at the car after a choice", Page.VEHICLE, pages.top)
         assertEquals("rimac-nevera-2023", model.state.value.usedCars.first())
         assertTrue("tesla-model-3-long-range-2024" in saved["cars used"]!!)
+    }
+
+    @Test
+    fun `the makes stand where they were after Back, and a new step starts at its top`() {
+        open()
+        row("Tesla").performScrollTo()
+        val was = row("Tesla").getUnclippedBoundsInRoot().top
+        row("Tesla").performClick()
+        row("Model Y").performClick()
+        back()
+        back()
+        assertEquals(was, row("Tesla").getUnclippedBoundsInRoot().top)
+        row("Mercedes-Benz").performScrollTo().performClick()
+        row("EQA").assertIsDisplayed()
+        back()
+        back()
+        app.runOnUiThread { pages.open(Page.CARS) }
+        row("Your cars").assertIsDisplayed()
     }
 
     @Test

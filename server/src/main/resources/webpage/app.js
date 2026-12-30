@@ -338,6 +338,7 @@ const networkCount = () => [...kept.settings.favoriteNetworks, ...kept.settings.
 let pages = [], opener = null
 function openDialog(page) {
   if (!pages.length) opener = document.activeElement?.dataset.key
+  else pages.at(-1).top = $('dialog').querySelector('.content').scrollTop
   pages.push(page)
   drawDialog()
   if (!$('dialog').open) $('dialog').showModal()
@@ -347,7 +348,7 @@ function drawDialog() {
   const heading = h('h1', { id: 'dialog-title', tabindex: -1 }, title)
   $('dialog').classList.toggle('side', !!side)
   $('dialog').replaceChildren(
-    h('header', {}, pages.length > 1 ? round('arrow-left', 'Back', () => { pages.pop(); drawDialog() }) : h('span'), heading, round('x', 'Close', closeDialog)),
+    h('header', {}, pages.length > 1 ? round('arrow-left', 'Back', () => { pages.pop(); drawDialog(); $('dialog').querySelector('.content').scrollTop = pages.at(-1).top ?? 0 }) : h('span'), heading, round('x', 'Close', closeDialog)),
     h('div', { class: 'content' }, content))
   if ($('dialog').open) heading.focus()
 }
