@@ -9,14 +9,17 @@ import kotlin.io.path.inputStream
 /** A node or a way with its tags. A way has the ID of its first node, and no position. */
 internal class OsmThing(val id: Long, val way: Boolean, val lat: Double, val lon: Double, val firstNode: Long, val tags: Map<String, String>)
 
+/** A relation with its tags, and the IDs of its member nodes by role. Members that are ways or relations are left out. */
+internal class OsmRelation(val tags: Map<String, String>, val nodes: List<Pair<String, Long>>)
+
 private const val MAX_HEADER = 64 * 1024
 private const val MAX_BLOB = 32 * 1024 * 1024
 
 /**
  * Reads the .osm.pbf format, https://wiki.openstreetmap.org/wiki/PBF_Format, one block after the other, so a country of any size needs
- * little memory. Relations are left out. [node] gets every node as ID, latitude and longitude, [tagged] only things with tags.
+ * little memory. [node] gets every node as ID, latitude and longitude, [tagged] only nodes and ways with tags, [relation] the relations.
  */
-internal fun readOsm(file: Path, tagged: ((OsmThing) -> Unit)? = null, node: ((Long, Double, Double) -> Unit)? = null) {
+internal fun readOsm(file: Path, tagged: ((OsmThing) -> Unit)? = null, node: ((Long, Double, Double) -> Unit)? = null, relation: ((OsmRelation) -> Unit)? = null) {
     DataInputStream(file.inputStream().buffered(1 shl 20)).use { input ->
         while (true) {
             val size = try { input.readInt() } catch (_: EOFException) { return }
@@ -26,7 +29,7 @@ internal fun readOsm(file: Path, tagged: ((OsmThing) -> Unit)? = null, node: ((L
             Fields(input.exactly(size)).each { field -> when (field) { 1 -> type = text(); 3 -> length = varint().toInt(); else -> skip() } }
             check(length in 1..MAX_BLOB) { "The map file is broken" }
             val blob = input.exactly(length)
-            if (type == "OSMData") block(unpack(blob), tagged, node)
+            if (type == "OSMData") block(unpack(blob), tagged, node, relation)
         }
     }
 }
@@ -53,7 +56,7 @@ private fun unpack(blob: ByteArray): Fields {
     return Fields(out)
 }
 
-private fun block(data: Fields, tagged: ((OsmThing) -> Unit)?, node: ((Long, Double, Double) -> Unit)?) {
+private fun block(data: Fields, tagged: ((OsmThing) -> Unit)?, node: ((Long, Double, Double) -> Unit)?, relation: ((OsmRelation) -> Unit)?) {
     val texts = ArrayList<Fields>()
     val groups = ArrayList<Fields>()
     var step = 100L
@@ -104,6 +107,18 @@ private fun block(data: Fields, tagged: ((OsmThing) -> Unit)?, node: ((Long, Dou
                 var keys: Fields? = null; var values: Fields? = null
                 bytes().each { when (it) { 1 -> id = varint(); 2 -> keys = bytes(); 3 -> values = bytes(); 8 -> first = bytes().run { if (more) signed() else 0 }; else -> skip() } }
                 if (keys != null) tagged(OsmThing(id, true, 0.0, 0.0, first, tags(keys, values)))
+            }
+            4 -> if (relation == null) skip() else {
+                var keys: Fields? = null; var values: Fields? = null; var roles: Fields? = null; var ids: Fields? = null; var types: Fields? = null
+                bytes().each { when (it) { 2 -> keys = bytes(); 3 -> values = bytes(); 8 -> roles = bytes(); 9 -> ids = bytes(); 10 -> types = bytes(); else -> skip() } }
+                val nodes = ArrayList<Pair<String, Long>>()
+                var id = 0L
+                while (ids?.more == true) {
+                    id += ids!!.signed()
+                    val role = text(roles!!.varint().toInt())
+                    if (types!!.varint() == 0L) nodes += role to id
+                }
+                relation(OsmRelation(tags(keys, values), nodes))
             }
             else -> skip()
         }

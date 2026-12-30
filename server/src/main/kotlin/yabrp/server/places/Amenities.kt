@@ -20,8 +20,8 @@ import kotlin.math.roundToInt
 /** A short walk from a charger, in a straight line. */
 const val WALK_M = 400.0
 
-private const val CELL_DEG = 0.01
-private const val METRES_PER_DEGREE = 6_371_000 * PI / 180
+internal const val CELL_DEG = 0.01
+internal const val METRES_PER_DEGREE = 6_371_000 * PI / 180
 
 private val SHOWN = mapOf(
     PlaceKind.RESTAURANT to "food", PlaceKind.CAFE to "food", PlaceKind.FAST_FOOD to "food",
@@ -75,8 +75,8 @@ class Amenities(private val store: FileStore) {
     }
 }
 
-private fun cellOf(degrees: Double) = floor(degrees / CELL_DEG).toLong()
+internal fun cellOf(degrees: Double) = floor(degrees / CELL_DEG).toLong()
 
-private fun key(lat: Long, lon: Long) = (lat shl 32) or (lon and 0xffffffffL)
+internal fun key(lat: Long, lon: Long) = (lat shl 32) or (lon and 0xffffffffL)
 
-private fun cell(lat: Double, lon: Double) = key(cellOf(lat), cellOf(lon))
+internal fun cell(lat: Double, lon: Double) = key(cellOf(lat), cellOf(lon))

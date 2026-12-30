@@ -23,21 +23,27 @@ private const val LICENCE_URL = "https://opendatacommons.org/licenses/odbl/1-0/"
 /** New kinds go at the end. A yabrp server leaves out kinds that it does not know. */
 enum class PlaceKind { TOILETS, RESTAURANT, CAFE, FAST_FOOD, HOTEL, SPEED_CAMERA, SHOP, PLAYGROUND }
 
-/** [maxSpeed] and [direction] are only of a speed camera, as they are in OpenStreetMap. Most cameras have no direction. */
-data class OsmPlace(val kind: PlaceKind, val lat: Double, val lon: Double, val name: String? = null, val maxSpeed: String? = null, val direction: String? = null)
+/**
+ * [maxSpeed] and [direction] are only of a speed camera, as they are in OpenStreetMap. [direction] is where the camera looks, so mostly
+ * against the cars. [heading] is where the cars that it measures drive, from its enforcement relation, 0 is north.
+ */
+data class OsmPlace(val kind: PlaceKind, val lat: Double, val lon: Double, val name: String? = null, val maxSpeed: String? = null, val direction: String? = null, val heading: Int? = null)
 
 /** All places of one country, as `/v1/places/NO.json.gz`. The licence travels with the data. */
 @Serializable
 private class PlacesFile(
     val format: Int, val country: String, val licence: String, val licenceUrl: String, val credit: String, val changes: String,
-    /** By [PlaceKind]: `60.79123 11.06789 Name`. A speed camera has its limit and direction there, `80 310`, with a - for what is not known. */
+    /**
+     * By [PlaceKind]: `60.79123 11.06789 Name`. A speed camera has its limit and direction there, `80 310`, with a - for what is not
+     * known, and the heading of its cars after them when it is known, `- - 130`. An older yabrp server reads only the first two.
+     */
     val places: Map<String, List<String>>,
 )
 
 private fun String.word() = filterNot { it.isWhitespace() }.take(20).ifEmpty { "-" }
 
 private fun text(place: OsmPlace): String {
-    val more = if (place.kind == PlaceKind.SPEED_CAMERA) "${place.maxSpeed.orEmpty().word()} ${place.direction.orEmpty().word()}" else place.name.orEmpty().trim().replace(Regex("\\s+"), " ").take(LONGEST_NAME)
+    val more = if (place.kind == PlaceKind.SPEED_CAMERA) "${place.maxSpeed.orEmpty().word()} ${place.direction.orEmpty().word()} ${place.heading ?: ""}" else place.name.orEmpty().trim().replace(Regex("\\s+"), " ").take(LONGEST_NAME)
     return String.format(Locale.ROOT, "%.5f %.5f %s", place.lat, place.lon, more).trimEnd()
 }
 
@@ -72,8 +78,8 @@ fun readPlaces(gzip: ByteArray, country: String): List<OsmPlace> {
             check(lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) { "The file with the places of $country has an impossible one" }
             val more = parts.getOrNull(2)
             if (kind != PlaceKind.SPEED_CAMERA) return@map OsmPlace(kind, lat, lon, more?.take(LONGEST_NAME))
-            val (limit, direction) = more.orEmpty().split(' ').map { part -> part.takeIf { it != "-" && it.isNotEmpty() } }.let { it.firstOrNull() to it.getOrNull(1) }
-            OsmPlace(kind, lat, lon, null, limit, direction)
+            val words = more.orEmpty().split(' ').map { part -> part.takeIf { it != "-" && it.isNotEmpty() } }
+            OsmPlace(kind, lat, lon, null, words.firstOrNull(), words.getOrNull(1), words.getOrNull(2)?.toIntOrNull()?.takeIf { it in 0..359 })
         }
     }.also { check(it.isNotEmpty()) { "The file with the places of $country is empty" } }
 }

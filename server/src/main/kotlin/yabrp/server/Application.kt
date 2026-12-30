@@ -59,6 +59,8 @@ import yabrp.server.plugs.freePlugs
 import yabrp.server.share.LinkStore
 import yabrp.server.places.PLACE_FILES
 import yabrp.server.places.Amenities
+import yabrp.server.places.SpeedCameras
+import yabrp.server.places.speedCameras
 import yabrp.server.places.amenityKeeper
 import yabrp.server.structures.STRUCTURE_FILES
 import yabrp.server.structures.structureKeeper
@@ -135,7 +137,7 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     val sources = externalSources(database, env, ferryLines = { here -> structures.ferriesNear(here).map { FerryLine(it.name, it.line, it.seconds.toDouble()) } })
         .run { ExternalSources(routes, KnownTunnels(elevation, structures, withinM), weather, places) }
     val port = listenPort(env)
-    val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, sources, chargers = chargers, code = code, sending = AccessCode.toSend(dataDir), amenities = Amenities(files)) }
+    val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, sources, chargers = chargers, code = code, sending = AccessCode.toSend(dataDir), amenities = Amenities(files), cameras = speedCameras(env, files)) }
     server.monitor.subscribe(ServerReady) { println(welcome(port, code)) }
     server.start(wait = true)
 }
@@ -183,6 +185,7 @@ fun Application.module(
     code: AccessCode? = if (env.setting("YABRP_TOKEN") == null) null else AccessCode.of(env, Path.of("")),
     sending: AccessCode? = null,
     amenities: Amenities? = null,
+    cameras: SpeedCameras? = null,
 ) {
     // With the defaults, so that a reader other than the app sees every field.
     install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
@@ -206,7 +209,7 @@ fun Application.module(
     // Google's times and distances may never be on a disk (design 9.1).
     // Drives keep no Google content: the labels of the user, battery % and metres.
     val history = History(database, clock)
-    val plans = Plans(sources, sourcesName, chargers, timeLimit, clock, if (sourcesName == "google") null else PlanStore(database), metrics, history, amenities)
+    val plans = Plans(sources, sourcesName, chargers, timeLimit, clock, if (sourcesName == "google") null else PlanStore(database), metrics, history, amenities, cameras)
     val cars = CarSettingsStore(database)
     val own = OwnCars(database)
     val telemetry = Telemetry(clock, history) { charge ->

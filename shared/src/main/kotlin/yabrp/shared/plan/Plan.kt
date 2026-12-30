@@ -38,7 +38,13 @@ data class Plan(
     val turns: List<Turn> = emptyList(),
     /** The numbers of the roads, each from where it begins. */
     val roads: List<RoadNumber> = emptyList(),
+    /** Fixed speed cameras on the road that measure in its direction. Only with the server's setting, and where the law allows a warning. */
+    val cameras: List<SpeedCamera> = emptyList(),
 )
+
+/** A fixed speed camera at [lineM] metres along the drawn line of the plan. */
+@Serializable
+data class SpeedCamera(val lineM: Double, val lat: Double, val lon: Double)
 
 /** With [maxSpeedKmh] as the maximum speed of the preferences the whole trip is faster, because the car charges less. */
 @Serializable
