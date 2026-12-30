@@ -272,8 +272,8 @@ class LibreMap(private val context: Context, private val density: Float, private
             style.addImage("own-car", arrow)
             mark.setImageBitmap(arrow)
             // The mark of the car moves at once. What belongs to it must not come later, or the line hangs behind the car.
-            val withCar = setOf("near", "turn", "turn-head", "car")
-            for (name in listOf("others", "walk", "end", "rest", "road", "near", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in withCar)))
+            val withCar = setOf("near", "ahead", "turn", "turn-head", "car")
+            for (name in listOf("others", "walk", "end", "rest", "road", "near", "ahead", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in withCar)))
             // Below the first label, so that the line never cuts a road sign.
             val labels = style.layers.firstOrNull { it is SymbolLayer }?.id
             fun add(layer: Layer) = if (labels != null) style.addLayerBelow(layer, labels) else style.addLayer(layer)
@@ -286,10 +286,12 @@ class LibreMap(private val context: Context, private val density: Float, private
             add(line("rest", "rest", c.muted.toArgb(), 1f))
             add(line("road-edge", "road", c.routeEdge.toArgb(), 1f, 4f))
             add(line("near-edge", "near", c.routeEdge.toArgb(), 1f, 4f))
+            add(line("ahead-edge", "ahead", c.routeEdge.toArgb(), 1f, 4f))
             add(line("next-edge", "next", c.routeEdge.toArgb(), 1f, 4f))
             add(line("next", "next", c.routeNext.toArgb(), 1f))
             add(line("road", "road", c.route.toArgb(), 1f))
             add(line("near", "near", c.route.toArgb(), 1f))
+            add(line("ahead", "ahead", c.route.toArgb(), 1f))
             add(line("failed", "failed", c.bad.toArgb(), 1f))
             add(line("sea-edge", "sea", c.routeEdge.toArgb(), 0.6f, 4f))
             add(line("sea", "sea", c.route.toArgb(), 0.5f).apply { setProperties(lineDasharray(arrayOf(0.1f, 2.5f))) })
@@ -312,7 +314,6 @@ class LibreMap(private val context: Context, private val density: Float, private
     private fun source(name: String) = map?.style?.takeIf { it.isFullyLoaded }?.getSourceAs<GeoJsonSource>(name)
 
     private fun point(place: Pair<Double, Double>) = Point.fromLngLat(place.second, place.first)
-    private fun lines(lines: List<List<Pair<Double, Double>>>) = FeatureCollection.fromFeatures(lines.filter { it.size > 1 }.map { Feature.fromGeometry(LineString.fromLngLats(it.map(::point))) })
 
     private fun fill() {
         val style = map?.style?.takeIf { it.isFullyLoaded } ?: return
@@ -323,6 +324,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         glide.road(if (scene.driving && !scene.estimate) near else emptyList())
         val parts = scene.parts.ifEmpty { listOf((if (scene.driving) far else scene.road).takeUnless { scene.estimate }.orEmpty()) }
         source("near")?.setGeoJson(lines(listOf(near.takeIf { scene.driving && !scene.estimate }.orEmpty())))
+        source("ahead")?.setGeoJson(lines(emptyList()))
+        cut.reset()
         nearDrawnAt = 0
         source("road")?.setGeoJson(lines(parts.filterIndexed { i, _ -> i % 2 == 0 }))
         source("next")?.setGeoJson(lines(parts.filterIndexed { i, _ -> i % 2 == 1 }))
@@ -534,6 +537,7 @@ class LibreMap(private val context: Context, private val density: Float, private
     private var near = emptyList<Pair<Double, Double>>()
     private var nearDrawnAt = 0L
     private var nearFrom: LatLon? = null
+    private val cut = NearCut()
 
     private var far = emptyList<Pair<Double, Double>>()
 
@@ -544,7 +548,10 @@ class LibreMap(private val context: Context, private val density: Float, private
         if (!scene.driving || near.size < 2 || !nearAgain(now - nearDrawnAt, nearFrom, at)) return
         nearDrawnAt = now
         nearFrom = at
-        source("near")?.setGeoJson(lines(listOf(if (scene.estimate) emptyList() else near.under(at, car?.let { LatLon(it.lat, it.lon) } ?: at, anywhere = rushes))))
+        val (head, ahead) = cut.step(if (scene.estimate) emptyList() else near.under(at, car?.let { LatLon(it.lat, it.lon) } ?: at, anywhere = rushes))
+        // Both in the same frame, so that no piece is missing between them.
+        if (ahead != null) source("ahead")?.setGeoJson(lines(listOf(ahead)))
+        source("near")?.setGeoJson(lines(listOf(head)))
         // The next scene can be far away, so the line gets shorter here. Only what is next to the car counts, or a car park would cut it at a later corner.
         // A fast demo is some hundred metres further than the last position.
         near = near.from(at, anywhere = rushes) ?: near
@@ -775,14 +782,16 @@ internal fun List<Pair<Double, Double>>.splitAt(metres: Double): Pair<List<Pair<
  * nearest one. Null when the car is beside the road. With [anywhere] the car can also be further along than the counted metres say.
  */
 internal fun List<Pair<Double, Double>>.from(car: LatLon, anywhere: Boolean = true): List<Pair<Double, Double>>? {
-    val line = map { LatLon(it.first, it.second) }
-    val at = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+    // Only the first 300 m count below, so a road of some kilometres is not measured whole at each frame.
+    val at = arrayListOf(0.0)
+    while (at.size < size && at.last() <= 300.0) at += at.last() + distanceM(LatLon(this[at.size - 1].first, this[at.size - 1].second), LatLon(this[at.size].first, this[at.size].second))
+    val line = subList(0, at.size).map { LatLon(it.first, it.second) }
     // Far along the road counts like far beside it, because the car glides straight over a bend and can come close to a later piece there.
     fun first(within: Double) = (0 until line.lastIndex).takeWhile { at[it] <= within }.map { i -> line.nearest(car, i, i + 1).let { Spot(i, it.part, it.distanceM) } }
         .filter { it.distanceM < 30 }.minByOrNull { it.distanceM + 0.25 * (at[it.index] + it.part * (at[it.index + 1] - at[it.index])) }
-    val spot = first(60.0) ?: first(300.0) ?: line.nearest(car).takeIf { anywhere && it.distanceM < 80 } ?: return null
-    val (a, b) = line[spot.index] to line[minOf(spot.index + 1, line.lastIndex)]
-    return listOf(a.lat + (b.lat - a.lat) * spot.part to a.lon + (b.lon - a.lon) * spot.part) + drop(spot.index + 1)
+    val spot = first(60.0) ?: first(300.0) ?: (if (anywhere) map { LatLon(it.first, it.second) }.nearest(car).takeIf { it.distanceM < 80 } else null) ?: return null
+    val (a, b) = this[spot.index] to this[minOf(spot.index + 1, lastIndex)]
+    return listOf(a.first + (b.first - a.first) * spot.part to a.second + (b.second - a.second) * spot.part) + drop(spot.index + 1)
 }
 
 /**
@@ -796,6 +805,43 @@ internal fun List<Pair<Double, Double>>.under(drawn: LatLon, newest: LatLon, any
     val rest = on ?: this
     // Further away it would be a line across the map and no road.
     return if (rest.first() == first() && distanceM(drawn, newest) > 1 && distanceM(drawn, LatLon(first().first, first().second)) < LAG_M) listOf(drawn.lat to drawn.lon) + rest else rest
+}
+
+internal fun lines(lines: List<List<Pair<Double, Double>>>): FeatureCollection = FeatureCollection.fromFeatures(lines.filter { it.size > 1 }.map { line -> Feature.fromGeometry(LineString.fromLngLats(line.map { Point.fromLngLat(it.second, it.first) })) })
+
+/**
+ * The line from the arrow in two pieces: a short head that is drawn again with each step of the arrow, and the road after it, drawn again only
+ * when the car has passed where it begins. Each drawing costs the main thread by the points of the line.
+ */
+internal class NearCut {
+    private var from: Pair<Double, Double>? = null
+    private var cleared = false
+
+    fun reset() {
+        from = null
+        cleared = false
+    }
+
+    /** The head of [line], and the rest of it when the rest is new. Both share the point between them. */
+    fun step(line: List<Pair<Double, Double>>): Pair<List<Pair<Double, Double>>, List<Pair<Double, Double>>?> {
+        val at = from?.let(line::indexOf) ?: -1
+        if (at >= 1) return line.subList(0, at + 1) to null
+        if (line.size < 2) {
+            from = null
+            return line to (if (cleared) null else emptyList<Pair<Double, Double>>().also { cleared = true })
+        }
+        fun metres(i: Int) = distanceM(LatLon(line[i - 1].first, line[i - 1].second), LatLon(line[i].first, line[i].second))
+        var end = 1
+        var passed = metres(1)
+        while (end < line.lastIndex && passed < HEAD_M) passed += metres(++end)
+        from = line[end]
+        cleared = false
+        return line.subList(0, end + 1) to line.subList(end, line.size)
+    }
+
+    private companion object {
+        const val HEAD_M = 300.0
+    }
 }
 
 /** The line is drawn from the arrow again once it moved by a metre, and at least every 80 ms. */
