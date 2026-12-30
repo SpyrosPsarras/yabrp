@@ -70,6 +70,14 @@ class DriveApp : App() {
         override fun get(name: String) = saved[name].also { MainOnly.look() }
         override fun set(name: String, value: String?) { saved[name] = value }
     }
+
+    /** No screen of yabrp shows, so Android refuses to start a foreground service (Android 12 and later). */
+    var background = false
+
+    override fun startForegroundService(service: Intent): android.content.ComponentName? {
+        if (background) throw android.app.ForegroundServiceStartNotAllowedException("yabrp is in the background")
+        return super.startForegroundService(service)
+    }
 }
 
 /** Lets every answer of the network arrive, without moving the clock of the test. */
@@ -112,6 +120,7 @@ class DrivingTest {
         driving.end()
         wait(1.0)
         services.forEach { it.destroy() }
+        app.background = false
         // The dongle is one for the whole app.
         driving.dongle.show(sample = null)
     }
@@ -216,6 +225,67 @@ class DrivingTest {
         other.goOnWithKept(true)
         assertTrue(other.live.state.value.running)
         assertNull(other.keptTo.value)
+    }
+
+    @Test
+    fun `another trip instead of an older drive is a No`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        (0..3).forEach { goTo(it.toDouble()) }
+        wait(11.0)
+        die()
+        age(3 * 3_600_000L)
+        val drives = app.model.state.value.drives.size
+        val other = again()
+        assertEquals("End", other.keptTo.value)
+        other.begin(roadPlan(chargerKm = 50, endKm = 90), activity = null)
+        assertNull("nothing left to answer", other.keptTo.value)
+        assertTrue(other.live.state.value.running)
+        assertEquals("what was driven is in the drives", drives + 1, app.model.state.value.drives.size)
+    }
+
+    @Test
+    fun `a drive that starts in the car with the phone locked keeps GPS on, also when the car shows another app`() {
+        allow()
+        app.background = true
+        val car = TestCarContext.createCarContext(app)
+        car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+        val controller = SessionController(CarSession(), car, Intent()).moveToState(Lifecycle.State.STARTED)
+        val bound = shadowOf(app).nextStartedService
+        assertEquals("the car holds the service while it shows yabrp", LiveService::class.java.name, bound?.component?.className)
+        val service = Robolectric.buildService(LiveService::class.java, bound).create().also { services += it }
+        settle()
+        driving.begin(roadPlan(), activity = null)
+        wait(0.1)
+        assertTrue(state.running)
+        assertNull("nothing sends the driver to the phone", driving.trouble.value)
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION, service.get().foregroundServiceType)
+        assertEquals("started too, so it stays when the car screen closes", LiveService::class.java.name, shadowOf(app).nextStartedService?.component?.className)
+        controller.moveToState(Lifecycle.State.CREATED)
+        assertTrue(shadowOf(app).boundServiceConnections.isEmpty())
+        driving.end()
+        wait(1.0)
+        assertTrue("no foreground service after the drive", shadowOf(service.get()).isForegroundStopped)
+        controller.moveToState(Lifecycle.State.DESTROYED)
+    }
+
+    @Test
+    fun `a drive that Android ended goes on in the car, and keeps GPS on as soon as the car holds the service`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        goTo(0.0)
+        goTo(1.0)
+        wait(11.0)
+        die()
+        // The car started the app again, and no screen of yabrp shows yet.
+        app.background = true
+        val other = again()
+        settle()
+        assertTrue(other.live.state.value.running)
+        assertNotNull("Android refused the service", other.trouble.value)
+        services += Robolectric.buildService(LiveService::class.java).create()
+        other.tryAgain()
+        assertNull(other.trouble.value)
     }
 
     @Test

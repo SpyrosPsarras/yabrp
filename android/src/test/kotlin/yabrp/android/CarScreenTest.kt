@@ -30,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import yabrp.android.drive.DriveScreen
+import yabrp.android.drive.driving
 import yabrp.android.drive.LOCATION_ASK
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.VehicleSummary
@@ -129,6 +130,17 @@ class CarScreenTest {
         // A server that is away does no harm to a plan that is there.
         state(asked.copy(planned = asked.trip, error = "Cannot reach your server"))
         assertEquals("Start with 80%", titles(PlanScreen(car, map).onGetTemplate()).first())
+    }
+
+    @Test
+    fun `a drive that waits for its answer is the first place in the car`() {
+        state(AppState(connected = true, vehicle = golf))
+        car.driving.keptTo.value = "Dombås, Norway"
+        try {
+            assertEquals("Go on to Dombås", titles(HomeScreen(car, map).onGetTemplate()).first())
+        } finally {
+            car.driving.keptTo.value = null
+        }
     }
 
     @Test

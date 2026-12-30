@@ -2,13 +2,17 @@ package yabrp.android
 
 import android.annotation.SuppressLint
 import android.app.Presentation
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.os.IBinder
 import android.util.Log
 import android.view.Gravity
 import android.widget.FrameLayout
@@ -70,6 +74,7 @@ import kotlinx.coroutines.launch
 import yabrp.android.drive.DriveScreen
 import yabrp.android.drive.DriveState
 import yabrp.android.drive.Fix
+import yabrp.android.drive.LiveService
 import yabrp.android.drive.atCharger
 import yabrp.android.drive.driveGoal
 import yabrp.android.drive.driveScene
@@ -101,6 +106,15 @@ class CarSession : Session(), DefaultLifecycleObserver {
 
     /** What yabrp was opened for. The first screen has to be there before it can be answered. */
     private var asked: GeoAsk? = null
+
+    /**
+     * Bound while the car shows yabrp, as in Google's sample of a navigation app. Android 14 lets a service with the location become a foreground
+     * service only when it was started or bound while yabrp was in front. So a drive that starts in the car can keep GPS on with the phone locked.
+     */
+    private val holder = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) = driving.tryAgain()
+        override fun onServiceDisconnected(name: ComponentName?) = Unit
+    }
 
     init {
         lifecycle.addObserver(this)
@@ -174,9 +188,12 @@ class CarSession : Session(), DefaultLifecycleObserver {
 
     /** The first screen is there only now. A drive that began before the car screen opened would not show without this. */
     override fun onStart(owner: LifecycleOwner) {
+        carContext.bindService(Intent(carContext, LiveService::class.java), holder, Context.BIND_AUTO_CREATE)
         sync()
         asked?.let { asked = null; answer(it) }
     }
+
+    override fun onStop(owner: LifecycleOwner) = carContext.unbindService(holder)
 
     override fun onDestroy(owner: LifecycleOwner) {
         driving.autoDrive = false

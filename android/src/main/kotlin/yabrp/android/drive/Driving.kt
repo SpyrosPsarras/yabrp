@@ -552,7 +552,12 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         notifier.show(live.state.value, true)
         if (phone) dongle.open()
         // The drive began in the car with the phone locked, and now Android allows the service.
-        if (phone && trouble.value != null) keepAlive(live.state.value.running, dongle.state.value == DongleState.Reading)
+        if (phone) tryAgain()
+    }
+
+    /** A yabrp screen shows, or the car holds the service. A drive that Android refused before, also one that went on after Android ended the app, may now keep GPS on. */
+    fun tryAgain() {
+        if (trouble.value != null) keepAlive(live.state.value.running, dongle.state.value == DongleState.Reading)
     }
 
     fun screenHides(phone: Boolean = false) {
@@ -578,6 +583,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         val location = app.getSystemService(LocationManager::class.java)
         if (!LocationManagerCompat.isLocationEnabled(location)) return refuse("Location is switched off on this phone. Switch it on, then tap again.")
         demo?.cancel()
+        // Another trip instead of the drive that waits for an answer, for example from the car: that is a No.
+        if (kept == null && !live.state.value.running) this.kept?.let { goOnWithKept(false) }
         // Another trip straight after this one is a drive of its own.
         recorder.finish()?.let(app.model::keepDrive)
         beforeDemo = null
