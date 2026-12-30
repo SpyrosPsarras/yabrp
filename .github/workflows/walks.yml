@@ -7,15 +7,13 @@ on:
     types: [labeled, opened, reopened, synchronize]
   # For image.yml, before a release
   workflow_call:
-  # Temporary, while the walks are made
-  push:
-    branches: [emulator-walks]
 
 permissions:
   contents: read
 
 concurrency:
-  group: walks-${{ github.ref }}-${{ github.event_name }}
+  # Runs by hand may go side by side, to find a flaky step.
+  group: walks-${{ github.ref }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
   cancel-in-progress: true
 
 jobs:
