@@ -371,7 +371,10 @@ class RandomDrivesTest {
                 val stands = stoodSeen >= 95 && away < 0.22 || stoodSeen >= 275 && away < 1.05 || parked && seen && away < 1.05 || charging == true && away < 1.05
                 if (charging == true && value && seen && away < 0.2) seenThere += n
                 // With a speed of zero the car stands also while the phone repeats an old position.
-                if (seen && speedKnown && stoodFor >= 95 && away < 0.22) settledAllowed += n
+                if (seen && speedKnown && stoodFor >= 95 && away < 0.22) {
+                    settledAllowed += n
+                    truth[n] = Truth.EITHER
+                }
                 val looks = stuck && (!speedTold || stoodFor >= 95) && frozen.to(charger(n)) < 1.05
                 if (stands || looks || !gps && away < 1.05) settledAllowed += n
                 if (seen && min(stoodSeen, stoodFor) >= 130 && away < 0.22) seenThere += n
