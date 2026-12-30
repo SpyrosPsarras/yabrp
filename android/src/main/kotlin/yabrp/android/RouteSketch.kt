@@ -74,8 +74,8 @@ fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numb
     // An alternative with only other chargers has no road of its own.
     val road = decodePolyline(other?.polyline ?: plan.polyline).ifEmpty { stops.map { it.lat to it.lon } }
     val pins = stopLines(stops).zip(stops).mapIndexed { i, (line, stop) ->
-        val text = if (stop.charger != null) duration(stop.chargeMinutes) else percent((stop.arrivalPercent ?: stop.departurePercent ?: 0.0).coerceAtLeast(0.0))
-        Pin(stop.lat, stop.lon, if (stop.charger != null) R.drawable.ic_zap else stopIcon(stops, i), if (numbers) "${line.marker}  $text" else text, line.name, stop.charger != null, !stop.validStep, i == chosen)
+        val text = if (stop.meal) duration(stop.stayMinutes ?: stop.waitMinutes) else if (stop.charger != null) duration(stop.chargeMinutes) else percent((stop.arrivalPercent ?: stop.departurePercent ?: 0.0).coerceAtLeast(0.0))
+        Pin(stop.lat, stop.lon, if (stop.charger != null && !stop.meal) R.drawable.ic_zap else stopIcon(stops, i), if (numbers) "${line.marker}  $text" else text, line.name, stop.charger != null, !stop.validStep, i == chosen)
     }
     val drawn = road.zipWithNext { a, b -> distanceM(LatLon(a.first, a.second), LatLon(b.first, b.second)) }.sum() / stops.sumOf { it.distanceM }.coerceAtLeast(1.0)
     var passed = 0.0
@@ -159,6 +159,7 @@ private fun otherPlans(plan: Plan, shown: PlanAlternative?, pins: List<Pin>): Li
 @DrawableRes
 fun stopIcon(stops: List<PlanStop>, i: Int) = when {
     stops[i].charger != null && !stops[i].chargesNear -> R.drawable.ic_zap
+    stops[i].meal -> R.drawable.ic_utensils
     i == 0 -> R.drawable.ic_navigate
     i == stops.lastIndex -> R.drawable.ic_flag
     else -> R.drawable.ic_map_pin

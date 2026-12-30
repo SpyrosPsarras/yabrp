@@ -1,5 +1,7 @@
 package yabrp.shared.plan
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -128,6 +130,9 @@ data class PlanStop(
     val stayMinutes: Double? = null,
     /** Chargers a short walk from a stop of the user that the car could use during a stay, the best first. */
     val chargersNear: List<NearbyCharger> = emptyList(),
+    /** The user stops here to eat. Only the app knows it and marks its own plans, see `withMeals` there. The server never sends it. */
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val meal: Boolean = false,
 )
 
 /** A charger [metres] in a straight line from a stop of the user. */

@@ -56,7 +56,7 @@ private fun plainScene(state: DriveState, numbers: Boolean, roads: List<RoadAhea
         )
     }
     // Arrived: the charger and nothing else.
-    if (state.atCharger) return Scene(listOf(pins[next].copy(text = "", beside = true)), driving = true)
+    if (state.atCharger) return Scene(listOf(pins[next].copy(text = "", icon = R.drawable.ic_zap, beside = true)), driving = true)
     // In the car a label takes no tap, so there it would only be in the way.
     val room = Room(listOfNotNull(state.position?.let { it.lat to it.lon }) + ahead.map { it.lat to it.lon })
     val others = if (numbers) emptyList() else state.others().withIndex().filter { room.take(it.value.stop.lat to it.value.stop.lon) }
@@ -69,7 +69,7 @@ private fun plainScene(state: DriveState, numbers: Boolean, roads: List<RoadAhea
     val end = way.lastOrNull()
     val goal = state.goal()
     // How long it charges says the sheet. On the map the pin only marks the place, and nothing else stands near it.
-    val stop = ahead.firstOrNull()?.copy(text = "", big = goal != null)?.takeIf { it.charge } ?: ahead.firstOrNull()
+    val stop = ahead.firstOrNull()?.copy(text = "", icon = R.drawable.ic_zap, big = goal != null)?.takeIf { it.charge } ?: ahead.firstOrNull()
     val place = stop?.let { it.lat to it.lon }
     val later = ahead.drop(1).filter { pin -> place == null || distanceM(pin.lat to pin.lon, place) > 1_000 }
     val beside = if (end != null && place != null && stop.charge) distanceM(end, place) else 0.0

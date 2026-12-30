@@ -350,10 +350,10 @@ private fun nightNow(state: AppState): Boolean {
 
 private fun places(stops: List<Place?>) = stops.mapIndexedNotNull { i, place ->
     if (place?.lat == null || place.lon == null) null
-    else Pin(place.lat, place.lon, placeIcon(i, stops.lastIndex), place.label.substringBefore(',').take(24), place.label)
+    else Pin(place.lat, place.lon, placeIcon(i, stops.lastIndex, place), place.label.substringBefore(',').take(24), place.label)
 }
 
-private fun placeIcon(i: Int, last: Int) = when (i) { 0 -> R.drawable.ic_navigate; last -> R.drawable.ic_flag; else -> R.drawable.ic_map_pin }
+private fun placeIcon(i: Int, last: Int, place: Place?) = when (i) { 0 -> R.drawable.ic_navigate; last -> R.drawable.ic_flag; else -> if (place?.meal == true) R.drawable.ic_utensils else R.drawable.ic_map_pin }
 
 @Composable
 private fun OptionsButton(pages: PageStack) = RoundButton(R.drawable.ic_sliders_horizontal, "Plan options") { pages.open(Page.OPTIONS) }
@@ -553,7 +553,7 @@ private fun TripList(state: AppState, model: Model, pages: PageStack) {
                     Alignment.Center,
                 ) { Sign(R.drawable.ic_grip_horizontal, c.muted) }
                 Row(Modifier.weight(1f).heightIn(48.dp).clickable(role = Role.Button) { model.openSearch(i) }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    Sign(if (place?.charger != null) R.drawable.ic_zap else placeIcon(i, last), if (place?.charger != null) c.charge else c.muted)
+                    Sign(if (place?.charger != null) R.drawable.ic_zap else placeIcon(i, last, place), if (place?.charger != null) c.charge else c.muted)
                     Text(place?.label ?: if (i == 0) "Choose a start" else "Choose a place", color = if (place == null) c.muted else c.text, style = Type.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val name = when (i) { 0 -> "the start"; last -> "the destination"; else -> "stop $i" }

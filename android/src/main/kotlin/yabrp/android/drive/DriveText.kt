@@ -173,7 +173,7 @@ fun facts(state: DriveState): Facts {
     val target = stop.departurePercent?.takeIf { stop.chargeMinutes > 0 }
     val planned = percent(stop.arrivalPercent ?: 0.0)
     if (status?.offRoute == true) return Facts(R.drawable.ic_route, battery, batterySource(status, state.typed), "Off the planned road", "", 0.0, "", "", null, false)
-    val icon = if (stop.charger != null) R.drawable.ic_zap else if (stop.kind == StopKind.DESTINATION) R.drawable.ic_flag else R.drawable.ic_map_pin
+    val icon = if (stop.charger != null) R.drawable.ic_zap else if (stop.kind == StopKind.DESTINATION) R.drawable.ic_flag else if (stop.meal) R.drawable.ic_utensils else R.drawable.ic_map_pin
     val seas = state.ferries
     // The sea is not a road to drive.
     val road = max(0.0, (ahead.firstOrNull()?.distanceM ?: stop.distanceM) - (if (status == null) stop.ferries.map { it to 0.0 } else seas).sumOf { (ferry, toPort) -> ferry.distanceM + min(0.0, toPort) })

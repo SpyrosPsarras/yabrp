@@ -249,7 +249,7 @@ private fun StopsAhead(live: DriveState, model: Model) {
         val arrive = clock(now + (at * 60_000).toLong(), now)
         at += times[i].second
         val battery = if (stop.charger != null) "${percent(ahead.arrivalPercent)} to ${percent(stop.departurePercent ?: 0.0)} · ${duration(stop.chargeMinutes)}" else percent(ahead.arrivalPercent)
-        val icon = if (stop.charger != null) R.drawable.ic_zap else if (ahead.index == plan.stops.lastIndex) R.drawable.ic_flag else R.drawable.ic_map_pin
+        val icon = if (stop.meal) R.drawable.ic_utensils else if (stop.charger != null) R.drawable.ic_zap else if (ahead.index == plan.stops.lastIndex) R.drawable.ic_flag else R.drawable.ic_map_pin
         val row: @Composable () -> Unit = { Item(icon, stop.name.substringBefore(','), value = arrive, second = battery) { model.openStop(ahead.index, live.plan) } }
         row
     })

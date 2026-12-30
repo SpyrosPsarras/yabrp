@@ -71,6 +71,8 @@ data class Place(
     val googleMs: Long? = null,
     /** The short link that it came from, to look it up again. A long one holds the position itself, so it may not stay. */
     val link: String? = null,
+    /** To eat there. */
+    val meal: Boolean = false,
 ) {
     /** The position had to go, and there is no new one yet. This is not the position of the phone. */
     val lost get() = lat == null && googleMs != null
@@ -805,7 +807,8 @@ class Model(
     /** A time that has passed means now. */
     private fun departure(state: AppState) = state.leaveAt?.takeIf { it > now() }?.let(Instant::fromEpochMilliseconds)
 
-    private fun show(asked: AppState, response: PlanResponse) {
+    private fun show(asked: AppState, answer: PlanResponse) {
+        val response = answer.withMeals(asked.stops.filter { it?.meal == true }.map { it!!.label }.toSet())
         val start = departure(asked)?.toEpochMilliseconds() ?: now()
         if (response.plan.status == PlanStatus.OK) write("plan", SavedPlan(now(), response, start, asked.stops))
         remember((listOf(response.plan.stops) + response.plan.alternatives.map { it.stops }).flatten().mapNotNull { it.charger?.network })
@@ -839,7 +842,7 @@ class Model(
     /** A stop of its own at the place to eat beside the charger of stop [index], for [minutes]. The car charges at that charger meanwhile. */
     fun eatNear(index: Int, food: Amenity, minutes: Int) = set {
         val charger = shownStops.getOrNull(index)?.charger ?: return@set this
-        val place = Place(food.name ?: "Food", food.lat ?: return@set this, food.lon, wish = StopWish(stay = minutes, chargeNear = ChargeNear(charger.id, charger.plug)))
+        val place = Place(food.name ?: "Food", food.lat ?: return@set this, food.lon, wish = StopWish(stay = minutes, chargeNear = ChargeNear(charger.id, charger.plug)), meal = true)
         val at = placeOf(index)
         copy(stops = stops.toMutableList().apply { if (at != null) set(at, place) else add(slot(index), place) })
     }

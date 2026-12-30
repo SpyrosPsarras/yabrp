@@ -12,7 +12,9 @@ import yabrp.android.ServerException
 import yabrp.android.YabrpClient
 import yabrp.android.asStop
 import yabrp.android.chargesNear
+import yabrp.android.meals
 import yabrp.android.problem
+import yabrp.android.withMeals
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.LiveStatus
@@ -843,7 +845,10 @@ class LiveDrive(
         }
     }
 
-    private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, why: PlanWhy, wish: (ReplanRequest) -> ReplanRequest = { it }): PlanResponse {
+    private suspend fun plan(old: PlanResponse, status: LiveStatus, here: LatLon, why: PlanWhy, wish: (ReplanRequest) -> ReplanRequest = { it }) =
+        ask(old, status, here, why, wish).withMeals(old.plan.meals)
+
+    private suspend fun ask(old: PlanResponse, status: LiveStatus, here: LatLon, why: PlanWhy, wish: (ReplanRequest) -> ReplanRequest): PlanResponse {
         val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
         // The samples that wait go first, or the server's trip, which is at the replan then, drops them from its history. A forecast in
         // the answer comes again with the next call.

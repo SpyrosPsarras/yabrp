@@ -42,6 +42,20 @@ val FERRY = Plan(
 
 class PlanTextTest {
     @Test
+    fun `a stop to eat keeps its mark, and old plans have none`() {
+        val old = """{"id":"p1","plan":{"status":"ok","stops":[{"kind":"origin","name":"A","lat":60.0,"lon":10.0,"distanceM":0.0,"driveMinutes":0.0},{"kind":"stop","name":"Kafé","lat":60.5,"lon":10.0,"distanceM":50000.0,"driveMinutes":40.0},{"kind":"destination","name":"Kafé","lat":61.0,"lon":10.0,"distanceM":50000.0,"driveMinutes":40.0}]}}"""
+        val plan = json.decodeFromString<yabrp.shared.api.PlanResponse>(old)
+        assertEquals(emptySet<String>(), plan.plan.meals)
+        assertTrue("the server never writes it", "meal" !in kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(plan))
+        val marked = plan.withMeals(setOf("Kafé"))
+        assertEquals("the destination has the same name", listOf(false, true, false), marked.plan.stops.map { it.meal })
+        assertEquals("it stays through a restart", marked, json.decodeFromString<yabrp.shared.api.PlanResponse>(json.encodeToString(marked)))
+        // The next plan of the drive comes from the server without it.
+        assertEquals(marked, plan.withMeals(marked.plan.meals))
+        assertEquals(listOf(R.drawable.ic_navigate, R.drawable.ic_utensils, R.drawable.ic_flag), scene(marked.plan).pins.map { it.icon })
+    }
+
+    @Test
     fun `times and distances are short`() {
         assertEquals("0 min", duration(0.2))
         assertEquals("28 min", duration(27.6))

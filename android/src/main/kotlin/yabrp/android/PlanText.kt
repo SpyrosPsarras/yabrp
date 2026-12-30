@@ -2,6 +2,7 @@ package yabrp.android
 
 import yabrp.shared.api.ErrorCode
 import yabrp.shared.api.FoundCharger
+import yabrp.shared.api.PlanResponse
 import yabrp.shared.car.CarFacts
 import yabrp.shared.car.CarValues
 import yabrp.shared.api.LoadingCountry
@@ -69,6 +70,19 @@ val PlanStop.roadM get() = distanceM - ferries.sumOf { it.distanceM }
 val PlanStop.chargesNear get() = walkM != null
 
 /** To go to this charger. Near a place of the user the stay goes on, and the server knows where the place is. */
+/** The names of the stops for a meal. */
+val Plan.meals get() = stops.filter { it.meal }.map { it.name }.toSet()
+
+/**
+ * The same plan with its [meals] marked. An older server refuses a question with a field that it does not know, so no question says what a
+ * stop is for, and the phone marks each answer. The server gives a stop back with the name that it got.
+ */
+fun PlanResponse.withMeals(meals: Set<String>): PlanResponse {
+    if (meals.isEmpty()) return this
+    fun mark(stops: List<PlanStop>) = stops.map { if (it.kind == StopKind.STOP && it.name in meals) it.copy(meal = true) else it }
+    return copy(plan = plan.copy(stops = mark(plan.stops), alternatives = plan.alternatives.map { it.copy(stops = mark(it.stops)) }))
+}
+
 fun PlanStop.asStop() = if (chargesNear) Stop(lat, lon, name, stayMinutes = stayMinutes, chargeNear = ChargeNear(charger!!.id, charger!!.plug)) else Stop(lat, lon, name, chargeHere = true)
 
 /** When the car arrives at each stop and leaves it. The extra time of a charge stop is what the total has more than driving and charging. */

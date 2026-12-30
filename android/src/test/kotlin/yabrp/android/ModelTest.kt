@@ -319,6 +319,7 @@ class ModelTest {
         model.eatNear(1, Amenity("food", 120, "Kafé", 60.791, 11.071), 45)
         model.plan()
         model.waitFor()
+        assertFalse("an older server refuses a field that it does not know", "meal" in server.asked.last { "/plans" in it.line }.body)
         val stops = request().stops
         assertEquals(3, stops.size)
         assertEquals(listOf<Any?>("Kafé", 60.791, 11.071, 45.0, false, CHARGER.id), stops[1].run { listOf(label, lat, lon, stayMinutes, chargeHere, chargeNear?.chargerId) })
