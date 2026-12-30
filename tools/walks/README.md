@@ -11,7 +11,7 @@ It runs by hand (Actions, Walks, Run workflow), on a pull request with the label
 
 | Job | What it does |
 |---|---|
-| `update` | Installs the app of main, which users have now (on main itself: the version tag before), sets it up, chooses the light look, saves a trip, then installs this build over it. Server, car, look and saved trip must be there, and the saved trip must plan |
+| `update` | Installs the app of the last version given to users: the highest tag vX.Y.Z before this commit (`last-release`), sets it up, chooses the light look, saves a trip, then installs this build over it. Server, car, look and saved trip must be there, and the saved trip must plan |
 | `drive` | Plans with search, a stop at the shops and a charge stop, starts the drive, misses an exit and comes back, arrives at the charger with a low battery, charges without values for longer than planned, then with values typed by the driver, drives on to the shops and to the destination. After the typed value the app may not ask "Charged at ...?" |
 | `big` | `drive` in landscape, with the largest letters of Android (font scale 2) |
 | `slow` | Plans on N3 of `docs/development.md` (100 kbit/s, 500 ms). When the app asks for a new road after the missed exit, the answer is cut halfway: the phone changes from Wi-Fi to mobile data and nothing passes for 25 s. The new road must arrive whole afterwards |

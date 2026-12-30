@@ -719,7 +719,7 @@ class Walk:
 def job_update(w):
     old = os.environ["WALK_OLD_APK"]
     new = os.environ["WALK_NEW_APK"]
-    w.step("install the app that users have now (main)", lambda: (w.install(old), "installed " + version())[1])
+    w.step("install the last version given to users", lambda: (w.install(old), "installed " + version())[1])
     w.step("set up the server and the car", w.setup)
 
     def look():
