@@ -1585,14 +1585,15 @@ def job_dongle(w):
     w.step("Always turned on Read battery while charging", switch_on, stop_on_fail=False)
 
 
-# 18 km south of the made-up charger at 63.4 N 10.5 E. With 22% the plan arrives there with about 11%.
+# 21 km south of Trondheim (fake). Chargers stand every 15 to 22 km, so a plan with a charge stop could not have a long leg. With
+# 26% the plan reaches Trondheim without one, with a little more than the minimum of 10%.
 FAR_START = (63.24, 10.5)
-FAR_BATTERY = 22
+FAR_BATTERY = 26
 FAR_MORE = 1.4
 
 
 def job_dongle_far(w):
-    """At a real car's rate: 18 km to the charger, the car uses 40% more than planned, and the warning must come km before it."""
+    """At a real car's rate: over 20 km to Trondheim, the car uses 40% more than planned, and the warning must come km before."""
     w.parked.point = FAR_START
 
     def setup():
@@ -1602,11 +1603,10 @@ def job_dongle_far(w):
 
     w.step("install, a fake dongle, set up", setup)
     state = {}
-    w.step("plan with a charge stop 15 km or more away", plan_step(w, state, shops=False, battery=None))
+    w.step("plan over 20 km", plan_step(w, state, shops=False, battery=None))
     plan = state["plan"]
-    charger = next(s for s in plan["stops"] if s["kind"] == "charger")
+    goal = plan["stops"][-1]
     line = decode(plan["polyline"])
-    mark = min(range(len(line)), key=lambda j: metres(line[j], (charger["lat"], charger["lon"])))
     battery = plan["battery"]
 
     def planned(m):
@@ -1619,25 +1619,24 @@ def job_dongle_far(w):
     d, cars = Drive(seed=19), []
     d.put(line[0], 0.0, "start")
     d.stand(4)
-    d.along(line[:mark + 1], 100, slow_end_m=300, tag="road")
-    d.stand(4, "charger")
-    d.stand(30)
-    start = FAR_BATTERY
+    d.along(line, 100, slow_end_m=300, tag="road")
+    d.stand(30, "destination")
     driven = 0.0
     for i, row in enumerate(d.rows):
         if i:
             driven += metres(d.rows[i - 1][1:3], row[1:3])
-        use = start - planned(driven)
-        cars.append(car_line(1, max(0.0, start - FAR_MORE * use), 30 if row[3] > 1 else 0))
+        use = max(0.0, FAR_BATTERY - planned(driven))
+        cars.append(car_line(1, max(0.0, FAR_BATTERY - FAR_MORE * use), 30 if row[3] > 1 else 0))
     d.save(os.path.join(w.out, "positions.csv"))
     with open(os.path.join(w.out, "car.txt"), "w") as f:
         f.write("\n".join(cars) + "\n")
-    told_at_charger = float(cars[-1].split("soc=")[1].split()[0])
+    told_at_end = float(cars[-1].split("soc=")[1].split()[0])
 
     def start_drive():
-        km = metres(line[0], (charger["lat"], charger["lon"])) / 1000
-        w.check(km >= 12, f"the charger is only {km:.1f} km away in a straight line")
+        w.check(not any(s["kind"] == "charger" for s in plan["stops"]), "the plan has a charge stop")
+        w.check(driven >= 15_000, f"only {driven / 1000:.1f} km")
         w.check(round(plan["stops"][0]["departurePercent"]) == FAR_BATTERY, f"the plan starts with {plan['stops'][0]['departurePercent']}%, the car tells {FAR_BATTERY}%")
+        w.check(told_at_end < goal["minimumPercent"] - 2, f"the car arrives with {told_at_end:.1f}%, not clearly below the minimum {goal['minimumPercent']}%")
         need_tap("Start drive", 20, exact=True)
         time.sleep(2)
         if dump().has("Your trip starts where you are"):
@@ -1646,40 +1645,41 @@ def job_dongle_far(w):
         state["player"] = Player(d.rows, cars)
         state["player"].start()
         wait_driving(30)
-        return f"{driven / 1000:.1f} km to {charger['name']}, planned arrival {charger['arrivalPercent']:.1f}%, the car will arrive with {told_at_charger:.1f}%"
+        return f"{driven / 1000:.1f} km, planned arrival {goal['arrivalPercent']:.1f}% (minimum {goal['minimumPercent']:.0f}%), the car will arrive with {told_at_end:.1f}%"
 
     w.step("start the drive", start_drive)
     player = state["player"]
 
     def warned():
-        seen, shown = None, []
-        while "charger" not in player.passed and not seen:
+        seen, shown, left = None, [], 0.0
+        while "destination" not in player.passed and not seen:
             screen = dump()
             seen = next((n.words for n in screen.nodes if re.match(r"(Arrive with only|Not enough battery|Down to)", n.words)), None)
             with player.lock:
                 where, told = player.where, player.cars[len(player.history) - 1].split("soc=")[1].split()[0]
             shown.append(f"{w.battery_now(screen)}/{float(told):.0f}")
             if seen:
-                here = min(range(mark + 1), key=lambda j: metres(line[j], where))
-                left = sum(metres(line[j], line[j + 1]) for j in range(here, mark)) / 1000
+                here = min(range(len(line)), key=lambda j: metres(line[j], where))
+                left = sum(metres(line[j], line[j + 1]) for j in range(here, len(line) - 1)) / 1000
             time.sleep(5)
         if not seen:
-            w.shot("no-warning-at-the-charger")
+            w.shot("no-warning-at-the-destination")
             raise Failed(f"no low warning in {driven / 1000:.0f} km, though the car used 40% more than planned; shown/told: {' '.join(shown)}")
         question(dump())
-        w.check(left >= 3, f"the warning came only {left:.1f} km before the charger")
-        return f"warned {left:.1f} km before the charger: {seen}; shown/told: {' '.join(shown)}"
+        w.check(left >= 3, f"the warning came only {left:.1f} km before the destination")
+        return f"warned {left:.1f} km before the destination: {seen}; shown/told: {' '.join(shown)}"
 
-    w.step("a low warning km before the charger", warned, stop_on_fail=False)
+    w.step("a low warning km before the destination", warned, stop_on_fail=False)
 
     def arrived():
-        player.wait("charger")
+        player.wait("destination")
         time.sleep(15)
+        question(dump())
         now = w.battery_now(dump())
-        w.check(now is not None and abs(now - told_at_charger) <= 1.5, f"the battery shows {now}% at the charger, the car tells {told_at_charger:.1f}%")
-        return f"battery {now}% at the charger, the car tells {told_at_charger:.1f}%"
+        w.check(now is not None and abs(now - told_at_end) <= 1.5, f"the battery shows {now}% at the destination, the car tells {told_at_end:.1f}%")
+        return f"battery {now}% at the destination, the car tells {told_at_end:.1f}%"
 
-    w.step("the battery of the car at the charger", arrived, stop_on_fail=False)
+    w.step("the battery of the car at the destination", arrived, stop_on_fail=False)
     player.stopped = True
     end_drive_step(w)
 
