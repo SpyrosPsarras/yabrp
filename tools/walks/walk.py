@@ -1202,7 +1202,8 @@ def demo_step(w, pace):
         # screenrecord writes a frame only when the screen changes, so a still end makes the video shorter.
         sh("screenrecord", "--time-limit", "6", "--bit-rate", "4000000", f"/sdcard/{name}.mp4", timeout=30)
         adb("pull", f"/sdcard/{name}.mp4", os.path.join(frames, "demo.mp4"), timeout=60)
-        run("ffmpeg", "-loglevel", "error", "-i", os.path.join(frames, "demo.mp4"), "-vf", "fps=10,scale=240:-2", os.path.join(frames, "f%03d.png"), timeout=120)
+        import imageio_ffmpeg
+        run(imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-i", os.path.join(frames, "demo.mp4"), "-vf", "fps=10,scale=240:-2", os.path.join(frames, "f%03d.png"), timeout=120)
         moving, still, count = frame_motion(frames)
         arrow = arrow_path(adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30))
         with open(os.path.join(frames, "arrow.txt"), "w") as f:

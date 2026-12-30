@@ -35,7 +35,7 @@ and on to "Trondheim (fake)". The positions follow the road of the plan that the
 WALK_NEW_APK=android/build/outputs/apk/debug/android-debug.apk python3 tools/walks/walk.py drive walk-out
 ```
 
-It needs Node 24, Java 21, adb with exactly one emulator, and Pillow for the contact sheet.
+It needs Node 24, Java 21, adb with exactly one emulator, Pillow for the contact sheet and imageio-ffmpeg for the frames of the demo.
 
 ## What the walks cannot see
 

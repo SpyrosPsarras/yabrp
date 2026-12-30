@@ -106,10 +106,7 @@ jobs:
           path: walk-build
       - run: |
           tar -xf walk-build/server.tar -C walk-build
-          python3 -m pip install --quiet --user --break-system-packages pillow==11.3.0
-      # The frames of the demo
-      - if: matrix.job == 'demo'
-        run: sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends ffmpeg >/dev/null
+          python3 -m pip install --quiet --user --break-system-packages pillow==11.3.0 imageio-ffmpeg==0.7.0
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
