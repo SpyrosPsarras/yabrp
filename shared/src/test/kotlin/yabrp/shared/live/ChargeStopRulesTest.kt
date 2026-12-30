@@ -757,4 +757,30 @@ class ChargeStopRulesTest {
         t.feed(1346.0, null, 19.0, charging = 1)
         assertEquals(StopVisit.CHARGED, t.status().visits[1])
     }
+
+    /** Seed 179132: the phone told no speed on the way in, so its last place is 60 m before the charger, on the way out. */
+    @Test
+    fun `charging does not begin on the way out, also past the last place on the way in`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        repeat(8) { t.feed(1000.0 + it * 5, 19.24 + it * 0.1, 18.4, null) }
+        for (s in 0..140 step 5) t.feed(1040.0 + s, 20.0, 18.0, 0.0)
+        assertEquals(StopVisit.UNSURE, t.status().visits[1])
+        t.feed(1183.0, 19.94, null, 40.0)
+        t.feed(1184.0, null, 18.0, charging = 1)
+        assertEquals(StopVisit.UNSURE, t.status().visits[1])
+    }
+
+    /** Seed 178204. A queue before the charger is quiet like the charger, but it does not use up the time of the charge. */
+    @Test
+    fun `the planned time begins at the charger and not in the queue before it`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 34.0))
+        t.feed(1000.0, 19.4, 24.3, 60.0)
+        for (s in 5..1_800 step 5) t.feed(1000.0 + s, 19.5, null, 0.0)
+        // No speed on the last metres, and nothing that looks like driving on without a charge.
+        t.feed(2805.0, 20.0, null, 0.0)
+        for (s in 5..2_000 step 5) {
+            t.feed(2805.0 + s, 20.0, null, 0.0)
+            assertFalse(t.low(), "after $s s")
+        }
+    }
 }

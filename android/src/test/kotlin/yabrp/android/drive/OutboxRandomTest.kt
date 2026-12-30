@@ -17,19 +17,21 @@ import yabrp.shared.api.LiveSample
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 
 /**
  * Random events on the outbox: samples, answers that are good, refused, lost, 404, 413 or cancelled, the end of the app at any moment, No and
- * Yes to the location, a full disk. Each sample is either confirmed by the server, in its order, or still in the file, and none has a position
- * after a No. A refusal of the server (400) counts as its answer.
+ * Yes to the location, a full disk, a server that goes back to a version without gzip. Each sample is either confirmed by the server, in its order, or still in the file, and none has a position
+ * after a No. A refusal of the server (400) counts as its answer, but not while the outbox believes in gzip.
  */
 class OutboxRandomTest {
     @get:Rule
     val folder = TemporaryFolder()
 
     private val new = """{"planId":"p1","ended":[],"droppedSamples":0,"profileVersion":0,"nextS":%d}"""
+    private val old = """{"planId":"p1","status":null,"ended":[],"droppedSamples":0,"profileVersion":0}"""
 
     @Test
     fun `no sample is lost or out of order, and none keeps a position after a No`() {
@@ -53,6 +55,9 @@ class OutboxRandomTest {
         val wrong = mutableListOf<String>()
         // The server holds the next call until the test lets it go.
         val hold = AtomicReference<Pair<CountDownLatch, CountDownLatch>?>()
+        val older = AtomicBoolean()
+        // What the outbox believes. It sends a refused call once more when it believed in gzip, also when the body was too small for it.
+        val gzip = AtomicBoolean()
         val server = TinyServer { asked ->
             val live = "/live " in asked.line
             val samples = if (live) json.decodeFromString<LiveRequest>(asked.body).samples else json.decodeFromString<List<LiveSample>>(asked.body)
@@ -62,7 +67,10 @@ class OutboxRandomTest {
                 if (head.map { it.second } != samples || live && head.any { it.first != planId }) wrong += "seed $seed: got ${samples.map { it.utc }} for $planId, expected ${head.map { it.first to it.second.utc }}"
                 else repeat(samples.size) { expected.removeAt(0) }
             }
-            val ok = if (live) 200 to new.format(random.nextInt(0, 120)) else 200 to """{"accepted":1,"dropped":0}"""
+            val packed = asked.headers["content-encoding"] == "gzip"
+            val ok = if (live && older.get()) 200 to old else if (live) 200 to new.format(random.nextInt(0, 120)) else 200 to """{"accepted":1,"dropped":0}"""
+            fun good() = ok.also { confirm(); if (live) gzip.set(!older.get()) }
+            fun refused() = (400 to """{"code":"BAD_REQUEST","message":"x"}""").also { if (!live || !gzip.getAndSet(false)) confirm() }
             hold.getAndSet(null)?.let { (holding, release) ->
                 holding.countDown()
                 release.await(10, TimeUnit.SECONDS)
@@ -70,12 +78,13 @@ class OutboxRandomTest {
             }
             val r = random.nextDouble()
             when {
-                r < 0.55 -> ok.also { confirm() }
-                r < 0.62 -> (400 to """{"code":"BAD_REQUEST","message":"x"}""").also { confirm() }
+                older.get() && packed -> refused()
+                r < 0.55 -> good()
+                r < 0.62 -> refused()
                 r < 0.72 -> 404 to """{"code":"NOT_FOUND","message":"x"}"""
                 r < 0.85 -> 503 to """{"code":"UNAVAILABLE","message":"x"}"""
                 samples.size > 1 -> 413 to """{"code":"BAD_REQUEST","message":"too large"}"""
-                else -> ok.also { confirm() }
+                else -> good()
             }
         }
         server.use {
@@ -136,7 +145,7 @@ class OutboxRandomTest {
                         }
                         release.countDown()
                     }
-                    r < 0.82 && !full -> outbox = Outbox(file)
+                    r < 0.82 && !full -> { outbox = Outbox(file); gzip.set(false) }
                     r < 0.87 -> no()
                     r < 0.90 -> yes = true
                     r < 0.95 -> {
@@ -152,6 +161,7 @@ class OutboxRandomTest {
                             sample()
                         }
                     }
+                    r < 0.98 -> older.set(!older.get())
                 }
                 verify(step)
             }

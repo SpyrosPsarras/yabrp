@@ -65,6 +65,43 @@ class OutboxTest {
     }
 
     @Test
+    fun `a server that goes back to an old version loses no sample`() {
+        var back = false
+        TinyServer { asked ->
+            if (!back) 200 to new else if (asked.headers["content-encoding"] == "gzip") 400 to """{"code":"BAD_REQUEST","message":"x"}""" else 200 to old
+        }.use { server ->
+            val file = folder.root.resolve("outbox")
+            val outbox = Outbox(file)
+            val client = YabrpClient(server.url, "")
+            outbox.fill(3)
+            runBlocking { outbox.send(client, 0, now = 0.0) }
+            back = true
+            outbox.fill(450)
+            runBlocking { outbox.send(client, 0, now = 1_800.0) }
+            assertEquals(listOf(3, 450, 200, 200, 50), server.sizes())
+            assertEquals(listOf(false, true, false, false, false), server.zipped())
+            assertEquals((0 until 450).map { 1_000.0 + it }, server.asked.drop(2).flatMap { json.decodeFromString<LiveRequest>(it.body).samples }.map { it.utc })
+            assertEquals("", file.readText())
+        }
+    }
+
+    @Test
+    fun `samples that a server refuses without gzip too are not sent for ever`() {
+        var refuses = false
+        TinyServer { if (refuses) 400 to """{"code":"BAD_REQUEST","message":"x"}""" else 200 to new }.use { server ->
+            val outbox = Outbox()
+            val client = YabrpClient(server.url, "")
+            outbox.fill(3)
+            runBlocking { outbox.send(client, 0, now = 0.0) }
+            refuses = true
+            outbox.fill(50)
+            runBlocking { outbox.send(client, 0, now = 1_800.0) }
+            assertEquals(listOf(3, 50, 50), server.sizes())
+            assertEquals(listOf(false, true, false), server.zipped())
+        }
+    }
+
+    @Test
     fun `before a replan, at the end and for another plan it does not wait`() = TinyServer { 200 to new }.use { server ->
         val outbox = Outbox()
         val client = YabrpClient(server.url, "")

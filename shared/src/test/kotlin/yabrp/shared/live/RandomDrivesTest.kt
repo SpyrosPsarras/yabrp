@@ -369,7 +369,7 @@ class RandomDrivesTest {
                 if (seen && speedKnown && stoodFor >= 95 && away < 0.22) settledAllowed += n
                 val looks = stuck && (!speedTold || stoodFor >= 95) && frozen.to(charger(n)) < 1.05
                 if (stands || looks || !gps && away < 1.05) settledAllowed += n
-                if (seen && stoodSeen >= 130 && away < 0.22) seenThere += n
+                if (seen && min(stoodSeen, stoodFor) >= 130 && away < 0.22) seenThere += n
                 if (stands || looks || away < 0.05 || !gps && away < 1.05) truth[n] = Truth.EITHER
                 if (n in beyond && behindIsOver(n) && seen) truth[n] = Truth.DONE
             }
