@@ -1,7 +1,6 @@
 package yabrp.android.drive
 
-import yabrp.shared.geo.decodePolyline
-import yabrp.shared.geo.distanceM
+import yabrp.shared.live.toLine
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.SpeedCamera
 
@@ -19,8 +18,7 @@ private const val STOP_M = 1_000.0
 
 /** The cameras of the [plan] that the server sent, from the phone's own data, so a drive needs no network for them. Plain Kotlin. */
 class CameraWatch(private val plan: Plan) {
-    /** The metres of the drawn line for one metre of the plan. */
-    private val scale = decodePolyline(plan.polyline).zipWithNext(::distanceM).sum() / plan.stops.sumOf { it.distanceM }.coerceAtLeast(1.0)
+    private val toLine = plan.profile?.toLine()
     private val sounded = HashSet<SpeedCamera>()
 
     /** Null when no camera is near, and while a turn, a stop, a battery warning or a question is: those come first, never a camera. */
@@ -28,7 +26,7 @@ class CameraWatch(private val plan: Plan) {
         val status = state.status ?: return null
         if (status.offRoute || state.asks || state.low != null || (state.ahead.firstOrNull()?.distanceM ?: Double.MAX_VALUE) < STOP_M) return null
         if (turn?.turn != null && turn.metres < TURN_M) return null
-        val here = status.distanceM * scale
+        val here = toLine?.invoke(status.distanceM) ?: return null
         val camera = plan.cameras.firstOrNull { it.lineM >= here } ?: return null
         val metres = camera.lineM - here
         return if (metres > WARN_M) null else CameraAhead(camera, metres, sounded.add(camera))
