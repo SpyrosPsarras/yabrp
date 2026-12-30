@@ -20,7 +20,10 @@ It runs by hand (Actions, Walks, Run workflow), on a pull request with the label
 | `demo` | The demo of debug builds on a plan of 60 km, at 1x, 5x, 20x and 100x. 6 s of each as frames 100 ms apart (`frames/<pace>/strip.png`), and the screen must change in at least a quarter of them. With `setprop log.tag.yabrpArrow VERBOSE` the map logs where each frame draws the arrow (`frames/<pace>/arrow.txt`). In each half second the arrow must drive 0.75 to 1.33 times the speed that the car tells, times the pace; at most one half second may be off, and it may never step back by more than 3 m |
 | `interrupt` | On the way to the charge stop: screen off for 35 s, Settings in front for 35 s, then the app killed as Android does when it needs the memory, and opened again. The drive must go on with its battery and its next stop, and the charge stop must still be open when the car gets there |
 
-Each step checks what can fail: texts on the screen, no crash or ANR in logcat, no `ERROR` in the server log. It keeps a
+Each step checks what can fail: texts on the screen, no crash or ANR in logcat, no `ERROR` in the server log, no line of the map's
+watchdog ("The map drew nothing for") and no "out of range destination coordinates" of MapLibre. With `setprop log.tag.yabrpArrow
+VERBOSE` the map logs each frame that it really drew, each position, and when it is seen: while the car moves and the map is seen,
+5 s without a frame make the step red (`map-gaps.txt`). It keeps a
 picture and the screen as XML in `steps/`. At the end `sheet.py` makes `sheet.png` and `table.md`. The artifact `walk-<job>`
 keeps them for 7 days with `logcat.txt`, `server.log`, `positions.csv`, `plan.json`, the log of the line, and
 `refused-hosts.txt`: what the app asked for outside.
