@@ -23,6 +23,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlin.math.roundToInt
 
@@ -91,7 +93,9 @@ fun WideButton(text: String, modifier: Modifier = Modifier, main: Boolean = fals
         Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
         icon?.let { Sign(it, color) }
-        Text(text, color = color, style = Type.strong, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        // One word never breaks in its middle, it gets smaller.
+        if (' ' in text) Text(text, color = color, style = Type.strong, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        else Text(text, color = color, style = Type.strong, maxLines = 1, softWrap = false, autoSize = TextAutoSize.StepBased(10.sp, Type.strong.fontSize, 0.5.sp))
     }
 }
 

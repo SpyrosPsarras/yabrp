@@ -172,7 +172,8 @@ class DrivingTest {
         val now = other.live.state.value
         assertTrue(now.running)
         assertEquals(before.plan!!.id, now.plan!!.id)
-        assertEquals("Drive goes on.", now.message)
+        assertTrue("a sign", other.wentOn.value)
+        assertNull("and nothing to answer", now.message)
         assertEquals(before.passed, now.passed)
         assertTrue("the typed battery", now.typed)
         goTo(9.0)
