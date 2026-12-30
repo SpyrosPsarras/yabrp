@@ -1578,11 +1578,24 @@ def job_dongle(w):
 
     def read():
         player.wait("charging")
-        # The card of Read: its words are one description for TalkBack.
-        screen = wait_for("Fast charging", 60)
+        # A new warning may not start at the charger. When one covers the card, the driver answers Ignore, and the step is red.
+        asked, end = [], time.time() + 60
+        while time.time() < end:
+            screen = dump()
+            q = question(screen)
+            if q:
+                asked.append(q)
+                continue
+            # The card of Read: its words are one description for TalkBack.
+            if screen.has("Fast charging") and screen.find("Read", exact=True):
+                break
+            time.sleep(2)
+        else:
+            raise Failed("no card with Read at the DC charge in 60 s" + (f"; questions: {'; '.join(asked)}" if asked else ""))
+        w.check(not asked, f"a warning at the charger covered Read: {'; '.join(asked)}")
         w.check(not any(re.fullmatch(r"\d+ kW", n.words) for n in screen.nodes), "a kW before Read")
         tap("Read", True, screen)
-        return "a DC charge asks for Read, and Read was tapped"
+        return "a DC charge asks for Read, and Read was tapped" + (f" after Ignore to: {'; '.join(asked)}" if asked else "")
 
     w.step("a fast charge waits for Read", read, stop_on_fail=False)
 
