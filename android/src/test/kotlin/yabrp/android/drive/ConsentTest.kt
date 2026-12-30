@@ -145,8 +145,8 @@ class ConsentTest {
             if (calls++ == 0) { outbox.forgetPositions(); 503 to """{"code":"UNAVAILABLE","message":"x"}""" } else 200 to """{"accepted":1,"dropped":0}"""
         }.use { other ->
             val client = yabrp.android.YabrpClient(other.url, "")
-            kotlinx.coroutines.runBlocking { outbox.send(client, 0) }
-            runCatching { kotlinx.coroutines.runBlocking { outbox.send(client, 0) } }
+            kotlinx.coroutines.runBlocking { outbox.send(client, 0, 0.0, force = true) }
+            runCatching { kotlinx.coroutines.runBlocking { outbox.send(client, 0, 0.0, force = true) } }
         }
         val again = json.decodeFromString<LiveRequest>(bodies.last()).samples
         assertEquals(listOf(50.0), again.map { it.soc })

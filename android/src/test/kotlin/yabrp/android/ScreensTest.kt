@@ -58,6 +58,7 @@ import yabrp.shared.plan.PlanTotals
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehiclePlug
 import java.io.File
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private fun charger(name: String, network: String, kw: Double) = PlanCharger(name, name, network, VehiclePlug.CCS2, kw, "© OpenStreetMap contributors, ODbL 1.0")
@@ -213,6 +214,12 @@ class ScreensTest {
     private fun walk(look: Look) {
         toPlan(look)
         text("Start drive").assertIsEnabled()
+        // In sight without a pull.
+        button("Share").assertIsDisplayed().performClick()
+        text("See in Google Maps").assertIsDisplayed()
+        text("Send").assertIsDisplayed()
+        app.runOnUiThread { (org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.activity.ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        app.waitForIdle()
         button("Height of the panel").performClick()
         picture("08-plan-middle")
         // With large text the low and the middle height are the same.
@@ -475,6 +482,10 @@ class ScreensTest {
         until { it.atCharger }
         // The demo is silent here, like a real car, so nobody knows whether it charges.
         text("Arrived").assertIsDisplayed()
+        // The driver reads the dashboard: the battery row with one lower and one higher is reachable, also with large text.
+        app.runOnUiThread { app.activity.driving.live.run { type(state.value.status!!.batteryPercent.roundToInt()) } }
+        button("Battery one higher").performScrollTo().assertIsDisplayed()
+        picture("33-arrived-battery")
         app.runOnUiThread { app.activity.driving.live.type(95) }
         text("Charging").assertIsDisplayed()
         picture("33-charging")
@@ -507,6 +518,9 @@ class ScreensTest {
 
     @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 1.5f)
     fun `a drive on a small phone with large text`() { name = "360-large-light"; drive(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w360dp-h800dp-xhdpi", fontScale = 2.0f)
+    fun `a drive with the largest text`() { name = "360-largest-dark"; drive(Look.DARK) }
 
     @Test @Config(qualifiers = "w400dp-h889dp-xhdpi")
     fun `a new trip during a drive stays apart from it`() {

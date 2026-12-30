@@ -7,9 +7,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -20,6 +23,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -51,8 +55,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlin.math.roundToInt
 
@@ -86,7 +93,9 @@ fun WideButton(text: String, modifier: Modifier = Modifier, main: Boolean = fals
         Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
         icon?.let { Sign(it, color) }
-        Text(text, color = color, style = Type.strong, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        // One word never breaks in its middle, it gets smaller.
+        if (' ' in text) Text(text, color = color, style = Type.strong, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        else Text(text, color = color, style = Type.strong, maxLines = 1, softWrap = false, autoSize = TextAutoSize.StepBased(10.sp, Type.strong.fontSize, 0.5.sp))
     }
 }
 
@@ -112,15 +121,20 @@ fun ListBox(rows: List<@Composable () -> Unit>, modifier: Modifier = Modifier) =
 }
 
 @Composable
-fun Item(@DrawableRes icon: Int?, text: String, modifier: Modifier = Modifier, value: String = "", second: String? = null, @DrawableRes end: Int? = R.drawable.ic_chevron_right, more: Pair<String, () -> Unit>? = null, tap: () -> Unit) {
+fun Item(@DrawableRes icon: Int?, text: String, modifier: Modifier = Modifier, value: String = "", second: String? = null, @DrawableRes end: Int? = R.drawable.ic_chevron_right, more: Pair<String, () -> Unit>? = null, tap: () -> Unit) = BoxWithConstraints(modifier) {
     val c = LocalColours.current
-    Row(modifier.fillMaxWidth().heightIn(48.dp).clickable(role = Role.Button, onClick = tap).padding(14.dp, 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    // With large text a word of the name would break in the middle beside the value, so then the value goes below the name.
+    val measurer = rememberTextMeasurer()
+    val room = with(LocalDensity.current) { (maxWidth - 40.dp - (if (icon != null) 32.dp else 0.dp) - (if (end == null) 0.dp else if (more != null) 60.dp else 32.dp)).roundToPx() }
+    val below = value.isNotEmpty() && text.split(' ').maxOf { measurer.measure(it, Type.text).size.width } + measurer.measure(value, Type.text).size.width > room
+    Row(Modifier.fillMaxWidth().heightIn(48.dp).clickable(role = Role.Button, onClick = tap).padding(14.dp, 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         icon?.let { Sign(it, c.muted) }
         Column(Modifier.weight(1f)) {
             Text(text, color = c.text, style = Type.text)
             second?.let { Text(it, color = c.muted, style = Type.small) }
+            if (below) Text(value, color = c.muted, style = Type.text)
         }
-        if (value.isNotEmpty()) Text(value, color = c.muted, style = Type.text)
+        if (value.isNotEmpty() && !below) Text(value, color = c.muted, style = Type.text)
         // With [more] the icon at the end is a button of its own.
         if (more != null && end != null) RoundButton(end, more.first, color = Color.Transparent, tap = more.second) else end?.let { Sign(it, c.muted) }
     }
@@ -263,8 +277,11 @@ fun TopRow(title: String, left: (@Composable () -> Unit)?, right: (@Composable (
     Row(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Box(Modifier.size(48.dp)) { left?.invoke() }
         Text(title, Modifier.weight(1f).semantics { heading() }, LocalColours.current.text, style = style, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Box(Modifier.size(48.dp)) { right?.invoke() }
+        // Two buttons fit too, and the title gets less room.
+        Box(Modifier.defaultMinSize(48.dp, 48.dp)) { right?.invoke() }
     }
 
+/** At both ends of a line, and below each other when they do not fit, so that large text never squeezes one of them. */
 @Composable
-fun Between(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) = Row(modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically, content)
+fun Between(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) =
+    FlowRow(modifier.fillMaxWidth(), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) { content() }

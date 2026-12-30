@@ -2,7 +2,7 @@
 
 Every feature and behaviour of A Better Route Planner (ABRP) that we could find, what yabrp has, and what is missing. What is Premium at ABRP is free in yabrp, always.
 
-ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an account and without Premium, with a simulated drive on the E6 from Oslo. yabrp is the state after version 6 on 2026-12-27, for the phone. The page has the planning rows (26 to 30, 32 to 38, 40, 46, 47, 49 to 51, 58), and the car screen rows 1 to 6 and 21 to 23.
+ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an account and without Premium, with a simulated drive on the E6 from Oslo. yabrp is the state after version 6 on 2026-12-27, for the phone. The page has the planning rows (26 to 30, 32 to 38, 40, 46, 47, 49 to 51, 58, 65), and the car screen rows 1 to 6 and 21 to 23.
 
 ## How to read it
 
@@ -25,7 +25,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 7 | A faster route or a better charger is offered, with the minutes saved. Closes after up to 30 s. Dismissed offers stay away longer when they gain little | free, with live traffic and charger status Premium | pic, help | Only when the car has more battery than planned and the new plan saves at least 3 minutes. Closes after 30 s | Compare plans for traffic and busy chargers | M | data |
 | 8 | Labels at the forks: "+1 min", "Similar time", with the charger there. One tap changes the route | free | app | Have: other chargers for the next stop, and other good roads when the road server knows any, with a label on the map. A tap works it out and asks, so a wrong tap changes nothing | | | |
 | 9 | Off the route: "Calculating route" at once, no question, map keeps following | free | app | Have. A new road without a question | | | |
-| 10 | Sheet pulled up: all stops with arrival, charge and time, battery with - and +, Add stop, Share, Settings, End | free | app | Have. Without Share during the drive | | | |
+| 10 | Sheet pulled up: all stops with arrival, charge and time, battery with - and +, Add stop, Share, Settings, End | free | app | Have. Share is a button on the map | | | |
 | 11 | Without live data the battery is an estimate that goes down with the distance | free | app | Have, and it says that it is an estimate | | | |
 | 12 | Tap a stop during the drive: its details over the map | free | app | Have. Another charger in one tap. Battery, target and time of the next stop while the car stands | | | |
 | 13 | Sound off, warnings only, sound on. Choice of voice | free | app | Have, with the voice of the phone | Choice of voice in yabrp | S | |
@@ -65,7 +65,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 37 | Chargers along the route with filter and + | free | app | Have, with filters for power, network and plugs | | | |
 | 38 | Weather: forecast, season or typed in | forecast Premium, others free | app | Have. Typed weather counts only for planning, never on the road | Season as a choice | S | |
 | 39 | Live traffic | Premium | help | With Google's routes | | | key |
-| 40 | Share: link, live drive, other map app, Excel, calendar | free | app (list) | Have: the plan as text, a link that opens the trip on the page and in the app, and the calendar | Sharing a drive while it runs | M | |
+| 40 | Share: link, live drive, other map app, Excel, calendar | free | app (list) | Have: the plan or the rest of a drive as text, a link to the plan, Google Maps with the stops that are left, and the calendar. The web page has the same for a plan, the calendar as a file, and a link that opens the trip | A live drive that somebody else can follow | M | |
 | 41 | Save plans, home, work, bookmarks | account | app (asks for login) | Home, Work, bookmarks and trips, on the phone | The same on the server and the page | M | |
 | 42 | Ferry: long press on a ferry line adds it | free | help | Ferry as an own step, with and without it compared | Have the better part. Choose a ferry by hand | M | key |
 | 43 | Battery chart and table | free | web | Have. We did not find them in ABRP's app | | | |
@@ -105,7 +105,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | # | ABRP does | ABRP | Seen | yabrp today | Missing | Size | Needs |
 |---|---|---|---|---|---|---|---|
 | 64 | Real map: light, dark, low detail, satellite | free | app | OpenStreetMap without a key, in our night look and in a light one. Google's map with a key | Satellite and low detail | S | key for satellite |
-| 65 | Look: light, dark, by the hour, as the device | free | app | Have | | | |
+| 65 | Look: light, dark, by the hour, as the device | free | app | Have, on the page too. By the hour is Day and night, which follows the sun where the trip starts | | | |
 | 66 | Landscape: banner and sheet at the left, map at the right | free | app | Have | | | |
 | 67 | Results while typing, with kind of place and distance | free | app | After a tap on Search, with the distance, and the kind of place from OpenStreetMap | Kind of place with Google as the source | S | key |
 | 68 | Grey lines in the shape of the answer while planning | free | app | Bar, seconds and Cancel. They tell more than grey lines | | | |
@@ -142,6 +142,7 @@ Every other row above is done.
 - **No new data, still open:** #63 sharing between users, #69 languages and miles, and the small rests in #1, #4, #13, #27, #33, #38 and #67.
 - **New data:** #44 free plugs first, because every ABRP user looks for the green "5/6". Then #45, #31, #18, #48, #52, #59.
 - **A real car:** #22, #25, #54, #55.
+- **Only the page:** Home, Work, bookmarks and saved trips in the browser (#36, #41), and consumption and charge stops on the page of a drive (#61).
 
 ## Not checked
 

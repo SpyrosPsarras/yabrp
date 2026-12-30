@@ -109,14 +109,14 @@ class ReadChargeTest {
             }
         }
         picture("off", DongleState.Stopped(StopReason.CAR_OFF))
-        app.onNodeWithText(UNPLUG).assertIsDisplayed()
+        app.onNodeWithContentDescription(UNPLUG).assertIsDisplayed()
         picture("read", DongleState.Stopped(StopReason.FAST_CHARGING))
         app.onNodeWithText("Read").assertIsDisplayed()
-        app.onNodeWithText(UNPLUG).assertDoesNotExist()
+        app.onNodeWithContentDescription(UNPLUG).assertDoesNotExist()
         app.runOnUiThread { dongle.show(yabrp.shared.api.LiveSample(System.currentTimeMillis() / 1000.0, 72.0, power = -38.0, isCharging = 1, isDcfc = 1, source = "obd")) }
         picture("charging", DongleState.Reading)
         app.onNodeWithText("72% · 38 kW").assertIsDisplayed()
-        app.onNodeWithText(UNPLUG).assertDoesNotExist()
+        app.onNodeWithContentDescription(UNPLUG).assertDoesNotExist()
         dongle.choose(null)
     }
 

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -69,7 +70,7 @@ fun DriveFacts(state: DriveState) = CardBox {
         Sign(R.drawable.ic_battery_medium, c.charge, 28.dp)
         Text(facts.battery, color = c.text, style = Type.title.copy(fontSize = 34.sp, lineHeight = 40.sp))
         Text(facts.source, Modifier.weight(1f), c.muted, style = Type.small)
-        if (state.demo) Badge("Demo")
+        if (state.demo) DemoBadge()
     }
     Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Sign(facts.icon, if (facts.icon == R.drawable.ic_zap) c.charge else c.text)
@@ -103,7 +104,7 @@ fun GoalCard(goal: Goal, missed: Boolean, compact: Boolean = false) = CardText {
             if (missed) Image(remember(ink) { turnBitmap(Turn(0.0, "", "turn", "uturn"), 280, ink.toArgb()).asImageBitmap() }, null, Modifier.size(icon))
             else Icon(painterResource(R.drawable.ic_zap), null, Modifier.size(icon).padding(8.dp), ink)
             Column(Modifier.weight(1f)) {
-                Text(glance(goal.metres), color = ink, style = distance(compact), maxLines = 1)
+                Distance(goal.metres, ink, compact)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (missed) Sign(R.drawable.ic_zap, ink, 26.dp)
                     Text(chargerName(goal.stop), color = ink, style = if (compact) SIGN_SMALL else SIGN, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -124,13 +125,15 @@ fun GuessCard() = Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape
 
 /** The largest letters of Android would push the arrow off this card, and its numbers are large already. */
 @Composable
-private fun CardText(content: @Composable () -> Unit) = LocalDensity.current.let { CompositionLocalProvider(LocalDensity provides Density(it.density, it.fontScale.coerceAtMost(1.3f)), content = content) }
+internal fun CardText(content: @Composable () -> Unit) = LocalDensity.current.let { CompositionLocalProvider(LocalDensity provides Density(it.density, it.fontScale.coerceAtMost(1.3f)), content = content) }
 
 /** The number of a road, as on its signs. */
 @Composable
 fun Shield(number: String, high: Int = 30) = Text(
     number, Modifier.background(Color(0xFF1F6B4C), RoundedCornerShape(6.dp)).border(2.dp, Color.White, RoundedCornerShape(6.dp)).padding(9.dp, 2.dp),
     Color.White, style = Type.title.copy(fontSize = (high * 0.8f).sp, lineHeight = high.sp, fontWeight = FontWeight.Bold), maxLines = 1,
+    // Smaller before it is cut: "E" is not the E 18.
+    softWrap = false, autoSize = TextAutoSize.StepBased(10.sp, (high * 0.8f).sp, 1.sp),
 )
 
 /** "73 km", "1.1 km", "240 m", "Now". */
@@ -161,12 +164,13 @@ fun TurnCard(next: NextTurn, live: DriveState, modifier: Modifier, compact: Bool
         Row(Modifier.padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Image(remember(shown, ink) { turnBitmap(shown, 280, ink).asImageBitmap() }, null, Modifier.size(if (compact) 64.dp else if (next.far) 72.dp else 96.dp))
             Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
-                Text(glance(next.metres), color = color, style = distance(compact), maxLines = 1)
+                Distance(next.metres, color, compact)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val words = if (next.far) null else sign(turn)
+                    // In the narrow column the numbers of the exit and the road have no room for a word beside them. "Exi…" helps nobody.
+                    val words = sign(turn)?.takeUnless { next.far || compact && turn.exitNumber != null && turn.road != null }
                     if (next.far) Text(if (next.follow != null) "Follow" else "Straight on", color = color, style = sign, maxLines = 1)
-                    // The road number stays whole, and the words get shorter.
-                    turn.exitNumber?.takeUnless { next.far }?.let { Text("Exit $it", Modifier.weight(1f, fill = false), color, style = sign, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    // The numbers stay whole, and the words get shorter.
+                    turn.exitNumber?.takeUnless { next.far }?.let { Text("Exit $it", color = color, style = sign, maxLines = 1, softWrap = false) }
                     (if (next.far) next.follow else turn.road)?.let { Shield(it, if (compact) 24 else 30) }
                     words?.let { Text(it, Modifier.weight(1f, fill = false), color, style = sign, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
@@ -202,4 +206,11 @@ private val SIGN = Type.title.copy(fontSize = 25.sp, lineHeight = 32.sp)
 private val SIGN_SMALL = Type.title.copy(fontSize = 20.sp, lineHeight = 26.sp)
 
 private fun distance(compact: Boolean) = Type.title.copy(fontSize = if (compact) 34.sp else 44.sp, lineHeight = if (compact) 38.sp else 48.sp, fontWeight = FontWeight.Bold)
+
+/** On a narrow screen the number gets smaller, because "1.7" without its unit says nothing. */
+@Composable
+private fun Distance(metres: Double, color: Color, compact: Boolean) = distance(compact).let {
+    Text(glance(metres), color = color, style = it, maxLines = 1, softWrap = false, autoSize = TextAutoSize.StepBased(16.sp, it.fontSize, 1.sp))
+}
+
 private const val CLOSE_M = 1_000.0

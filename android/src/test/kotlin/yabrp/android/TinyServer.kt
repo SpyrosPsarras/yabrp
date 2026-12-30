@@ -3,6 +3,7 @@ package yabrp.android
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.zip.GZIPInputStream
 import kotlin.concurrent.thread
 
 data class Asked(val line: String, val headers: Map<String, String>, val body: String)
@@ -33,7 +34,8 @@ class TinyServer(private val answer: (Asked) -> Pair<Int, String>) : AutoCloseab
                     .associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
                 val body = ByteArray(headers["content-length"]?.toInt() ?: 0)
                 java.io.DataInputStream(input).readFully(body)
-                val request = Asked(first, headers, String(body))
+                // A body in gzip is here as its text, and the header tells.
+                val request = Asked(first, headers, if (headers["content-encoding"] == "gzip") GZIPInputStream(body.inputStream()).readBytes().decodeToString() else String(body))
                 asked += request
                 val (status, text) = answer(request)
                 val bytes = text.toByteArray()

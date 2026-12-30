@@ -152,7 +152,8 @@ class ChargerStoreTest {
         // 25,000 points, 20 m apart, with bends, like a detailed route line.
         val line = List(25_000) { LatLon(59.0 + it * 4.5 / 25_000, 9.0 + 0.2 * sin(it / 500.0)) }
 
-        val times = List(5) { measureTime { assertTrue(near(line, 5_000.0).size > 100) } }
+        // Ten, because on a busy build machine a few in a row can be slow.
+        val times = List(10) { measureTime { assertTrue(near(line, 5_000.0).size > 100) } }
 
         println("near: ${near(line, 5_000.0).size} of 50,000 chargers along 500 km, 25,000 points: $times")
         assertTrue(times.min().inWholeMilliseconds < 300, "$times")

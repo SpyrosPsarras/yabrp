@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -95,7 +96,7 @@ fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): Sheet
     // On a ferry, at the end and before the first position there is no next stop to count down to.
     live.status == null || live.aboard != null || live.arrived || live.ahead.isEmpty() -> SheetPage(
         "drive", first = Stand.LOW,
-        head = { Between { Text(driveTitle(live), color = LocalColours.current.text, style = Type.title); if (live.demo) Badge("Demo") } },
+        head = { Between { Text(driveTitle(live), color = LocalColours.current.text, style = Type.title); if (live.demo) DemoBadge() } },
         summary = { Trouble(live); DriveFacts(live) },
         body = { Rest(live, sound, model) },
     )
@@ -120,23 +121,27 @@ private fun OnTheWay(live: DriveState) = SmallScreen { Column(Modifier.fillMaxWi
     val facts = facts(live)
     // Also after Ignore, as long as the battery does not last.
     if (live.low != null) live.slowerText()?.let { Slower(it, Modifier.padding(bottom = 8.dp)) }
-    if (live.looksForRoad) return@Column Grey()
+    // A new road is on its way. What the old one says stays, paler, because the battery goes on all the same.
+    val looking = live.looksForRoad
+    if (looking) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 6.dp).semantics { contentDescription = "Looking for a new road" }, color = c.muted)
     // Near a charger its buttons come first. The card above has the charger and how far it is, so these rows give way when the room is small.
     val room = LocalColumnRoom.current?.takeIf { live.goal() != null }
     if (room != null && room < ONE_ROW) return@Column
-    val minutes = live.minutesToNext()
-    val now = System.currentTimeMillis()
-    if (room == null || room >= TWO_ROWS) Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
-    Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
-        // The card has the name when the charger is near. Then its plugs are here.
-        Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = if (LocalColumnRoom.current == null) HEAD else HEAD.copy(fontSize = 19.sp, lineHeight = 26.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (live.demo) Badge("Demo")
-        Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
-        // A number is never broken. The name before it gets shorter.
-        Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW, maxLines = 1, softWrap = false)
+    Column(Modifier.alpha(if (looking) 0.5f else 1f)) {
+        val minutes = live.minutesToNext()
+        val now = System.currentTimeMillis()
+        if (room == null || room >= TWO_ROWS) Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
+        Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
+            // The card has the name when the charger is near. Then its plugs are here.
+            Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = if (LocalColumnRoom.current == null) HEAD else HEAD.copy(fontSize = 19.sp, lineHeight = 26.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (live.demo) DemoBadge()
+            Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
+            // A number is never broken. The name before it gets shorter.
+            Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW, maxLines = 1, softWrap = false)
+        }
+        facts.then?.takeIf { it.startsWith(FERRY_FIRST) || live.atPort }?.let { Text(it, Modifier.padding(top = 6.dp), c.text, style = Type.text) }
     }
-    facts.then?.takeIf { it.startsWith(FERRY_FIRST) || live.atPort }?.let { Text(it, Modifier.padding(top = 6.dp), c.text, style = Type.text) }
 } }
 
 /** [content] with true on a phone in landscape with large letters. They grow less there, as on the card above, or "350 kW" would be cut. */
@@ -171,12 +176,6 @@ fun Numbers(values: List<String>) = BoxWithConstraints(Modifier.fillMaxWidth()) 
 }
 
 /** Stands in for numbers that are on their way. */
-@Composable
-private fun Grey() = Column(Modifier.semantics { contentDescription = "Looking for a new road" }, Arrangement.spacedBy(10.dp)) {
-    val c = LocalColours.current
-    for ((wide, high) in listOf(0.45f to 38, 0.35f to 20, 1f to 20)) Box(Modifier.fillMaxWidth(wide).height(high.dp).background(c.control, CircleShape))
-}
-
 @Composable
 private fun Trouble(live: DriveState) {
     val driving = LocalContext.current.driving
@@ -297,7 +296,7 @@ private fun questionPage(live: DriveState): SheetPage {
             Row(Modifier.semantics { heading(); liveRegion = LiveRegionMode.Assertive }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Sign(if (low) R.drawable.ic_triangle_alert else if (offer != null && offer.savedMinutes < 0) R.drawable.ic_route else R.drawable.ic_clock, if (low) c.bad else c.accent, 28.dp)
                 Text(questionTitle(live), Modifier.weight(1f), c.text, style = HEAD)
-                if (live.demo) Badge("Demo")
+                if (live.demo) DemoBadge()
             }
         },
         summary = {
@@ -306,7 +305,7 @@ private fun questionPage(live: DriveState): SheetPage {
                 if (live.seeking) {
                     Text("Looking for a charger", color = c.text, style = Type.text)
                     LinearProgressIndicator(Modifier.fillMaxWidth(), c.accent, c.control)
-                } else live.status?.let { Text(offlineAdvice(live.plan!!.plan, it), color = c.text, style = Type.text) }
+                } else live.noOffer?.let { Text(noOfferText(it), color = c.text, style = Type.text) }
             } else {
                 Change(offer.added, offer.removed)
                 val next = offer.response.plan.stops.getOrNull(1)
@@ -315,7 +314,7 @@ private fun questionPage(live: DriveState): SheetPage {
                 note?.let { Text("$it.", color = c.text, style = Type.small) }
             }
             if (low) UrgencyLine(live)
-            if (low && (offer != null || live.seeking)) live.slowerText()?.let { Slower("Or: ${it.replaceFirstChar(Char::lowercase)}") }
+            if (low) live.slowerText()?.let { Slower(if (offer != null || live.seeking) "Or: ${it.replaceFirstChar(Char::lowercase)}" else it) }
         },
         foot = {
             val driving = LocalContext.current.driving
@@ -374,7 +373,7 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Sign(R.drawable.ic_zap, c.charge, 28.dp)
                 Text(if (live.charging) "Charging" else driveTitle(live), Modifier.weight(1f).semantics { heading() }, c.text, style = Type.title)
-                if (live.demo) Badge("Demo")
+                if (live.demo) DemoBadge()
             }
         },
         summary = {
@@ -417,7 +416,9 @@ private fun NotHere(stop: PlanStop, live: DriveState) {
     val stands = (live.speedKmh ?: 0.0) < STANDS_KMH
     // In the narrow column the word needs all the room.
     val air = if ((LocalColumnRoom.current ?: ONE_ROW) < ONE_ROW) 0.dp else 6.dp
-    SmallScreen { tight -> Row(Modifier.fillMaxWidth().padding(vertical = air), Arrangement.spacedBy(8.dp)) {
+    SmallScreen { small -> Row(Modifier.fillMaxWidth().padding(vertical = air), Arrangement.spacedBy(8.dp)) {
+        // On the charge page they stand in a card, so in the column there is room for the word only.
+        val tight = small || live.atCharger && LocalColumnRoom.current != null
         val high = Modifier.weight(1f).heightIn(if (stands) 64.dp else 48.dp)
         if (other == null) WideButton("Others", high.semantics { contentDescription = "The charger is not here, show others near it" }, icon = R.drawable.ic_replace.takeUnless { tight }) { driving.notHere(stop) }
         else WideButton("Back", high.semantics { contentDescription = "Back, keep this charger" }, icon = R.drawable.ic_back.takeUnless { tight }) { driving.stay() }
@@ -469,12 +470,21 @@ fun BatteryPill(live: DriveState) {
 
 /** No internet. The phone goes on by itself, only a new plan has to wait. */
 @Composable
-fun OfflinePill() {
+fun OfflinePill(text: String = "Offline") {
     val c = LocalColours.current
     Pill(Modifier.semantics(mergeDescendants = true) { }) {
         Box(Modifier.size(10.dp).background(c.bad, CircleShape))
-        Text("Offline", color = c.text, style = Type.strong)
+        Text(text, color = c.text, style = Type.strong)
     }
+}
+
+/** After the end of the app. It goes by itself. */
+@Composable
+fun WentOnPill() {
+    val driving = LocalContext.current.driving
+    if (!driving.wentOn.collectAsState().value) return
+    LaunchedEffect(Unit) { driving.sawWentOn() }
+    Pill(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) { Text("Drive goes on", color = LocalColours.current.text, style = Type.strong) }
 }
 
 @Composable

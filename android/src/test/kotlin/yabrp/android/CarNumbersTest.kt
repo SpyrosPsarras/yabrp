@@ -59,7 +59,9 @@ class CarNumbersTest {
     @Test
     fun `the page says where the number comes from`() {
         assertTrue("5%" in learnedText(null, facts))
+        assertEquals("From the profile", learnedShort(null))
         val learned = Learned(201.0, 0.08, 243.4, 3, 0, 0)
+        assertEquals("From 243 km in 3 drives", learnedShort(learned))
         assertEquals("Learned from 243 km in 3 drives, since 1 January. The profile says 19 kWh/100 km.", learnedText(learned, facts, ZoneOffset.UTC))
         assertTrue("only the consumption" in batteryText(CarSettings(learned = learned)))
         assertTrue("dongle" in batteryText(CarSettings(learned = learned.copy(usableKwh = 28.0))))

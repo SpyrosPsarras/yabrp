@@ -62,7 +62,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -76,11 +78,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
+import yabrp.android.drive.BatteryCover
 import yabrp.android.drive.BatteryPill
 import yabrp.android.drive.DemoButton
 import yabrp.android.drive.DriveFacts
 import yabrp.android.drive.DriveState
 import yabrp.android.drive.DriveStrip
+import yabrp.android.drive.KeptQuestion
 import yabrp.android.drive.LocationQuestion
 import yabrp.android.drive.driveGoal
 import yabrp.android.drive.follows
@@ -88,6 +92,7 @@ import yabrp.android.drive.others
 import yabrp.android.drive.NextTurn
 import yabrp.android.drive.OTHER_ROADS
 import yabrp.android.drive.OfflinePill
+import yabrp.android.drive.WentOnPill
 import yabrp.android.drive.SpeedPill
 import yabrp.android.drive.StartBattery
 import yabrp.android.drive.GoalCard
@@ -164,6 +169,8 @@ fun YabrpApp(model: Model) {
             }
         }
         if (asksLocation(state, live.running || drive.running)) LocationQuestion(model)
+        app.keptTo.collectAsState().value?.let { KeptQuestion(it, app::goOnWithKept) }
+        if (app.canDemo) BatteryCover(app.batteryTest)
     }
 }
 
@@ -229,7 +236,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
             state.screen == Screen.FORM && road != null -> { from, to -> model.dragRoad(road.line, from, to) }
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }
             else -> null
-        }, northUp = state.northUp, pace = if (drives) (live.speedKmh ?: 0.0) to turn?.takeIf { it.turn != null }?.metres else null, fixes = app.driving.place.takeIf { drives })
+        }, northUp = state.northUp, pace = if (drives) (live.speedKmh ?: 0.0) to turn?.takeIf { it.turn != null }?.metres else null, fixes = app.driving.place.takeIf { drives }, hidden = pages.hidesAll(LocalConfiguration.current.screenWidthDp))
         if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort }, covered, column, overview, state.sound, model, { cardPx = it }) { overview = it }
     }
 }
@@ -249,26 +256,38 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
     val wide = maxWidth - side(covered.left + covered.right)
     val top = Modifier.padding(start = side(covered.left) + 8.dp, top = side(covered.top) + 8.dp, end = side(covered.right) + 8.dp)
     @Composable
-    fun Pills() {
-        // Google draws its own card at the top.
-        if (!google) Between { BatteryPill(live); SpeedPill(live) }
+    fun Signs() {
+        WentOnPill()
         // The drive goes on, so it is a sign and not a warning.
-        if (LocalContext.current.driving.offline.collectAsState().value) OfflinePill()
+        if (LocalContext.current.driving.offline.collectAsState().value) OfflinePill() else if (slowNetwork.collectAsState(false).value) OfflinePill("Slow network")
     }
-    Column(if (column != null) Modifier.padding(start = column.start, top = side(covered.top) + 8.dp).width(column.width) else top.width(minOf(wide - 16.dp, 480.dp)), Arrangement.spacedBy(8.dp)) {
+    @Composable
+    fun Card() =
         // Only the card counts for the camera. The pills are small and at the sides, where the road is not.
         Column(Modifier.onSizeChanged { high(it.height + with(density) { 8.dp.roundToPx() }) }) {
+            val context = LocalContext.current
+            val driving = context.driving
+            val handed by driving.handed.collectAsState()
+            val leads = driving.yielded.collectAsState().value && !live.asks && !live.atCharger && !live.arrived
             // The turns lead to the charger. The arrow to the charger itself comes when none is left, or when the car has passed it.
             val goal = live.goal().takeUnless { google || live.asks }?.takeIf { turn?.turn == null || turn.turn.type == "arrive" }
             if (goal != null) GoalCard(goal, live.missed, compact = column != null)
-            else if (turn != null) TurnCard(turn, live, Modifier, compact = column != null) else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
+            else if (turn != null) TurnCard(turn, live, Modifier, compact = column != null)
+            else if (leads) OtherLeads(handed != null, handed?.let(live::leavesMaps) == true, context::leadWithMaps, context::showMaps, driving::takeTurns)
+            else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
         }
-        if (column == null) Pills()
-    }
-    if (column != null) Column(top, Arrangement.spacedBy(8.dp)) { Pills() }
-    Column(Modifier.align(Alignment.BottomEnd).padding(end = side(covered.right) + 12.dp, bottom = side(covered.bottom) + 12.dp), Arrangement.spacedBy(8.dp), Alignment.End) {
+
+    if (column != null) Box(Modifier.padding(start = column.start, top = side(covered.top) + 8.dp).width(column.width)) { Card() }
+    AboveButtons(top.padding(bottom = side(covered.bottom) + 12.dp), above = {
+        Column(Modifier.width(minOf(wide - 16.dp, if (column == null) 480.dp else wide)), Arrangement.spacedBy(8.dp)) {
+            if (column == null) Card()
+            // Google draws its own card at the top.
+            if (!google) Between { BatteryPill(live); SpeedPill(live) }
+        }
+    }, signs = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Signs() } }) {
         if (google) BatteryPill(live)
         if (!live.asks) {
+            ShareDrive(live)
             if (!google && !live.atCharger) {
                 // One button, three views in turn: with the car, north at the top, the whole way.
                 val north = model.state.collectAsState().value.northUp
@@ -281,6 +300,32 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
         }
     }
 }
+
+/**
+ * [above] at the top, the [signs] below it, and the [buttons] from the bottom at the right, as many as have room below [above]. The first
+ * ones give way. All in one pass, because a button that moves one frame after the card lies on the speed for that frame.
+ */
+@Composable
+private fun AboveButtons(modifier: Modifier, above: @Composable () -> Unit, signs: @Composable () -> Unit, buttons: @Composable () -> Unit) =
+    Layout(listOf(above, signs, buttons), modifier.fillMaxSize()) { (first, second, third), space ->
+        val loose = space.copy(minWidth = 0, minHeight = 0)
+        val gap = 8.dp.roundToPx()
+        val top = first.map { it.measure(loose) }
+        val below = second.map { it.measure(loose) }
+        val round = third.map { it.measure(loose) }
+        val used = top.maxOf { it.height }
+        layout(space.maxWidth, space.maxHeight) {
+            top.forEach { it.placeRelative(0, 0) }
+            below.forEach { it.placeRelative(0, used + gap) }
+            var y = space.maxHeight
+            for (button in round.asReversed()) {
+                y -= button.height
+                if (y < used + gap) break
+                button.placeRelative(space.maxWidth - button.width - 4.dp.roundToPx(), y)
+                y -= gap
+            }
+        }
+    }
 
 /** The chargers of a list. More than these hide each other. */
 private fun finderPins(state: AppState): List<Pin> {
@@ -528,7 +573,15 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
     val here = live.follows(state)
     return SheetPage(
         "plan ${state.plan.id}", first = Stand.LOW,
-        head = { TopRow(plan.stops.last().name.substringBefore(','), back, { OptionsButton(pages) }) },
+        head = {
+            TopRow(plan.stops.last().name.substringBefore(','), back, {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // During a drive it is on the map.
+                    if (!here) RoundButton(R.drawable.ic_share_2, "Share", tap = askShare(state))
+                    OptionsButton(pages)
+                }
+            })
+        },
         summary = {
             if (here) DriveFacts(live)
             Messages(state, model)

@@ -15,7 +15,7 @@ If it says "Cannot reach your server", the phone is not on your home Wi-Fi, the 
 1. Tap "Where to?", search for a city, and tap it. Tap "Current position" to search for another start, or keep it and allow the location.
 2. Tap Plan. A long trip that is new can take a minute or two.
 3. Look at the stops, swipe to another plan, and open Plan options.
-4. Tap Demo. Choose "+25% use" and "100x speed", then Start demo.
+4. Tap Demo. Choose "+25% use" under Battery and "100x" under Pace, then Start demo.
 5. The car drives on the map. After a while a red warning comes, and the demo waits for you. Tap Replan.
 6. Go to your home screen while the demo runs, and wait for a warning at the top of the screen. It comes only if you allowed notifications. Tap it to go back.
 7. Tap End. Then try the demo "No dongle". The battery is now an estimate, and "Correct the battery" lets you type it.
