@@ -19,7 +19,6 @@ import yabrp.shared.api.OtherRoad
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.Position
 import yabrp.shared.api.RoadRequest
-import yabrp.shared.api.SavedSync
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.api.VehicleSummary
@@ -235,6 +234,8 @@ data class AppState(
     val early: Early? = null,
     val tripSpeed: TripSpeed? = null,
     val tripWeather: TripWeather? = null,
+    /** Saved places and trips that the server refused, by savedKey, with the reason. They are on this phone only. */
+    val onlyHere: Map<String, String> = emptyMap(),
     val loads: List<Load> = LOADS,
     /** The name of the load that is on now. */
     val loaded: String? = null,
@@ -432,7 +433,7 @@ class Model(
         val state = AppState(
             screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle), usedCars = read<List<String>>("cars used") ?: listOfNotNull(vehicle?.id),
             preferences = read<Preferences>("preferences")?.copy(weather = null, month = null) ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
-            places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
+            onlyHere = read<SavedJoin>(JOIN)?.refused.orEmpty(), places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
             loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, autoReplan = store["auto replan"] != null, speedCameras = store["speed cameras"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
         return if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }
@@ -1027,40 +1028,50 @@ class Model(
     private fun changedSaved(kind: String, name: String) {
         val join = read<SavedJoin>(JOIN) ?: SavedJoin()
         val key = savedKey(kind, name)
-        write(JOIN, join.copy(times = join.times + (key to now()), waiting = join.waiting + key))
+        write(JOIN, join.copy(waiting = join.waiting + key, raw = join.raw - key, refused = join.refused - key))
+        set { copy(onlyHere = onlyHere - key) }
+        touched += key
         joinSaved()
     }
 
     private var joining = false
 
+    /** Saved entries that changed during a join. They wait for the next one. */
+    private val touched = mutableSetOf<String>()
+
     /**
-     * Brings the saved places and trips together with the server's, by the rules of SavedRules: only when one side changed, which the stamp
+     * Brings the saved places and trips together with the server's, by the rules of SavedRules: only when one side changed, which the head
      * of the status tells. An older server keeps none, and a call that fails leaves everything on the phone for the next time.
      */
     fun joinSaved() {
-        val status = state.value.status ?: return
-        val store = status.savedStore ?: return
+        val head = state.value.status?.savedHead ?: return
         if (joining) return
         val old = read<SavedJoin>(JOIN) ?: SavedJoin()
-        val fresh = old.store != store || status.savedStamp < old.stamp
-        if (!fresh && old.waiting.isEmpty() && status.savedStamp == old.stamp) return
+        if (old.head == head && old.waiting.isEmpty()) return
         joining = true
         scope.launch {
-            val sent = outgoing(state.value, old, fresh)
-            val reply = try {
-                client().syncSaved(SavedSync(if (fresh) 0 else old.stamp, fresh, sent))
-            } catch (_: ServerException) {
-                null
+            var ask = emptySet<String>()
+            // The second round sends what the server asks for, at most once.
+            for (round in 1..2) {
+                touched.clear()
+                val join = read<SavedJoin>(JOIN) ?: SavedJoin()
+                val sync = outgoing(state.value, join, ask)
+                val reply = try {
+                    client().syncSaved(sync)
+                } catch (_: ServerException) {
+                    break
+                }
+                val (merged, next) = taking(state.value, read<SavedJoin>(JOIN) ?: join, reply, sync, touched.toSet())
+                set { copy(places = merged.places, trips = merged.trips, onlyHere = next.refused, status = status?.copy(savedHead = reply.head)) }
+                write("places", state.value.places)
+                write("trips", state.value.trips)
+                write(JOIN, next)
+                ask = reply.ask.map { savedKey(it.kind, it.name) }.toSet()
+                if (ask.isEmpty()) break
             }
             joining = false
-            if (reply == null) return@launch
-            val (merged, join) = taking(state.value, read<SavedJoin>(JOIN) ?: old, reply, sent, fresh)
-            set { copy(places = merged.places, trips = merged.trips, status = this.status?.copy(savedStamp = reply.stamp)) }
-            write("places", state.value.places)
-            write("trips", state.value.trips)
-            write(JOIN, join)
             forgetOld()
-            if (join.waiting.isNotEmpty()) joinSaved()
+            if (touched.isNotEmpty()) joinSaved()
         }
     }
 

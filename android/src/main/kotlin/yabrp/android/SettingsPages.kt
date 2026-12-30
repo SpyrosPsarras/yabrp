@@ -254,14 +254,16 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 
         Page.SAVED -> {
             if (state.places.isEmpty() && state.trips.isEmpty()) Note("None yet", "Press long on the map to save a place, or tap Save under a plan.")
+            // The server refused these, for example at 200 entries: the page does not have them.
+            if (state.onlyHere.isNotEmpty()) Note("${state.onlyHere.size} only on this phone", state.onlyHere.entries.joinToString("\n") { (key, why) -> "${key.substringAfter('/')}: $why" })
             if (state.trips.isNotEmpty()) {
                 Heading("Trips")
-                ListBox(state.trips.map { trip -> { Item(R.drawable.ic_route, trip.name, end = R.drawable.ic_trash_2, more = "Forget ${trip.name}" to { model.forgetTrip(trip.name) }) { pages.close(); model.openTrip(trip) } } })
+                ListBox(state.trips.map { trip -> { Item(R.drawable.ic_route, trip.name, second = ONLY_HERE.takeIf { _ -> savedKey("trips", trip.name) in state.onlyHere }, end = R.drawable.ic_trash_2, more = "Forget ${trip.name}" to { model.forgetTrip(trip.name) }) { pages.close(); model.openTrip(trip) } } })
             }
             if (state.places.isNotEmpty()) {
                 Heading("Places")
                 ListBox(state.places.map { (name, place) ->
-                    { Item(R.drawable.ic_bookmark, name, second = place.label.takeIf { it != name }, end = R.drawable.ic_trash_2, more = "Forget $name" to { model.forgetPlace(name) }) { pages.close(); model.openSearch(state.stops.lastIndex); model.pick(place) } }
+                    { Item(R.drawable.ic_bookmark, name, second = ONLY_HERE.takeIf { _ -> savedKey("places", name) in state.onlyHere } ?: place.label.takeIf { it != name }, end = R.drawable.ic_trash_2, more = "Forget $name" to { model.forgetPlace(name) }) { pages.close(); model.openSearch(state.stops.lastIndex); model.pick(place) } }
                 })
             }
         }
@@ -353,6 +355,8 @@ fun NetworkChoice(name: String, state: AppState, model: Model) {
     val now = when { state.preferences.favoriteNetworks.has() -> 2; state.preferences.preferredNetworks.has() -> 1; state.preferences.avoidedNetworks.has() -> -1; else -> 0 }
     Segments(name, listOf(2 to "Favorite", 1 to "Prefer", 0 to "None", -1 to "Avoid"), now) { model.setNetwork(name, if (it == 0) null else it > 0, favorite = it == 2) }
 }
+
+private const val ONLY_HERE = "Only on this phone"
 
 private const val WEATHER = "Month is the usual temperature of that month along the road, from 30 years of weather, without wind and on dry roads. Own is weather to try out. Both are only for planning this trip: a drive and a new trip use the forecast."
 

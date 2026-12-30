@@ -167,8 +167,8 @@ class YabrpClient(
     suspend fun live(planId: String, request: LiveRequest, gzip: Boolean = false): LiveReply = call("plans/$planId/live", json.encodeToString(request), gzip = gzip)
     suspend fun replan(planId: String, request: ReplanRequest, why: PlanWhy): PlanResponse = call("plans/$planId/replan?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
 
-    /** The saved places and trips that changed on the phone, for those that changed on the server. */
-    suspend fun syncSaved(sync: SavedSync): SavedSyncReply = call("saved/sync", json.encodeToString(sync))
+    /** The saved places and trips of the phone, for those of the server. In gzip: a first join can have 200 entries, and a server with them takes it. */
+    suspend fun syncSaved(sync: SavedSync): SavedSyncReply = call("saved/sync", json.encodeToString(sync), gzip = true)
 
     /** Forgets a drive with its samples. */
     suspend fun forgetDrive(id: String): Unit = call("drives/$id", method = "DELETE")

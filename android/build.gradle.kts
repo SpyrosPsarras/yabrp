@@ -47,6 +47,8 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // See SavedJoinTest.
+        unitTests.all { test -> providers.gradleProperty("savedRuns").orNull?.let { test.systemProperty("savedRuns", it) } }
     }
 }
 
