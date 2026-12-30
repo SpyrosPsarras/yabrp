@@ -485,8 +485,8 @@ fun OfflinePill(text: String = "Offline") {
 fun CameraPill(ahead: CameraAhead) {
     val metres = ((ahead.metres / 50).roundToInt() * 50).coerceAtLeast(50)
     Pill(Modifier.semantics(mergeDescendants = true) { contentDescription = "Speed camera in $metres m" }) {
-        Sign(R.drawable.ic_cctv)
-        Text("$metres m", color = LocalColours.current.text, style = Type.strong)
+        Sign(R.drawable.ic_cctv, LocalColours.current.text, 28.dp)
+        Text("$metres m", color = LocalColours.current.text, style = Type.title)
     }
 }
 

@@ -384,6 +384,33 @@ class LayoutPicturesTest {
     @Test @Config(qualifiers = "w609dp-h274dp-land-420dpi", fontScale = 2.0f)
     fun `lower than any phone, with the largest letters`() { prefix = "land-609x274-largest-"; bars = true; walk(setOf("far", "lanes", "then")) }
 
+    /** A speed camera 400 m ahead, on a road without a turn and with one far away. */
+    private fun camera(look: yabrp.android.Look = yabrp.android.Look.DARK) {
+        val place = at(7.0)
+        val watched = plan.copy(plan = plan.plan.copy(cameras = listOf(yabrp.shared.plan.SpeedCamera(7_000.0, place.lat, place.lon))))
+        open()
+        app.model.setLook(look)
+        app.model.setSpeedCameras(true)
+        driving.begin(watched, activity = null)
+        for (km in listOf(3.0, 4.0, 5.0, 6.0, 6.6)) goTo(km)
+        turn(far, 9_000.0, follow = "E 6")
+        repeat(3) { page() }
+        assertTrue("${driving.camera.value}", driving.camera.value != null)
+        picture("11-camera")
+    }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    fun `a speed camera`() { prefix = "port-360x640-"; bars = true; camera() }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    fun `a speed camera by day`() { prefix = "port-360x640-light-"; bars = true; camera(yabrp.android.Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `a speed camera with the largest letters`() { prefix = "port-360x640-largest-"; bars = true; camera() }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `a speed camera in landscape`() { prefix = "land-640x360-"; camera() }
+
     private companion object {
         const val CHARGER_KM = 20.0
 
