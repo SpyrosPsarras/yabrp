@@ -449,7 +449,7 @@ The app keeps its own copy on the phone, so they work without a server, and join
 | Older server | without `savedHead` the app does not ask and keeps its own |
 | Size | in gzip, so a first join of 200 entries is far below the 100 KB of a request |
 | Across | a place has label, position, Google's `placeId` and `googleMs`, a charger and the wishes. The page knows only the ID of a charger, and the phone then shows its power as unknown. A time to leave belongs to one day and stays where it was set. The phone's own position travels as a place without a position |
-| Google | each side takes a position from Google away after 29 days. The server does it without a new version, so it does not wake the phone |
+| Google | each side takes a position from Google away after 29 days. The server does it without a new version, so it does not wake the phone. A copy without the position is the same place as one with it, so it never doubles |
 
 `SavedJoinTest` drives three phones with wrong clocks and the page at random: changes, deletions, joins, lost networks and answers, restarts and a server from a backup. A value may go only when somebody who had it changed or deleted its entry, and at the end the phones and the server have the same. 40 runs go with the tests, `-PsavedRuns=1..1000` more, and a failure names its seed.
 

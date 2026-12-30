@@ -1,6 +1,7 @@
 package yabrp.shared.api
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -87,5 +88,24 @@ class SavedRulesTest {
         join("Home (phone)" to "B")
         join("Home (phone)" to "C")
         assertEquals(mapOf("Home" to "A", "Home (phone)" to "B", "Home (phone 2)" to "C"), labels())
+    }
+
+    @Test
+    fun `a place from Google without its position after 29 days is the same place, and does not double`() {
+        val found = Json.parseToJsonElement("""{"label":"Found","lat":60.0,"lon":10.0,"placeId":"g1","googleMs":5}""")
+        val stripped = Json.parseToJsonElement("""{"label":"Found","googleMs":5}""")
+        for ((kind, server, phone) in listOf(Triple("places", found, stripped), Triple("places", stripped, found), Triple("trips", JsonArray(listOf(found)), JsonArray(listOf(stripped))))) {
+            book.clear()
+            sync(SavedChange(kind, "Found", server))
+            // A phone with the other copy, whose version the server does not know, as after a backup.
+            sync(SavedChange(kind, "Found", phone, "unknown"))
+            sync(SavedChange(kind, "Other name", phone))
+            assertEquals(listOf("Found", "Other name"), book.values.filter { it.value != null }.map { it.name }.sorted(), kind)
+        }
+        // Another place from Google is another value.
+        book.clear()
+        sync(SavedChange("places", "Found", found))
+        sync(SavedChange("places", "Found", Json.parseToJsonElement("""{"label":"Found","googleMs":6}"""), "unknown"))
+        assertEquals(true, "places" to "Found (phone)" in book)
     }
 }

@@ -1,7 +1,9 @@
 package yabrp.shared.api
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 /** Home, Work and bookmarks, and saved trips, as the page wrote them. The newest first. */
 @Serializable
@@ -61,6 +63,15 @@ object SavedRules {
     const val FULL = "There are $MOST_LIVE saved places and trips. Forget some first"
     private val PHONE = Regex(" \\(phone( \\d+)?\\)$")
 
+    /** A place from Google loses its position after 29 days, on each side by itself. Without it, it is still the same place. */
+    fun same(a: JsonElement?, b: JsonElement?) = a == b || a != null && b != null && withoutGoogle(a) == withoutGoogle(b)
+
+    private fun withoutGoogle(value: JsonElement): JsonElement = when (value) {
+        is JsonArray -> JsonArray(value.map(::withoutGoogle))
+        is JsonObject -> if ("googleMs" in value) JsonObject(value - setOf("lat", "lon", "placeId")) else value
+        else -> value
+    }
+
     private fun root(name: String) = generateSequence(name) { PHONE.find(it)?.let { found -> it.removeRange(found.range) } }.last()
 
     /** A copy cuts a long name, so two names belong together when their beginning is the same. */
@@ -95,9 +106,9 @@ object SavedRules {
             // "Home (phone)" belongs to Home. Its copies are "Home (phone 2)" and so on, never "Home (phone) (phone)".
             val root = root(change.name)
             val copies = (1..now.size + 1).map { n -> " (phone${if (n == 1) "" else " $n"})".let { tail -> root.take(LONGEST_NAME - tail.length) + tail } }
-            val twins = now.values.filter { it.kind == change.kind && it.value == value && it.name != change.name && family(it.name) == family(change.name) }
+            val twins = now.values.filter { it.kind == change.kind && same(it.value, value) && it.name != change.name && family(it.name) == family(change.name) }
             val target = when {
-                row?.value == value -> null
+                same(row?.value, value) -> null
                 // The phone's own entry gets the value, and a copy of it elsewhere goes: it is here now.
                 same -> change.name
                 // The server has this value already under a name of this family, for example from a join whose answer got lost, or from another phone.
