@@ -37,6 +37,7 @@ import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter
 import yabrp.android.MainActivity
 import yabrp.android.RouteSketch
+import yabrp.android.percent
 import yabrp.shared.api.LiveSample
 import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.Turn
@@ -141,6 +142,10 @@ class LayoutPicturesTest {
             assertTrue("$prefix$name: ${text(node)} ends at ${line.getLineRight(0)} of ${line.size.width}", line.getLineRight(0) <= line.size.width + 1)
         }
         buttonsClear(name)
+        // The battery on arrival, in the sheet that is low.
+        val arrival = state.ahead.firstOrNull()?.takeIf { stand() == "low" && state.goal() == null && !state.asks }?.let { percent(it.arrivalPercent) } ?: return
+        val shown = all.filter { text(it) == arrival }
+        assertTrue("$prefix$name: $arrival on arrival is cut", shown.isEmpty() || shown.any { it.boundsInRoot.height >= it.size.height - 1 })
     }
 
     /** How many round buttons are on the map, all of them below the speed. One without room is not placed. */
@@ -205,8 +210,8 @@ class LayoutPicturesTest {
         goTo(2.9, 0f, 2.0)
         for (km in listOf(3.0, 4.0, 5.0)) goTo(km)
         if (wanted("far")) { turn(far, 9_000.0, follow = "E 6"); picture("1-far") }
-        if (wanted("lanes")) { turn(lanes, 450.0); picture("2-lanes") }
-        if (wanted("then")) { turn(left, 180.0, then = right); picture("3-then") }
+        if (wanted("lanes")) { turn(lanes, 450.0); repeat(3) { page() }; picture("2-lanes") }
+        if (wanted("then")) { turn(left, 180.0, then = right); repeat(3) { page() }; picture("3-then") }
         if (wanted("maps")) {
             turn(null, 0.0)
             driving.handOver(state.ahead.map { ahead -> plan.plan.stops[ahead.index].let { LatLon(it.lat, it.lon) } })
@@ -353,6 +358,10 @@ class LayoutPicturesTest {
     /** As the phone of the automatic walks, 720 x 1600 pixels with 420 dpi. */
     @Test @Config(qualifiers = "w274dp-h609dp-420dpi")
     fun `narrower than any phone`() { prefix = "port-274x609-"; bars = true; walk(setOf("far", "lanes", "then", "charger")) }
+
+    /** As the automatic walk with the largest letters. The rows that have no room give way, and none is cut. */
+    @Test @Config(qualifiers = "w609dp-h274dp-land-420dpi", fontScale = 2.0f)
+    fun `lower than any phone, with the largest letters`() { prefix = "land-609x274-largest-"; bars = true; walk(setOf("far", "lanes", "then")) }
 
     private companion object {
         const val CHARGER_KM = 20.0

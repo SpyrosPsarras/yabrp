@@ -91,6 +91,9 @@ val LocalColumnRoom = androidx.compose.runtime.compositionLocalOf<Dp?> { null }
 val ONE_ROW = 156.dp
 val TWO_ROWS = 196.dp
 
+/** What the two buttons take of that. */
+val BUTTONS = 60.dp
+
 /** About a third of the screen, as a turn card needs it, and more with large letters. */
 fun driveColumnWidth(screen: Dp, fontScale: Float) = (screen / 3 * fontScale.coerceIn(1f, 1.3f)).coerceIn(240.dp, 360.dp)
 

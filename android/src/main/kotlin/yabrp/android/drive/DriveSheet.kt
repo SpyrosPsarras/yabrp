@@ -55,6 +55,7 @@ import yabrp.android.Heading
 import yabrp.android.Item
 import yabrp.android.ListBox
 import yabrp.android.LocalColours
+import yabrp.android.BUTTONS
 import yabrp.android.LocalColumnRoom
 import yabrp.android.ONE_ROW
 import yabrp.android.TWO_ROWS
@@ -125,12 +126,13 @@ private fun OnTheWay(live: DriveState) = SmallScreen { Column(Modifier.fillMaxWi
     val looking = live.looksForRoad
     if (looking) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 6.dp).semantics { contentDescription = "Looking for a new road" }, color = c.muted)
     // Near a charger its buttons come first. The card above has the charger and how far it is, so these rows give way when the room is small.
-    val room = LocalColumnRoom.current?.takeIf { live.goal() != null }
-    if (room != null && room < ONE_ROW) return@Column
+    val room = LocalColumnRoom.current
+    val near = live.goal() != null
+    if (room != null && room < if (near) ONE_ROW else ONE_ROW - BUTTONS) return@Column
     Column(Modifier.alpha(if (looking) 0.5f else 1f)) {
         val minutes = live.minutesToNext()
         val now = System.currentTimeMillis()
-        if (room == null || room >= TWO_ROWS) Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
+        if (room == null || room >= if (near) TWO_ROWS else TWO_ROWS - BUTTONS) Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
         Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
             // The card has the name when the charger is near. Then its plugs are here.
