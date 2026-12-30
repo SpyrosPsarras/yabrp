@@ -374,7 +374,7 @@ The planner guesses the way to a charger from its distance to the road. The sear
 
 - One request has up to 30 chargers: those of the plan and those near them. Each comes with a place on the road 10 km before and after it. The free table service answers too seldom for this.
 - The request needs `continue_straight=false`. The places overlap, and without turning round a charger beside the road can look 13 km away.
-- With it the road can also turn round at a charger, because the car stops there. It cannot do so on a motorway or another road with one direction. In 36 trips with 152 stops, 92 begin with a turn at the charger: 63 on its own ground, 14 on a small street, and 15 on a road where the charger lies closer to the road than to its car park.
+- With it the road can also turn round at a charger, because the car stops there. It cannot do so on a motorway or another road with one direction. In 36 trips with 152 stops, 92 begin with a turn at the charger: 63 on its own ground, 14 on a small street, and 15, at 7 stations, on a road for more than 30 km/h. There the map place of the charger is probably closer to the road than to the car park.
 - It asks until the best plan has no guess in it: at most 6 requests for a plan, and 1 for a replan. Google's routes do not have this.
 - The answers also correct the guesses for the others, by how much the guesses were too short on average.
 
