@@ -66,7 +66,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 38 | Weather: forecast, season or typed in | forecast Premium, others free | app | Have. The season is a month: its usual temperature along the road, from 30 years of weather. Typed weather and the month are for one trip and only for planning. Such a plan says which weather it has, and has "Use the forecast" instead of Start drive | | | |
 | 39 | Live traffic | Premium | help | With Google's routes | | | key |
 | 40 | Share: link, live drive, other map app, Excel, calendar | free | app (list) | Have: the plan or the rest of a drive as text, a link to the plan, Google Maps with the stops that are left, and the calendar. The web page has the same for a plan, the calendar as a file, and a link that opens the trip | A live drive that somebody else can follow. Left out for now: the server keeps no position of a drive on purpose, and this needs one, with its own yes and end | M | |
-| 41 | Save plans, home, work, bookmarks | account | app (asks for login) | Home, Work, bookmarks and trips: on the phone in the app, on the server for the page | The app shares them with the server | S | |
+| 41 | Save plans, home, work, bookmarks | account | app (asks for login) | Home, Work, bookmarks and trips, on the phone and on the server, shared by the app and the page | | | |
 | 42 | Ferry: long press on a ferry line adds it | free | help | Ferry as an own step, with and without it compared | Not planned: choose a ferry by hand. The road server chooses the ferries. A stop at the port, or Avoid ferries, decides it | | |
 | 43 | Battery chart and table | free | web | Have. We did not find them in ABRP's app | | | |
 
@@ -139,7 +139,7 @@ All seen in the app:
 
 Every other row above is done.
 
-- **No new data, still open:** #40 a live drive for others, #41 the app with the server's places, #63 sharing between users, #69 languages and miles, and the small rests in #1, #4, #13 and #67.
+- **No new data, still open:** #40 a live drive for others, #63 sharing between users, #69 languages and miles, and the small rests in #1, #4, #13 and #67.
 - **New data:** #44 free plugs first, because every ABRP user looks for the green "5/6". Then #45, #18, #48, #52, #59.
 - **A real car:** #22, #25, #54, #55.
 - **Only the page:** consumption and charge stops on the page of a drive (#61).

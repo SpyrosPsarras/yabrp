@@ -303,7 +303,7 @@ fun spotPage(state: AppState, model: Model): SheetPage {
             WideButton("Chargers nearby", icon = R.drawable.ic_zap) { model.openNear(spot) }
             Heading("Save as")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val name = spot.label.substringBefore(',')
+                val name = cut(spot.label.substringBefore(','), 60)
                 for ((key, icon) in listOf("Home" to R.drawable.ic_house, "Work" to R.drawable.ic_briefcase, name to R.drawable.ic_bookmark)) {
                     val saved = state.places[key]?.let { it.lat == spot.lat && it.lon == spot.lon } == true
                     SignChip(icon, if (key == name) "Bookmark" else key, on = saved) { if (saved) model.forgetPlace(key) else model.savePlace(key, spot) }

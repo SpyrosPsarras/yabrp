@@ -19,6 +19,7 @@ import yabrp.shared.api.OtherRoad
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.Position
 import yabrp.shared.api.RoadRequest
+import yabrp.shared.api.SavedSync
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.api.VehicleSummary
@@ -532,6 +533,7 @@ class Model(
                 val status = client().status()
                 store["key"] = status.androidKey
                 set { copy(status = status, mapKey = useKey(status.androidKey), error = null) }
+                joinSaved()
                 syncCar()
                 findLost()
             } catch (e: ServerException) {
@@ -562,6 +564,7 @@ class Model(
         store["key"] = status.androidKey
         if (vehicle == null) store["vehicle"] = null
         set { copy(screen = Screen.CAR, server = url, connected = true, codeRefused = false, status = status, mapKey = useKey(status.androidKey), vehicles = vehicles, vehicle = vehicle) }
+        joinSaved()
     }
 
     fun setLook(look: Look) {
@@ -996,18 +999,62 @@ class Model(
     fun savePlace(name: String, place: Place) {
         set { copy(places = places + (name to place.copy(wish = StopWish()))) }
         write("places", state.value.places)
+        changedSaved("places", name)
     }
 
     fun forgetPlace(name: String) {
         set { copy(places = places - name) }
         write("places", state.value.places)
+        changedSaved("places", name)
     }
 
     fun saveTrip() {
         val now = state.value
-        val name = "${now.stops.first()?.label?.substringBefore(',')} to ${now.stops.last()?.label?.substringBefore(',')}"
+        val name = "${cut(now.stops.first()?.label?.substringBefore(',').orEmpty(), 28)} to ${cut(now.stops.last()?.label?.substringBefore(',').orEmpty(), 28)}"
         set { copy(trips = listOf(SavedTrip(name, stops)) + trips.filter { it.name != name }) }
         write("trips", state.value.trips)
+        changedSaved("trips", name)
+    }
+
+    /** It waits for the next join with the server, which is now when the server can. */
+    private fun changedSaved(kind: String, name: String) {
+        val join = read<SavedJoin>(JOIN) ?: SavedJoin()
+        val key = savedKey(kind, name)
+        write(JOIN, join.copy(times = join.times + (key to now()), waiting = join.waiting + key))
+        joinSaved()
+    }
+
+    private var joining = false
+
+    /**
+     * Brings the saved places and trips together with the server's, by the rules of SavedRules: only when one side changed, which the stamp
+     * of the status tells. An older server keeps none, and a call that fails leaves everything on the phone for the next time.
+     */
+    fun joinSaved() {
+        val status = state.value.status ?: return
+        val store = status.savedStore ?: return
+        if (joining) return
+        val old = read<SavedJoin>(JOIN) ?: SavedJoin()
+        val fresh = old.store != store || status.savedStamp < old.stamp
+        if (!fresh && old.waiting.isEmpty() && status.savedStamp == old.stamp) return
+        joining = true
+        scope.launch {
+            val sent = outgoing(state.value, old, fresh)
+            val reply = try {
+                client().syncSaved(SavedSync(if (fresh) 0 else old.stamp, fresh, sent))
+            } catch (_: ServerException) {
+                null
+            }
+            joining = false
+            if (reply == null) return@launch
+            val (merged, join) = taking(state.value, read<SavedJoin>(JOIN) ?: old, reply, sent, fresh)
+            set { copy(places = merged.places, trips = merged.trips, status = this.status?.copy(savedStamp = reply.stamp)) }
+            write("places", state.value.places)
+            write("trips", state.value.trips)
+            write(JOIN, join)
+            forgetOld()
+            if (join.waiting.isNotEmpty()) joinSaved()
+        }
     }
 
     /** Plans this trip again with a maximum speed, or without one. The settings stay. */
@@ -1054,6 +1101,7 @@ class Model(
     fun forgetTrip(name: String) {
         set { copy(trips = trips.filter { it.name != name }) }
         write("trips", state.value.trips)
+        changedSaved("trips", name)
     }
 
     /** Lost positions are looked up when the server answers. Until then the trip has a gap, and Plan asks for the place. */
@@ -1180,6 +1228,7 @@ class Model(
         const val SLOW = "A new long trip can take a minute or two."
         const val FAST_KW = 50.0
         const val KEEP_MS = 29 * 86_400_000L
+        const val JOIN = "saved join"
         const val ALONG_M = 3_000.0
         const val MOST_DRIVES = 150
         const val LOWEST = 3.0

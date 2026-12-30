@@ -31,6 +31,8 @@ import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
+import yabrp.shared.api.SavedSync
+import yabrp.shared.api.SavedSyncReply
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.ShareLink
@@ -164,6 +166,9 @@ class YabrpClient(
     /** [gzip] only to a server that said it takes it, with [LiveReply.nextS]. */
     suspend fun live(planId: String, request: LiveRequest, gzip: Boolean = false): LiveReply = call("plans/$planId/live", json.encodeToString(request), gzip = gzip)
     suspend fun replan(planId: String, request: ReplanRequest, why: PlanWhy): PlanResponse = call("plans/$planId/replan?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
+
+    /** The saved places and trips that changed on the phone, for those that changed on the server. */
+    suspend fun syncSaved(sync: SavedSync): SavedSyncReply = call("saved/sync", json.encodeToString(sync))
 
     /** Forgets a drive with its samples. */
     suspend fun forgetDrive(id: String): Unit = call("drives/$id", method = "DELETE")
