@@ -4,7 +4,7 @@ const phone = matchMedia('(max-width: 800px)'), deviceDark = matchMedia('(prefer
 // What the browser remembers. The numbers are the defaults of PlanRequest.
 const usual = {
   minArrivalChargerPercent: 10, minArrivalDestinationPercent: 10, maxChargePercent: 100, chargeStops: 'optimal', minChargerKw: 0,
-  favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, avoidSinglePlug: true, weather: null, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
+  favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, avoidSinglePlug: true, weather: null, month: null, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
 }
 const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
@@ -493,12 +493,19 @@ const routingPage = () => ({
     ...weatherCards(),
   ],
 })
-/** The forecast, or weather to try out. */
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** The forecast, the usual weather of a month, or weather to try out. */
 function weatherCards() {
-  const { weather } = kept.settings, change = part => { kept.settings.weather = { ...kept.settings.weather, ...part } }
+  const { weather, month } = kept.settings, change = part => { kept.settings.weather = { ...kept.settings.weather, ...part } }
   return [
     h('h2', {}, 'Weather'),
-    segments('Weather', [[false, 'Forecast'], [true, 'Try my own']], !!weather, own => { kept.settings.weather = own ? { temperatureC: 0, headWindMs: 0, rain: false } : null; setTimeout(drawDialog) }),
+    segments('Weather', [['forecast', 'Forecast'], ['month', 'Month'], ['own', 'Own']], weather ? 'own' : month ? 'month' : 'forecast', how => {
+      kept.settings.weather = how === 'own' ? { temperatureC: 0, headWindMs: 0, rain: false } : null
+      kept.settings.month = how === 'month' ? new Date().getMonth() + 1 : null
+      setTimeout(drawDialog)
+    }),
+    month && h('div', { style: 'margin-top: 12px' }, card(slider('Month', month, { min: 1, max: 12, text: v => MONTHS[v - 1] }, set('month'))),
+      note('For planning only', 'The usual temperature of this month along the road, from 30 years of weather. No wind, dry roads. During a drive yabrp uses the forecast.')),
     weather && h('div', { style: 'margin-top: 12px' }, card(
       slider('Temperature', weather.temperatureC, { min: -30, max: 40, text: v => `${v} °C` }, temperatureC => change({ temperatureC })),
       slider('Wind', weather.headWindMs, { min: -20, max: 20, text: v => v ? `${Math.abs(v)} m/s ${v > 0 ? 'against you' : 'behind you'}` : 'None' }, headWindMs => change({ headWindMs })),

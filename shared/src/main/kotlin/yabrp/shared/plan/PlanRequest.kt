@@ -108,6 +108,8 @@ data class Preferences(
     val avoidFerries: Boolean = false,
     /** Null asks for the forecast. */
     val weather: FixedWeather? = null,
+    /** 1 to 12: the usual weather of that month along the road, instead of the forecast. Like [weather], only for planning. */
+    val month: Int? = null,
 ) {
     init {
         require(minArrivalChargerPercent in 0.0..100.0 && minArrivalDestinationPercent in 0.0..100.0) { "A minimum arrival must be 0 to 100%" }
@@ -116,6 +118,7 @@ data class Preferences(
         require(speedPercent in 10.0..200.0) { "The speed factor must be 10 to 200%" }
         require(excludedChargers.size <= 500 && minPlugs in 1..100) { "Too many excluded chargers, or an impossible number of plugs" }
         require(maxSpeedKmh == null || maxSpeedKmh in 10.0..300.0) { "The maximum speed must be 10 to 300 km/h" }
+        require(month == null || month in 1..12 && weather == null) { "The month must be 1 to 12, and not with typed weather" }
     }
 }
 

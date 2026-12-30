@@ -603,6 +603,11 @@ class Planner(
                 forecast = listOf(track.points.first() to Weather(wish.temperatureC, wish.headWindMs, Double.NaN, if (wish.rain) 1.0 else 0.0))
                 return
             }
+            preferences.month?.takeIf { replan == null }?.let { month ->
+                weatherNote = "This plan uses the usual weather of ${Climate.name(month)}"
+                forecast = Climate.usual(track, month)
+                return
+            }
             val new = ask { weather.along(track, 0, start) { standingS(track, it) } }
             val known = new ?: replan?.road?.forecast
             weatherIncluded = known != null

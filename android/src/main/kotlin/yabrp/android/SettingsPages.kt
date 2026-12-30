@@ -54,9 +54,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.Month
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.util.Locale
 import yabrp.android.drive.DongleSettings
 import yabrp.android.drive.BatteryTestPage
@@ -330,11 +333,18 @@ fun NetworkChoice(name: String, state: AppState, model: Model) {
     Segments(name, listOf(2 to "Favorite", 1 to "Prefer", 0 to "None", -1 to "Avoid"), now) { model.setNetwork(name, if (it == 0) null else it > 0, favorite = it == 2) }
 }
 
-/** The forecast, or weather to try out. On the road yabrp always uses the forecast. */
+/** The forecast, the usual weather of a month, or weather to try out. On the road yabrp always uses the forecast. */
 @Composable
 private fun Weather(state: AppState, model: Model) {
     val wish = state.preferences.weather
-    Segments("Weather", listOf(false to "Forecast", true to "Try my own"), wish != null) { model.prefer { copy(weather = if (it) FixedWeather(0.0) else null) } }
+    val month = state.preferences.month
+    Segments("Weather", listOf(0 to "Forecast", 1 to "Month", 2 to "Own"), if (wish != null) 2 else if (month != null) 1 else 0) {
+        model.prefer { copy(weather = FixedWeather(0.0).takeIf { _ -> it == 2 }, month = LocalDate.now().monthValue.takeIf { _ -> it == 1 }) }
+    }
+    if (month != null) {
+        SlideRow("Month", month, 1..12, text = { Month.of(it).getDisplayName(TextStyle.SHORT, Locale.ENGLISH) }) { model.prefer { copy(month = it) } }
+        Note("For planning only", "The usual temperature of this month along the road, from 30 years of weather. No wind, dry roads. During a drive yabrp uses the forecast.")
+    }
     if (wish == null) return
     CardBox {
         SlideRow("Temperature", wish.temperatureC.roundToInt(), -30..40, text = { "$it °C" }) { model.prefer { copy(weather = wish.copy(temperatureC = it.toDouble())) } }

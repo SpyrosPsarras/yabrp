@@ -37,17 +37,21 @@ internal object Climate {
     }
 
     /** At the same 20 places as a forecast. */
-    fun along(track: Track, start: Instant): List<Pair<LatLon, Weather>> {
-        val month = month(start)
-        return track.weatherSamples(0).map { i ->
-            val from = minOf(i, track.points.lastIndex - 1)
-            val heading = headingDeg(track.points[from], track.points[from + 1])
-            track.points[i] to Weather(meanC(track.points[i], month) - COLDER_C.toDouble(), HEAD_WIND_MS, heading, 0.0)
-        }
+    fun along(track: Track, start: Instant) = along(track, month(start), COLDER_C, HEAD_WIND_MS)
+
+    /** The mean of the month, without wind or rain, for a user who wants to try another season. */
+    fun usual(track: Track, month: Int) = along(track, month, 0, 0.0)
+
+    private fun along(track: Track, month: Int, colderC: Int, windMs: Double) = track.weatherSamples(0).map { i ->
+        val from = minOf(i, track.points.lastIndex - 1)
+        val heading = headingDeg(track.points[from], track.points[from + 1])
+        track.points[i] to Weather(meanC(track.points[i], month) - colderC.toDouble(), windMs, heading, 0.0)
     }
 
     fun note(start: Instant) = "There is no weather forecast. This plan is careful: " +
-        "$COLDER_C °C colder than usual in ${java.time.Month.of(month(start)).getDisplayName(TextStyle.FULL, Locale.ENGLISH)}, with a light head wind"
+        "$COLDER_C °C colder than usual in ${name(month(start))}, with a light head wind"
+
+    fun name(month: Int): String = java.time.Month.of(month).getDisplayName(TextStyle.FULL, Locale.ENGLISH)
 
     private fun month(time: Instant) = time.atZone(ZoneOffset.UTC).monthValue
 }
