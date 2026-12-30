@@ -31,7 +31,6 @@ import io.ktor.server.routing.routing
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -130,7 +129,7 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     background.launch { refreshChargers(env, dataDir, store, client) }
     // A place from Google loses its position after 29 days, also when nobody opens it.
-    background.launch { while (true) { SavedPlaces(database, System::currentTimeMillis).forgetGoogle(); delay(1.hours) } }
+    background.launch { SavedPlaces(database, System::currentTimeMillis).keepForgetting(1.hours) }
     val chargers = RoadChargers(store, background, plugs = freePlugs(env, client, background) { store.countries().keys }) { loadCountry(it, env, client, dataDir, store) }
     // After the chargers of a country, its tunnels and bridges.
     val files = FileStore(dataDir.resolve("files"), listOf(STRUCTURE_FILES, PLACE_FILES))

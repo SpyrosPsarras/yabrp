@@ -8,7 +8,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.coroutines.delay
+import org.slf4j.LoggerFactory
 import yabrp.server.db.Database
+import java.sql.SQLException
+import kotlin.time.Duration
 import yabrp.shared.api.Saved
 import yabrp.shared.api.SavedItem
 
@@ -16,6 +20,8 @@ import yabrp.shared.api.SavedItem
 private const val GOOGLE_KEEP_MS = 29 * 86_400_000L
 private const val MOST = 200
 private const val MOST_CHARACTERS = 32_000
+
+private val log = LoggerFactory.getLogger("yabrp.server.saved")
 
 enum class SavedKind { PLACES, TRIPS }
 
@@ -62,6 +68,18 @@ class SavedPlaces(private val database: Database, private val clock: () -> Long)
     /** False when there is none of this name. */
     fun forget(kind: SavedKind, name: String): Boolean = database.transaction { db ->
         db.prepareStatement("DELETE FROM saved WHERE kind = ? AND name = ?").use { it.setString(1, kind.name); it.setString(2, name); it.executeUpdate() } > 0
+    }
+
+    /** [forgetGoogle] for ever. A database that fails once, for example a full disk, is asked again the next time. */
+    suspend fun keepForgetting(every: Duration) {
+        while (true) {
+            try {
+                forgetGoogle()
+            } catch (e: SQLException) {
+                log.error("Old positions from Google are not forgotten yet", e)
+            }
+            delay(every)
+        }
     }
 
     /** Takes away the positions from Google that are older than 29 days. The label stays, so the user can search for it again. */

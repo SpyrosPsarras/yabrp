@@ -10,6 +10,11 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -17,13 +22,19 @@ import org.junit.jupiter.api.io.TempDir
 import yabrp.server.db.Database
 import yabrp.server.db.migrate
 import yabrp.server.module
+import yabrp.server.plans.SavedKind
+import yabrp.server.plans.SavedPlaces
 import yabrp.shared.api.Saved
+import yabrp.shared.api.SavedItem
 import java.nio.file.Path
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /** Home, Work and saved trips of the page, on the server. */
 class SavedApiTest {
@@ -74,6 +85,20 @@ class SavedApiTest {
             "cars" to """{"name":"Car","value":{"label":"A","lat":1,"lon":2}}""",
         )) assertTrue(save(kind, body).status.value in 400..404, body)
         assertEquals(Saved(), saved())
+    }
+
+    @Test
+    fun `the hourly forgetting goes on after a database error`() = runBlocking {
+        // The table comes only later, so the first rounds fail.
+        val late = Database(dir.resolve("late.db"))
+        val places = SavedPlaces(late) { now.toEpochMilli() }
+        val forgetting = launch(Dispatchers.IO) { places.keepForgetting(20.milliseconds) }
+        delay(200)
+        late.migrate()
+        places.put(SavedKind.PLACES, SavedItem("Home", Json.parseToJsonElement("""{"label":"Found","lat":59.9,"lon":10.7,"googleMs":0}""")))
+        val gone = withTimeoutOrNull(10.seconds) { while ("lat" in late.read { db -> db.createStatement().use { it.executeQuery("SELECT value FROM saved").use { row -> row.next(); row.getString(1) } } }) delay(20) }
+        forgetting.cancel()
+        assertNotNull(gone, "the position is still there")
     }
 
     @Test
