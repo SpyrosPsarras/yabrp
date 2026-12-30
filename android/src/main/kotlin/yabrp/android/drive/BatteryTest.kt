@@ -39,6 +39,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import yabrp.android.App
 import yabrp.android.MainActivity
+import yabrp.android.MapFrames
+import yabrp.android.MapThrift
 import yabrp.android.R
 import yabrp.android.ServerException
 import yabrp.shared.plan.PlanRequest
@@ -95,7 +97,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
     class Reading(
         val elapsedMs: Long, val chargeUah: Long, val currentUa: Long, val voltageMv: Int, val tempDeciC: Int, val level: Int, val plugged: Int,
         val screenOn: Boolean, val yabrpShows: Boolean, val brightness: Int, val rxBytes: Long, val txBytes: Long, val cpuMs: Long,
-        val phoneRxBytes: Long, val phoneTxBytes: Long, val audio: Boolean, val health: Health?,
+        val phoneRxBytes: Long, val phoneTxBytes: Long, val audio: Boolean, val health: Health?, val mapFrames: Long,
     )
 
     /** Android's own count for yabrp alone, from its battery statistics: estimated mA·ms of the CPU and the radios, GPS and wake lock time. */
@@ -141,7 +143,12 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
 
     private fun trip(): JsonObject = Json.parseToJsonElement(app.assets.open(DRIVE_FILE).bufferedReader().useLines { lines -> lines.first { it.startsWith("# trip ") }.removePrefix("# trip ") }).jsonObject
 
-    fun start(zeroMinutes: Int, backgroundMinutes: Int) {
+    fun start(zeroMinutes: Int, backgroundMinutes: Int) = launch { run(zeroMinutes * 60_000L, backgroundMinutes * 60_000L) }
+
+    /** The settings of [MapThrift] side by side: 5 minutes each on the E6 at 84 to 113 km/h, in an order that is new each time. */
+    fun compare() = launch { runCompare() }
+
+    private fun launch(test: suspend () -> Unit) {
         if (running) return
         parts.clear()
         result.value = null
@@ -149,7 +156,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         job = scope.launch {
             var done = false
             try {
-                run(zeroMinutes * 60_000L, backgroundMinutes * 60_000L)
+                test()
                 status.value = "Done."
                 done = true
             } catch (e: ServerException) {
@@ -171,6 +178,42 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
 
     fun stop() {
         job?.cancel()
+    }
+
+    private suspend fun runCompare() {
+        val all = drive() ?: return run { status.value = "This build has no standard drive." }
+        val seconds = all.filter { it.t in COMPARE_FROM until COMPARE_FROM + COMPARE.size * COMPARE_S }
+        val order = COMPARE.shuffled()
+        val before = MapThrift.lessData to MapThrift.calmFrames
+        tell("The comparison runs for about ${COMPARE.size * COMPARE_S / 60 + 1} minutes. Keep yabrp on the screen and leave the phone lying still.")
+        status.value = "Planning the standard drive."
+        val response = plan()
+        planId = response.id
+        var part: Part? = null
+        try {
+            driving.replay(response, seconds) { second ->
+                val index = ((second.t - COMPARE_FROM) / COMPARE_S).coerceIn(0, order.lastIndex)
+                val (name, less, calm) = order[index]
+                if (part?.name == "compare: $name") return@replay
+                part?.let { it.readings += read(health = true); parts += it }
+                MapThrift.lessData = less
+                MapThrift.calmFrames = calm
+                status.value = "Comparing: $name (${index + 1} of ${order.size})."
+                marker.edit().putString("part", name).apply()
+                part = Part("compare: $name", "screen on, yabrp shown").also { it.readings += read(health = true) }
+            }
+            if (!driving.replaying) throw ServerException("NO_DRIVE", driving.live.state.value.message ?: "The drive did not start.")
+            while (driving.replaying) {
+                delay(SAMPLE_MS)
+                part?.readings?.add(read())
+            }
+            part?.let { it.readings += read(health = true); parts += it }
+            driving.end()
+        } finally {
+            MapThrift.lessData = before.first
+            MapThrift.calmFrames = before.second
+        }
+        tell("The comparison is done. The result is on the screen.")
     }
 
     private suspend fun run(zeroMs: Long, backgroundMs: Long) {
@@ -303,7 +346,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
             sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1, sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) ?: -1,
             power.isInteractive, driving.shows, runCatching { Settings.System.getInt(app.contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrDefault(-1),
             TrafficStats.getUidRxBytes(uid), TrafficStats.getUidTxBytes(uid), Process.getElapsedCpuTime(),
-            TrafficStats.getTotalRxBytes(), TrafficStats.getTotalTxBytes(), audio?.isMusicActive == true, if (health) health() else null,
+            TrafficStats.getTotalRxBytes(), TrafficStats.getTotalTxBytes(), audio?.isMusicActive == true, if (health) health() else null, MapFrames.phone,
         )
     }
 
@@ -316,7 +359,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         appendLine("# smallest step of the charge counter seen: ${stepUah ?: "none"} µAh")
         appendLine("# charge_used_mAh is the whole phone. android_* is Android's own estimate for yabrp alone, also with other apps open. disturbed says what an app can see of the rest.")
         appendLine("part,wants,minutes,charge_used_mAh,mA_from_counter,mA_mean_current_now,needed_minutes_for_5pct,screen_on_share,yabrp_shown_share,brightness,temp_start_C,temp_end_C,level_start,level_end,plugged,rx_bytes,tx_bytes,app_cpu_s," +
-            "android_cpu_mAh,android_mobile_mAh,android_wifi_mAh,android_gps_s,android_wakelock_s,other_apps_bytes,disturbed")
+            "android_cpu_mAh,android_mobile_mAh,android_wifi_mAh,android_gps_s,android_wakelock_s,other_apps_bytes,disturbed,map_frames")
         for (part in parts) {
             val first = part.readings.firstOrNull() ?: continue
             val last = part.readings.last()
@@ -336,6 +379,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
                 last.rxBytes - first.rxBytes, last.txBytes - first.txBytes, "%.1f".format((last.cpuMs - first.cpuMs) / 1000.0),
                 *androidColumns(part.readings.firstNotNullOfOrNull { it.health }, part.readings.lastOrNull { it.health != null }?.health),
                 others, disturbed(part.wants, part.readings.any { it.plugged > 0 }, part.readings.count { it.screenOn } / n, part.readings.count { it.yabrpShows } / n, part.readings.count { it.audio } / n, others).joinToString("; ").ifEmpty { "no" },
+                last.mapFrames - first.mapFrames,
             ).joinToString(","))
         }
     }
@@ -348,6 +392,10 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
     }
 
     private companion object {
+        /** The E6 after the charger of the standard drive, 84 to 113 km/h. */
+        const val COMPARE_FROM = 2_460
+        const val COMPARE_S = 300
+        val COMPARE = listOf(Triple("as now", false, false), Triple("less data", true, false), Triple("less data, 20 frames on straight roads", true, true))
         const val NOTE_ID = 7301
         const val NOTE_CHANNEL = "battery-test"
         const val DRIVE_FILE = "standard-drive.csv"

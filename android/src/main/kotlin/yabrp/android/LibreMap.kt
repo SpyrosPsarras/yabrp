@@ -273,7 +273,8 @@ class LibreMap(private val context: Context, private val density: Float, private
             mark.setImageBitmap(arrow)
             // The mark of the car moves at once. What belongs to it must not come later, or the line hangs behind the car.
             val withCar = setOf("near", "ahead", "turn", "turn-head", "car")
-            for (name in listOf("others", "walk", "end", "rest", "road", "near", "ahead", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in withCar)))
+            // Not simplified: with less data the map takes tiles of a lower level, and our lines must still lie on the road.
+            for (name in listOf("others", "walk", "end", "rest", "road", "near", "ahead", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in withCar).withTolerance(0f)))
             // Below the first label, so that the line never cuts a road sign.
             val labels = style.layers.firstOrNull { it is SymbolLayer }?.id
             fun add(layer: Layer) = if (labels != null) style.addLayerBelow(layer, labels) else style.addLayer(layer)
@@ -485,7 +486,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         val turned = (heading - drawnHeading + 540).mod(360.0) - 180
         val zoomBy = if (following && goal == null) ease(closeness, zoomGoal(), (now - zoomAt).toDouble()) - closeness else 0.0
         val settled = (track?.still ?: glide.still) && abs(zoomBy) < 0.001
-        if (drawsFrame(now - frameAt, shiftPx(from, place, closeness, turned, zoomBy, density, corner), settled)) {
+        val frameMs = if (MapThrift.calmFrames && calm(pace?.second, turned)) CALM_FRAME_MS else FRAME_MS
+        if (drawsFrame(now - frameAt, shiftPx(from, place, closeness, turned, zoomBy, density, corner), settled, frameMs)) {
             drawn = place
             drawnHeading = heading
             drawCar((now - zoomAt).toDouble())
@@ -502,9 +504,22 @@ class LibreMap(private val context: Context, private val density: Float, private
     }
 
     /** Puts the camera behind the car: the car low in the free part, the road ahead above it. False when the camera is elsewhere. */
+    /** Tiles one level lower at speed, see [MapThrift.lessData]. */
+    private var lessNow = false
+    private var tileShift = 0.0
+
+    private fun thrift(map: MapLibreMap) {
+        lessNow = MapThrift.lessData && following && scene.driving && lessData(pace?.first ?: 0.0, lessNow)
+        val shift = tileShift(lessNow, closeness)
+        if (shift == tileShift) return
+        tileShift = shift
+        map.tileLodZoomShift = shift
+    }
+
     private fun look(zoomMs: Double): Boolean {
         val (lat, lon) = drawn ?: return false
         val map = map ?: return false
+        thrift(map)
         // The driver moved the map. It stays there for a while.
         if (!following || shown.height == 0 || userAt > 0 && SystemClock.uptimeMillis() - userAt < 8_000) return false
         mark.translationX = (sides.left + shown.width - sides.right - mark.width) / 2f
@@ -745,7 +760,31 @@ internal fun shiftPx(a: Pair<Double, Double>, b: Pair<Double, Double>, zoom: Dou
 }
 
 /** A frame when the picture has moved by a pixel, at most one in [FRAME_MS], and the last one of a movement when it moves at all. */
-internal fun drawsFrame(sinceMs: Long, shiftPx: Double, last: Boolean) = if (last) shiftPx > 0 else sinceMs >= FRAME_MS && shiftPx >= MIN_SHIFT_PX
+internal fun drawsFrame(sinceMs: Long, shiftPx: Double, last: Boolean, frameMs: Long = FRAME_MS) = if (last) shiftPx > 0 else sinceMs >= frameMs && shiftPx >= MIN_SHIFT_PX
+
+/** At most one frame in this time on a straight road without a turn near, when [MapThrift.calmFrames] is on: 20 frames a second. */
+internal const val CALM_FRAME_MS = 50L
+
+/** A straight road: no turn within 500 m, and the arrow does not turn. */
+internal fun calm(turnM: Double?, turnedDeg: Double) = (turnM ?: Double.MAX_VALUE) > 500 && abs(turnedDeg) < 0.5
+
+/** What the map may leave out to save battery and data. The battery test compares them on a phone. Main thread only. */
+object MapThrift {
+    /** Map tiles one level lower at speed: a quarter of the map data, without the names of small roads and some houses. */
+    var lessData = false
+
+    /** 20 frames a second instead of 30 on a straight road. */
+    var calmFrames = false
+}
+
+/** Less data from above 85 km/h until below 75 km/h, so that a speed around 80 does not switch it back and forth. */
+internal fun lessData(kmh: Double, was: Boolean) = if (was) kmh >= 75 else kmh > 85
+
+/**
+ * The shift that brings the road zooms of speed (14.1 and 14.8) just below 14: MapLibre takes the tiles of floor(zoom + shift), so z13.
+ * Not when the map comes close for a turn, where the small roads and exits count.
+ */
+internal fun tileShift(on: Boolean, zoom: Double) = if (!on || zoom >= 15.0 || zoom < 14.0) 0.0 else kotlin.math.floor((13.95 - zoom) * 20) / 20
 
 /** What a flat map shows: its [middle], and where the car is on it, in dp from there. */
 internal class Frame(val middle: LatLon, val zoom: Double, val rightDp: Double, val downDp: Double)
