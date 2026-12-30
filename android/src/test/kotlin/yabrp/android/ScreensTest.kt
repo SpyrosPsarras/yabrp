@@ -557,7 +557,7 @@ class ScreensTest {
         button("Settings").performClick()
         tap("Routing")
         tap("Month")
-        assertTrue(model.state.value.preferences.month in 1..12)
+        assertTrue(model.state.value.wishes.month in 1..12)
         picture("76-month")
         text("Speed cameras").performScrollTo()
         tap("On")

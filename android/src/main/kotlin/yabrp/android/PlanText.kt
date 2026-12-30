@@ -144,6 +144,9 @@ fun details(result: SearchResult, away: String?) =
 
 fun title(plan: Plan): String? = if (plan.stops.isEmpty()) null else stopLines(plan.stops).let { "${it.first().name} to ${it.last().name}" }
 
+/** The button on a plan with a month or typed weather. A drive needs the weather of today. */
+const val WITH_FORECAST = "Plan with the forecast"
+
 /** Headline and reason when the plan cannot be driven. */
 fun problem(plan: Plan): Pair<String, String>? = when (plan.status) {
     PlanStatus.OK -> null

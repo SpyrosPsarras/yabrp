@@ -596,6 +596,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         handed.value = null
         passenger.value = false
         if (autoDrive) return demo(response, DemoKind.NORMAL, 5)
+        if (response.plan.weatherToTry) return live.refuse(TRY_WEATHER)
         if (!app.mayFollow) return refuse("Allow the precise location for yabrp on the phone, then tap again.")
         val location = app.getSystemService(LocationManager::class.java)
         if (!LocationManagerCompat.isLocationEnabled(location)) return refuse("Location is switched off on this phone. Switch it on, then tap again.")

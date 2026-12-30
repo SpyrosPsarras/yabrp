@@ -230,7 +230,7 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 
 The design warns below the minimum + 3 points. The planner uses the battery down to the minimum, so that rule alone would warn on most good plans from the first km.
 
-New weather comes with a `live` call when the last forecast is 30 minutes old, and with every replan. The tracker then checks the last 20 km against the new forecast. If the new forecast has the head wind that the car already felt, the factor goes down, or the wind would count twice.
+New weather comes with a `live` call when the last forecast is 30 minutes old, and with every replan. A plan without a forecast asks at its first `live` call, and then every minute until one comes: a plan with a month or typed weather (`Plan.weatherToTry`), or one with careful weather because the forecast failed. Weather to try belongs to one trip, in memory only, as the top speed of a trip. A plan with it starts no drive: the app offers Plan with the forecast instead, and a replan always uses the forecast. The tracker then checks the last 20 km against the new forecast. If the new forecast has the head wind that the car already felt, the factor goes down, or the wind would count twice.
 
 A replan uses the heights of the old road again. A car that is low on battery may go down to 3% to its first charger, if nothing else is in reach. The plan then has a `note`.
 

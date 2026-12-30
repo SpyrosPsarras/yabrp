@@ -340,26 +340,26 @@ fun NetworkChoice(name: String, state: AppState, model: Model) {
 
 private const val WEATHER = "Month is the usual temperature of that month along the road, from 30 years of weather, without wind and on dry roads. Own is weather to try out. Both are only for planning: a drive uses the forecast."
 
-/** The forecast, the usual weather of a month, or weather to try out. On the road yabrp always uses the forecast. */
+/** The forecast, the usual weather of a month, or weather to try out, for this trip. A drive and a new trip use the forecast. */
 @Composable
 private fun Weather(state: AppState, model: Model) {
-    val wish = state.preferences.weather
-    val month = state.preferences.month
-    Segments("Weather", listOf(0 to "Forecast", 1 to "Month", 2 to "Own"), if (wish != null) 2 else if (month != null) 1 else 0) {
-        model.prefer { copy(weather = FixedWeather(0.0).takeIf { _ -> it == 2 }, month = LocalDate.now().monthValue.takeIf { _ -> it == 1 }) }
+    val wish = state.weatherWish
+    val fixed = wish?.fixed
+    val month = wish?.month
+    Segments("Weather", listOf(0 to "Forecast", 1 to "Month", 2 to "Own"), if (fixed != null) 2 else if (month != null) 1 else 0) {
+        model.tripWeather(FixedWeather(0.0).takeIf { _ -> it == 2 }, LocalDate.now().monthValue.takeIf { _ -> it == 1 })
     }
     if (month != null) {
-        // All in sight, one tap each. Large letters need more rows.
-        (1..12).chunked(if (LocalDensity.current.fontScale > 1.3f) 4 else 6).forEach { row ->
-            Segments("Month", row.map { it to Month.of(it).getDisplayName(TextStyle.SHORT, Locale.ENGLISH) }, month) { model.prefer { copy(month = it) } }
-        }
+        SlideRow("Month", month, 1..12, text = { Month.of(it).getDisplayName(TextStyle.SHORT, Locale.ENGLISH) }) { model.tripWeather(null, it) }
+        Note("This trip only", "The usual temperature of this month along the road, from 30 years of weather. No wind, dry roads. A new trip and every drive use the forecast.")
     }
-    if (wish == null) return
+    if (fixed == null) return
     CardBox {
-        SlideRow("Temperature", wish.temperatureC.roundToInt(), -30..40, text = { "$it °C" }) { model.prefer { copy(weather = wish.copy(temperatureC = it.toDouble())) } }
-        SlideRow("Wind", wish.headWindMs.roundToInt(), -20..20, text = { if (it == 0) "None" else if (it > 0) "$it m/s against you" else "${-it} m/s behind you" }) { model.prefer { copy(weather = wish.copy(headWindMs = it.toDouble())) } }
+        SlideRow("Temperature", fixed.temperatureC.roundToInt(), -30..40, text = { "$it °C" }) { model.tripWeather(fixed.copy(temperatureC = it.toDouble()), null) }
+        SlideRow("Wind", fixed.headWindMs.roundToInt(), -20..20, text = { if (it == 0) "None" else if (it > 0) "$it m/s against you" else "${-it} m/s behind you" }) { model.tripWeather(fixed.copy(headWindMs = it.toDouble()), null) }
     }
-    Segments("Road", listOf(false to "Dry", true to "Rain"), wish.rain) { model.prefer { copy(weather = wish.copy(rain = it)) } }
+    Segments("Road", listOf(false to "Dry", true to "Rain"), fixed.rain) { model.tripWeather(fixed.copy(rain = it), null) }
+    Note("This trip only", "A new trip and every drive use the forecast.")
 }
 
 /** A busy phone can tell only where a fast swipe came down and where it left. Compose takes that for a tap. */

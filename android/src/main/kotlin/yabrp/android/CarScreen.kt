@@ -350,7 +350,8 @@ class PlanScreen(carContext: CarContext, private val map: CarMap, private val fi
         }
         val list = ListTemplate.Builder().setSingleList(rows(response)).setHeader(header(title(response.plan) ?: "yabrp"))
         // The phone or the battery changed the trip, so this plan is not the one to drive.
-        val main = if (state.changed && state.canPlan) button("Plan again") { model.plan(early = true) } else button(if (other() != null) "Start this one" else if (googleGuides(state.mapKey)) "Navigate" else "Start drive") { navigate(response) }
+        val main = if (state.changed && state.canPlan) button("Plan again") { model.plan(early = true) }
+            else if (response.plan.weatherToTry) button(WITH_FORECAST) { model.planWithForecast() } else button(if (other() != null) "Start this one" else if (googleGuides(state.mapKey)) "Navigate" else "Start drive") { navigate(response) }
         return carContext.withMap(list, map, ActionStrip.Builder().addAction(main).build())
     }
 

@@ -617,6 +617,8 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
                 state.changed -> PlanButton(state, model, "Plan again")
                 here -> WideButton("Back to the drive", main = true, icon = R.drawable.ic_navigate, tap = model::openNavigation)
                 problem(plan) != null -> WideButton("Change the trip") { model.back() }
+                // A month or typed weather is for trying. The road has the weather of today.
+                plan.weatherToTry && state.alternative == null -> WideButton(WITH_FORECAST, main = true, icon = R.drawable.ic_route, tap = model::planWithForecast)
                 // Start drive here would drive the best plan, not the one on the screen.
                 state.alternative != null -> WideButton(if (state.alternative?.estimated == true) "Check and use this plan" else "Use this plan", main = true) { model.useAlternative(state.shown - 1) }
                 else -> NavigateButton(state, live, model)

@@ -269,6 +269,11 @@ class LiveDrive(
             mutable.value = DriveState(message = "yabrp has no road for this plan, so it cannot follow it. Plan the trip again.")
             return
         }
+        // Its weather was only to try. On the road the forecast counts, and the plan with it can have other stops.
+        if (response.plan.weatherToTry && !demo) {
+            mutable.value = DriveState(message = TRY_WEATHER)
+            return
+        }
         time = 0.0
         tookAt = Double.NEGATIVE_INFINITY
         tookRoadAt = Double.NEGATIVE_INFINITY
@@ -869,7 +874,8 @@ class LiveDrive(
             return client().plan(
                 PlanRequest(
                     listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(asked.via) + rest.map { (_, stop) -> if (stop.chargesNear && stop.charger!!.id !in asked.without) stop.asStop() else Stop(stop.lat, stop.lon, stop.name, stayMinutes = stop.stayMinutes) }, status.batteryPercent, vehicle,
-                    preferences = preferences.copy(excludedChargers = preferences.excludedChargers + asked.without), car = car,
+                    // On the road the forecast counts, never weather to try.
+                    preferences = preferences.copy(excludedChargers = preferences.excludedChargers + asked.without, weather = null, month = null), car = car,
                 ),
                 why,
             )

@@ -4,7 +4,7 @@ const phone = matchMedia('(max-width: 800px)'), deviceDark = matchMedia('(prefer
 // What the browser remembers. The numbers are the defaults of PlanRequest.
 const usual = {
   minArrivalChargerPercent: 10, minArrivalDestinationPercent: 10, maxChargePercent: 100, chargeStops: 'optimal', minChargerKw: 0,
-  favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, avoidSinglePlug: true, weather: null, month: null, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
+  favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, avoidSinglePlug: true, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
 }
 const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
@@ -14,6 +14,9 @@ const mayStay = place => !place?.googleMs || Date.now() - place.googleMs < KEEP_
 kept.trip = kept.trip.map(place => mayStay(place) ? place : null)
 kept.recent = kept.recent.filter(mayStay)
 kept.settings = { ...usual, ...kept.changed }
+// Weather to try belongs to one trip. Before version 10 it stayed.
+delete kept.settings.weather
+delete kept.settings.month
 // A position from Google may stay for 29 days only. Google's places have an ID, and those from before had no date.
 const tooOld = place => (place?.placeId || place?.googleMs) && !(Date.now() - place.googleMs < 29 * 864e5)
 if (kept.trip.some(tooOld) || kept.recent.some(tooOld)) {
@@ -151,9 +154,12 @@ const loadedValues = () => {
 let tripSpeed = null // { goal, kmh }
 const goal = () => { const last = kept.trip.at(-1); return last && `${last.lat} ${last.lon}` }
 const tripKmh = () => tripSpeed && tripSpeed.goal === goal() ? tripSpeed.kmh : null
+/** A month or typed weather for the way to one destination only. A new trip has the forecast. */
+let tripWeather = null // { goal, weather, month }
+const tripWish = () => tripWeather?.goal === goal() ? tripWeather : null
 const loadedSettings = () => {
   const most = Math.min(...[load()?.most, tripKmh()].filter(Boolean))
-  return Number.isFinite(most) ? { ...kept.settings, maxSpeedKmh: Math.min(kept.settings.maxSpeedKmh ?? most, most) } : kept.settings
+  return { ...kept.settings, ...(Number.isFinite(most) && { maxSpeedKmh: Math.min(kept.settings.maxSpeedKmh ?? most, most) }), weather: tripWish()?.weather ?? null, month: tripWish()?.month ?? null }
 }
 function loadCards() {
   if (!facts()) return []
@@ -496,22 +502,23 @@ const routingPage = () => ({
   ],
 })
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-/** The forecast, the usual weather of a month, or weather to try out. */
+/** The forecast, the usual weather of a month, or weather to try out, for this trip. */
 function weatherCards() {
-  const { weather, month } = kept.settings, change = part => { kept.settings.weather = { ...kept.settings.weather, ...part } }
+  const weather = tripWish()?.weather, month = tripWish()?.month
+  const put = (weather, month) => { tripWeather = weather || month ? { goal: goal(), weather, month } : null }
+  const change = part => put({ ...weather, ...part }, null)
   return [
     h('h2', {}, 'Weather'),
     segments('Weather', [['forecast', 'Forecast'], ['month', 'Month'], ['own', 'Own']], weather ? 'own' : month ? 'month' : 'forecast', how => {
-      kept.settings.weather = how === 'own' ? { temperatureC: 0, headWindMs: 0, rain: false } : null
-      kept.settings.month = how === 'month' ? new Date().getMonth() + 1 : null
+      put(how === 'own' ? { temperatureC: 0, headWindMs: 0, rain: false } : null, how === 'month' ? new Date().getMonth() + 1 : null)
       setTimeout(drawDialog)
     }),
-    month && h('div', { style: 'margin-top: 12px' }, card(slider('Month', month, { min: 1, max: 12, text: v => MONTHS[v - 1] }, set('month'))),
-      note('For planning only', 'The usual temperature of this month along the road, from 30 years of weather. No wind, dry roads. During a drive yabrp uses the forecast.')),
+    month && h('div', { style: 'margin-top: 12px' }, card(slider('Month', month, { min: 1, max: 12, text: v => MONTHS[v - 1] }, value => put(null, value))),
+      note('This trip only', 'The usual temperature of this month along the road, from 30 years of weather. No wind, dry roads. A new trip and every drive use the forecast.')),
     weather && h('div', { style: 'margin-top: 12px' }, card(
       slider('Temperature', weather.temperatureC, { min: -30, max: 40, text: v => `${v} °C` }, temperatureC => change({ temperatureC })),
       slider('Wind', weather.headWindMs, { min: -20, max: 20, text: v => v ? `${Math.abs(v)} m/s ${v > 0 ? 'against you' : 'behind you'}` : 'None' }, headWindMs => change({ headWindMs })),
-      segments('Road', [[false, 'Dry'], [true, 'Rain']], weather.rain, rain => change({ rain }))), note('For planning only', 'During a drive yabrp uses the forecast.')),
+      segments('Road', [[false, 'Dry'], [true, 'Rain']], weather.rain, rain => change({ rain }))), note('This trip only', 'A new trip and every drive use the forecast.')),
   ]
 }
 const excludedPage = () => ({

@@ -28,6 +28,7 @@ import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.nearest
 import yabrp.shared.plan.Amenity
 import yabrp.shared.plan.ChargeNear
+import yabrp.shared.plan.FixedWeather
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.car.CarSettings
 import yabrp.shared.car.CarValues
@@ -149,6 +150,9 @@ val LOADS = listOf(Load("Roof box", 15), Load("Trailer", 50, 80))
 /** A maximum speed for the way to [goal] only. With another destination it does not count any more. */
 data class TripSpeed(val goal: Place?, val kmh: Int)
 
+/** A month or typed weather, to try on the way to [goal] only. A new trip and a drive have the forecast. */
+data class TripWeather(val goal: Place?, val fixed: FixedWeather? = null, val month: Int? = null)
+
 /** What a plan was made from. */
 data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?, val car: CarValues = CarValues())
 
@@ -224,6 +228,7 @@ data class AppState(
     /** Only while a plan for the car is on its way. */
     val early: Early? = null,
     val tripSpeed: TripSpeed? = null,
+    val tripWeather: TripWeather? = null,
     val loads: List<Load> = LOADS,
     /** The name of the load that is on now. */
     val loaded: String? = null,
@@ -251,7 +256,11 @@ data class AppState(
     val tripKmh get() = tripSpeed?.takeIf { it.goal == stops.lastOrNull() }?.kmh
 
     /** The settings, and no faster than the load and this trip allow. */
-    val wishes get() = listOfNotNull(load?.maxKmh, tripKmh).minOrNull()?.toDouble()?.let { most -> preferences.copy(maxSpeedKmh = minOf(preferences.maxSpeedKmh ?: most, most)) } ?: preferences
+    val wishes get() = (listOfNotNull(load?.maxKmh, tripKmh).minOrNull()?.toDouble()?.let { most -> preferences.copy(maxSpeedKmh = minOf(preferences.maxSpeedKmh ?: most, most)) } ?: preferences)
+        .copy(weather = weatherWish?.fixed, month = weatherWish?.month)
+
+    /** The weather to try on this trip. Null is the forecast. */
+    val weatherWish get() = tripWeather?.takeIf { it.goal == stops.lastOrNull() }
 
     /** The trip or a setting is not the one of the plan any more. */
     val changed: Boolean get() {
@@ -416,7 +425,7 @@ class Model(
         val plan = saved?.response?.takeIf { store["plan"] != null }
         val state = AppState(
             screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle),
-            preferences = read<Preferences>("preferences") ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
+            preferences = read<Preferences>("preferences")?.copy(weather = null, month = null) ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
             places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
             loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, autoReplan = store["auto replan"] != null, speedCameras = store["speed cameras"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
@@ -1002,6 +1011,15 @@ class Model(
     /** Plans this trip again with a maximum speed, or without one. The settings stay. */
     fun tripSpeed(kmh: Int?) {
         set { copy(tripSpeed = kmh?.let { TripSpeed(stops.lastOrNull(), it) }) }
+        plan()
+    }
+
+    /** Weather to try on this trip. Both null is the forecast. */
+    fun tripWeather(fixed: FixedWeather?, month: Int?) = set { copy(tripWeather = if (fixed == null && month == null) null else TripWeather(stops.lastOrNull(), fixed, month)) }
+
+    /** The plan on the screen is for trying. A drive needs it with the forecast. */
+    fun planWithForecast() {
+        tripWeather(null, null)
         plan()
     }
 

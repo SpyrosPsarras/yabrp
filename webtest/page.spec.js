@@ -560,8 +560,9 @@ test('charges during a long stay near a stop, and the user can say no', async ({
   await expect(card).not.toContainText('300 m')
 })
 
-test('plans with the usual weather of a month', async ({ page }) => {
-  await before(page, [places.oslo, places.lillehammer])
+test('plans with the usual weather of a month, for this trip only', async ({ page }) => {
+  // Typed weather from before version 10 stays no more.
+  await before(page, [places.oslo, places.lillehammer], { changed: { weather: { temperatureC: 30, headWindMs: 0, rain: false } } })
   await page.goto('/')
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   const dialog = page.getByRole('dialog')
@@ -578,6 +579,18 @@ test('plans with the usual weather of a month', async ({ page }) => {
   const preferences = JSON.parse((await asked).postData()).preferences
   expect([preferences.month, preferences.weather]).toEqual([1, null])
   await expect(page.locator('.message.info').filter({ hasText: 'usual weather of January' })).toBeVisible({ timeout: 45_000 })
+
+  // After a reload, or for another destination, it is the forecast again.
+  await page.reload()
+  await page.locator('[data-key="last trip"]').click()
+  const again = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
+  await planButton(page).click()
+  const later = JSON.parse((await again).postData()).preferences
+  expect([later.month, later.weather]).toEqual([null, null])
+  await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Routing' }).click()
+  await expect(dialog.getByRole('button', { name: 'Forecast', exact: true })).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('keeps Home and a trip on the server, for every browser', async ({ page, browser, baseURL }) => {

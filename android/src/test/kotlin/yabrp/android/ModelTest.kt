@@ -301,6 +301,38 @@ class ModelTest {
     }
 
     @Test
+    fun `a month or own weather is for this trip only, and the forecast plans it again for the drive`() {
+        saved["preferences"] = Json.encodeToString(Preferences(weather = yabrp.shared.plan.FixedWeather(30.0)))
+        val model = ready()
+        model.plan()
+        model.waitFor()
+        assertNull("own weather from before stays no more", request().preferences.weather)
+        model.tripWeather(null, 7)
+        model.plan()
+        model.waitFor()
+        assertEquals(7, request().preferences.month)
+        model.planWithForecast()
+        model.waitFor()
+        assertEquals(listOf(null, null), request().preferences.run { listOf(month, weather) })
+
+        model.tripWeather(yabrp.shared.plan.FixedWeather(-5.0), null)
+        model.plan()
+        model.waitFor()
+        assertEquals(-5.0, request().preferences.weather!!.temperatureC, 0.0)
+        // Another destination is another trip.
+        model.openSearch(1)
+        model.pick(Place("Bergen", 60.39, 5.32))
+        model.plan()
+        model.waitFor()
+        assertNull(request().preferences.weather)
+        assertNull(model.state.value.weatherWish)
+        // Nor after a restart.
+        model.tripWeather(null, 1)
+        assertNull(model().state.value.weatherWish)
+        assertNull(model().state.value.preferences.month)
+    }
+
+    @Test
     fun `an alternative becomes a checked plan through its own chargers`() {
         val model = ready()
         model.plan()

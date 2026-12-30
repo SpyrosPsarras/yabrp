@@ -201,6 +201,9 @@ fun facts(state: DriveState): Facts {
     )
 }
 
+/** A plan with a month or typed weather does not start a drive. */
+const val TRY_WEATHER = "This plan has weather to try. Plan it with the forecast."
+
 /** The biggest cause of a change that is worth telling. [forecast] is the text for the weather. */
 fun reason(why: ArrivalChange, forecast: String): String? {
     val all = why.untilNow + why.weather + why.speed + why.driving

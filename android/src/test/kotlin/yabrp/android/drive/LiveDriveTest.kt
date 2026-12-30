@@ -119,6 +119,16 @@ class LiveDriveTest {
         assertTrue("Plan the trip again" in state.message!!)
     }
 
+    @Test
+    fun `a plan with weather to try starts no drive, and a demo still drives it`() {
+        val plan = roadPlan().let { it.copy(plan = it.plan.copy(weatherToTry = true)) }
+        drive.start(plan)
+        assertFalse(state.running)
+        assertEquals(TRY_WEATHER, state.message)
+        drive.start(plan, demo = true)
+        assertTrue(state.running)
+    }
+
     // More use than planned
 
     @Test
