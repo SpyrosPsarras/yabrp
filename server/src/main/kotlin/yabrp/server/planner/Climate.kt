@@ -37,21 +37,24 @@ internal object Climate {
     }
 
     /** At the same 20 places as a forecast. */
-    fun along(track: Track, start: Instant) = along(track, month(start), COLDER_C, HEAD_WIND_MS)
+    fun along(track: Track, start: Instant) = along(track, month(start), careful = true)
 
     /** The mean of the month, without wind or rain, for a user who wants to try another season. */
-    fun usual(track: Track, month: Int) = along(track, month, 0, 0.0)
+    fun usual(track: Track, month: Int) = along(track, month, careful = false)
 
-    private fun along(track: Track, month: Int, colderC: Int, windMs: Double) = track.weatherSamples(0).map { i ->
+    private fun along(track: Track, month: Int, careful: Boolean) = track.weatherSamples(0).map { i ->
         val from = minOf(i, track.points.lastIndex - 1)
-        val heading = headingDeg(track.points[from], track.points[from + 1])
-        track.points[i] to Weather(meanC(track.points[i], month) - colderC.toDouble(), windMs, heading, 0.0)
+        track.points[i] to weather(track.points[i], headingDeg(track.points[from], track.points[from + 1]), month, careful)
     }
+
+    /** The weather that a plan without a forecast had at [place]: careful for the month of the start, or the usual one of a chosen month. */
+    fun weather(place: LatLon, headingDeg: Double, month: Int, careful: Boolean) =
+        if (careful) Weather(meanC(place, month) - COLDER_C.toDouble(), HEAD_WIND_MS, headingDeg, 0.0) else Weather(meanC(place, month).toDouble(), 0.0, headingDeg, 0.0)
+
+    fun month(time: Instant) = time.atZone(ZoneOffset.UTC).monthValue
 
     fun note(start: Instant) = "There is no weather forecast. This plan is careful: " +
         "$COLDER_C °C colder than usual in ${name(month(start))}, with a light head wind"
 
     fun name(month: Int): String = java.time.Month.of(month).getDisplayName(TextStyle.FULL, Locale.ENGLISH)
-
-    private fun month(time: Instant) = time.atZone(ZoneOffset.UTC).monthValue
 }

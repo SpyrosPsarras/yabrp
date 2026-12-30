@@ -29,6 +29,7 @@ import yabrp.server.planner.RouteOptions
 import yabrp.server.planner.RouteSource
 import yabrp.server.planner.SourceException
 import yabrp.server.planner.WeatherSource
+import yabrp.server.planner.restored
 import yabrp.shared.api.LiveReply
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
@@ -43,6 +44,7 @@ import yabrp.shared.live.TripTracker
 import yabrp.shared.live.after
 import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.Correction
+import yabrp.shared.plan.EnergyProfile
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
@@ -140,11 +142,22 @@ class Plans(
     private class Saved(val response: PlanResponse, val trace: PlanTrace, val vehicle: VehicleProfile, val created: Instant, @Volatile var trip: Trip?)
 
     /** A plan the car drives. Use it under its [lock]. After a restart it has no [drive], so a replan asks for the road again. */
-    private inner class Trip(private val id: String, plan: Plan, val drive: Drive?, created: Instant, onTheWay: Boolean) {
+    private inner class Trip(
+        private val id: String,
+        plan: Plan,
+        val drive: Drive?,
+        created: Instant,
+        onTheWay: Boolean,
+        /** After a restart, for a plan without a forecast: the profile with new weather, for a car this far along the road now. */
+        private val restore: (suspend (Double, Instant) -> EnergyProfile)? = null,
+    ) {
         /** A plan with a month, typed weather or careful weather asks for the forecast at the first live call, then each minute until one comes. */
         private var forecastKnown = plan.weatherIncluded
         var weatherAt: Instant = if (forecastKnown) created else Instant.EPOCH
         val weatherEvery get() = if (forecastKnown) WEATHER_EVERY else WEATHER_RETRY
+
+        /** After a restart the road is gone. Only a plan without any forecast gets one then, from its profile. */
+        val refreshes get() = drive != null || !forecastKnown && restore != null
 
         val lock = Mutex()
         val steps = CopyOnWriteArrayList<LiveStep>()
@@ -188,10 +201,10 @@ class Plans(
         }
 
         suspend fun newWeather() {
-            if (drive == null) return
+            if (!refreshes) return
             weatherAt = clock()
             val result = try {
-                withTimeoutOrNull(WEATHER_LIMIT) { drive.refresh(sources.weather, profiles.last(), tracker.distanceM, weatherAt) }
+                withTimeoutOrNull(WEATHER_LIMIT) { drive?.refresh(sources.weather, profiles.last(), tracker.distanceM, weatherAt) ?: restore!!(tracker.distanceM, weatherAt) }
             } catch (e: SourceException) {
                 log.info("trip {} weather {}", id, e.code)
                 return
@@ -210,7 +223,10 @@ class Plans(
 
     private suspend fun saved(id: String): Saved? = saved[id] ?: store?.let { withContext(Dispatchers.IO) { it.find(id) } }?.let {
         val created = Instant.ofEpochMilli(it.createdMs)
-        val back = Saved(it.response, it.trace, it.vehicle, created, if (it.followed) Trip(id, it.response.plan, null, created, it.trace.replanOf != null) else null)
+        val plan = it.response.plan
+        val start = it.trace.request.departure?.toJavaInstant() ?: created
+        val restore: suspend (Double, Instant) -> EnergyProfile = { atM, now -> sources.weather.restored(plan, it.vehicle, it.trace.request.preferences, start, atM, now) }
+        val back = Saved(it.response, it.trace, it.vehicle, created, if (it.followed) Trip(id, plan, null, created, it.trace.replanOf != null, restore.takeIf { _ -> plan.profile != null }) else null)
         saved.putIfAbsent(id, back) ?: back
     }
 
@@ -262,7 +278,7 @@ class Plans(
                 id, if (request.status) trip.tracker.status() else null, trip.tracker.takeEnded(), dropped, version,
                 if (request.profileVersion == version) null else trip.profiles.last(),
                 // Without a road there is no new forecast, and the history can wait as long.
-                if (trip.drive == null) WEATHER_EVERY.seconds.toInt() else max(SOON_LIVE_S, Duration.between(now, trip.weatherAt + trip.weatherEvery).seconds.toInt()),
+                if (!trip.refreshes) WEATHER_EVERY.seconds.toInt() else max(SOON_LIVE_S, Duration.between(now, trip.weatherAt + trip.weatherEvery).seconds.toInt()),
             )
         }
     }

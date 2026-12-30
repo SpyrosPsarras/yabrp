@@ -140,6 +140,35 @@ class WeatherToTryTest {
     }
 
     @Test
+    fun `after a restart of the server a plan with own weather gets the forecast from its profile`() {
+        var exact: EnergyProfile? = null
+        var restored: LiveReply? = null
+        var warm: EnergyProfile? = null
+        var id = ""
+        var start = LatLon(0.0, 0.0)
+        server {
+            // Two of the same plan, from an app of 9.1. The first gets the forecast while the road is in memory.
+            val first = plan("""{"weather":{"temperatureC":30.0}}""")
+            val second = plan("""{"weather":{"temperatureC":30.0}}""")
+            start = decodePolyline(first.plan.polyline).first()
+            exact = live(first.id, sample(start, 90.0)).profile
+            id = second.id
+            warm = second.plan.profile
+        }
+        server {
+            now = now.plusSeconds(60)
+            restored = live(id, sample(start, 90.0))
+        }
+        val new = assertNotNull(restored!!.profile, "no forecast after the restart")
+        assertEquals(1, restored!!.profileVersion)
+        assertTrue(new.wh > warm!!.wh * 1.3)
+        // The same as with the whole road, within a few percent.
+        for ((part, of) in listOf<Pair<String, (EnergyProfile) -> List<Int>>>("air" to { it.airWh }, "rolling" to { it.rollWh }, "heating" to { it.heatWh }, "hills" to { it.hillWh })) {
+            assertEquals(of(exact!!).sum().toDouble(), of(new).sum().toDouble(), of(exact!!).sum() * 0.05 + 50, part)
+        }
+    }
+
+    @Test
     fun `typed weather is for trying too`() = server {
         val warm = plan("""{"weather":{"temperatureC":20.0}}""")
         assertTrue(warm.plan.weatherToTry)
