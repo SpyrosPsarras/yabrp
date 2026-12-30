@@ -54,7 +54,7 @@ class ReleaseScriptTest {
     @Test
     fun `the workflow publishes only after the tests and this check`() {
         val workflow = File("../.github/workflows/image.yml").readText()
-        assertTrue("needs: [test, version]" in workflow)
+        assertTrue("needs: [test, walks, version]" in workflow)
         assertTrue("latest=\${{ needs.version.outputs.latest }}" in workflow)
         assertTrue("workflow_call:" in File("../.github/workflows/ci.yml").readText())
     }

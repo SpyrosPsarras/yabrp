@@ -636,6 +636,11 @@ class Walk:
         time.sleep(0.5)
         type_text(words)
         sh("input", "keyevent", "KEYCODE_ENTER")
+        if not wait_quietly(pick, 5) and "mInputShown=true" in sh("dumpsys", "input_method"):
+            # In landscape the keyboard can take the Enter key for itself. Then the button Search does it.
+            sh("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(1)
+            need_tap("Search", 10, exact=True)
         screen = wait_for(pick, 30)
         node = screen.find(pick)
         tap_xy(*node.centre)
@@ -1182,9 +1187,11 @@ def demo_step(w, pace):
         moving, still, count = frame_motion(frames)
         arrow = arrow_path(adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30))
         with open(os.path.join(frames, "arrow.txt"), "w") as f:
-            f.write("\n".join(f"{t} {lat} {lon}" for t, lat, lon in arrow) + "\n")
-        back, jumps, steps = arrow_faults(arrow)
-        w.check(len(arrow) >= 20, f"only {len(arrow)} arrow frames in the log")
+            f.write("\n".join(" ".join(map(str, p)) for p in arrow) + "\n")
+        back, jumps, steps, ratios = arrow_faults(arrow)
+        off = [r for r in ratios if not 0.6 <= r <= 1.6]
+        w.check(sum(p[0] == "arrow" for p in arrow) >= 20, "fewer than 20 arrow frames in the log")
+        w.check(len(off) <= len(ratios) // 5, f"the arrow did not keep up with the car: {len(off)} of {len(ratios)} stretches outside 0.6 to 1.6 times the car's road, {sorted(round(r, 2) for r in ratios)}")
         w.check(not back, f"the arrow went backwards {len(back)} times, up to {max(back, default=0):.0f} m")
         w.check(len(jumps) <= 1, f"the arrow jumped {len(jumps)} times, up to {max(jumps, default=0):.0f} m against {steps:.1f} m a frame")
         w.check(count >= 30, f"the screen stood still after {count / 10:.1f} s of 6")
@@ -1192,32 +1199,40 @@ def demo_step(w, pace):
         if not tap("End drive", True):
             sh("am", "start", "-a", "android.intent.action.VIEW", "-d", "'geo.action:?act=exit_navigation'", PACKAGE)
         time.sleep(2)
-        return f"{count} frames 100 ms apart, {moving} changed, longest still {still * 100} ms; arrow: {len(arrow)} frames, {steps:.1f} m a frame, {len(back)} back, {len(jumps)} jumps"
+        return f"{count} frames 100 ms apart, {moving} changed, longest still {still * 100} ms; arrow: {steps:.1f} m a frame, {len(back)} back, {len(jumps)} jumps, keeps up in {len(ratios) - len(off)} of {len(ratios)} stretches"
     return demo
 
 
 def arrow_path(log):
-    """Where each frame drew the arrow: (ms, lat, lon), from the log of LibreMap.drawCar."""
+    """What LibreMap logs: each frame's arrow and each position of the car, as (kind, ms, lat, lon)."""
     out = []
     for line in log.splitlines():
-        hit = re.search(r"yabrpArrow\s*:\s*(\d+) (-?[\d.]+) (-?[\d.]+)", line)
+        hit = re.search(r"yabrpArrow\s*:\s*(arrow|fix) (\d+) (-?[\d.]+) (-?[\d.]+)", line)
         if hit:
-            out.append((int(hit[1]), float(hit[2]), float(hit[3])))
+            out.append((hit[1], int(hit[2]), float(hit[3]), float(hit[4])))
     return out
 
 
 def arrow_faults(path):
-    """Steps backwards of more than 3 m, and jumps of more than 4 times the usual step. A car that drives forward glides."""
-    steps = [(metres(a[1:], b[1:]), (b[1] - a[1], b[2] - a[2])) for a, b in zip(path, path[1:])]
+    """The arrow against the car. Returns steps back of over 3 m, jumps over 4 times the usual step, the usual step, and for each
+    stretch between two positions of the car the road of the arrow divided by that of the car. A gliding arrow keeps up: about 1."""
+    arrow = [p[1:] for p in path if p[0] == "arrow"]
+    fixes = [p[1:] for p in path if p[0] == "fix"]
+    steps = [(metres(a[1:], b[1:]), (b[1] - a[1], b[2] - a[2])) for a, b in zip(arrow, arrow[1:])]
     moving = sorted(m for m, _ in steps if m > 0.3)
     usual = moving[len(moving) // 2] if moving else 0.0
-    back, jumps = [], []
+    back = []
     for (m0, d0), (m1, d1) in zip(steps, steps[1:]):
-        # Backwards: against the step before, with both of them real steps.
-        if m0 > 0.3 and m1 > 3 and d0[0] * d1[0] + d0[1] * d1[1] * math.cos(math.radians(path[0][1])) ** 2 < 0:
+        if m0 > 0.3 and m1 > 3 and d0[0] * d1[0] + d0[1] * d1[1] * math.cos(math.radians(arrow[0][1])) ** 2 < 0:
             back.append(m1)
     jumps = [m for m, _ in steps if usual and m > 4 * usual and m > 10]
-    return back, jumps, usual
+    ratios = []
+    for f0, f1 in zip(fixes, fixes[1:]):
+        car = metres(f0[1:], f1[1:])
+        inside = [a for a in arrow if f0[0] <= a[0] <= f1[0]]
+        if car > 5 and len(inside) > 1:
+            ratios.append(sum(metres(a[1:], b[1:]) for a, b in zip(inside, inside[1:])) / car)
+    return back, jumps, usual, ratios
 
 
 def frame_motion(folder):
