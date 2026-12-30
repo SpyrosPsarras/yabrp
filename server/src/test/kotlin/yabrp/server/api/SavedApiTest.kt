@@ -2,11 +2,13 @@ package yabrp.server.api
 
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
@@ -28,11 +30,16 @@ import yabrp.server.plans.SavedPlaces
 import yabrp.shared.api.Saved
 import yabrp.shared.api.SavedChange
 import yabrp.shared.api.SavedItem
+import yabrp.shared.api.SavedKnown
+import yabrp.shared.api.SavedRefusal
+import yabrp.shared.api.SavedRules
 import yabrp.shared.api.SavedSync
 import yabrp.shared.api.SavedSyncReply
 import yabrp.shared.api.Status
+import java.io.ByteArrayOutputStream
 import java.nio.file.Path
 import java.time.Instant
+import java.util.zip.GZIPOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -56,11 +63,13 @@ class SavedApiTest {
     private suspend fun ApplicationTestBuilder.save(kind: String, body: String) = client.put("/api/v1/saved/$kind") { contentType(ContentType.Application.Json); setBody(body) }
     private suspend fun ApplicationTestBuilder.saved() = Json.decodeFromString<Saved>(client.get("/api/v1/saved").bodyAsText())
     private suspend fun ApplicationTestBuilder.status() = Json.decodeFromString<Status>(client.get("/api/v1/status").bodyAsText())
-    private suspend fun ApplicationTestBuilder.sync(since: Long, join: Boolean, vararg changes: SavedChange) =
-        Json.decodeFromString<SavedSyncReply>(client.post("/api/v1/saved/sync") { contentType(ContentType.Application.Json); setBody(Json.encodeToString(SavedSync(since, join, changes.toList()))) }.bodyAsText())
-    private fun place(label: String, lat: Double = 60.0) = Json.parseToJsonElement("""{"label":"$label","lat":$lat,"lon":10.0}""")
-    private fun phone(name: String, label: String?, at: Instant, kind: String = "places") = SavedChange(kind, name, label?.let { place(it) }, at.toEpochMilli())
-    private fun SavedSyncReply.names() = changes.associate { it.name to it.value?.jsonObject?.get("label")?.toString()?.trim('"') }
+    private suspend fun ApplicationTestBuilder.sync(known: List<SavedKnown>, vararg changes: SavedChange) =
+        Json.decodeFromString<SavedSyncReply>(client.post("/api/v1/saved/sync") { contentType(ContentType.Application.Json); setBody(Json.encodeToString(SavedSync(known, changes.toList()))) }.bodyAsText())
+    private fun place(label: String) = Json.parseToJsonElement("""{"label":"$label","lat":60.0,"lon":10.0}""")
+    private fun change(name: String, label: String?, base: String? = null) = SavedChange("places", name, label?.let { place(it) }, base)
+    private fun SavedSyncReply.names() = entries.associate { it.name to it.value?.jsonObject?.get("label")?.toString()?.trim('"') }
+    private fun SavedSyncReply.version(name: String) = entries.single { it.name == name }.version
+    private suspend fun ApplicationTestBuilder.labels() = saved().places.associate { it.name to it.value.jsonObject["label"].toString().trim('"') }
 
     @Test
     fun `places and trips are kept by name, the newest first, and can be forgotten`() = server {
@@ -84,57 +93,77 @@ class SavedApiTest {
     }
 
     @Test
-    fun `the first join of a phone keeps everything of both sides`() = server {
-        val empty = status()
-        assertEquals(0, empty.savedStamp)
+    fun `phones that join one after the other keep every Home, and a join that is repeated adds nothing`() = server {
+        save("places", """{"name":"Home","value":{"label":"Page","lat":59.9,"lon":10.7}}""")
+        val a = sync(emptyList(), change("Home", "A"))
+        assertEquals(mapOf("Home" to "Page", "Home (phone)" to "A"), a.names())
+        sync(emptyList(), change("Home", "B"))
+        // A repeats its join, as after a lost answer.
+        sync(emptyList(), change("Home", "A"))
+        assertEquals(mapOf("Home" to "Page", "Home (phone)" to "A", "Home (phone 2)" to "B"), labels())
+        assertEquals(status().savedHead, sync(listOf(SavedKnown("places", "Home", a.version("Home")))).head)
+    }
+
+    @Test
+    fun `the version decides and no clock, a change to the version that the server has wins, and when both changed both stay`() = server {
+        val first = sync(emptyList(), change("Home", "Home"), change("Lake", "Lake"))
+        val home = first.version("Home")
+        val lake = first.version("Lake")
+        // The phone's clock and the server's do not matter: the server's goes back.
+        now = now.minusSeconds(86_400)
         save("places", """{"name":"Home","value":{"label":"Page home","lat":59.9,"lon":10.7}}""")
-        save("places", """{"name":"Gym","value":{"label":"Gym","lat":60.0,"lon":10.0}}""")
-        client.delete("/api/v1/saved/places?name=Gym")
-        val before = now.minusSeconds(3600)
-        val reply = sync(0, true, phone("Home", "Phone home", before), phone("Work", "Office", before), phone("Gym", "Gym of the phone", before))
-        assertEquals(mapOf("Home" to "Page home", "Home (phone)" to "Phone home", "Work" to "Office", "Gym" to "Gym of the phone"), reply.names())
-        assertEquals(listOf("Gym", "Work", "Home (phone)", "Home"), saved().places.map { it.name })
-        assertEquals(empty.savedStore, reply.store)
-        assertEquals(status().savedStamp, reply.stamp)
-        // The same again changes nothing.
-        assertEquals(reply.stamp, sync(reply.stamp, true, phone("Work", "Office", before)).stamp)
+        assertEquals("Page home", labels()["Home"])
+        assertEquals(HttpStatusCode.NoContent, client.delete("/api/v1/saved/places?name=Lake").status)
+        // The phone changed both on the versions that it knew.
+        val reply = sync(emptyList(), change("Home", "Phone home", home), change("Lake", "Phone lake", lake))
+        assertEquals(mapOf("Home" to "Page home", "Home (phone)" to "Phone home", "Lake" to "Phone lake"), labels())
+        assertEquals(mapOf("Home" to "Page home", "Home (phone)" to "Phone home", "Lake" to "Phone lake"), reply.names())
+        // On the version that the server has, the phone's change is kept, also a deletion.
+        val kept = sync(listOf(SavedKnown("places", "Home", reply.version("Home"))), change("Lake", "Lake 2", reply.version("Lake")), change("Home (phone)", null, reply.version("Home (phone)")))
+        assertEquals(mapOf("Home" to "Page home", "Lake" to "Lake 2"), labels())
+        assertEquals(mapOf("Lake" to "Lake 2", "Home (phone)" to null), kept.names())
+        // A deletion on an old version loses against the change.
+        sync(emptyList(), change("Lake", null, lake))
+        assertEquals("Lake 2", labels()["Lake"])
+        // An entry that changed after the version of the phone comes to it, one that did not stays away.
+        save("places", """{"name":"Lake","value":{"label":"Lake 3","lat":59.9,"lon":10.7}}""")
+        val later = sync(listOf(SavedKnown("places", "Home", reply.version("Home")), SavedKnown("places", "Lake", kept.version("Lake"))))
+        assertEquals(mapOf("Lake" to "Lake 3"), later.names())
+        assertEquals(emptyList(), later.ask)
     }
 
     @Test
-    fun `changes on both sides while the phone was offline, the newest of each wins, and a deletion does not come back`() = server {
-        val start = now
-        val joined = sync(0, true, phone("Home", "Home", start), phone("Work", "Office", start), phone("Lake", "Lake", start))
-        // Offline: the phone moves Home at 13:00 and Work at 13:30. The page moves Work at 13:10 and deletes Lake at 13:20.
-        now = start.plusSeconds(600)
-        save("places", """{"name":"Work","value":{"label":"New office of the page","lat":60.2,"lon":10.0}}""")
-        now = start.plusSeconds(1200)
-        client.delete("/api/v1/saved/places?name=Lake")
-        now = start.plusSeconds(3600)
-        val reply = sync(joined.stamp, false, phone("Home", "New home", start.plusSeconds(60)), phone("Work", "Office of the phone", start.plusSeconds(1800)), phone("Lake", "Lake again", start.plusSeconds(300)))
-        assertEquals(mapOf("Home" to "New home", "Work" to "Office of the phone", "Lake" to null), reply.names())
-        assertEquals(listOf("Work", "Home"), saved().places.map { it.name })
-
-        // The phone deletes Home. The page does not see it again, and an older copy does not bring it back.
-        val gone = sync(reply.stamp, false, phone("Home", null, now))
-        assertEquals(mapOf("Home" to null), gone.names())
-        assertEquals(listOf("Work"), saved().places.map { it.name })
-        sync(gone.stamp, false, phone("Home", "Old home", start))
-        assertEquals(listOf("Work"), saved().places.map { it.name })
-        // Nothing new: nothing comes.
-        assertEquals(emptyList(), sync(status().savedStamp, false).changes)
-    }
-
-    @Test
-    fun `another database is another store, so a phone joins it anew`() {
-        var first = ""
-        server { first = status().savedStore!! }
-        val other = Database(dir.resolve("other.db")).also { it.migrate() }
-        testApplication {
-            application { module(other, mapOf("YABRP_SOURCES" to "fake"), clock = { now }) }
-            val status = Json.decodeFromString<Status>(client.get("/api/v1/status").bodyAsText())
-            assertTrue(status.savedStore != null && status.savedStore != first, "${status.savedStore} and $first")
-            assertEquals(0, status.savedStamp)
+    fun `after a backup goes back the head is another, and the server asks for what it does not know`() {
+        lateinit var known: List<SavedKnown>
+        lateinit var head: String
+        server {
+            sync(emptyList(), change("Home", "Home"))
+            database.copyTo(dir.resolve("backup.db"))
+            sync(emptyList(), change("Work", "Office"))
+            // The page changes more after the backup than before it, and the phone has all of it.
+            save("places", """{"name":"Home","value":{"label":"Page home","lat":59.9,"lon":10.7}}""")
+            known = sync(emptyList()).entries.map { SavedKnown(it.kind, it.name, it.version) }
+            head = status().savedHead!!
         }
+        val back = Database(dir.resolve("backup.db")).also { it.migrate() }
+        testApplication {
+            application { module(back, mapOf("YABRP_SOURCES" to "fake"), clock = { now }) }
+            val status = Json.decodeFromString<Status>(client.get("/api/v1/status").bodyAsText())
+            assertTrue(status.savedHead != head)
+            val reply = Json.decodeFromString<SavedSyncReply>(client.post("/api/v1/saved/sync") { contentType(ContentType.Application.Json); setBody(Json.encodeToString(SavedSync(known))) }.bodyAsText())
+            assertEquals(setOf("Home", "Work"), reply.ask.map { it.name }.toSet())
+            assertEquals(emptyList(), reply.entries)
+        }
+    }
+
+    @Test
+    fun `a first join of 200 places is packed, and what the server refuses comes back by name`() = server {
+        val many = (0 until SavedRules.MOST_LIVE + 1).map { change("Place $it", "Place number $it " + "x".repeat(500)) }
+        val body = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(Json.encodeToString(SavedSync(changes = many)).toByteArray()) } }.toByteArray()
+        assertTrue(Json.encodeToString(SavedSync(changes = many)).length > 100_000)
+        val reply = Json.decodeFromString<SavedSyncReply>(client.post("/api/v1/saved/sync") { contentType(ContentType.Application.Json); header(HttpHeaders.ContentEncoding, "gzip"); setBody(body) }.bodyAsText())
+        assertEquals(listOf(SavedRefusal("places", "Place 200", SavedRules.FULL)), reply.refused)
+        assertEquals(SavedRules.MOST_LIVE, saved().places.size)
     }
 
     @Test

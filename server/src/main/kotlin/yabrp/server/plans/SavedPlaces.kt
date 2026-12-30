@@ -13,10 +13,12 @@ import org.slf4j.LoggerFactory
 import yabrp.server.db.Database
 import yabrp.shared.api.Saved
 import yabrp.shared.api.SavedChange
+import yabrp.shared.api.SavedEntry
 import yabrp.shared.api.SavedItem
 import yabrp.shared.api.SavedRules
 import yabrp.shared.api.SavedSync
 import yabrp.shared.api.SavedSyncReply
+import java.security.SecureRandom
 import java.sql.Connection
 import java.sql.SQLException
 import kotlin.time.Duration
@@ -41,46 +43,44 @@ class SavedPlaces(private val database: Database, private val clock: () -> Long)
         return Saved(of(SavedKind.PLACES), of(SavedKind.TRIPS))
     }
 
-    /** The ID of this store and its newest stamp, for the status. */
-    fun version(): Pair<String, Long> = database.read { db -> store(db) to stamp(db) }
+    /** The version of the last change, for the status. It is another after each change, and after a backup went back. */
+    fun head(): String = database.read(::head)
 
-    /** A change of the page, which counts as now. What is wrong with it, for the user, or null when it is kept. */
-    fun put(kind: SavedKind, item: SavedItem): String? =
-        database.transaction { db -> merge(db, SavedSync(changes = listOf(SavedChange(kind.name.lowercase(), item.name, item.value, clock())))).second.firstOrNull() }
-
-    /** False when there is none of this name. */
-    fun forget(kind: SavedKind, name: String): Boolean =
-        database.transaction { db -> merge(db, SavedSync(changes = listOf(SavedChange(kind.name.lowercase(), name, null, clock())))).first.isNotEmpty() }
-
-    /** The changes of the app, and what changed here after its last join. */
-    fun sync(sync: SavedSync): SavedSyncReply {
-        forgetGoogle()
-        return database.transaction { db ->
-            val refused = merge(db, sync).second
-            val since = if (sync.join) -1 else sync.since
-            SavedSyncReply(store(db), stamp(db), rows(db, "WHERE stamp > $since ORDER BY stamp"), refused)
-        }
+    /** A change of the page, which is always kept. What is wrong with it, for the user, or null when it is kept. */
+    fun put(kind: SavedKind, item: SavedItem): String? = database.transaction { db ->
+        val key = kind.name.lowercase() to item.name
+        val base = rows(db, "").find { (it.kind to it.name) == key }?.version
+        merge(db, SavedSync(changes = listOf(SavedChange(key.first, key.second, item.value, base ?: "page")))).refused.firstOrNull()?.reason
     }
 
-    /** The entries that changed, and the reasons for those that are not kept. */
-    private fun merge(db: Connection, sync: SavedSync): Pair<List<SavedChange>, List<String>> {
+    /** False when there is none of this name. */
+    fun forget(kind: SavedKind, name: String): Boolean = database.transaction { db ->
+        val row = rows(db, "").find { it.kind == kind.name.lowercase() && it.name == name } ?: return@transaction false
+        merge(db, SavedSync(changes = listOf(SavedChange(row.kind, name, null, row.version)))).changed.isNotEmpty()
+    }
+
+    /** The changes of the app, and what it takes from here. */
+    fun sync(sync: SavedSync): SavedSyncReply {
+        forgetGoogle()
+        return database.transaction { db -> merge(db, sync).reply }
+    }
+
+    private fun merge(db: Connection, sync: SavedSync): SavedRules.Merged {
         val book = rows(db, "").associateBy { it.kind to it.name }
-        val (changed, refused) = SavedRules.merge(book, sync, clock(), ::problem)
-        for (change in changed) {
-            db.prepareStatement("DELETE FROM saved WHERE kind = ? AND name = ?").use { it.setString(1, change.kind.uppercase()); it.setString(2, change.name); it.executeUpdate() }
-            db.prepareStatement("INSERT INTO saved (kind, name, value, changed_ms, stamp, deleted) VALUES (?, ?, ?, ?, ?, ?)").use {
-                it.setString(1, change.kind.uppercase())
-                it.setString(2, change.name)
-                it.setString(3, (change.value ?: JsonNull).toString())
-                it.setLong(4, change.changedMs)
-                it.setLong(5, change.stamp)
-                it.setInt(6, if (change.value == null) 1 else 0)
+        val merged = SavedRules.merge(book, sync, ::newVersion, head(db), ::problem)
+        for (entry in merged.changed) {
+            db.prepareStatement("DELETE FROM saved WHERE kind = ? AND name = ?").use { it.setString(1, entry.kind.uppercase()); it.setString(2, entry.name); it.executeUpdate() }
+            db.prepareStatement("INSERT INTO saved (kind, name, value, version, history, deleted) VALUES (?, ?, ?, ?, ?, ?)").use {
+                it.setString(1, entry.kind.uppercase())
+                it.setString(2, entry.name)
+                it.setString(3, (entry.value ?: JsonNull).toString())
+                it.setString(4, entry.version)
+                it.setString(5, Json.encodeToString(entry.history))
+                it.setInt(6, if (entry.value == null) 1 else 0)
                 it.executeUpdate()
             }
         }
-        // The page shows the first reason.
-        val reasons = sync.changes.filter { it.name in refused }.mapNotNull { problem(it) ?: "There are ${SavedRules.MOST_LIVE} saved places and trips. Forget some first" }
-        return changed to reasons
+        return merged
     }
 
     /** [forgetGoogle] for ever. A database that fails once, for example a full disk, is asked again the next time. */
@@ -106,21 +106,23 @@ class SavedPlaces(private val database: Database, private val clock: () -> Long)
         }
     }
 
-    private fun rows(db: Connection, where: String) = db.prepareStatement("SELECT kind, name, value, changed_ms, stamp, deleted FROM saved $where").use {
+    private fun rows(db: Connection, where: String) = db.prepareStatement("SELECT kind, name, value, version, history, deleted FROM saved $where").use {
         it.executeQuery().use { row ->
             buildList {
                 while (row.next()) {
                     val value = if (row.getInt(6) == 1) null else Json.parseToJsonElement(row.getString(3))
-                    add(SavedChange(row.getString(1).lowercase(), row.getString(2), value, row.getLong(4), row.getLong(5)))
+                    add(SavedEntry(row.getString(1).lowercase(), row.getString(2), value, row.getString(4), Json.decodeFromString(row.getString(5))))
                 }
             }
         }
     }
 
-    private fun stamp(db: Connection) = db.prepareStatement("SELECT coalesce(max(stamp), 0) FROM saved").use { it.executeQuery().use { row -> row.next(); row.getLong(1) } }
-
-    private fun store(db: Connection) = db.prepareStatement("SELECT id FROM saved_store").use { it.executeQuery().use { row -> row.next(); row.getString(1) } }
+    private fun head(db: Connection) = db.prepareStatement("SELECT version FROM saved ORDER BY rowid DESC LIMIT 1").use { it.executeQuery().use { row -> if (row.next()) row.getString(1) else "" } }
 }
+
+private val random = SecureRandom()
+
+private fun newVersion() = ByteArray(8).also(random::nextBytes).joinToString("") { "%02x".format(it) }
 
 /** Why the page or the app cannot keep this, or null. A place of a trip can be without a position: the phone's own, or one from Google after 29 days. */
 private fun problem(change: SavedChange): String? {

@@ -175,8 +175,6 @@ data class Status(
     val speedCameras: Boolean = false,
     /** The version whose fields of a plan request this server takes. 10 has month and avoidSinglePlug. An older one refuses a field that it does not know, and says nothing, which is 9. */
     val api: Int = 9,
-    /** The store of saved places and trips, for the join of the app. Null from a server without it. Another ID is another store. */
-    val savedStore: String? = null,
-    /** Grows with each change of a saved place or trip. The app asks only when it differs from what it has. */
-    val savedStamp: Long = 0,
+    /** The version of the last change of a saved place or trip. The app joins only when it differs from the last one it had. Null from a server without them. */
+    val savedHead: String? = null,
 )

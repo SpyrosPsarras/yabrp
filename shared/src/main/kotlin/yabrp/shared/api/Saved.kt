@@ -15,66 +15,123 @@ data class Saved(val places: List<SavedItem> = emptyList(), val trips: List<Save
 data class SavedItem(val name: String, val value: JsonElement)
 
 /**
- * One saved place or trip in the join of the app with the server. [kind] is "places" or "trips". [value] as in [SavedItem], null when it
- * was deleted. [changedMs] is when its device changed it, and [stamp] grows with each change on the server.
+ * A saved place or trip on the server. [kind] is "places" or "trips". [value] as in [SavedItem], null when it was deleted. Each change on
+ * the server gives it a new [version], and [history] has the versions before, the newest last.
  */
 @Serializable
-data class SavedChange(val kind: String, val name: String, val value: JsonElement? = null, val changedMs: Long = 0, val stamp: Long = 0)
+data class SavedEntry(val kind: String, val name: String, val value: JsonElement?, val version: String, val history: List<String> = emptyList())
 
-/** What the app changed since it last had the server's [since]. With [join] it sends everything, the first time with this server. */
+/** An entry that the phone has. [version] is the one it last got from the server. Null keeps it on the phone only, as one that the server refused. */
 @Serializable
-data class SavedSync(val since: Long = 0, val join: Boolean = false, val changes: List<SavedChange> = emptyList())
+data class SavedKnown(val kind: String, val name: String, val version: String? = null)
 
-/** Everything that changed on the server after [SavedSync.since], with the deletions. [refused] are the names that the server does not keep. */
+/** A change of the phone to an entry whose version was [base] (null: none). [value] null deletes it. */
 @Serializable
-data class SavedSyncReply(val store: String, val stamp: Long, val changes: List<SavedChange>, val refused: List<String> = emptyList())
+data class SavedChange(val kind: String, val name: String, val value: JsonElement? = null, val base: String? = null)
+
+/** Every entry that the phone has without a change, and its changes. */
+@Serializable
+data class SavedSync(val known: List<SavedKnown> = emptyList(), val changes: List<SavedChange> = emptyList())
+
+/** An entry that the server does not keep, and why. It stays on the phone only. */
+@Serializable
+data class SavedRefusal(val kind: String, val name: String, val reason: String)
 
 /**
- * The rules of the join, the same for the app and the page.
+ * What the phone takes: each entry with its version, null [SavedEntry.value] for a deletion. [ask] are the entries whose version the server
+ * does not know, for example after a backup went back: the phone sends them again with their value. [head] is the version of the last change.
+ */
+@Serializable
+data class SavedSyncReply(val head: String, val entries: List<SavedEntry>, val ask: List<SavedKnown> = emptyList(), val refused: List<SavedRefusal> = emptyList())
+
+/**
+ * The rules of the join of the phone with the server, without any clock.
  *
- * 1. The newest change of an entry wins, also a deletion. A deletion stays on the server, so an older copy cannot bring the entry back.
- * 2. The first join of a phone with a server loses nothing: an entry of the phone whose name the server has with another value comes as
- *    "Name (phone)", and a deletion on the server does not hold against it.
+ * 1. A change of the page on the server is always kept.
+ * 2. A change of the phone to the version that the server has is kept.
+ * 3. When both changed, both values stay: the phone's comes as "Name (phone)", or "Name (phone 2)" and so on when that is taken. A value
+ *    that the server has under the name or one of these comes no second time. A deletion loses against a change on the other side.
+ * 4. The phone takes an entry of the server only when it descends from the version that the phone has. A version that the server does not
+ *    know, after a backup went back, counts as a change of both.
  */
 object SavedRules {
     const val MOST_LIVE = 200
     private const val LONGEST_NAME = 60
+    private const val HISTORY = 50
+    const val FULL = "There are $MOST_LIVE saved places and trips. Forget some first"
+    private val PHONE = Regex(" \\(phone( \\d+)?\\)$")
 
-    /**
-     * The entries of [book] that [sync] changes, each with the next stamp. [problem] says why a value cannot be kept, or null. A change from
-     * the future counts as [nowMs].
-     */
-    fun merge(book: Map<Pair<String, String>, SavedChange>, sync: SavedSync, nowMs: Long, problem: (SavedChange) -> String?): Pair<List<SavedChange>, List<String>> {
+    private fun root(name: String) = generateSequence(name) { PHONE.find(it)?.let { found -> it.removeRange(found.range) } }.last()
+
+    /** A copy cuts a long name, so two names belong together when their beginning is the same. */
+    private fun family(name: String) = root(name).take(LONGEST_NAME - " (phone 999)".length)
+
+    class Merged(val changed: List<SavedEntry>, val refused: List<SavedRefusal>, val reply: SavedSyncReply)
+
+    /** [sync] on [book], with a new version from [version] for each change. [problem] says why a value cannot be kept, or null. */
+    fun merge(book: Map<Pair<String, String>, SavedEntry>, sync: SavedSync, version: () -> String, head: String, problem: (SavedChange) -> String?): Merged {
         val now = book.toMutableMap()
-        var stamp = book.values.maxOfOrNull { it.stamp } ?: 0
-        val changed = LinkedHashMap<Pair<String, String>, SavedChange>()
-        val refused = mutableListOf<String>()
-        fun write(change: SavedChange) {
-            val key = change.kind to change.name
-            val new = change.copy(stamp = ++stamp)
-            now[key] = new
-            changed[key] = new
+        val changed = LinkedHashMap<Pair<String, String>, SavedEntry>()
+        val refused = mutableListOf<SavedRefusal>()
+        var last = head
+        fun write(kind: String, name: String, value: JsonElement?) {
+            val old = now[kind to name]
+            val new = SavedEntry(kind, name, value, version(), old?.let { (it.history + it.version).takeLast(HISTORY) }.orEmpty())
+            now[kind to name] = new
+            changed[kind to name] = new
+            last = new.version
         }
-        for (asked in sync.changes) {
-            val change = asked.copy(changedMs = minOf(asked.changedMs, nowMs))
-            val old = now[change.kind to change.name]
-            if (change.value == null) {
-                if (old?.value != null && change.changedMs >= old.changedMs) write(change)
+        fun full() = now.values.count { it.value != null } >= MOST_LIVE
+        for (change in sync.changes) {
+            val key = change.kind to change.name
+            val row = now[key]
+            val same = row != null && row.version == change.base
+            val value = change.value
+            if (value == null) {
+                if (same && row?.value != null) write(change.kind, change.name, null)
                 continue
             }
-            val live = now.values.count { it.value != null }
-            val wrong = problem(change) ?: if (old?.value == null && live >= MOST_LIVE) "There are $MOST_LIVE saved places and trips. Forget some first" else null
+            problem(change)?.let { refused += SavedRefusal(change.kind, change.name, it); continue }
+            // "Home (phone)" belongs to Home. Its copies are "Home (phone 2)" and so on, never "Home (phone) (phone)".
+            val root = root(change.name)
+            val copies = (1..now.size + 1).map { n -> " (phone${if (n == 1) "" else " $n"})".let { tail -> root.take(LONGEST_NAME - tail.length) + tail } }
+            val twins = now.values.filter { it.kind == change.kind && it.value == value && it.name != change.name && family(it.name) == family(change.name) }
+            val target = when {
+                row?.value == value -> null
+                // The phone's own entry gets the value, and a copy of it elsewhere goes: it is here now.
+                same -> change.name
+                // The server has this value already under a name of this family, for example from a join whose answer got lost, or from another phone.
+                twins.isNotEmpty() -> null
+                row?.value == null -> change.name
+                else -> copies.first { now[change.kind to it]?.value == null }
+            }
             when {
-                wrong != null -> refused += change.name
-                old?.value == null -> if (old == null || sync.join || change.changedMs >= old.changedMs) write(change)
-                old.value == change.value -> {}
-                sync.join -> {
-                    val name = "${change.name.take(LONGEST_NAME - 8)} (phone)"
-                    if (now[change.kind to name]?.value != change.value) write(change.copy(name = name))
+                target == null -> {}
+                now[change.kind to target]?.value == null && full() -> refused += SavedRefusal(change.kind, change.name, FULL)
+                else -> {
+                    write(change.kind, target, value)
+                    if (target == change.name) twins.forEach { write(it.kind, it.name, null) }
                 }
-                change.changedMs >= old.changedMs -> write(change)
             }
         }
-        return changed.values.toList() to refused
+        // The phone takes what it sent, what it lacks, and what changed after its version. It sends again what the server does not know.
+        val sent = sync.changes.map { it.kind to it.name }.toSet()
+        val has = sync.known.associateBy { it.kind to it.name }
+        val entries = mutableListOf<SavedEntry>()
+        val ask = mutableListOf<SavedKnown>()
+        for ((key, row) in now) {
+            val known = has[key]
+            when {
+                key in sent || known == null -> if (row.value != null || key in sent) entries += row
+                known.version == null || known.version == row.version -> {}
+                known.version in row.history -> entries += row
+                else -> ask += known
+            }
+        }
+        // An entry of the phone that the server does not have at all.
+        for ((key, known) in has) if (key !in now && known.version != null) ask += known
+        // A change that the server has no entry for: its value is under another name already, or it deleted what the server never had.
+        for (change in sync.changes) if ((change.kind to change.name) !in now) entries += SavedEntry(change.kind, change.name, null, "")
+        return Merged(changed.values.toList(), refused, SavedSyncReply(last, entries.map { it.copy(history = emptyList()) }, ask, refused))
     }
 }

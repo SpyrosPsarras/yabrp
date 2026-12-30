@@ -434,18 +434,24 @@ The numbers are estimates. They decide only between chargers that are almost as 
 
 `SavedPlaces.kt` in `yabrp.server.plans` keeps Home, Work, bookmarks and trips of the web page in the table `saved`, so every browser has them, and the backup too. `GET /api/v1/saved` lists them, the newest first. `PUT /api/v1/saved/places` or `/trips` with `{"name":"Home","value":{...}}` keeps one, `DELETE /api/v1/saved/places?name=Home` forgets it. A value is a place as the page keeps it, or a list of them. A position from Google loses `lat`, `lon` and `placeId` after 29 days, also on the disk, and the page then searches for it again.
 
-The app keeps its own copy on the phone, so they work without a server, and joins it with the server's (`SavedJoin.kt`, `POST /api/v1/saved/sync`). The rules are in `SavedRules` of `yabrp.shared.api`, the same for both sides:
+The app keeps its own copy on the phone, so they work without a server, and joins it with the server's (`SavedJoin.kt`, `POST /api/v1/saved/sync`). The rules are in `SavedRules` of `yabrp.shared.api`, the same for both sides. No clock counts, neither of a phone nor of the server:
 
 | Rule | How |
 |---|---|
-| Conflict | the newest change of each entry wins, by name. The phone sends the time of its own change, the page has the time of the server. A time ahead of the server counts as now |
-| Deletion | stays on the server as a row without a value, with its time. An older copy from the other side does not bring it back, a newer change does |
-| First join of a phone with a server | loses nothing. An entry of the phone whose name the server has with another value comes as "Home (phone)". A deletion on the server does not hold against the phone, and the phone deletes nothing |
-| When | only when something changed: the status has `savedStamp`, which grows with each change on the server, and the phone sends its waiting changes. A call that fails keeps them for the next time |
-| New or reset server | the status has `savedStore`, an ID of the store. Another ID, or a stamp lower than the phone's, is a new join with everything of the phone. It never deletes anything on the phone |
-| Older server | without `savedStore` the app does not ask and keeps its own |
+| Version | each change on the server gives the entry a new random version, and keeps the versions before it (the last 50). A deletion stays as a row without a value |
+| The page | its change is always kept |
+| A change of the phone | it sends the version that it knew. When that is the server's, its change is kept, also a deletion |
+| Both changed | both values stay: the phone's comes as "Home (phone)", "Home (phone 2)" and so on, cut to 60 characters. "Home (phone)" belongs to Home, so its copy is "Home (phone 2)". A value that the server has under a name of this family comes no second time, and when the phone saves it under its own name, the copy goes. A deletion loses against a change, so it never takes a value away that the other side wrote |
+| The phone takes | an entry of the server only when it descends from the version that the phone has. One whose version the server does not know, after a backup went back or on another server, the server asks for, and the phone sends it again as it got it, with every field of the page |
+| First join | the phone knows no versions, so each entry is a change of both: nothing is written over |
+| When | only when something changed: the status has `savedHead`, the version of the last change on the server, which is another after each change and after a backup went back. The phone sends what waits. A call that fails keeps it for the next time |
+| Refused | an entry that the server does not take, for example at 200, comes back with its name and why. It stays on the phone only, says so under Saved places and trips, and goes again only when it changes |
+| Older server | without `savedHead` the app does not ask and keeps its own |
+| Size | in gzip, so a first join of 200 entries is far below the 100 KB of a request |
 | Across | a place has label, position, Google's `placeId` and `googleMs`, a charger and the wishes. The page knows only the ID of a charger, and the phone then shows its power as unknown. A time to leave belongs to one day and stays where it was set. The phone's own position travels as a place without a position |
-| Google | each side takes a position from Google away after 29 days. The server does it without a new stamp, so it does not wake the phone |
+| Google | each side takes a position from Google away after 29 days. The server does it without a new version, so it does not wake the phone |
+
+`SavedJoinTest` drives three phones with wrong clocks and the page at random: changes, deletions, joins, lost networks and answers, restarts and a server from a backup. A value may go only when somebody who had it changed or deleted its entry, and at the end the phones and the server have the same. 40 runs go with the tests, `-PsavedRuns=1..1000` more, and a failure names its seed.
 
 Deletions stay for ever, a row of a name each.
 
