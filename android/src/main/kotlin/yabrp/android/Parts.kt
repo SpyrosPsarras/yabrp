@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -53,6 +54,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -114,15 +117,20 @@ fun ListBox(rows: List<@Composable () -> Unit>, modifier: Modifier = Modifier) =
 }
 
 @Composable
-fun Item(@DrawableRes icon: Int?, text: String, modifier: Modifier = Modifier, value: String = "", second: String? = null, @DrawableRes end: Int? = R.drawable.ic_chevron_right, more: Pair<String, () -> Unit>? = null, tap: () -> Unit) {
+fun Item(@DrawableRes icon: Int?, text: String, modifier: Modifier = Modifier, value: String = "", second: String? = null, @DrawableRes end: Int? = R.drawable.ic_chevron_right, more: Pair<String, () -> Unit>? = null, tap: () -> Unit) = BoxWithConstraints(modifier) {
     val c = LocalColours.current
-    Row(modifier.fillMaxWidth().heightIn(48.dp).clickable(role = Role.Button, onClick = tap).padding(14.dp, 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    // With large text a word of the name would break in the middle beside the value, so then the value goes below the name.
+    val measurer = rememberTextMeasurer()
+    val room = with(LocalDensity.current) { (maxWidth - 40.dp - (if (icon != null) 32.dp else 0.dp) - (if (end == null) 0.dp else if (more != null) 60.dp else 32.dp)).roundToPx() }
+    val below = value.isNotEmpty() && text.split(' ').maxOf { measurer.measure(it, Type.text).size.width } + measurer.measure(value, Type.text).size.width > room
+    Row(Modifier.fillMaxWidth().heightIn(48.dp).clickable(role = Role.Button, onClick = tap).padding(14.dp, 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         icon?.let { Sign(it, c.muted) }
         Column(Modifier.weight(1f)) {
             Text(text, color = c.text, style = Type.text)
             second?.let { Text(it, color = c.muted, style = Type.small) }
+            if (below) Text(value, color = c.muted, style = Type.text)
         }
-        if (value.isNotEmpty()) Text(value, color = c.muted, style = Type.text)
+        if (value.isNotEmpty() && !below) Text(value, color = c.muted, style = Type.text)
         // With [more] the icon at the end is a button of its own.
         if (more != null && end != null) RoundButton(end, more.first, color = Color.Transparent, tap = more.second) else end?.let { Sign(it, c.muted) }
     }
