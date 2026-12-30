@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.location.LocationManager
+import android.os.SystemClock
 import android.net.ConnectivityManager
 import android.net.Network
 import androidx.core.location.LocationManagerCompat
@@ -540,29 +541,41 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         beforeDemo = response
         demo = scope.launch {
             var plan = response
-            // The turns need a car that moves in small steps.
             val car = DemoDrive(plan.plan, kind, utc())
+            // One clock for the tracker, the turns and the arrow. The loop and the frames of the map only look at it, so a late one costs nothing.
+            val clock = DemoClock(SystemClock.uptimeMillis(), car.utc, times.toDouble())
+            val said = ArrayDeque<LiveSample>()
+            // The turns need a car that moves in small steps.
+            fun drive(nowMs: Long) { said += car.run(clock.utc(nowMs), if (times < 20) 1.0 else 5.0) }
+            val track = DemoTrack(times, car, clock, ::drive)
+            demoPace.value = times
+            // The arrow is there from the first moment, and not only with the first position.
+            place.value = car.place.let { Fix(it.lat, it.lon, track = track) }
             while (true) {
+                delay(DEMO_TICK_MS)
+                val nowMs = SystemClock.uptimeMillis()
                 val waits = live.state.value.run { replanning || seeking || rerouting || asks }
                 // A real car goes on too, but at 100x the answer would come 30 km too late.
-                val pace = if (waits) min(times, DEMO_ANSWER_TIMES) else times
-                delay(if (pace < 20) 1000L / pace else TICK_MS)
-                val state = live.state.value
-                val now = state.plan ?: return@launch
-                if (paused.value) continue
+                val pace = if (paused.value) 0 else if (waits) min(times, DEMO_ANSWER_TIMES) else times
+                clock.go(nowMs, pace.toDouble(), atOnce = pace == 0)
+                demoPace.value = pace
+                drive(nowMs)
+                while (said.isNotEmpty()) {
+                    val sample = said.removeFirst()
+                    place.value = Fix(sample.lat!!, sample.lon!!, sample.speed?.div(3.6), track = track)
+                    add(sample)
+                }
+                val now = live.state.value.plan ?: return@launch
                 if (now.id != plan.id) {
                     plan = now
                     car.follow(plan.plan)
                 }
-                repeat(if (pace < 20) 1 else max(1, (pace * TICK_MS / 5_000).toInt())) {
-                    car.next(if (pace < 20) 1.0 else 5.0)?.let { sample ->
-                        place.value = Fix(sample.lat!!, sample.lon!!, sample.speed?.div(3.6))
-                        add(sample)
-                    }
-                }
             }
         }
     }
+
+    /** The pace of the demo now. It is slower while yabrp waits for an answer. */
+    val demoPace = MutableStateFlow(1)
 
     /** The driver has charged at stop number [index], or goes on without it. A tap, so the dongle may ask the car again. */
     fun goOn(index: Int?) {
@@ -616,6 +629,6 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
 
     private companion object {
-        const val TICK_MS = 250L
+        const val DEMO_TICK_MS = 100L
     }
 }
