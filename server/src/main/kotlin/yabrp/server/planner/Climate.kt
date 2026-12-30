@@ -27,7 +27,7 @@ internal object Climate {
     const val CREDIT = "Climate: NCEP/NCAR Reanalysis, NOAA PSL, Boulder, Colorado, USA, https://psl.noaa.gov"
 
     private val lines by lazy {
-        checkNotNull(Climate::class.java.classLoader.getResource("climate.txt")) { "climate.txt is missing" }.readText().lines()
+        checkNotNull(Climate::class.java.classLoader.getResourceAsStream("climate.txt")) { "climate.txt is missing" }.bufferedReader().use { it.readLines() }
     }
 
     fun meanC(place: LatLon, month: Int): Int {
