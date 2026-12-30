@@ -81,22 +81,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A small real phone: 720x1600 at density 320 is 360 x 800 dp.
-        job: ${{ fromJSON(inputs.long && '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "long"]' || '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap"]') }}
-        size: [720x1600]
-        density: [320]
+        # TEST ONLY: charge-tap on the code before dbf0aa0, which should be red.
         include:
-          # The owner's kind of phone: 411 x 914 dp.
-          - job: drive
-            size: 1080x2400
-            density: 420
-          - job: interrupt
-            size: 1080x2400
-            density: 420
-          # Narrower than any phone, 274 dp: it may look ugly, but no step may fail.
-          - job: narrow
-            size: 720x1600
-            density: 420
+          - {job: charge-tap, try: 1, size: 720x1600, density: 320}
+          - {job: charge-tap, try: 2, size: 720x1600, density: 320}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,7 +132,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: walk-${{ matrix.job }}-${{ matrix.density }}dpi-${{ matrix.size }}
+          name: walk-${{ matrix.job }}-${{ matrix.try }}
           path: |
             walk-out
             !walk-out/server-data
