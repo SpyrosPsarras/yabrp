@@ -112,6 +112,12 @@ class ApiTest {
         assertTrue(""""speedCameras":false""" in client.get("/api/v1/status").bodyAsText())
     }
 
+    /** An app sends month and avoidSinglePlug only to a server that says that it takes them. */
+    @Test
+    fun `the status tells which fields of a plan request the server takes`() = server {
+        assertEquals(10, client.get("/api/v1/status").read<Status>().api)
+    }
+
     @Test
     fun `a plan comes back under its ID, with a trace`() = server {
         val reply = post("/plans", trip())

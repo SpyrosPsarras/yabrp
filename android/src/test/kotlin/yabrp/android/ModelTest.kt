@@ -302,6 +302,7 @@ class ModelTest {
 
     @Test
     fun `a month or own weather is for this trip only, and the forecast plans it again for the drive`() {
+        status = """{"version":"10","sources":"dev","chargers":10,"api":10}"""
         saved["preferences"] = Json.encodeToString(Preferences(weather = yabrp.shared.plan.FixedWeather(30.0)))
         val model = ready()
         model.plan()
@@ -330,6 +331,29 @@ class ModelTest {
         model.tripWeather(null, 1)
         assertNull(model().state.value.weatherWish)
         assertNull(model().state.value.preferences.month)
+    }
+
+    @Test
+    fun `a server of 9_1 gets no field that it refuses`() {
+        // The status of 9.1 has no api.
+        val model = ready()
+        model.prefer { copy(avoidSinglePlug = false) }
+        model.tripWeather(null, 12)
+        model.plan()
+        model.waitFor()
+        val body = server.asked.last { "/plans" in it.line }.body
+        assertFalse(body, "month" in body || "avoidSinglePlug" in body)
+        assertFalse("the plan has the forecast", model.state.value.plan!!.plan.weatherToTry)
+
+        // A server of 10 gets both.
+        status = """{"version":"10","sources":"dev","chargers":10,"api":10}"""
+        model.refresh()
+        model.waitFor()
+        model.tripWeather(null, 12)
+        model.plan()
+        model.waitFor()
+        assertEquals(12, request().preferences.month)
+        assertFalse(request().preferences.avoidSinglePlug)
     }
 
     @Test

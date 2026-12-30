@@ -349,6 +349,7 @@ A phone on the road has a slow and often expensive connection, and each transfer
 | Samples of a trip | each live answer has `nextS`, the seconds until the next forecast is due. The app keeps the samples until then, also through a restart, and sends them at once before a replan and at the end of a trip. Up to 1,000 in a call, in gzip, and the answer leaves out the `status` that the phone works out itself |
 | Digits of a sample | positions to 1 cm, the speed as the float that Android gives, the power to 7 decimals, which hold the quarters of volt and ampere of the car exactly. The trip on the phone has the numbers as they came |
 | The history | the server looks at the trip only where a drive may take a point: each 500 m, 10 minutes or battery point. So half an hour at once gives the same points, and costs a status about every 20 seconds |
+| Newer fields of a plan | `Status.api` says which fields of a plan request the server takes. The app leaves out the others and does not offer them, because a server of 9.1 refuses a field that it does not know |
 
 The app of version 0.1.0 gets gzip and nothing else changes for it. The app sends to a server of 0.1.0 as before: every 30 seconds, 200 samples at most, without gzip.
 

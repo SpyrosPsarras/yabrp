@@ -185,8 +185,11 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
                 SlideRow("Charge to at most", wishes.maxChargePercent.roundToInt(), 50..100) { model.prefer { copy(maxChargePercent = it.toDouble()) } }
                 SlideRow("Extra time per stop", wishes.stopOverheadMinutes.roundToInt(), 0..30, text = { "$it min" }) { model.prefer { copy(stopOverheadMinutes = it.toDouble()) } }
             }
-            Heading("Stations with one plug", "One plug can be taken or broken, so yabrp counts 3 to 6 minutes more when it chooses. That is a guess, and not in the times of the plan.")
-            Segments("Stations with one plug", listOf(true to "Avoid", false to "Allow"), wishes.avoidSinglePlug) { model.prefer { copy(avoidSinglePlug = it) } }
+            // A server of 9.1 always avoids them a little, and refuses the choice.
+            if (state.status?.takes("avoidSinglePlug") != false) {
+                Heading("Stations with one plug", "One plug can be taken or broken, so yabrp counts 3 to 6 minutes more when it chooses. That is a guess, and not in the times of the plan.")
+                Segments("Stations with one plug", listOf(true to "Avoid", false to "Allow"), wishes.avoidSinglePlug) { model.prefer { copy(avoidSinglePlug = it) } }
+            }
             Heading("Lowest battery on arrival")
             CardBox {
                 SlideRow("At a charger", wishes.minArrivalChargerPercent.roundToInt(), 0..50) { model.prefer { copy(minArrivalChargerPercent = it.toDouble()) } }
@@ -346,7 +349,9 @@ private fun Weather(state: AppState, model: Model) {
     val wish = state.weatherWish
     val fixed = wish?.fixed
     val month = wish?.month
-    Segments("Weather", listOf(0 to "Forecast", 1 to "Month", 2 to "Own"), if (fixed != null) 2 else if (month != null) 1 else 0) {
+    // A server of 9.1 knows no month.
+    val choices = listOfNotNull(0 to "Forecast", (1 to "Month").takeIf { state.status?.takes("month") != false }, 2 to "Own")
+    Segments("Weather", choices, if (fixed != null) 2 else if (month != null) 1 else 0) {
         model.tripWeather(FixedWeather(0.0).takeIf { _ -> it == 2 }, LocalDate.now().monthValue.takeIf { _ -> it == 1 })
     }
     if (month != null) {

@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import yabrp.shared.api.ApiError
 import yabrp.shared.api.CarNumbers
 import yabrp.shared.api.ChargerSearch
@@ -40,6 +42,7 @@ import yabrp.shared.api.TelemetryReply
 import yabrp.shared.api.VehicleSummary
 import yabrp.shared.car.CarSettings
 import yabrp.shared.plan.PlanRequest
+import yabrp.shared.plan.Preferences
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
@@ -51,6 +54,16 @@ private const val MIN_GZIP_BYTES = 1_000
 
 // A newer server may send fields that this app does not know.
 val json = Json { ignoreUnknownKeys = true }
+
+/** The fields of a plan request that came after version 9, with the [Status.api] that takes them first. */
+private val SINCE = mapOf("avoidSinglePlug" to 10, "month" to 10)
+
+/** An older server refuses a field that it does not know. Without it, it plans as it always did. */
+fun Status.takes(field: String) = (SINCE[field] ?: 0) <= api
+
+/** Without the fields that [status] does not take. */
+fun Preferences.forServer(status: Status?): Preferences =
+    if (status == null) this else json.decodeFromJsonElement(Preferences.serializer(), JsonObject(json.encodeToJsonElement(Preferences.serializer(), this).jsonObject.filterKeys(status::takes)))
 
 /** Where calls to the network wait for their answer. The tests put their own here, which knows when none is on its way. */
 internal var network: CoroutineDispatcher = Dispatchers.IO
@@ -107,7 +120,13 @@ class ServerException(val code: String, message: String) : Exception(message)
 const val FIND_CODE = "Your server shows it with the command \"yabrp code\", and in its log at the first start: \"docker compose logs yabrp\"."
 
 /** [refused] hears of each answer: true when the server did not take the code. */
-class YabrpClient(private val server: String, private val code: String, private val refused: (Boolean) -> Unit = {}) {
+class YabrpClient(
+    private val server: String,
+    private val code: String,
+    private val refused: (Boolean) -> Unit = {},
+    /** The last status of the server, so that a plan has only what that server takes. */
+    private val known: () -> Status? = { null },
+) {
     suspend fun status(): Status = call("status")
     suspend fun vehicles(): List<VehicleSummary> = call("vehicles/catalogue")
     suspend fun search(text: String): List<SearchResult> = call("destinations/search", json.encodeToString(SearchRequest(text)))
@@ -131,7 +150,10 @@ class YabrpClient(private val server: String, private val code: String, private 
     suspend fun networks(): List<Network> = call("networks")
 
     /** A plan can need several slow sources. */
-    suspend fun plan(request: PlanRequest, why: PlanWhy = PlanWhy.START): PlanResponse = call("plans?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
+    suspend fun plan(request: PlanRequest, why: PlanWhy = PlanWhy.START): PlanResponse {
+        val sent = request.copy(preferences = request.preferences.forServer(known()))
+        return call("plans?why=${why.name.lowercase()}", json.encodeToString(sent), timeoutMs = 180_000)
+    }
 
     /** A page with the plan for somebody without the access code. The start stays hidden. */
     suspend fun shareLink(planId: String): ShareLink = call("plans/$planId/links", json.encodeToString(ShareRequest()))

@@ -399,7 +399,7 @@ class Model(
 
     fun client() = store["token"].orEmpty().let { code ->
         // An answer to an old code says nothing about the new one.
-        YabrpClient(store["server"].orEmpty(), code) { refused -> if (code == store["token"].orEmpty()) set { if (codeRefused == refused) this else copy(codeRefused = refused) } }
+        YabrpClient(store["server"].orEmpty(), code, { refused -> if (code == store["token"].orEmpty()) set { if (codeRefused == refused) this else copy(codeRefused = refused) } }) { state.value.status }
     }
 
     /** What the user typed once is there again. */
