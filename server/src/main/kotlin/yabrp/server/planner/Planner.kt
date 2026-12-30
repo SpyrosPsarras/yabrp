@@ -253,6 +253,9 @@ class Planner(
         private lateinit var forecast: List<Pair<LatLon, Weather>>
         private var weatherIncluded = false
 
+        /** A month or typed weather. A drive needs the forecast. */
+        private var weatherToTry = false
+
         /** Careful weather and careful hills on the same day are less likely than one of them. */
         private val carefulClimb get() = if (weatherIncluded) CAREFUL_CLIMB_M_PER_KM else CAREFUL_CLIMB_WITHOUT_WEATHER_M_PER_KM
 
@@ -594,17 +597,20 @@ class Planner(
             if (like != null) {
                 forecast = like.forecast
                 weatherIncluded = like.weatherIncluded
+                weatherToTry = like.weatherToTry
                 weatherNote = like.weatherNote
                 return
             }
             // On the road the real weather counts.
             preferences.weather?.takeIf { replan == null }?.let { wish ->
                 weatherNote = "This plan uses the weather that you typed"
+                weatherToTry = true
                 forecast = listOf(track.points.first() to Weather(wish.temperatureC, wish.headWindMs, Double.NaN, if (wish.rain) 1.0 else 0.0))
                 return
             }
             preferences.month?.takeIf { replan == null }?.let { month ->
                 weatherNote = "This plan uses the usual weather of ${Climate.name(month)}"
+                weatherToTry = true
                 forecast = Climate.usual(track, month)
                 return
             }
@@ -776,6 +782,7 @@ class Planner(
                 battery = battery(visits),
                 alternatives = alternatives.map { PlanAlternative(it.map(::stop), totals(it)) },
                 weatherIncluded = weatherIncluded,
+                weatherToTry = weatherToTry,
                 sources = credits,
                 profile = drive?.profile(::weatherAt),
                 correction = correction,

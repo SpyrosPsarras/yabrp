@@ -73,6 +73,9 @@ private val KEPT_TRIPS = Duration.ofHours(24)
 /** A trip of 1,000 km has 1,400 corrections. */
 private const val MAX_STEPS = 5_000
 private val WEATHER_EVERY = Duration.ofMinutes(30)
+
+/** Until a trip has a forecast. */
+private val WEATHER_RETRY = Duration.ofMinutes(1)
 private val WEATHER_LIMIT = 10.seconds
 private const val AT_STOP_M = 200.0
 
@@ -137,7 +140,12 @@ class Plans(
     private class Saved(val response: PlanResponse, val trace: PlanTrace, val vehicle: VehicleProfile, val created: Instant, @Volatile var trip: Trip?)
 
     /** A plan the car drives. Use it under its [lock]. After a restart it has no [drive], so a replan asks for the road again. */
-    private inner class Trip(private val id: String, plan: Plan, val drive: Drive?, var weatherAt: Instant, onTheWay: Boolean) {
+    private inner class Trip(private val id: String, plan: Plan, val drive: Drive?, created: Instant, onTheWay: Boolean) {
+        /** A plan with a month, typed weather or careful weather asks for the forecast at the first live call, then each minute until one comes. */
+        private var forecastKnown = plan.weatherIncluded
+        var weatherAt: Instant = if (forecastKnown) created else Instant.EPOCH
+        val weatherEvery get() = if (forecastKnown) WEATHER_EVERY else WEATHER_RETRY
+
         val lock = Mutex()
         val steps = CopyOnWriteArrayList<LiveStep>()
 
@@ -159,7 +167,7 @@ class Plans(
 
         init {
             // A plan made during a stay starts at its stop.
-            if (onTheWay) reach(0.0, weatherAt)
+            if (onTheWay) reach(0.0, created)
         }
 
         /** How many minutes the car has been at this stop at [at]. */
@@ -191,6 +199,7 @@ class Plans(
             if (result == null) return log.info("trip {} weather took too long", id)
             profiles += result
             tracker.use(result)
+            forecastKnown = true
         }
     }
 
@@ -245,7 +254,7 @@ class Plans(
                 !good
             }
             trip.tracker.take(request.visits)
-            if (Duration.between(trip.weatherAt, now) >= WEATHER_EVERY && !trip.tracker.isOffRoute) trip.newWeather()
+            if (Duration.between(trip.weatherAt, now) >= trip.weatherEvery && !trip.tracker.isOffRoute) trip.newWeather()
             val version = trip.profiles.lastIndex
             // A drive cannot begin before its plan, whatever the clock of a car says.
             since?.let { remember(id, plan, seen, maxOf(it, plan.created.seconds()), until!!) }
@@ -253,7 +262,7 @@ class Plans(
                 id, if (request.status) trip.tracker.status() else null, trip.tracker.takeEnded(), dropped, version,
                 if (request.profileVersion == version) null else trip.profiles.last(),
                 // Without a road there is no new forecast, and the history can wait as long.
-                if (trip.drive == null) WEATHER_EVERY.seconds.toInt() else max(SOON_LIVE_S, Duration.between(now, trip.weatherAt + WEATHER_EVERY).seconds.toInt()),
+                if (trip.drive == null) WEATHER_EVERY.seconds.toInt() else max(SOON_LIVE_S, Duration.between(now, trip.weatherAt + trip.weatherEvery).seconds.toInt()),
             )
         }
     }

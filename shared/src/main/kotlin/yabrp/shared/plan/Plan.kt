@@ -22,6 +22,8 @@ data class Plan(
     /** The next best plans, best first. Their numbers are estimates. */
     val alternatives: List<PlanAlternative> = emptyList(),
     val weatherIncluded: Boolean = false,
+    /** Made with a month or typed weather, to try. Only a plan with the forecast is for a drive. */
+    val weatherToTry: Boolean = false,
     /** The roads, heights, weather and charger data to credit. */
     val sources: List<String> = emptyList(),
     /** For following the battery while driving. Null when there is no road through the stops. */
