@@ -812,14 +812,15 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
     val charger = stop.charger
     // A place of the user where the car charges nearby is still that place.
     val own = charger?.takeIf { !stop.chargesNear }
+    val title = own?.network ?: stop.name.substringBefore(',')
     val totals = state.alternative?.totals ?: state.plan?.plan?.totals
     val time = totals?.let { schedule(stops, it, state.planStart)[state.chosenStop] }
     return SheetPage(
         "stop ${state.chosenStop}",
-        head = { TopRow(own?.network ?: stop.name.substringBefore(','), null, { RoundButton(R.drawable.ic_close, "Close this stop") { model.back() } }) },
+        head = { TopRow(title, null, { RoundButton(R.drawable.ic_close, "Close this stop") { model.back() } }) },
         summary = {
             val c = LocalColours.current
-            Text(stop.name, color = c.text, style = Type.large)
+            if (stop.name != title) Text(stop.name, color = c.text, style = Type.large)
             charger?.let {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Sign(R.drawable.ic_zap, c.charge)
@@ -829,6 +830,11 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                 stop.walkM?.let { metres -> Fact(R.drawable.ic_footprints, "$metres m · ${it.network ?: it.name}", "Walk") }
                 NearFacts(it)
             }
+            // Above the numbers and the choices, because it changes them all. One tap, and the trip is planned with it.
+            val food = own?.near?.firstOrNull { it.kind == "food" && it.lat != null }
+            if (food != null && state.chosenStop in 1 until stops.lastIndex && !live.follows(state)) ListBox(listOf {
+                Item(R.drawable.ic_utensils, "Eat here", second = "${food.name ?: "Food"} · ${food.metres} m · $EAT_MINUTES min") { model.eatNear(state.chosenStop, food, EAT_MINUTES); model.back(); model.plan() }
+            })
             if (!stop.validStep) Message("Battery too low here.\nThe battery does not reach this stop with enough left.", bad = true)
             val facts = listOfNotNull(
                 stop.arrivalPercent?.let { "Arrive" to listOfNotNull(level(it), time?.first?.let { t -> clock(t, state.planStart) }).joinToString(", ") },
@@ -871,9 +877,7 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                 val wish = at?.let { state.stops[it]?.wish } ?: StopWish()
                 StopWishes(wish, own != null, stop, time?.second) { change -> model.wish(i, change) }
                 if (own == null) ChargeNearChoice(stop, wish) { change -> model.wish(i, change) }
-                val food = own?.near?.firstOrNull { it.kind == "food" && it.lat != null }
                 if (own != null) ListBox(listOfNotNull(
-                    if (food != null) ({ Item(R.drawable.ic_utensils, "Eat here", second = "${food.name ?: "Food"} · ${food.metres} m · $EAT_MINUTES min") { model.eatNear(i, food, EAT_MINUTES); model.back() } }) else null,
                     { Item(R.drawable.ic_replace, "Use another charger here") { model.openReplace(i) } },
                     { Item(R.drawable.ic_ban, "Never use this charger", end = null) { model.exclude(own) } },
                     if (at != null) ({ Item(R.drawable.ic_trash_2, "Take it out of the trip", end = null) { model.removeStop(at); model.back() } }) else null,
