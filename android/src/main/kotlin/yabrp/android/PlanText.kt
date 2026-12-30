@@ -1,5 +1,7 @@
 package yabrp.android
 
+import java.time.Month
+import java.time.format.TextStyle
 import yabrp.shared.api.ErrorCode
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.PlanResponse
@@ -145,7 +147,12 @@ fun details(result: SearchResult, away: String?) =
 fun title(plan: Plan): String? = if (plan.stops.isEmpty()) null else stopLines(plan.stops).let { "${it.first().name} to ${it.last().name}" }
 
 /** The button on a plan with a month or typed weather. A drive needs the weather of today. */
-const val WITH_FORECAST = "Plan with the forecast"
+const val WITH_FORECAST = "Use the forecast"
+
+/** What weather the plan on the screen has, when it is not the forecast: "December weather" or "-5 °C". After a restart only the plan is left. */
+fun triedWeather(state: AppState): String? = if (state.plan?.plan?.weatherToTry != true) null else state.planned?.preferences?.run {
+    weather?.let { "${it.temperatureC.roundToInt()} °C" } ?: month?.let { "${Month.of(it).getDisplayName(TextStyle.FULL, Locale.ENGLISH)} weather" }
+} ?: "Not the forecast"
 
 /** Headline and reason when the plan cannot be driven. */
 fun problem(plan: Plan): Pair<String, String>? = when (plan.status) {

@@ -563,6 +563,15 @@ class ScreensTest {
         tap("On")
         assertTrue(model.state.value.speedCameras)
         picture("77-cameras")
+        button("Close").performClick()
+        plan = EATEN.copy(weatherToTry = true)
+        tap("Plan again")
+        assertTrue(comes { model.state.value.plan?.plan?.weatherToTry == true })
+        text("Use the forecast").assertIsDisplayed()
+        assertTrue("which month", app.onAllNodesWithText(java.time.LocalDate.now().month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH) + " weather").fetchSemanticsNodes().isNotEmpty())
+        picture("79-month-plan")
+        open()
+        picture("80-month-plan-high")
     }
 
     /** Pulls the sheet all the way up. In landscape there is a panel, which is open. */

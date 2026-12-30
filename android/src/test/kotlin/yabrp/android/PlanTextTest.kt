@@ -42,6 +42,19 @@ val FERRY = Plan(
 
 class PlanTextTest {
     @Test
+    fun `a plan says which weather it tries, and a plan with the forecast says nothing`() {
+        fun state(tries: Boolean, wishes: yabrp.shared.plan.Preferences?) = AppState(
+            plan = yabrp.shared.api.PlanResponse("p", yabrp.shared.plan.Plan(yabrp.shared.plan.PlanStatus.OK, weatherToTry = tries)), planned = wishes?.let { Trip(emptyList(), 80, null, it, null) },
+            // Another month is chosen, and the plan on the screen is still the old one.
+            tripWeather = TripWeather(null, month = 1),
+        )
+        assertEquals("July weather", triedWeather(state(true, yabrp.shared.plan.Preferences(month = 7))))
+        assertEquals("-5 °C", triedWeather(state(true, yabrp.shared.plan.Preferences(weather = yabrp.shared.plan.FixedWeather(-5.0)))))
+        assertEquals("Not the forecast", triedWeather(state(true, null)))
+        assertEquals(null, triedWeather(state(false, yabrp.shared.plan.Preferences())))
+    }
+
+    @Test
     fun `a stop to eat keeps its mark, and old plans have none`() {
         val old = """{"id":"p1","plan":{"status":"ok","stops":[{"kind":"origin","name":"A","lat":60.0,"lon":10.0,"distanceM":0.0,"driveMinutes":0.0},{"kind":"stop","name":"Kafé","lat":60.5,"lon":10.0,"distanceM":50000.0,"driveMinutes":40.0},{"kind":"destination","name":"Kafé","lat":61.0,"lon":10.0,"distanceM":50000.0,"driveMinutes":40.0}]}}"""
         val plan = json.decodeFromString<yabrp.shared.api.PlanResponse>(old)

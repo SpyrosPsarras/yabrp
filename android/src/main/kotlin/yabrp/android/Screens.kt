@@ -618,7 +618,7 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
                 here -> WideButton("Back to the drive", main = true, icon = R.drawable.ic_navigate, tap = model::openNavigation)
                 problem(plan) != null -> WideButton("Change the trip") { model.back() }
                 // A month or typed weather is for trying. The road has the weather of today.
-                plan.weatherToTry && state.alternative == null -> WideButton(WITH_FORECAST, main = true, icon = R.drawable.ic_route, tap = model::planWithForecast)
+                plan.weatherToTry && state.alternative == null -> WideButton(WITH_FORECAST, main = true, icon = R.drawable.ic_cloud_sun, tap = model::planWithForecast)
                 // Start drive here would drive the best plan, not the one on the screen.
                 state.alternative != null -> WideButton(if (state.alternative?.estimated == true) "Check and use this plan" else "Use this plan", main = true) { model.useAlternative(state.shown - 1) }
                 else -> NavigateButton(state, live, model)
@@ -657,6 +657,10 @@ private fun Summary(state: AppState, model: Model) {
                 }
             }
             TotalFacts(stops, all[i])
+            // Brighter than the numbers above, because they are not those of a drive today.
+            triedWeather(state)?.let {
+                Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) { Sign(R.drawable.ic_cloud_sun, c.accent, 22.dp, "Weather"); Text(it, color = c.text, style = Type.strong) }
+            }
         }
     }
     if (all.size > 1) Between {
