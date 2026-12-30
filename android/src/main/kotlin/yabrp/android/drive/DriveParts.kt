@@ -53,6 +53,7 @@ import yabrp.android.Heading
 import yabrp.android.Item
 import yabrp.android.ListBox
 import yabrp.android.LocalColours
+import yabrp.android.LocalColumnRoom
 import yabrp.android.Message
 import yabrp.android.Model
 import yabrp.android.Note
@@ -208,9 +209,9 @@ fun DriveStrip(live: DriveState, back: () -> Unit) {
     }
 }
 
-/** "Demo 20x": the pace now, which is less while yabrp waits for an answer. */
+/** "Demo 20x": the pace now, which is less while yabrp waits for an answer. In the narrow column only "20x", or the destination has no room. */
 @Composable
-fun DemoBadge() = LocalContext.current.driving.demoPace.collectAsState().value.let { Badge(if (it == 0) "Demo" else "Demo ${it}x") }
+fun DemoBadge() = LocalContext.current.driving.demoPace.collectAsState().value.let { Badge(if (it == 0) "Demo" else if (LocalColumnRoom.current != null) "${it}x" else "Demo ${it}x") }
 
 /** Stops the demo and lets it go on. */
 @Composable
