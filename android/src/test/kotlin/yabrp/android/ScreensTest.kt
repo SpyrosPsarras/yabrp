@@ -518,11 +518,11 @@ class ScreensTest {
         toPlan(Look.DARK)
         button("Settings").performClick()
         tap("Charging")
-        text("A station with one plug").performScrollTo().assertIsDisplayed()
-        tap("Like any other")
+        text("Stations with one plug").performScrollTo().assertIsDisplayed()
+        tap("Allow")
         assertFalse(model.state.value.wishes.avoidSinglePlug)
         picture("52-one-plug")
-        tap("Rather not")
+        tap("Avoid")
         assertTrue(model.state.value.wishes.avoidSinglePlug)
     }
 

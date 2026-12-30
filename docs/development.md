@@ -378,7 +378,7 @@ The planner guesses the way to a charger from its distance to the road. The sear
 - It asks until the best plan has no guess in it: at most 6 requests for a plan, and 1 for a replan. Google's routes do not have this.
 - The answers also correct the guesses for the others, by how much the guesses were too short on average.
 
-One plug is a risk, because it can be taken or broken. This is an assumption and not measured: 1 time in 10, and it costs 30 minutes. So a station with one plug costs 3 minutes in the search, and up to 6 when the car arrives with 10%. Two plugs cost 18 seconds. An unknown number counts as two. The user can switch it off in the settings, Charging, "A station with one plug" (`avoidSinglePlug`). The shown times do not have this in them, so a plan with more plugs can be a minute or two longer than the fastest one.
+One plug is a risk, because it can be taken or broken. This is an assumption and not measured: 1 time in 10, and it costs 30 minutes. So a station with one plug costs 3 minutes in the search, and up to 6 when the car arrives with 10%. Two plugs cost 18 seconds. An unknown number counts as two. The user can switch it off in the settings, Charging, "Stations with one plug" (`avoidSinglePlug`). The shown times do not have this in them, so a plan with more plugs can be a minute or two longer than the fastest one.
 
 ## Charging during a stay
 
