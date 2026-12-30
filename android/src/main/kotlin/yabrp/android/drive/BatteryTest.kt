@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.net.TrafficStats
+import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -12,6 +13,8 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.os.VibrationEffect
+import android.os.health.SystemHealthManager
+import android.os.health.UidHealthStats
 import android.os.Vibrator
 import android.provider.Settings
 import android.view.PixelCopy
@@ -43,6 +46,24 @@ import kotlin.math.abs
  */
 fun neededMinutes(stepUah: Long, mA: Double) = 2 * stepUah / 1000.0 / 0.025 / mA * 60
 
+/**
+ * What made the battery counter of a part more than yabrp, as far as an app can see it: a charger, a screen or an app in front that the
+ * part did not want, sound that plays, and other apps on the network. Other apps' CPU is hidden from an app.
+ */
+fun disturbed(wants: String, plugged: Boolean, screenOnShare: Double, shownShare: Double, audioShare: Double, othersBytes: Long): List<String> = buildList {
+    if (plugged) add("plugged in")
+    val screenOn = "screen on" in wants
+    if (screenOn && screenOnShare < 0.95) add("screen off for a while")
+    if (!screenOn && screenOnShare > 0.05) add("screen on for a while")
+    if ("yabrp shown" in wants && shownShare < 0.95) add("another app in front for a while")
+    if ("yabrp not shown" in wants && shownShare > 0.05) add("yabrp in front for a while")
+    if (audioShare > 0.05) add("sound played")
+    if (othersBytes > OTHERS_BYTES) add("other apps used ${othersBytes / 1000} KB of network")
+}
+
+/** Less than this of other apps on the network in a part is the phone's own background. */
+private const val OTHERS_BYTES = 200_000L
+
 /** One second of the standard drive of docs/measuring.md. [state] is a, b, c or d. */
 data class DriveSecond(val t: Int, val lat: Double, val lon: Double, val kmh: Double, val state: String)
 
@@ -61,7 +82,11 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
     class Reading(
         val elapsedMs: Long, val chargeUah: Long, val currentUa: Long, val voltageMv: Int, val tempDeciC: Int, val level: Int, val plugged: Int,
         val screenOn: Boolean, val yabrpShows: Boolean, val brightness: Int, val rxBytes: Long, val txBytes: Long, val cpuMs: Long,
+        val phoneRxBytes: Long, val phoneTxBytes: Long, val audio: Boolean, val health: Health?,
     )
+
+    /** Android's own count for yabrp alone, from its battery statistics: estimated mA·ms of the CPU and the radios, GPS and wake lock time. */
+    class Health(val cpuMams: Long, val mobileMams: Long, val wifiMams: Long, val gpsMs: Long, val wakelockMs: Long)
 
     class Part(val name: String, val wants: String, val readings: MutableList<Reading> = mutableListOf())
 
@@ -79,6 +104,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
     private var job: Job? = null
     private val battery = app.getSystemService(BatteryManager::class.java)
     private val power = app.getSystemService(PowerManager::class.java)
+    private val audio = app.getSystemService(AudioManager::class.java)
 
     fun drive(): List<DriveSecond>? = runCatching {
         app.assets.open(DRIVE_FILE).bufferedReader().readLines().filter { !it.startsWith("#") && it.isNotBlank() }.map {
@@ -118,7 +144,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         val seconds = drive() ?: return run { status.value = "This build has no standard drive." }
         tell("The test runs for about ${(2 * zeroMs + backgroundMs) / 60_000 + seconds.last().t / 60 + 1} minutes. Leave the phone lying still, and do what it says.")
         cover.value = Cover.Black
-        measure(Part("zero: black page", "screen on, black"), zeroMs)
+        measure(Part("zero: black page", "screen on, yabrp shown, black"), zeroMs)
         cover.value = null
         status.value = "Planning the standard drive."
         val response = plan()
@@ -128,9 +154,9 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         var stateNow = ""
         driving.replay(response, seconds) { second ->
             if (second.state == stateNow) return@replay
-            part?.let { it.readings += read(); parts += it }
+            part?.let { it.readings += read(health = true); parts += it }
             stateNow = second.state
-            part = Part(NAMES[stateNow] ?: stateNow, WANTS[stateNow] ?: "").also { it.readings += read() }
+            part = Part(NAMES[stateNow] ?: stateNow, WANTS[stateNow] ?: "").also { it.readings += read(health = true) }
             tell(SAY[stateNow] ?: "")
         }
         if (!driving.replaying) throw ServerException("NO_DRIVE", driving.live.state.value.message ?: "The drive did not start.")
@@ -141,33 +167,34 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
             part?.readings?.add(read())
             if (picture == null && SystemClock.elapsedRealtime() - began > 60_000) picture = capture()
         }
-        part?.let { it.readings += read(); parts += it }
+        part?.let { it.readings += read(health = true); parts += it }
         driving.end()
         tell("The drive is over. Press the power button now, and leave the phone for ${backgroundMs / 60_000} minutes. Then open yabrp again.")
         val background = Part("e: no trip, yabrp in the background", "screen off, yabrp not shown")
-        background.readings += read()
+        background.readings += read(health = true)
         val left = SystemClock.elapsedRealtime()
         // The app may not run at all now. The part ends when it shows again, after the time.
         while (SystemClock.elapsedRealtime() - left < backgroundMs || !driving.shows) {
             delay(SAMPLE_MS)
             background.readings += read()
         }
-        background.readings += read()
+        background.readings += read(health = true)
         parts += background
         picture?.let { cover.value = Cover.Picture(it) }
-        measure(Part(if (picture != null) "zero: still picture of the drive" else "zero: black page again, no picture", "screen on, nothing moves"), zeroMs)
+        measure(Part(if (picture != null) "zero: still picture of the drive" else "zero: black page again, no picture", "screen on, yabrp shown, nothing moves"), zeroMs)
         cover.value = null
         tell("The test is done. Share the result from this page.")
     }
 
     private suspend fun measure(part: Part, ms: Long) {
         status.value = part.name
-        part.readings += read()
+        part.readings += read(health = true)
         val end = SystemClock.elapsedRealtime() + ms
         while (SystemClock.elapsedRealtime() < end) {
             delay(minOf(SAMPLE_MS, end - SystemClock.elapsedRealtime()).coerceAtLeast(1))
             part.readings += read()
         }
+        part.readings += read(health = true)
         parts += part
     }
 
@@ -201,7 +228,16 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         driving.speak(text)
     }
 
-    private fun read(): Reading {
+    /** Android's battery statistics of yabrp alone, at the start and end of each part: no permission is needed for the app's own UID. */
+    private fun health(): Health? = runCatching {
+        val stats = app.getSystemService(SystemHealthManager::class.java).takeMyUidSnapshot()
+        fun measurement(key: Int) = if (stats.hasMeasurement(key)) stats.getMeasurement(key) else 0L
+        fun timer(key: Int) = if (stats.hasTimer(key)) stats.getTimerTime(key) else 0L
+        val wakelocks = if (stats.hasTimers(UidHealthStats.TIMERS_WAKELOCKS_PARTIAL)) stats.getTimers(UidHealthStats.TIMERS_WAKELOCKS_PARTIAL).values.sumOf { it.time } else 0L
+        Health(measurement(UidHealthStats.MEASUREMENT_CPU_POWER_MAMS), measurement(UidHealthStats.MEASUREMENT_MOBILE_POWER_MAMS), measurement(UidHealthStats.MEASUREMENT_WIFI_POWER_MAMS), timer(UidHealthStats.TIMER_GPS_SENSOR), wakelocks)
+    }.getOrNull()
+
+    private fun read(health: Boolean = false): Reading {
         val sticky = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val uid = Process.myUid()
         return Reading(
@@ -210,6 +246,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
             sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1, sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) ?: -1,
             power.isInteractive, driving.shows, runCatching { Settings.System.getInt(app.contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrDefault(-1),
             TrafficStats.getUidRxBytes(uid), TrafficStats.getUidTxBytes(uid), Process.getElapsedCpuTime(),
+            TrafficStats.getTotalRxBytes(), TrafficStats.getTotalTxBytes(), audio?.isMusicActive == true, if (health) health() else null,
         )
     }
 
@@ -220,7 +257,9 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         appendLine("# yabrp battery test, docs/measuring.md")
         appendLine("# phone ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, app ${app.packageManager.getPackageInfo(app.packageName, 0).versionName}")
         appendLine("# smallest step of the charge counter seen: ${stepUah ?: "none"} µAh")
-        appendLine("part,wants,minutes,charge_used_mAh,mA_from_counter,mA_mean_current_now,needed_minutes_for_5pct,screen_on_share,yabrp_shown_share,brightness,temp_start_C,temp_end_C,level_start,level_end,plugged,rx_bytes,tx_bytes,app_cpu_s")
+        appendLine("# charge_used_mAh is the whole phone. android_* is Android's own estimate for yabrp alone, also with other apps open. disturbed says what an app can see of the rest.")
+        appendLine("part,wants,minutes,charge_used_mAh,mA_from_counter,mA_mean_current_now,needed_minutes_for_5pct,screen_on_share,yabrp_shown_share,brightness,temp_start_C,temp_end_C,level_start,level_end,plugged,rx_bytes,tx_bytes,app_cpu_s," +
+            "android_cpu_mAh,android_mobile_mAh,android_wifi_mAh,android_gps_s,android_wakelock_s,other_apps_bytes,disturbed")
         for (part in parts) {
             val first = part.readings.firstOrNull() ?: continue
             val last = part.readings.last()
@@ -232,13 +271,23 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
             val meanNow = currents.average().let { if (currents.count { it < 0 } > currents.size / 2) -it else it } / 1000
             val needed = if (stepUah != null && mA > 0) neededMinutes(stepUah, mA) else null
             val n = part.readings.size.toDouble()
+            val others = (last.phoneRxBytes - first.phoneRxBytes + last.phoneTxBytes - first.phoneTxBytes) - (last.rxBytes - first.rxBytes + last.txBytes - first.txBytes)
             appendLine(listOf(
                 part.name, part.wants, "%.1f".format(hours * 60), "%.1f".format(usedMah), "%.0f".format(mA), "%.0f".format(meanNow), needed?.let { "%.0f".format(it) } ?: "",
                 "%.2f".format(part.readings.count { it.screenOn } / n), "%.2f".format(part.readings.count { it.yabrpShows } / n), part.readings.map { it.brightness }.distinct().joinToString("/"),
                 "%.1f".format(first.tempDeciC / 10.0), "%.1f".format(last.tempDeciC / 10.0), first.level, last.level, part.readings.maxOf { it.plugged },
                 last.rxBytes - first.rxBytes, last.txBytes - first.txBytes, "%.1f".format((last.cpuMs - first.cpuMs) / 1000.0),
+                *androidColumns(part.readings.firstNotNullOfOrNull { it.health }, part.readings.lastOrNull { it.health != null }?.health),
+                others, disturbed(part.wants, part.readings.any { it.plugged > 0 }, part.readings.count { it.screenOn } / n, part.readings.count { it.yabrpShows } / n, part.readings.count { it.audio } / n, others).joinToString("; ").ifEmpty { "no" },
             ).joinToString(","))
         }
+    }
+
+    /** Empty where the phone gives none. A mA·ms of 0 at both ends means that the phone does not estimate it. */
+    private fun androidColumns(a: Health?, b: Health?): Array<String> {
+        if (a == null || b == null || b === a) return Array(5) { "" }
+        fun mah(from: Long, to: Long) = if (from == 0L && to == 0L) "" else "%.2f".format((to - from) / 3_600_000.0)
+        return arrayOf(mah(a.cpuMams, b.cpuMams), mah(a.mobileMams, b.mobileMams), mah(a.wifiMams, b.wifiMams), "%.0f".format((b.gpsMs - a.gpsMs) / 1000.0), "%.1f".format((b.wakelockMs - a.wakelockMs) / 1000.0))
     }
 
     private companion object {
