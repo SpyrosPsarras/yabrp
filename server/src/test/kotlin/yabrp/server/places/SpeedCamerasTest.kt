@@ -85,4 +85,12 @@ class SpeedCamerasTest {
         assertNull(speedCameras(mapOf("YABRP_SPEED_CAMERAS" to "0"), files))
         assertNotNull(speedCameras(mapOf("YABRP_SPEED_CAMERAS" to "1"), files))
     }
+
+    /** Here the drawn border of Russia is 5.5 km from the real one, the most of all borders on land of Norway and Sweden. */
+    @Test
+    fun `where the drawn border is most wrong, a camera at the real one is left out`() {
+        val real = LatLon(69.4231549, 29.8526938)
+        assertEquals("NO", yabrp.server.chargers.Borders.at(real))
+        assertEquals(emptyList(), cameras("NO", camera(north(real, 500.0), heading = 0)).on(road(real)))
+    }
 }

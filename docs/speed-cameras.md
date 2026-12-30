@@ -20,7 +20,18 @@ Only in Norway and Sweden. Checked on 30 December 2026:
 
 `CAMERA_COUNTRIES` in `SpeedCameras.kt` holds the list. A country joins it only with its law checked at an official source and written here.
 
-The text alone does not keep the warning off. The server sends a camera only when the camera and every place 3 km around it are in Norway, in Sweden or on the sea. The borders of `Borders.kt` are right to about 2 km, and the app warns at most 500 m before a camera, so the car is in Norway or Sweden whenever it warns. Near Finland and Russia some cameras are left out because of that.
+The text alone does not keep the warning off. The server sends a camera only when it is in Norway or Sweden and no other country is within 7 km of it. The sum:
+
+| | Metres |
+|---|---|
+| The app warns at most so far before a camera | 500 |
+| The car is at most so far beside the planned road | 40 |
+| The camera is at most so far beside the road | 25 |
+| So the car is at most so far from the camera, rounded up | 600 |
+| The borders of `Borders.kt` are at most so far off, where Finland or Russia begin on land | 5,500 |
+| Together | 6,100 |
+
+The border error was measured on 30 December 2026 against the borders of OpenStreetMap, at 5,700 places: 3.5 km between Sweden and Finland, 3.7 km between Norway and Finland, 5.5 km between Norway and Russia. Of the 2,883 cameras of both countries, 4 are left out because of the 7 km, all of them within 2 km of Finland.
 
 ## What the app does
 

@@ -19,13 +19,15 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
 
 /** Where the law allows a warning of a fixed speed camera while driving. docs/speed-cameras.md has the sources. Everywhere else yabrp warns of none. */
 val CAMERA_COUNTRIES = setOf("NO", "SE")
 
-/** The borders are right to about 2 km, and the app warns at most 500 m before a camera. So every place this far around it must be allowed. */
-private const val BORDER_M = 3_000.0
+/**
+ * No other country may be this near to a camera. The app warns at most 500 m before it and 40 m beside the road, and the camera is up to
+ * 25 m from the road, so the car is within 600 m. The borders of [Borders] are up to 5.5 km off where another country is on land.
+ */
+private const val BORDER_M = 7_000.0
 
 /** A camera on the road, or beside it. */
 private const val ON_ROAD_M = 25.0
@@ -95,13 +97,5 @@ class SpeedCameras(private val store: FileStore) {
 /** Only with the self-hoster's `YABRP_SPEED_CAMERAS=1`. The cameras come with the places, so that needs `YABRP_AMENITIES=1` or `import-places` too. */
 fun speedCameras(env: Map<String, String>, files: FileStore) = if (env.setting("YABRP_SPEED_CAMERAS") == "1") SpeedCameras(files) else null
 
-/** The camera and every place around it are in a country of [CAMERA_COUNTRIES], or on the sea. */
-private fun allowed(at: LatLon): Boolean {
-    if (Borders.at(at) !in CAMERA_COUNTRIES) return false
-    val dLat = BORDER_M / METRES_PER_DEGREE
-    val dLon = dLat / cos(at.lat / 180 * PI)
-    return (0 until 8).all { i ->
-        val angle = i * PI / 4
-        Borders.at(LatLon(at.lat + dLat * cos(angle), at.lon + dLon * sin(angle))).let { it == null || it in CAMERA_COUNTRIES }
-    }
-}
+/** The camera is in a country of [CAMERA_COUNTRIES], and no other country is near. */
+private fun allowed(at: LatLon) = Borders.at(at) in CAMERA_COUNTRIES && Borders.near(at, BORDER_M).all { it in CAMERA_COUNTRIES }
