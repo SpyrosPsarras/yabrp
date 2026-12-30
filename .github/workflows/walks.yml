@@ -3,10 +3,19 @@ name: Walks
 # The app on emulated phones, driven from outside as a person would, against a server with the made-up world. See tools/walks/README.md.
 on:
   workflow_dispatch:
+    inputs:
+      long:
+        description: Also the long walk of 40 minutes
+        type: boolean
+        default: false
   pull_request:
     types: [labeled, opened, reopened, synchronize]
-  # For image.yml, before a release
+  # For image.yml, before a release, with the long walk
   workflow_call:
+    inputs:
+      long:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -68,12 +77,12 @@ jobs:
   walk:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.job == 'long' && 55 || 25 }}
     strategy:
       fail-fast: false
       matrix:
         # A small real phone: 720x1600 at density 320 is 360 x 800 dp.
-        job: [update, drive, big, slow, blind, demo, interrupt]
+        job: ${{ fromJSON(inputs.long && '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "long"]' || '["update", "drive", "big", "slow", "blind", "demo", "interrupt"]') }}
         size: [720x1600]
         density: [320]
         include:

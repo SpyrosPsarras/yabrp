@@ -841,12 +841,12 @@ def version():
 # ---- Job 2: a drive with search, a charge stop and a stop at the shops
 
 
-def plan_step(w, state, shops=True, battery=START_BATTERY):
-    """Plans from here to Trondheim (fake) with search, with a stay at the shops on the way when [shops]."""
+def plan_step(w, state, shops=True, battery=START_BATTERY, to="Trondheim"):
+    """Plans from here to [to] (fake) with search, with a stay at the shops on the way when [shops]."""
     def plan():
         screen = w.home(20)
         tap("Where to?", screen=screen)
-        w.search("Trondheim", "Trondheim (fake)")
+        w.search(to, f"{to} (fake)")
         linked = False
         if shops:
             try:
@@ -1466,6 +1466,98 @@ def wait_driving(seconds, quiet=False):
         time.sleep(1)
 
 
+# ---- The long walk, before a release: 40 minutes of driving with what made the map stand still in 9.0
+
+
+# South of Oslo (fake), so that the first 55 km of the road to Lillehammer (fake) have a charge stop with 35%.
+LONG_START = (59.85, 10.75)
+LONG_KM = 55
+DETOURS_KM = (8, 26, 44)
+
+
+def detour(d, line, at, kmh):
+    """Leaves the road at [line] index [at] for 1 km to the right and comes back."""
+    a, b = line[max(0, at - 1)], line[at]
+    k = metres(a, b) or 1
+    north, east = (b[0] - a[0]) / k, (b[1] - a[1]) / k
+    side = (-east * math.cos(math.radians(b[0])), north / math.cos(math.radians(b[0])))
+    out = [(b[0] + side[0] * m, b[1] + side[1] * m) for m in range(0, 1001, 100)]
+    d.along(out, kmh * 0.7, tag="detour")
+    d.along(list(reversed(out)), kmh * 0.7)
+
+
+def job_long(w):
+    w.parked.point = LONG_START
+    w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
+    state = {}
+    w.step("plan to Lillehammer", plan_step(w, state, shops=False, battery=35, to="Lillehammer"))
+    plan = state["plan"]
+    line = decode(plan["polyline"])
+    along = [0.0]
+    for a, b in zip(line, line[1:]):
+        along.append(along[-1] + metres(a, b))
+    end = next((i for i, m in enumerate(along) if m >= LONG_KM * 1000), len(line) - 1)
+    charger = next((s for s in plan["stops"] if s["kind"] == "charger"), None)
+    stop_at = min(range(len(line)), key=lambda j: metres(line[j], (charger["lat"], charger["lon"]))) if charger else None
+    cuts = sorted({next(i for i, m in enumerate(along) if m >= km * 1000) for km in DETOURS_KM if km * 1000 < along[end]} | ({stop_at} if stop_at and stop_at < end else set()))
+    d = Drive(seed=23)
+    d.put(line[0], 0.0, "start")
+    d.stand(4)
+    begin = 0
+    for cut in cuts:
+        d.along(line[begin:cut + 1], 95)
+        if cut == stop_at:
+            d.stand(4, "charger")
+            # Without values, longer than planned: the labels of the charge stop change.
+            d.stand(max(120, charger.get("chargeMinutes", 0) * 60 + 60))
+        else:
+            detour(d, line, cut, 95)
+        begin = cut
+    d.along(line[begin:end + 1], 95, slow_end_m=300)
+    d.stand(20, "end")
+    d.save(os.path.join(w.out, "positions.csv"))
+    print(f"    long drive of {d.t / 60:.1f} min, {len(d.rows)} positions, charge stop {'yes' if stop_at else 'no'}", flush=True)
+    w.step("start the drive", start_step(w, state, d))
+    player = state["player"]
+    began = time.time()
+
+    def until(minute):
+        """Drives on, and looks at the screen now and then as a driver would, up to [minute] of the drive."""
+        def drive():
+            asked = []
+            while time.time() < began + minute * 60 and "end" not in player.passed:
+                screen = dump()
+                q = question(screen)
+                if q:
+                    asked.append(q)
+                time.sleep(20)
+            return f"driving until minute {minute}" + (f"; answered Ignore to: {'; '.join(asked)}" if asked else "")
+        return drive
+
+    def away(what, minutes):
+        def leave():
+            if what == "settings":
+                sh("am", "start", "-a", "android.settings.SETTINGS")
+            else:
+                sh("input", "keyevent", "KEYCODE_HOME")
+            time.sleep(minutes * 60)
+            sh("am", "start", "-n", ACTIVITY)
+            screen = wait_driving(30)
+            time.sleep(10)
+            return f"{what} in front for {minutes} min, back in the drive: {w.battery_now(screen)}%"
+        return leave
+
+    plan_of = [(5, "settings"), (11, "home"), (17, "settings"), (23, "home"), (29, "settings"), (35, "home")]
+    for minute, what in plan_of:
+        w.step(f"drive until minute {minute}", until(minute), stop_on_fail=False)
+        if "end" in player.passed:
+            break
+        w.step(f"{'Settings' if what == 'settings' else 'the home screen'} in front for 2 min", away(what, 2), stop_on_fail=False)
+    w.step("drive to the end", until(60), stop_on_fail=False)
+    player.stopped = True
+    end_drive_step(w)
+
+
 def wait_quietly(text, seconds):
     try:
         wait_for(text, seconds)
@@ -1497,7 +1589,7 @@ def question(screen):
     return title
 
 
-JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive}
+JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "long": job_long}
 
 
 def main(job, out):
