@@ -2,6 +2,7 @@ package yabrp.server.devsources
 
 import kotlinx.coroutines.runBlocking
 import yabrp.server.planner.LatLon
+import yabrp.server.planner.turns
 import java.time.Instant
 import kotlin.math.abs
 import kotlin.test.Test
@@ -27,6 +28,18 @@ class FakeSourcesTest {
             assertEquals(ends.second, leg.steps.last().points.last())
             for ((a, b) in leg.steps.zipWithNext()) assertEquals(a.points.last(), b.points.first())
         }
+    }
+
+    @Test
+    fun `each fake leg has a few turns, and the plan arrives at each stop`() {
+        val route = runBlocking { FakeRoutes.route(waypoints) }
+        for (leg in route.legs) {
+            assertEquals(listOf("depart", "turn", "turn", "roundabout"), leg.steps.mapNotNull { it.turn?.type })
+        }
+        val turns = turns(route, listOf("Lillehammer", "Trondheim"))
+        assertEquals(listOf("depart", "turn", "turn", "roundabout", "arrive", "depart", "turn", "turn", "roundabout", "arrive"), turns.map { it.type })
+        assertEquals(turns.map { it.lineM }.sorted(), turns.map { it.lineM })
+        assertEquals(route.points.zipWithNext(::distanceM).sum(), turns.last().lineM, absoluteTolerance = 1.0)
     }
 
     @Test
