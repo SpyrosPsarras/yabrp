@@ -1,0 +1,48 @@
+# Walks on emulated phones
+
+`.github/workflows/walks.yml` builds this commit and the app of the last release, then starts one job for each walk. Each job
+has its own emulator (API 34 without Google's apps, KVM), its own server with the made-up world of `webtest/server.js`, and
+`tools/emulator/slow-line.py` in front of both. The line lets only the runner itself pass, so the map stays blank and nothing
+reaches a real service. Every walk runs on 720x1600 at density 320 (360 dp, a small real phone). `drive` and `interrupt` run again on 1080x2400 at 420 (411 dp).
+`walk.py` drives the app from outside with adb and UiAutomator, as a person would, and plays positions
+in the irregular rhythm of a phone: one every 1 to 5 seconds.
+
+It runs by hand (Actions, Walks, Run workflow), on a pull request with the label `walk`, and in `image.yml` before a release.
+
+| Job | What it does |
+|---|---|
+| `update` | Installs the app of main, which users have now (on main itself: the version tag before), sets it up, chooses the light look, saves a trip, then installs this build over it. Server, car, look and saved trip must be there, and the saved trip must plan |
+| `drive` | Plans with search, a stop at the shops and a charge stop, starts the drive, misses an exit and comes back, arrives at the charger with a low battery, charges without values for longer than planned, then with values typed by the driver, drives on to the shops and to the destination. After the typed value the app may not ask "Charged at ...?" |
+| `big` | `drive` in landscape, with the largest letters of Android (font scale 2) |
+| `slow` | Plans on N3 of `docs/development.md` (100 kbit/s, 500 ms). When the app asks for a new road after the missed exit, the answer is cut halfway: the phone changes from Wi-Fi to mobile data and nothing passes for 25 s. The new road must arrive whole afterwards |
+| `blind` | `slow` on a Wi-Fi that Android never calls validated: the line refuses Android's own check (`generate_204`), so the app gets no callback for the new network. In `slow` the line answers that check itself, as a real network does |
+| `narrow` | `drive` at 720x1600 and density 420, 274 dp wide, narrower than any phone. It may look ugly, but no step may fail |
+| `demo` | The demo of debug builds on a plan of 60 km, at 1x, 5x, 20x and 100x. 6 s of each as frames 100 ms apart (`frames/<pace>/strip.png`), and the screen must change in at least a quarter of them. With `setprop log.tag.yabrpArrow VERBOSE` the map logs where each frame draws the arrow (`frames/<pace>/arrow.txt`). In each half second the arrow must drive 0.75 to 1.33 times the speed that the car tells, times the pace; at most one half second may be off, and it may never step back by more than 3 m |
+| `interrupt` | On the way to the charge stop: screen off for 35 s, Settings in front for 35 s, then the app killed as Android does when it needs the memory, and opened again. The drive must go on with its battery and its next stop, and the charge stop must still be open when the car gets there |
+
+Each step checks what can fail: texts on the screen, no crash or ANR in logcat, no `ERROR` in the server log. It keeps a
+picture and the screen as XML in `steps/`. At the end `sheet.py` makes `sheet.png` and `table.md`. The artifact `walk-<job>`
+keeps them for 7 days with `logcat.txt`, `server.log`, `positions.csv`, `plan.json`, the log of the line, and
+`refused-hosts.txt`: what the app asked for outside.
+
+The trip: from 1.7 km south of the made-up charger at 63.4° N 10.5° E with 12% battery, to "Shopping centre (fake)" with a stay,
+and on to "Trondheim (fake)". The positions follow the road of the plan that the server made for the app.
+
+## Run one on your own emulator
+
+```sh
+./gradlew :server:installDist :android:assembleDebug
+WALK_NEW_APK=android/build/outputs/apk/debug/android-debug.apk python3 tools/walks/walk.py drive walk-out
+```
+
+It needs Node 24, Java 21, adb with exactly one emulator, Pillow for the contact sheet and imageio-ffmpeg for the frames of the demo.
+
+## What the walks cannot see
+
+- The app has no fake dongle in debug builds. "With values" are values that the driver types with "Battery one higher". A
+  dongle that replays a recording (`ReplayDongle` of the tests) behind a switch of debug builds would let a walk test the car's
+  own values.
+- The map has no tiles, only the road line, the pins and the arrow. On a blank map a road that moves along itself does not change the picture, so the frames alone cannot show a jerky arrow. That is why the demo walk reads the arrow from the log.
+- Where a new road begins comes from the plan on the server, not from the screen.
+- The turns come from the made-up server: right, left, a roundabout and the arrival on each leg. Google's guidance needs a key and is not walked.
+- Timing on a shared runner is not that of a phone. A step waits for a text, never for a fixed time.
