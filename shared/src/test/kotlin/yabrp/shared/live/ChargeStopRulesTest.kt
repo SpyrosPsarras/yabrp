@@ -64,6 +64,131 @@ class ChargeStopRulesTest {
         }
     }
 
+    /** In a tunnel a phone repeats its last position. Then it is suddenly far ahead, and the car has driven all of that. */
+    @Test
+    fun `the way behind a repeated position has cost its energy, also over a climb`() {
+        for (climb in listOf(-50, 0, 50, 100)) for (speed in listOf(72.0, 0.0, null)) for (tells in listOf(null, "car", "typed")) {
+            val p = plan(chargerKm = 40, endKm = 90, start = 60.0, heightM = { km -> 600 + (km.coerceIn(10.0, 16.0) - 10) * climb })
+            val e = p.profile!!
+            fun truth(km: Double) = 60 - (0 until (km * 2).toInt()).sumOf { e.airWh[it] + e.rollWh[it] + e.hillWh[it] + e.heatWh[it] } / BATTERY_WH * 100
+            val t = TripTracker(p)
+            var utc = 1_000.0
+            fun go(km: Double, soc: Double? = null, kmh: Double? = 72.0) { at(km).let { t.add(LiveSample(utc, soc, lat = it.lat, lon = it.lon, speed = kmh, source = "manual".takeIf { tells == "typed" })) }; utc += 5 }
+            go(0.0, 60.0.takeIf { tells != null })
+            for (i in 1..100) go(i * 0.1, if (tells == "car" && i % 10 == 0) truth(i * 0.1) else null)
+            repeat(60) { go(10.0, kmh = speed) }
+            for (i in 0..239) {
+                go(16.0 + i * 0.1)
+                val (now, real) = t.status().batteryPercent to truth(16 + i * 0.1)
+                assertTrue(now <= real + 1.5, "climb $climb, speed $speed, told by $tells, at ${16 + i * 0.1} km: $now, and the car has $real")
+                if (climb >= 0) assertFalse(t.status().notices.any { it.kind == NoticeKind.SURPLUS }, "it cannot leave out the charger")
+            }
+        }
+    }
+
+    /** The driver types what the dashboard says while the phone still repeats the place before the descent. */
+    @Test
+    fun `a battery typed behind a repeated position counts for where the car is`() {
+        for (climb in listOf(-100, 100)) {
+            val p = plan(chargerKm = 40, endKm = 90, start = 60.0, heightM = { km -> 900 + (km.coerceIn(10.0, 16.0) - 10) * climb })
+            val e = p.profile!!
+            fun truth(km: Double) = 60 - (0 until (km * 2).toInt()).sumOf { e.airWh[it] + e.rollWh[it] + e.hillWh[it] + e.heatWh[it] } / BATTERY_WH * 100
+            val t = TripTracker(p)
+            var utc = 1_000.0
+            fun go(km: Double, soc: Double? = null) { at(km).let { t.add(LiveSample(utc, soc, lat = it.lat, lon = it.lon, speed = 72.0, source = "manual")) }; utc += 5 }
+            go(0.0, 60.0)
+            for (i in 1..100) go(i * 0.1)
+            for (i in 1..60) go(10.0, truth(16.0).takeIf { i == 58 })
+            for (i in 0..30) go(16.5 + i * 0.1)
+            near(truth(19.5), t.percentAt(t.distanceM), 1.5, "climb $climb")
+        }
+    }
+
+    /** Forward, back and forward again: without values the battery must know all three. */
+    @Test
+    fun `who turns round and comes back has used the energy of all of it`() {
+        for (backKm in listOf(0.8, 1.5, 4.0)) for (climb in listOf(0, 100)) {
+            val p = plan(chargerKm = 40, endKm = 90, start = 80.0, heightM = { km -> (km.coerceIn(8.0, 14.0) - 8) * climb })
+            val e = p.profile!!
+            fun up(from: Double, to: Double) = (150 * (to - from) + 5 * climb * (to.coerceIn(8.0, 14.0) - from.coerceIn(8.0, 14.0))) / BATTERY_WH * 100
+            fun down(from: Double, to: Double) = (150 * (from - to) - 3 * climb * (from.coerceIn(8.0, 14.0) - to.coerceIn(8.0, 14.0))) / BATTERY_WH * 100
+            val t = TripTracker(p)
+            var utc = 1_000.0
+            fun go(km: Double, soc: Double? = null) { t.feed(utc, km, soc, 90.0); utc += 4 }
+            go(0.0, 80.0)
+            for (i in 1..120) go(i * 0.1)
+            val turn = 12 - backKm
+            for (i in 1..(backKm * 10).toInt()) go(12 - i * 0.1)
+            near(80 - up(0.0, 12.0) - down(12.0, turn), t.percentAt(t.distanceM), 1.5, "back by $backKm km, climb $climb")
+            for (i in 1..((16 - turn) * 10).toInt()) go(turn + i * 0.1)
+            near(80 - up(0.0, 12.0) - down(12.0, turn) - up(turn, 16.0), t.percentAt(t.distanceM), 1.8, "and forward again, back by $backKm km, climb $climb")
+        }
+    }
+
+    /** The plan began with another battery. What he types before he drives off is right. */
+    @Test
+    fun `a battery typed at the start counts as it is`() {
+        val t = TripTracker(plan(chargerKm = 40, endKm = 90, start = 72.0))
+        val here = at(0.0)
+        t.add(LiveSample(1_000.0, 67.0, lat = here.lat, lon = here.lon, source = "manual"))
+        assertEquals(67.0, t.percentAt(t.distanceM), 0.1)
+    }
+
+    /** Two hours at one place are no new position either. Everything he drove came after the value. */
+    @Test
+    fun `a battery typed after a long stop does not make the way after it cheap`() {
+        val p = plan(chargerKm = 40, endKm = 90, start = 60.0)
+        val t = TripTracker(p)
+        t.feed(1_000.0, 0.0, 60.0, 90.0)
+        for (i in 1..100) t.feed(1_000.0 + i * 4, i * 0.1, null, 90.0)
+        for (i in 1..720) t.feed(1_400.0 + i * 10, 10.0, null, 0.0)
+        t.add(LiveSample(8_610.0, 55.0, source = "manual"))
+        // No position for the next 10 km.
+        for (i in 0..5) t.feed(9_010.0 + i * 4, 20.0 + i * 0.1, null, 90.0)
+        near(55 - 10.5 * 150 / BATTERY_WH * 100, t.percentAt(t.distanceM), 1.0)
+    }
+
+    /** The positions stop at the exit, and the next one is behind it on the same road. Nobody saw where the car was. */
+    @Test
+    fun `a detour that the car can have driven in the time without a new position has cost its energy`() {
+        val line = List(21) { at(it.toDouble()) } + (1..7).map { at(20.0, eastKm = it.toDouble()) } + (6 downTo 0).map { at(20.0, eastKm = it.toDouble()) } + (21..60).map { at(it.toDouble()) }
+        val straight = plan(chargerKm = 27, endKm = 74, start = 60.0)
+        val p = straight.copy(
+            polyline = encodePolyline(line),
+            stops = straight.stops.mapIndexed { i, stop -> if (i == 0) stop else (if (i == 1) at(20.0, eastKm = 7.0) else at(60.0)).let { stop.copy(lat = it.lat, lon = it.lon) } },
+        )
+        for (again in listOf(20.05, 21.5)) for (silent in listOf(true, false)) {
+            val t = TripTracker(p)
+            var utc = 1_000.0
+            t.feed(utc, 0.0, 60.0, 90.0)
+            for (i in 1..200) t.feed(1_000.0.plus(i * 4).also { utc = it }, i * 0.1, null, 90.0)
+            // 14 km at 90 km/h.
+            repeat(112) { utc += 5; if (!silent) t.feed(utc, 20.0, null, 90.0) }
+            for (i in 0..60) t.feed(utc + 5 + i * 4, again + i * 0.1, null, 90.0)
+            val real = 60 - (again + 6 + 14) * 150 / BATTERY_WH * 100
+            assertTrue(t.status().batteryPercent <= real + 1.5, "seen again at $again km, no position $silent: ${t.status().batteryPercent}, and the car has $real")
+        }
+    }
+
+    @Test
+    fun `who waits before the charger has not left it, and who was there has`() {
+        fun drive(queueKm: Double?, atCharger: Boolean, toKm: Double): Boolean {
+            val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 40.0))
+            var utc = 1_000.0
+            fun go(km: Double, kmh: Double) { utc += 5; t.feed(utc, km, null, kmh) }
+            for (i in 0..190) go(i * 0.1, 72.0)
+            queueKm?.let { for (i in 0..120) go(it, 0.0) }
+            if (atCharger) for (i in 0..120) go(20.0, 0.0)
+            go(toKm - 0.05, 40.0)
+            go(toKm, 40.0)
+            return t.hasLeft(1)
+        }
+        for (queue in listOf(19.2, 19.6, 19.75)) assertFalse(drive(queue, atCharger = false, toKm = queue + 0.05), "a queue at $queue km")
+        assertTrue(drive(19.2, atCharger = true, toKm = 20.1))
+        assertTrue(drive(null, atCharger = true, toKm = 20.1))
+        assertTrue(drive(null, atCharger = true, toKm = 20.5))
+    }
+
     /** The new plan leaves the road at once, for a charger 7 km beside it, and the car is past that exit already. */
     @Test
     fun `a new plan that begins with a detour takes no energy for it from who drives past`() {

@@ -103,6 +103,29 @@ class ReplanStopsTest {
         assertEquals(listOf("Your position", "Fast", "End"), left(0, 50.07, 40.0))
     }
 
+    /** From a review: five minutes within a kilometre of the charger looked like having been there. */
+    @Test
+    fun `a queue before the charge stop does not take it out of the trip`() {
+        for (minutes in listOf(0, 6, 15)) for (km in listOf(49.3, 49.6)) for (percent in listOf(30.0, 60.0)) {
+            val made = make(stop(0.0, "Home"), stop(50.0, "Fast").copy(chargeHere = true, chargeToPercent = 80.0), stop(170.0, "End"))
+            val phone = yabrp.shared.live.TripTracker(made.plan)
+            fun drives(km: Double, kmh: Double, seconds: Long, percent: Double? = null) = runBlocking {
+                now = now.plusSeconds(seconds)
+                val sample = at(km).let { LiveSample(now.seconds(), percent, lat = it.lat, lon = it.lon, speed = kmh) }
+                phone.add(sample)
+                plans.live(made.id, LiveRequest(listOf(sample)))
+            }
+            drives(0.0, 50.0, 0, 90.0)
+            for (i in 1..98) drives(i * 0.5, 90.0, 20)
+            drives(49.2, 20.0, 20)
+            repeat(minutes * 2) { drives(49.2, 0.0, 30) }
+            drives(49.25, 30.0, 6)
+            drives(km, 30.0, 6)
+            val asked = stops(again(made, km, percent, driven = phone.status().distanceM / 1000)).map { it.label }
+            assertEquals(listOf("Your position", "Fast", "End"), asked, "$minutes min, then at $km km with $percent%")
+        }
+    }
+
     @Test
     fun `to go to a place first moves the visit that is meant, and not another one at the same place`() {
         val near = ChargeNear(there.id)

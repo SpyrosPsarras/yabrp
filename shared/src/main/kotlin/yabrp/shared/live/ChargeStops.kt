@@ -174,7 +174,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     private val quietSince = mutableMapOf<Int, Double>()
 
     /** Where it stood at the charger itself, and not only near it. */
-    private val atCharger = mutableSetOf<Int>()
+    private val atCharger = mutableMapOf<Int, LatLon>()
 
     /** How long the car told nothing there. In that time nobody knew whether it charges, so it does not count. */
     private val silentS = mutableMapOf<Int, Double>()
@@ -229,8 +229,17 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     /** Without a position it is nowhere near. */
     fun away(stop: Int) = place?.let { distanceM(it, at(stop)) } ?: Double.MAX_VALUE
 
-    /** The car was at [stop] and is seen driving, or away from it. Silence is no sign, because a phone sleeps at a charger. */
-    fun hasLeft(stop: Int) = visits[stop].let { it != null && it != OPEN } && (isFast || place != null && away(stop) > AT_CHARGER_M)
+    /**
+     * The car stood at [stop], or is behind it, and is seen driving or away from it. Silence is no sign, because a phone sleeps at a charger.
+     * Nor is a queue on the way there, which makes the stop [UNSURE] too.
+     */
+    fun hasLeft(stop: Int): Boolean {
+        val here = place ?: return false
+        if (visits[stop].let { it == null || it == OPEN } || !isFast && away(stop) <= AT_CHARGER_M) return false
+        val end = lineEnd(stop)
+        val isBehind = line.nearest(here, end, line.lastIndex).distanceM <= ON_ROAD_M && line.nearest(here, 0, end).distanceM > ON_ROAD_M
+        return isBehind || atCharger[stop]?.let { away(stop) >= distanceM(it, at(stop)) } == true
+    }
 
     /** The first point of the line where the car can be after its last stop, when it is there already. */
     fun begin(along: Double) = settled?.takeIf { stopM[it] <= along + 5 }?.let(lineEnd) ?: 0
@@ -469,9 +478,14 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         // Without positions it can only be known that it was near, and its time begins when it stands there.
         if (isStanding && !visit.left) {
             // A queue before the charger does not use up the time of the charge.
-            if (away(visit.stop) <= AT_CHARGER_M && atCharger.add(visit.stop)) {
-                quietSince[visit.stop] = min(time, stillSince + STAND_S)
-                silentS -= visit.stop
+            val here = place
+            if (here != null && away(visit.stop) <= AT_CHARGER_M) {
+                val before = atCharger[visit.stop]
+                if (before == null) {
+                    quietSince[visit.stop] = min(time, stillSince + STAND_S)
+                    silentS -= visit.stop
+                }
+                if (before == null || away(visit.stop) < distanceM(before, at(visit.stop))) atCharger[visit.stop] = here
             }
             quietSince.getOrPut(visit.stop) { min(time, standSince + STAND_S) }
         }
