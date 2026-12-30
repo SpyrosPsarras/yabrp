@@ -8,6 +8,10 @@ on:
         description: Also the long walk of 40 minutes
         type: boolean
         default: false
+      from:
+        description: The tag or commit that the update walk starts from, when not the last version tag before this commit
+        type: string
+        default: ""
   pull_request:
     types: [labeled, opened, reopened, synchronize]
   # For image.yml, before a release, with the long walk
@@ -43,7 +47,9 @@ jobs:
           java-version: "21"
           cache: gradle
       - id: old
-        run: echo "commit=$(tools/walks/last-release)" >> "$GITHUB_OUTPUT"
+        env:
+          FROM: ${{ inputs.from }}
+        run: echo "commit=$(if [ -n "$FROM" ]; then git rev-parse "$FROM^{commit}"; else tools/walks/last-release; fi)" >> "$GITHUB_OUTPUT"
       # The app that users have now (the last version tag) and the debug key that signed it. An update needs the same key.
       - id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
