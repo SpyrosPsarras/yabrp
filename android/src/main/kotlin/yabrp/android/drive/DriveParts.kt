@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
+import yabrp.android.Badge
 import yabrp.android.AppState
 import yabrp.android.CarBattery
 import yabrp.android.CardBox
@@ -52,6 +53,7 @@ import yabrp.android.Heading
 import yabrp.android.Item
 import yabrp.android.ListBox
 import yabrp.android.LocalColours
+import yabrp.android.LocalColumnRoom
 import yabrp.android.Message
 import yabrp.android.Model
 import yabrp.android.Note
@@ -206,6 +208,10 @@ fun DriveStrip(live: DriveState, back: () -> Unit) {
         Text("End", Modifier.clip(CircleShape).background(c.onAccent).clickable(role = Role.Button) { driving.end() }.heightIn(44.dp).wrapContentHeight().padding(horizontal = 18.dp), c.accent, style = Type.strong)
     }
 }
+
+/** "Demo 20x": the pace now, which is less while yabrp waits for an answer. In the narrow column only "20x", or the destination has no room. */
+@Composable
+fun DemoBadge() = LocalContext.current.driving.demoPace.collectAsState().value.let { Badge(if (it == 0) "Demo" else if (LocalColumnRoom.current != null) "${it}x" else "Demo ${it}x") }
 
 /** Stops the demo and lets it go on. */
 @Composable
