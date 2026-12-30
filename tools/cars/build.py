@@ -90,7 +90,8 @@ def older():
         name = " ".join(filter(None, [car["make"], car["model"], car["version"]]))
         first, last = car["firstYear"], car["lastYear"]
         result.append({
-            "id": f"{slug(name)}-{first}", "name": f"{name} {first}" + (f" to {last}" if last > first else ""),
+            # An entry whose name changed keeps its ID.
+            "id": car.get("id", f"{slug(name)}-{first}"), "name": f"{name} {first}" + (f" to {last}" if last > first else ""),
             **{field: car[field] for field in ("acKw", "dcKw", "grossKwh", "usableKwh", "massKg", "make", "model", "version", "firstYear", "lastYear")},
             "plugs": sorted({"TYPE2", *car["plugs"]}), "referenceWhPerKm": round(reference(car["usableKwh"], car["wltpKm"], car["massKg"])),
             "regenMaxKw": round(min(150, max(40, 0.4 * car["motorKw"]))), "estimates": sorted(["referenceWhPerKm", "regenMaxKw", *car["estimates"]]),

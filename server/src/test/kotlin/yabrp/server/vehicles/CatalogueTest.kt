@@ -96,7 +96,8 @@ class CatalogueTest {
     fun `battery, range and consumption of an older car fit together, its plug is right, and every number has a link or is a guess`() {
         val older = Json.parseToJsonElement(java.io.File("../tools/cars/older.json").readText()).jsonArray.map { it.jsonObject }
         val shipped = catalogue.filter { "documents of the maker" in it.source.orEmpty() }
-        assertTrue(older.size >= 13)
+        assertTrue(older.size >= 27)
+        assertTrue(listOf("volkswagen-e-up-2020", "bmw-i3-120-ah-2018", "bmw-i3s-120-ah-2018").all { id -> catalogue.single { it.id == id }.name.contains("with CCS") })
         assertEquals(older.size, shipped.size)
         for (one in older) {
             fun text(name: String) = one.getValue(name).jsonPrimitive.content
@@ -105,7 +106,8 @@ class CatalogueTest {
             val car = catalogue.single { carKinds[it.id] == kind }
             // The consumption is measured at the socket, so the usable battery is a part of it. The e-Golf has 0.90. This finds the battery of another version, but not always the whole battery in place of the usable one.
             val part = number("usableKwh") * 1000 / number("wltpKm") / number("wltpWhPerKm")
-            assertTrue(part in 0.78..0.93, "${car.name} $part")
+            // The upper limit guards against a battery that is too large. The Zoe is lowest with 0.76, and its maker names the usable battery.
+            assertTrue(part in 0.75..0.93, "${car.name} $part")
             assertTrue(car.usableKwh / car.grossKwh in 0.85..0.96, car.name)
             assertEquals(if (kind.model in setOf("Leaf", "e-NV200", "i-MiEV", "iOn", "C-Zero") || kind.model == "Soul" && kind.firstYear < 2019) VehiclePlug.CHADEMO else VehiclePlug.CCS2, car.plugs.single { it != VehiclePlug.TYPE2 }, car.name)
             val links = one.getValue("links").jsonObject
