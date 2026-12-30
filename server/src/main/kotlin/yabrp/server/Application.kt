@@ -31,6 +31,7 @@ import io.ktor.server.routing.routing
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -53,6 +54,7 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.History
 import yabrp.server.plans.PlanStore
 import yabrp.server.plans.Plans
+import yabrp.server.plans.SavedPlaces
 import yabrp.server.plans.Telemetry
 import yabrp.server.plans.learnCharge
 import yabrp.server.plugs.freePlugs
@@ -72,6 +74,7 @@ import java.nio.file.Path
 import java.time.Instant
 import kotlin.system.exitProcess
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import yabrp.server.chargers.main as importChargers
 import yabrp.server.dataserver.main as dataServer
@@ -126,6 +129,8 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     val client = importClient()
     val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     background.launch { refreshChargers(env, dataDir, store, client) }
+    // A place from Google loses its position after 29 days, also when nobody opens it.
+    background.launch { while (true) { SavedPlaces(database, System::currentTimeMillis).forgetGoogle(); delay(1.hours) } }
     val chargers = RoadChargers(store, background, plugs = freePlugs(env, client, background) { store.countries().keys }) { loadCountry(it, env, client, dataDir, store) }
     // After the chargers of a country, its tunnels and bridges.
     val files = FileStore(dataDir.resolve("files"), listOf(STRUCTURE_FILES, PLACE_FILES))
@@ -220,7 +225,7 @@ fun Application.module(
         get("/healthz") { call.respond(Health("ok")) }
         apiRoutes(
             plans, cars, own, telemetry, history, sources.places, ChargerStore(database), chargers, sources.routes, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"),
-            code, behindProxy, metrics, timeLimit, if (sourcesName == "google") null else LinkStore(database), clock, amenities,
+            code, behindProxy, metrics, timeLimit, if (sourcesName == "google") null else LinkStore(database), clock, SavedPlaces(database) { clock().toEpochMilli() }, amenities,
         )
         abrpRoutes(telemetry, { token -> code == null || code.matches(token) || sending?.matches(token) == true }, behindProxy, metrics)
         metricsPort(env)?.let { localPort(it) { get("/metrics") { call.respondText(metrics.text(ChargerStore(database))) } } }

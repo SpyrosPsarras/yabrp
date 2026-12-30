@@ -415,6 +415,10 @@ The app and the page show the place with ⚡ power · walk, and on the stop the 
 
 The numbers are estimates. They decide only between chargers that are almost as good, and the times of the plan do not have them. `wait` in `Search.kt` holds them.
 
+## Saved places and trips
+
+`SavedPlaces.kt` in `yabrp.server.plans` keeps Home, Work, bookmarks and trips of the web page in the table `saved`, so every browser has them, and the backup too. `GET /api/v1/saved` lists them, the newest first. `PUT /api/v1/saved/places` or `/trips` with `{"name":"Home","value":{...}}` keeps one, `DELETE /api/v1/saved/places?name=Home` forgets it. A value is a place as the page keeps it, or a list of them. A position from Google loses `lat`, `lon` and `placeId` after 29 days, also on the disk, and the page then searches for it again. The app keeps its own on the phone.
+
 ## Links and live data for others
 
 **A link to a plan.** `POST /api/v1/plans/{id}/links` with `{"days":7,"exactStart":false}` gives `path`, which goes behind the address of the server. `GET /api/v1/links` lists the links, `DELETE /api/v1/links/{id}` takes one back. The page `shared.html` asks `/shared/plan` with the secret, which is behind the `#` and so in no log of a proxy. The database has only its SHA-256 and a copy of the plan (`SharedPlan`), made when the link is made. With Google there are no links, because its roads may not be stored.

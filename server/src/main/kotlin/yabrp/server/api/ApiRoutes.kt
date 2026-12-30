@@ -57,6 +57,8 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.History
 import yabrp.server.plans.NoLiveTrip
 import yabrp.server.plans.Plans
+import yabrp.server.plans.SavedKind
+import yabrp.server.plans.SavedPlaces
 import yabrp.server.plans.Telemetry
 import yabrp.server.share.LinkStore
 import yabrp.server.share.nameOf
@@ -78,6 +80,7 @@ import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.RoadReply
 import yabrp.shared.api.RoadRequest
+import yabrp.shared.api.SavedItem
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.ShareRequest
@@ -145,7 +148,7 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetry: Telemetry, history: History, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant, amenities: Amenities? = null) {
+fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetry: Telemetry, history: History, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant, saved: SavedPlaces, amenities: Amenities? = null) {
     suspend fun find(id: String?) = id?.let { withContext(Dispatchers.IO) { own.find(it) } }
     suspend fun RoutingContext.car() = find(call.parameters["id"]) ?: throw notFound("This car")
 
@@ -316,6 +319,18 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
         // Every drive and every live sample.
         delete("/drives") {
             withContext(Dispatchers.IO) { history.forgetAll() }
+            call.respond(HttpStatusCode.NoContent)
+        }
+        get("/saved") { call.respond(withContext(Dispatchers.IO) { saved.all() }) }
+        fun RoutingContext.kind() = SavedKind.entries.find { it.name.lowercase() == call.parameters["kind"] } ?: throw notFound("This kind")
+        put("/saved/{kind}") {
+            val item = read<SavedItem>()
+            withContext(Dispatchers.IO) { saved.put(kind(), item) }?.let { throw badRequest(it) }
+            call.respond(HttpStatusCode.NoContent)
+        }
+        delete("/saved/{kind}") {
+            val name = call.request.queryParameters["name"] ?: throw badRequest("The name is missing")
+            if (!withContext(Dispatchers.IO) { saved.forget(kind(), name) }) throw notFound("This saved place or trip")
             call.respond(HttpStatusCode.NoContent)
         }
     }
