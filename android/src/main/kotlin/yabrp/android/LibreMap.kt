@@ -182,7 +182,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         shown.onResume()
         shown.addOnDidFailLoadingMapListener { loading = false; onNote("The map did not load: $it") }
         shown.addOnDidFinishLoadingMapListener { onNote(null) }
-        shown.addOnDidFinishRenderingFrameListener { _, _, _ -> watch.drew(); if (info) MapFrames.phone++ else MapFrames.car++ }
+        shown.addOnDidFinishRenderingFrameListener { _, _, _ -> watch.rest(); if (info) MapFrames.phone++ else MapFrames.car++ }
         shown.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob -> if (r - l != or - ol || b - t != ob - ot) shown.post { fitted?.let(::fit) } }
         listen()
         shown.getMapAsync { ready ->
@@ -243,13 +243,14 @@ class LibreMap(private val context: Context, private val density: Float, private
         source("held")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(at?.let { Feature.fromGeometry(Point.fromLngLat(it.second, it.first)) })))
     }
 
-    private fun style() {
+    /** [again] is the style that the map has already. The light one comes from the network, and there may be none now. */
+    private fun style(again: String? = null) {
         val map = map ?: return
         val dark = dark ?: return
         // Two at once mix up their answers, and the map stays empty or in the old look.
         if (loading) return
         loading = true
-        val look = if (dark) Style.Builder().fromJson(context.assets.open("map-night.json").bufferedReader().use { it.readText() }) else Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")
+        val look = if (dark) Style.Builder().fromJson(context.assets.open("map-night.json").bufferedReader().use { it.readText() }) else if (again != null) Style.Builder().fromJson(again) else Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")
         map.setStyle(look) { style ->
             loading = false
             dimmed = null
@@ -476,9 +477,11 @@ class LibreMap(private val context: Context, private val density: Float, private
             drawCar((now - zoomAt).toDouble())
             frameAt = now
             zoomAt = now
-            if (!loading && map?.style != null && watch.stuck(now)) {
+            // Only a camera that moves needs a frame. The driver can have moved the map away from the car.
+            if (loading || map?.style == null || mark.visibility != View.VISIBLE) watch.rest()
+            else if (watch.stuck(now)) {
                 android.util.Log.w(TAG, "The map drew nothing for ${STUCK_MS / 1000} s while the car moved. Its style loads again.")
-                style()
+                style(map?.style?.json)
             }
         }
         return !settled
@@ -609,7 +612,8 @@ class LibreMap(private val context: Context, private val density: Float, private
 
 /**
  * The images of the labels in the style. A name says all that its image shows, so another image never comes under a name that is in use:
- * MapLibre copies it to the place of the old one, and when it is larger each frame from then on fails and the map stands still.
+ * MapLibre 13.8 copies an image that is added again to the place that it had in the last layout. With another size since then each frame
+ * fails, the new layout never comes, and the map stands still (maplibre-native#4968).
  */
 internal class PinImages(private val most: Int = 60) {
     // The last used at the end.
@@ -633,24 +637,26 @@ internal class PinImages(private val most: Int = 60) {
 /** Without a frame for so long, although each step asks for one, the map is stuck. */
 internal const val STUCK_MS = 5_000L
 
-/** Looks whether the map draws while the car moves. */
+/** The style loads again at most once in this time, also when that did not help. */
+internal const val RELOAD_MS = 60_000L
+
+/** Looks whether the map draws while the camera follows the car. */
 internal class FrameWatch {
     private var since: Long? = null
-    private var told = false
+    private var steppedAt = 0L
+    private var reloadedAt: Long? = null
 
-    fun drew() {
-        since = null
-        told = false
-    }
-
-    /** Nobody sees the map, or sees it again. */
+    /** A frame came, or the map has no reason for one. */
     fun rest() { since = null }
 
-    /** The car made a step at [now]. True once when no frame came for [STUCK_MS], and not again before the map draws. */
+    /** The camera made a step at [now]. True when no frame came in [STUCK_MS] of steps. */
     fun stuck(now: Long): Boolean {
+        // The car stood in between.
+        if (now - steppedAt > 1_000) since = null
+        steppedAt = now
         val from = since ?: now.also { since = it }
-        if (told || now - from < STUCK_MS) return false
-        told = true
+        if (now - from < STUCK_MS || reloadedAt.let { it != null && now - it < RELOAD_MS }) return false
+        reloadedAt = now
         return true
     }
 }
