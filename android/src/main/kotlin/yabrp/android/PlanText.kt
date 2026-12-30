@@ -1,6 +1,9 @@
 package yabrp.android
 
 import yabrp.shared.api.ErrorCode
+import yabrp.shared.api.FoundCharger
+import yabrp.shared.car.CarFacts
+import yabrp.shared.car.CarValues
 import yabrp.shared.api.LoadingCountry
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
@@ -283,6 +286,19 @@ fun List<Pair<Double, Double>>.part(fromM: Double, toM: Double): List<Pair<Doubl
         passed += length
     }
     return part
+}
+
+/** How far the battery lasts from [percent] down to [least], at the consumption of 110 km/h. Null without the numbers of the car. */
+fun reachM(percent: Double, least: Double, car: CarValues, facts: CarFacts?): Double? {
+    val kwh = car.usableKwh ?: facts?.usableKwh ?: return null
+    val whPerKm = car.referenceWhPerKm ?: facts?.referenceWhPerKm ?: return null
+    return (percent - least).coerceAtLeast(0.0) / 100 * kwh / whPerKm * 1_000_000
+}
+
+/** Where the first charge may be: the strongest charger in the last third of the [reachM], or else the last one before it. */
+fun firstCharger(found: List<FoundCharger>, reachM: Double): FoundCharger? {
+    val reached = found.filter { it.alongM <= reachM }
+    return reached.filter { it.alongM >= reachM * 2 / 3 }.maxByOrNull { it.charger.powerKw } ?: reached.maxByOrNull { it.alongM }
 }
 
 /** What sets a plan apart from the best one, in one or two words. Null when nothing does. */

@@ -31,6 +31,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import yabrp.android.drive.DriveScreen
 import yabrp.android.drive.driving
+import yabrp.shared.api.FoundCharger
+import yabrp.shared.api.Status
 import yabrp.android.drive.LOCATION_ASK
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.VehicleSummary
@@ -105,12 +107,6 @@ class CarScreenTest {
     fun `a plan on its way, a failure and an old plan each say what to do`() {
         fun message() = PlanScreen(car, map).onGetTemplate() as MessageTemplate
         val asked = AppState(connected = true, vehicle = golf, stops = listOf(Place("Oslo", 59.9, 10.7), Place("Home", 60.79, 11.07)), plan = PlanResponse("p1", good()))
-        state(asked.copy(busy = "Planning your trip"))
-        assertTrue(message().isLoading)
-        assertTrue("Home" in message().message.toString())
-        state(asked.copy(busy = "Planning your trip", waitHint = "Loading the chargers of Norway, almost done."))
-        assertEquals("Planning the way to Home. Loading the chargers of Norway, almost done.", message().message.toString())
-        assertEquals(listOf("Cancel"), message().actions.map { it.title.toString() })
         state(asked.copy(error = "Cannot reach your server"))
         assertEquals("not the old plan as if it were the answer", "Cannot reach your server", message().message.toString())
         assertEquals(listOf("Try again", "Back"), message().actions.map { it.title.toString() })
@@ -130,6 +126,28 @@ class CarScreenTest {
         // A server that is away does no harm to a plan that is there.
         state(asked.copy(planned = asked.trip, error = "Cannot reach your server"))
         assertEquals("Start with 80%", titles(PlanScreen(car, map).onGetTemplate()).first())
+    }
+
+    @Test
+    fun `a long plan shows at once the road, a first charger, the seconds and Cancel`() {
+        val asked = AppState(connected = true, vehicle = golf, stops = listOf(HERE, Place("Dombås, Norway", 62.07, 9.12)), busy = "Planning your trip", status = Status("1", "dev", 10, 60))
+        state(asked)
+        val screen = PlanScreen(car, map)
+        val first = screen.onGetTemplate()
+        assertEquals(listOf("Planning", "1  Charge", "B  Dombås"), titles(first))
+        assertEquals("0 s", rows(first)[0].texts[0].toString())
+        assertEquals("Cancel", (first as MapWithContentTemplate).actionStrip!!.actions.single().title.toString())
+        val line = listOf(59.91 to 10.75, 62.07 to 9.12)
+        state(asked.copy(waitHint = "Loading the chargers of Norway, almost done.", early = Early(line, 330_000.0, 270.0, FoundCharger(CHARGER.copy(powerKw = 150.0), 60.79, 11.07, 120_000.0, 30.0))))
+        val known = screen.onGetTemplate()
+        assertEquals("the same titles, so the car takes it as a refresh and counts no step", titles(first), titles(known))
+        assertEquals(listOf("~ Charger A", "120 km · 150 kW"), rows(known)[1].texts.map { it.toString() })
+        assertEquals("4 h 30 min + charging · 330 km", rows(known)[2].texts[0].toString())
+        assertEquals("Loading the chargers of Norway, almost done.", rows(known)[0].texts[1].toString())
+        state(asked.copy(early = Early(line, 30_000.0, 20.0, noCharge = true)))
+        assertEquals("~ None", rows(screen.onGetTemplate())[1].texts[0].toString())
+        state(asked.copy(status = Status("1", "google", 10, 60)))
+        assertEquals("a road from Google costs money", listOf("Planning", "B  Dombås"), titles(screen.onGetTemplate()))
     }
 
     @Test

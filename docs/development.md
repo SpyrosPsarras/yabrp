@@ -305,7 +305,7 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 | `Driving.kt` | Joins GPS, dongle, guidance, service and demo |
 | `LiveService.kt` | The foreground service and the notifications |
 | `DrivePanel.kt`, `DriveParts.kt` | The phone |
-| `CarDrive.kt` | The car |
+| `CarDrive.kt` | The car. While a first plan is on its way, the car shows the plain road, a first charger as an estimate, the seconds and Cancel (`Early` in `Model.kt`, Google's rule DR-3) |
 | `Permissions.kt` | Asks for the user's yes to the location (design 10.3), then for Android's permissions for the location and the notifications, each with its reason. Without the yes yabrp reads no position and sends no values of the dongle outside a drive |
 | `DongleTest.kt` | The page Dongle test in the settings of test builds |
 

@@ -1,6 +1,7 @@
 package yabrp.android
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -95,6 +96,9 @@ data class StopWish(
 
 /** The plain road between the places of the trip, before there is a plan. */
 data class Road(val asked: RoadRequest, val line: List<Pair<Double, Double>>, val metres: Double, val minutes: Double, val others: List<OtherRoad> = emptyList())
+
+/** What the car shows while a plan is on its way (Google's rule DR-3): the plain road, then where the first charge may be. */
+data class Early(val line: List<Pair<Double, Double>>, val metres: Double, val minutes: Double, /** An estimate. Null while unknown. */ val charger: FoundCharger? = null, val noCharge: Boolean = false)
 
 /** A list of chargers: along the road of the plan, or near a place. */
 data class Finder(
@@ -212,6 +216,8 @@ data class AppState(
     /** The names of the excluded chargers by their IDs. */
     val excluded: Map<String, String> = emptyMap(),
     val road: Road? = null,
+    /** Only while a plan for the car is on its way. */
+    val early: Early? = null,
     val tripSpeed: TripSpeed? = null,
     val loads: List<Load> = LOADS,
     /** The name of the load that is on now. */
@@ -463,7 +469,7 @@ class Model(
     /** One thing at a time: a new one replaces the one that runs. */
     private fun work(label: String, hint: String? = null, block: suspend () -> Unit) {
         job?.cancel()
-        set { copy(busy = label, waitHint = hint, error = null, notice = null) }
+        set { copy(busy = label, waitHint = hint, error = null, notice = null, early = null) }
         job = scope.launch {
             try {
                 block()
@@ -692,17 +698,18 @@ class Model(
     }
 
     /** Goes there from here, with one tap in the car. */
-    fun planTo(place: Place) = planTrip(listOf(HERE, place))
+    fun planTo(place: Place, early: Boolean = false) = planTrip(listOf(HERE, place), early)
 
-    fun planTrip(stops: List<Place?>) {
+    /** [early]: for the car, which shows the road and a first charger before the plan is there. */
+    fun planTrip(stops: List<Place?>, early: Boolean = false) {
         stops.firstOrNull { it?.lost == true }?.let { lost ->
             return set { copy(stops = stops, screen = Screen.FORM, error = "yabrp had to forget the position of ${lost.label}, because one from Google may stay for 29 days only. Search for it again.") }
         }
         set { copy(stops = stops, leaveAt = null, shown = 0, screen = Screen.FORM) }
-        plan()
+        plan(early)
     }
 
-    fun plan() {
+    fun plan(early: Boolean = false) {
         val now = state.value
         val vehicle = now.vehicle ?: return
         if (!now.canPlan) return
@@ -719,8 +726,31 @@ class Model(
                     wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(), wish.chargeNear,
                 )
             }
-            show(now, planned(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues)))
+            val request = PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues)
+            coroutineScope {
+                // A road costs money with Google.
+                val ahead = if (early && now.status?.sources.let { it != null && it != "google" }) launch { lookAhead(request, vehicle) } else null
+                show(now, planned(request))
+                ahead?.cancel()
+            }
         }
+    }
+
+    /** Quiet, as [loadRoad]: without it the car only has the seconds. The chargers are asked for only as far as the battery lasts. */
+    private suspend fun lookAhead(request: PlanRequest, vehicle: VehicleSummary) {
+        val wishes = request.preferences
+        val road = try {
+            client().road(RoadRequest(request.stops.map { Position(it.lat, it.lon) }, wishes.avoidTolls, wishes.avoidHighways, wishes.avoidFerries))
+        } catch (_: ServerException) { return }
+        val line = decodePolyline(road.polyline)
+        set { copy(early = Early(line, road.distanceM, road.minutes)) }
+        val reach = reachM(request.startBatteryPercent, wishes.minArrivalChargerPercent, request.car, vehicle.facts) ?: return
+        if ((reachM(request.startBatteryPercent, wishes.minArrivalDestinationPercent, request.car, vehicle.facts) ?: 0.0) >= road.distanceM) return set { copy(early = early?.copy(noCharge = true)) }
+        val found = try {
+            client().chargers(ChargerSearch(vehicle.id, encodePolyline(spaced(line.part(0.0, reach), 200.0).map { it.latLon }), minKw = maxOf(wishes.minChargerKw, FAST_KW)))
+        } catch (_: ServerException) { return }
+        val allowed = found.filter { it.charger.id !in wishes.excludedChargers && it.charger.network !in wishes.avoidedNetworks }
+        set { copy(early = early?.copy(charger = firstCharger(allowed, reach))) }
     }
 
     /** Who drives to a charger may have less left than the usual minimum. The road to it must not fail because of that. */
@@ -1109,6 +1139,7 @@ class Model(
     private companion object {
         const val TELL_MS = 3_000L
         const val SLOW = "A new long trip can take a minute or two."
+        const val FAST_KW = 50.0
         const val KEEP_MS = 29 * 86_400_000L
         const val ALONG_M = 3_000.0
         const val MOST_DRIVES = 150
