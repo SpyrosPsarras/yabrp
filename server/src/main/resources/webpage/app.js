@@ -518,7 +518,7 @@ async function openKnown() {
     title: car.name, side: true, content: [
       car.failed ? message({ title: 'The values are missing', text: car.failed }) : note('Estimates can be wrong', 'The consumption gets better with the drives of the app, or set your own number.'),
       h('dl', { class: 'grid' }, car.values.map(({ name, value, origin }) => h('div', {}, h('dt', {}, name), h('dd', {}, value, h('span', { class: 'muted small', style: 'display: block' }, origins[origin] ?? origin))))),
-      car.source && h('p', { class: 'note' }, `Data: ${car.source}. Nobody has checked it for yabrp.`),
+      car.source && h('p', { class: 'note' }, `Data: ${car.source}.${car.source.startsWith('open-ev-data') ? ' Nobody has checked it for yabrp.' : ''}`),
     ],
   }))
 }

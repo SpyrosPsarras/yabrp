@@ -2,6 +2,11 @@ package yabrp.server.vehicles
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.descriptors.elementNames
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import yabrp.server.google.externalSources
 import yabrp.server.db.Database
 import yabrp.server.planner.Charger
@@ -69,7 +74,8 @@ class CatalogueTest {
             // open-ev-data has none of these.
             for (guess in listOf("referenceWhPerKm", "airShare", "driveEfficiency", "regenMaxKw", "auxTable", "chargeKneePercent")) assertEquals(ValueOrigin.ESTIMATE, car.origins[guess], "${car.name} $guess")
             assertEquals(if ("RDW" in car.source!!) ValueOrigin.RDW else ValueOrigin.OPEN_EV_DATA, car.origins["massKg"], car.name)
-            assertTrue("open-ev-data" in car.source!!)
+            // A car is from the dataset or from the documents of its maker, never from both.
+            assertEquals("open-ev-data" in car.source!!, ValueOrigin.SPECIFICATION !in car.origins.values, car.name)
         }
         val leaf = assertNotNull(catalogue.find { it.id == "nissan-leaf-2023" })
         assertEquals(ValueOrigin.ESTIMATE, leaf.origins["usableKwh"])
@@ -84,6 +90,31 @@ class CatalogueTest {
         assertTrue("CC0" in enyaq.source!!)
         assertTrue(catalogue.any { it.id.startsWith("skoda-elroq") } && catalogue.any { it.id.startsWith("jaguar-i-pace") })
         assertTrue("opendata.rdw.nl" in java.io.File("../NOTICE").readText())
+    }
+
+    @Test
+    fun `battery, range and consumption of an older car fit together, its plug is right, and every number has a link or is a guess`() {
+        val older = Json.parseToJsonElement(java.io.File("../tools/cars/older.json").readText()).jsonArray.map { it.jsonObject }
+        val shipped = catalogue.filter { "documents of the maker" in it.source.orEmpty() }
+        assertTrue(older.size >= 13)
+        assertEquals(older.size, shipped.size)
+        for (one in older) {
+            fun text(name: String) = one.getValue(name).jsonPrimitive.content
+            fun number(name: String) = one.getValue(name).jsonPrimitive.double
+            val kind = yabrp.shared.api.CarKind(text("make"), text("model"), text("version"), text("firstYear").toInt(), text("lastYear").toInt())
+            val car = catalogue.single { carKinds[it.id] == kind }
+            // The consumption is measured at the socket, so the usable battery is a part of it. The e-Golf has 0.90. This finds the battery of another version, but not always the whole battery in place of the usable one.
+            val part = number("usableKwh") * 1000 / number("wltpKm") / number("wltpWhPerKm")
+            assertTrue(part in 0.78..0.93, "${car.name} $part")
+            assertTrue(car.usableKwh / car.grossKwh in 0.85..0.96, car.name)
+            assertEquals(if (kind.model in setOf("Leaf", "e-NV200", "i-MiEV", "iOn", "C-Zero") || kind.model == "Soul" && kind.firstYear < 2019) VehiclePlug.CHADEMO else VehiclePlug.CCS2, car.plugs.single { it != VehiclePlug.TYPE2 }, car.name)
+            val links = one.getValue("links").jsonObject
+            for (field in listOf("usableKwh", "grossKwh", "acKw", "dcKw", "plugs")) {
+                val link = links[field]?.jsonPrimitive?.content
+                assertEquals(if (link == null) ValueOrigin.ESTIMATE else ValueOrigin.SPECIFICATION, car.origins[field], "${car.name} $field")
+                assertTrue(link == null || link.startsWith("https://") && listOf("ev-database", "abetterrouteplanner", "wikipedia").none { it in link }, "$link")
+            }
+        }
     }
 
     @Test

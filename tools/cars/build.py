@@ -5,6 +5,10 @@ usage: tools/cars/build.py
 
 It downloads one release, checks its checksum, and keeps the cars that are sold in Europe and whose numbers can be right. For a newer
 release change VERSION and SHA256, run it, and read what it says that it left out.
+
+Cars from before 2023 are not in open-ev-data. They stand in older.json, typed by hand from the documents of their makers with a link for each
+number, and with the median weight, WLTP range and WLTP consumption of the cars of that trade name in the Dutch vehicle register RDW. The
+script makes older-cars.json of them.
 """
 import collections
 import hashlib
@@ -17,6 +21,8 @@ import urllib.request
 VERSION = "1.24.0"
 SHA256 = "38c4f579c8fb4edf27921faa79d9eb27069f522d088578e95637fa9dfe4ef786"
 URL = f"https://github.com/open-ev-data/open-ev-data-dataset/releases/download/v{VERSION}/open-ev-data-v{VERSION}.json"
+OLDER = pathlib.Path(__file__).parent / "older.json"
+OLDER_OUT = pathlib.Path(__file__).parents[2] / "server/src/main/resources/vehicles/older-cars.json"
 OUT = pathlib.Path(__file__).parents[2] / "server/src/main/resources/vehicles/open-ev-data.json"
 
 EUROPE = {"AT", "BE", "CH", "CZ", "DE", "DK", "ES", "FI", "FR", "GB", "GR", "IE", "IT", "NL", "NO", "PL", "PT", "SE"}
@@ -51,6 +57,9 @@ RDW_KG = {
     "Škoda Elroq Base": 2119, "Škoda Elroq RS RS": 2229, "Jaguar I-PACE Base": 2244,
 }
 
+# Model and version for the list, where the dataset has another spelling than the older cars. IDs and names stay as they are.
+KIND = {"LEAF": ("Leaf", ""), "Elroq RS": ("Elroq", "RS")}
+
 
 def reference(usable_kwh, wltp_km, mass_kg):
     """Wh/km at a steady 110 km/h, an estimate."""
@@ -59,6 +68,35 @@ def reference(usable_kwh, wltp_km, mass_kg):
     rolling = ROLLING * mass_kg * 9.81
     steady = rolling + (force - rolling) * AIR_110_TO_WLTP
     return min(HIGHEST * wltp, max(LOWEST * wltp, (steady / DRIVE_EFFICIENCY + AUX_KW * 3600 / 110) / 3.6))
+
+
+def slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", name.lower().replace("š", "s").replace("ë", "e").replace("é", "e")).strip("-")
+
+
+def write(file, source, cars):
+    # Saved plans and settings know a car by its ID.
+    lost = {car["id"] for car in json.loads(file.read_text())["cars"]} - {car["id"] for car in cars} if file.exists() else set()
+    if lost:
+        sys.exit(f"These IDs are gone: {sorted(lost)}")
+    cars.sort(key=lambda car: car["name"].lower().replace("š", "s"))
+    lines = ",\n".join(json.dumps(car, ensure_ascii=False) for car in cars)
+    file.write_text(f'{{"source": "{source}", "cars": [\n{lines}\n]}}\n')
+
+
+def older():
+    result = []
+    for car in json.loads(OLDER.read_text()):
+        name = " ".join(filter(None, [car["make"], car["model"], car["version"]]))
+        first, last = car["firstYear"], car["lastYear"]
+        result.append({
+            "id": f"{slug(name)}-{first}", "name": f"{name} {first}" + (f" to {last}" if last > first else ""),
+            **{field: car[field] for field in ("acKw", "dcKw", "grossKwh", "usableKwh", "massKg", "make", "model", "version", "firstYear", "lastYear")},
+            "plugs": sorted({"TYPE2", *car["plugs"]}), "referenceWhPerKm": round(reference(car["usableKwh"], car["wltpKm"], car["massKg"])),
+            "regenMaxKw": round(min(150, max(40, 0.4 * car["motorKw"]))), "estimates": sorted(["referenceWhPerKm", "regenMaxKw", *car["estimates"]]),
+            "rdw": ["massKg"],
+        })
+    return result
 
 
 def main():
@@ -118,7 +156,9 @@ def main():
         name, _, kind = min(seen, key=lambda one: len(one[0]))
         # For the steps in the app and on the page: the make, the model without it, and the version without the words of the model.
         model = model.removeprefix(make).strip() or model
-        kinds[name, profile] = {"make": make, "model": model, "version": " ".join(word for word in kind.split() if word not in model.split())}
+        version = " ".join(word for word in kind.split() if word not in model.split())
+        model, version = KIND.get(model, (model, version))
+        kinds[name, profile] = {"make": make, "model": model, "version": version.replace("PRO", "Pro")}
         merged[name, profile] = [year for _, year, _ in seen]
     cars = merged
     # Two of one name and year get their battery in the name.
@@ -131,21 +171,20 @@ def main():
             battery = f" {json.loads(profile)['usableKwh']:.0f} kWh"
             name += battery
             kind["version"] = (kind["version"] + battery).strip()
-        slug = re.sub(r"[^a-z0-9]+", "-", name.lower().replace("š", "s").replace("ë", "e").replace("é", "e")).strip("-")
-        car = {"id": f"{slug}-{first}", "name": f"{name} {first}" + (f" to {last}" if last > first else ""), **json.loads(profile)}
+        car = {"id": f"{slug(name)}-{first}", "name": f"{name} {first}" + (f" to {last}" if last > first else ""), **json.loads(profile)}
         car |= {**kind, "firstYear": first, "lastYear": last}
         if any(other["id"] == car["id"] for other in result):
             left_out["twice with other numbers"] += 1
             odd.append(f"{car['name']}: twice")
             continue
         result.append(car)
-    result.sort(key=lambda car: car["name"].lower().replace("š", "s"))
-    # Saved plans and settings know a car by its ID.
-    lost = {car["id"] for car in json.loads(OUT.read_text())["cars"]} - {car["id"] for car in result}
-    if lost:
-        sys.exit(f"These IDs are gone: {sorted(lost)}")
-    lines = ",\n".join(json.dumps(car, ensure_ascii=False) for car in result)
-    OUT.write_text(f'{{"source": "open-ev-data v{VERSION}, CDLA-Permissive-2.0", "cars": [\n{lines}\n]}}\n')
+    write(OUT, f"open-ev-data v{VERSION}, CDLA-Permissive-2.0", result)
+    old = older()
+    both = {car["id"] for car in old} & {car["id"] for car in result}
+    if both:
+        sys.exit(f"In both files: {sorted(both)}")
+    write(OLDER_OUT, "The documents of the maker, with links in tools/cars/older.json", old)
+    print(f"{len(old)} older cars")
     print(f"{len(result)} cars, {OUT.stat().st_size} bytes. Left out: {dict(left_out)}")
     print("Look at these:", *sorted(odd), sep="\n  ")
 

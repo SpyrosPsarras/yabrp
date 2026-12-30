@@ -163,6 +163,12 @@ It learns for the car of the newest plan. The e-Golf over the dongle tells nothi
 
 `yabrp.server.vehicles.catalogue` has the e-Golf, made by hand, and the cars of `vehicles/open-ev-data.json`. `tools/cars/build.py` makes that file from a release of [open-ev-data](https://github.com/open-ev-data/open-ev-data-dataset) (CDLA-Permissive-2.0) and prints what it left out. The dataset has cars from 2023 on, only what a maker publishes, and mistakes. So the script keeps the cars that are sold in Europe, gives them the European plugs, and leaves out cars without a WLTP range, a weight or fast charging, and those with an impossible range. The weights of Škoda and Jaguar are missing there and come from the open data of [RDW](https://opendata.rdw.nl/d/m9d7-ebf2), the Dutch vehicle register (CC0). The script stops when the ID of a car would disappear, because saved plans and settings use it.
 
+Cars from before 2023 stand in `tools/cars/older.json`, typed by hand. `build.py` makes `vehicles/older-cars.json` of them. The rules:
+
+- Battery, plugs and charging power come from a document of the maker, with a link for each number. Nothing comes from EV Database, ABRP or another site that forbids copying. A number that the maker does not give is in `estimates`, and `note` says why. A car without a usable or a whole battery from its maker stays out.
+- Weight, WLTP range and WLTP consumption are the medians of the cars of that trade name in the open data of RDW, over the years in the entry.
+- Battery ÷ range ÷ consumption must be 0.78 to 0.93, because the consumption is measured at the socket. A test checks it. It finds the battery of another version, but not always the whole battery in the place of the usable one, which is only 6 to 12% more. So read that in the document twice.
+
 `GET /api/v1/vehicles/{id}` lists every value with its origin: `specification`, `open-ev-data` (nobody has checked it), `rdw` (the Dutch vehicle register) or `estimate`. The consumption at 110 km/h is always an estimate:
 
 1. The force in the WLTP test follows from the usable battery and the WLTP range.

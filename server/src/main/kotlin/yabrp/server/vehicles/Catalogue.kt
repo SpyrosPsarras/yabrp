@@ -13,11 +13,11 @@ import kotlin.math.roundToInt
 
 private const val OWN = "vw-e-golf-2019"
 
-/** What tools/cars/build.py made of open-ev-data. */
+/** What tools/cars/build.py made of open-ev-data, or of the documents of the makers. */
 @Serializable
 private class Dataset(val source: String, val cars: List<Car>)
 
-/** [estimates] are the fields that do not come from the dataset, [rdw] those from the Dutch vehicle register. */
+/** [estimates] are the fields that do not come from the source, [rdw] those from the Dutch vehicle register. */
 @Serializable
 private class Car(
     val id: String, val name: String, val grossKwh: Double, val usableKwh: Double, val massKg: Double, val plugs: Set<VehiclePlug>, val acKw: Double, val dcKw: Double,
@@ -30,24 +30,27 @@ private fun resource(name: String) = checkNotNull(VehicleProfile::class.java.cla
 /** Fields of a profile that hold no number of the car. */
 private val noNumber = setOf("id", "name", "origins", "source", "healthPercent", "chargeCurve")
 
-private val data by lazy { Json.decodeFromString<Dataset>(resource("open-ev-data.json")) }
+/** Each file with the origin of what it says. */
+private val files by lazy {
+    listOf("open-ev-data.json" to ValueOrigin.OPEN_EV_DATA, "older-cars.json" to ValueOrigin.SPECIFICATION).map { (name, origin) -> Json.decodeFromString<Dataset>(resource(name)) to origin }
+}
 
 /** Where each car of the [catalogue] stands, by its ID: the make comes from the data and not from the name. */
-val carKinds: Map<String, CarKind> by lazy { data.cars.associate { it.id to CarKind(it.make, it.model, it.version, it.firstYear, it.lastYear) } + (OWN to CarKind("Volkswagen", "e-Golf", "", 2019, 2019)) }
+val carKinds: Map<String, CarKind> by lazy { files.flatMap { it.first.cars }.associate { it.id to CarKind(it.make, it.model, it.version, it.firstYear, it.lastYear) } + (OWN to CarKind("Volkswagen", "e-Golf", "", 2019, 2019)) }
 
-/** The cars that come with the server. The e-Golf is made by hand. The others are from open-ev-data. */
+/** The cars that come with the server. The e-Golf is made by hand. The others are from open-ev-data, and from before 2023 from the documents of the makers. */
 val catalogue: List<VehicleProfile> = Json.decodeFromString<VehicleProfile>(resource("$OWN.json")).let { own ->
     val fields = VehicleProfile.serializer().descriptor.elementNames.toSet() - noNumber
     val known = setOf("grossKwh", "usableKwh", "massKg", "plugs", "acKw", "dcKw")
-    listOf(own) + data.cars.map { car ->
+    listOf(own) + files.flatMap { (data, origin) -> data.cars.map { Triple(it, data.source, origin) } }.map { (car, source, origin) ->
         // The rest is guessed as for the e-Golf. Only the knee is the generic one of design 8.3, because it is about its small battery.
         own.copy(
             id = car.id, name = car.name, grossKwh = car.grossKwh, usableKwh = car.usableKwh, massKg = car.massKg, plugs = car.plugs, acKw = car.acKw, dcKw = car.dcKw,
-            referenceWhPerKm = car.referenceWhPerKm, regenMaxKw = car.regenMaxKw, chargeKneePercent = 60.0, source = data.source + if (car.rdw.isEmpty()) "" else ". Weight: RDW, CC0",
+            referenceWhPerKm = car.referenceWhPerKm, regenMaxKw = car.regenMaxKw, chargeKneePercent = 60.0, source = source + if (car.rdw.isEmpty()) "" else ". Weight: RDW, CC0",
             origins = fields.associateWith {
                 when (it) {
                     in car.rdw -> ValueOrigin.RDW
-                    in known - car.estimates -> ValueOrigin.OPEN_EV_DATA
+                    in known - car.estimates -> origin
                     else -> ValueOrigin.ESTIMATE
                 }
             },
