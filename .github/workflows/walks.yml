@@ -77,12 +77,12 @@ jobs:
   walk:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.job == 'long' && 55 || 25 }}
+    timeout-minutes: ${{ matrix.job == 'long' && 55 || matrix.job == 'charge-tap' && 35 || 25 }}
     strategy:
       fail-fast: false
       matrix:
         # A small real phone: 720x1600 at density 320 is 360 x 800 dp.
-        job: ${{ fromJSON(inputs.long && '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "long"]' || '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far"]') }}
+        job: ${{ fromJSON(inputs.long && '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "long"]' || '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap"]') }}
         size: [720x1600]
         density: [320]
         include:
