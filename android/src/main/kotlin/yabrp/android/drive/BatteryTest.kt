@@ -73,6 +73,25 @@ fun disturbed(wants: String, plugged: Boolean, screenOnShare: Double, shownShare
     if (othersBytes > OTHERS_BYTES) add("other apps used ${othersBytes / 1000} KB of network")
 }
 
+/**
+ * The comparison per setting: the minutes of each setting added up, then how far "as now" and "as now again" lie apart, which is the
+ * noise of this run. A difference between two settings smaller than that says nothing.
+ */
+internal fun compareSummary(slices: List<Pair<String, DoubleArray>>): String = buildString {
+    val columns = listOf("minutes", "charge_used_mAh", "android_cpu_mAh", "android_mobile_mAh", "bytes", "app_cpu_s", "map_frames")
+    appendLine("# per setting, the minutes of each added up. The bytes say little here: the map loads its tiles some minutes ahead, also for the next setting.")
+    appendLine("setting,slices," + columns.joinToString(","))
+    val sums = slices.groupBy({ it.first }, { it.second }).mapValues { (_, rows) -> rows.size to DoubleArray(columns.size) { i -> rows.sumOf { it[i] } } }
+    for ((name, sum) in sums) appendLine("$name,${sum.first}," + sum.second.joinToString(",") { "%.2f".format(it) })
+    val a = sums["as now"]?.second
+    val b = sums["as now again"]?.second
+    if (a != null && b != null) appendLine("noise: as now again against as now, per column," + columns.indices.drop(1).joinToString(",") { i ->
+        // Per minute, because the two can have a few seconds more or less.
+        val (x, y) = a[i] / a[0] to b[i] / b[0]
+        if (x == 0.0 && y == 0.0) "${columns[i]} 0" else "${columns[i]} %+.0f%%".format((y - x) / maxOf(abs(x), abs(y)) * 100)
+    })
+}
+
 /** Less than this of other apps on the network in a part is the phone's own background. */
 private const val OTHERS_BYTES = 200_000L
 
@@ -145,7 +164,10 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
 
     fun start(zeroMinutes: Int, backgroundMinutes: Int) = launch { run(zeroMinutes * 60_000L, backgroundMinutes * 60_000L) }
 
-    /** The settings of [MapThrift] side by side: 5 minutes each on the E6 at 84 to 113 km/h, in an order that is new each time. */
+    /**
+     * The settings of [MapThrift] side by side in one run: the setting changes every minute for 16 minutes on the E6 at 84 to 113 km/h,
+     * so that each one drives a bit of every part of the road. "As now" comes twice, and the two tell how large the noise is.
+     */
     fun compare() = launch { runCompare() }
 
     private fun launch(test: suspend () -> Unit) {
@@ -182,23 +204,27 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
 
     private suspend fun runCompare() {
         val all = drive() ?: return run { status.value = "This build has no standard drive." }
-        val seconds = all.filter { it.t in COMPARE_FROM until COMPARE_FROM + COMPARE.size * COMPARE_S }
-        val order = COMPARE.shuffled()
+        // Each round has every setting once, in an order that is new for each round.
+        val order = (1..COMPARE_ROUNDS).flatMap { COMPARE.shuffled() }
+        // The replay counts the seconds from its own start.
+        val seconds = all.filter { it.t in COMPARE_FROM until COMPARE_FROM + order.size * COMPARE_S }.map { it.copy(t = it.t - COMPARE_FROM) }
         val before = MapThrift.lessData to MapThrift.calmFrames
-        tell("The comparison runs for about ${COMPARE.size * COMPARE_S / 60 + 1} minutes. Keep yabrp on the screen and leave the phone lying still.")
+        tell("The comparison runs for about ${order.size * COMPARE_S / 60 + 1} minutes. Keep yabrp on the screen and leave the phone lying still.")
         status.value = "Planning the standard drive."
         val response = plan()
         planId = response.id
         var part: Part? = null
+        var slice = -1
         try {
             driving.replay(response, seconds) { second ->
-                val index = ((second.t - COMPARE_FROM) / COMPARE_S).coerceIn(0, order.lastIndex)
+                val index = (second.t / COMPARE_S).coerceIn(0, order.lastIndex)
                 val (name, less, calm) = order[index]
-                if (part?.name == "compare: $name") return@replay
+                if (index == slice) return@replay
+                slice = index
                 part?.let { it.readings += read(health = true); parts += it }
                 MapThrift.lessData = less
                 MapThrift.calmFrames = calm
-                status.value = "Comparing: $name (${index + 1} of ${order.size})."
+                status.value = "Comparing: $name, minute ${index + 1} of ${order.size}."
                 marker.edit().putString("part", name).apply()
                 part = Part("compare: $name", "screen on, yabrp shown").also { it.readings += read(health = true) }
             }
@@ -346,7 +372,7 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
             sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1, sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) ?: -1,
             power.isInteractive, driving.shows, runCatching { Settings.System.getInt(app.contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrDefault(-1),
             TrafficStats.getUidRxBytes(uid), TrafficStats.getUidTxBytes(uid), Process.getElapsedCpuTime(),
-            TrafficStats.getTotalRxBytes(), TrafficStats.getTotalTxBytes(), audio?.isMusicActive == true, if (health) health() else null, MapFrames.phone,
+            TrafficStats.getTotalRxBytes(), TrafficStats.getTotalTxBytes(), audio?.isMusicActive == true && !driving.speaking, if (health) health() else null, MapFrames.phone,
         )
     }
 
@@ -382,6 +408,18 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
                 last.mapFrames - first.mapFrames,
             ).joinToString(","))
         }
+        val slices = parts.filter { it.name.startsWith("compare: ") && it.readings.size > 1 }.map { part ->
+            val (a, b) = part.readings.first() to part.readings.last()
+            val (ha, hb) = part.readings.firstNotNullOfOrNull { it.health } to part.readings.lastOrNull { it.health != null }?.health
+            part.name.removePrefix("compare: ") to doubleArrayOf(
+                (b.elapsedMs - a.elapsedMs) / 60_000.0, (a.chargeUah - b.chargeUah) / 1000.0, if (ha != null && hb != null) (hb.cpuMams - ha.cpuMams) / 3_600_000.0 else 0.0,
+                if (ha != null && hb != null) (hb.mobileMams - ha.mobileMams) / 3_600_000.0 else 0.0, (b.rxBytes - a.rxBytes + b.txBytes - a.txBytes).toDouble(), (b.cpuMs - a.cpuMs) / 1000.0, (b.mapFrames - a.mapFrames).toDouble(),
+            )
+        }
+        if (slices.isNotEmpty()) {
+            appendLine()
+            append(compareSummary(slices))
+        }
     }
 
     /** Empty where the phone gives none. A mA·ms of 0 at both ends means that the phone does not estimate it. */
@@ -394,8 +432,9 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
     private companion object {
         /** The E6 after the charger of the standard drive, 84 to 113 km/h. */
         const val COMPARE_FROM = 2_460
-        const val COMPARE_S = 300
-        val COMPARE = listOf(Triple("as now", false, false), Triple("less data", true, false), Triple("less data, 20 frames on straight roads", true, true))
+        const val COMPARE_S = 60
+        const val COMPARE_ROUNDS = 4
+        val COMPARE = listOf(Triple("as now", false, false), Triple("less data", true, false), Triple("less data, 20 frames on straight roads", true, true), Triple("as now again", false, false))
         const val NOTE_ID = 7301
         const val NOTE_CHANNEL = "battery-test"
         const val DRIVE_FILE = "standard-drive.csv"

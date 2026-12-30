@@ -158,6 +158,9 @@ class Voice(context: Context) {
     }
 
     fun stop() { speaker.stop() }
+
+    /** yabrp speaks now: then the sound that plays is its own. */
+    val speaking get() = ready && runCatching { speaker.isSpeaking }.getOrDefault(false)
 }
 
 private fun degrees(direction: String?) = when (direction) {

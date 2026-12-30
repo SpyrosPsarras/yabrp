@@ -48,7 +48,7 @@ fun BatteryTestPage() {
     Note("Measures what yabrp costs the battery, with Android's own counter. Unplug the phone, switch off automatic brightness, and leave it lying still near you: it tells you when to switch the screen off and on. It plays the standard drive on your server and takes about 1 h 40 min. Your server keeps no drive of it.")
     if (status == null || !test.running) {
         WideButton("Start the test", main = true) { test.start(zeroMinutes = 10, backgroundMinutes = 10) }
-        Note("Or compare the map settings: 15 minutes on the screen, 5 each as now, with less map data, and with less data and 20 frames a second on straight roads, in a new order each time.")
+        Note("Or compare the map settings: 16 minutes on the screen. Every minute it changes between as now, less map data, less data with 20 frames a second on straight roads, and as now again, which shows how large the noise is.")
         WideButton("Compare the map settings", tap = test::compare)
     } else WideButton("Stop the test", danger = true, tap = test::stop)
     status?.let { Note(it) }

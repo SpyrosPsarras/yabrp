@@ -343,6 +343,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** For the battery test: says [words] whatever the setting of the sound. */
     fun speak(words: String) = voice.say(words, warning = true)
 
+    /** Only when yabrp has a voice already: asking must not start one. */
+    val speaking get() = voiced && voice.speaking
+
     /**
      * Builds for tests: a real drive of [response], with samples to the server and GPS on, but the positions come from [seconds], at
      * the rate that the app asks GPS for. [each] hears of every second. The drive does not go into the user's drives.
