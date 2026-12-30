@@ -1447,8 +1447,10 @@ def job_dongle(w):
 
     w.step("the dongle reads the car at home", at_home)
     state = {}
-    w.step("plan with a charge stop", plan_step(w, state, shops=False))
+    # The battery of the plan is the one that the car tells.
+    w.step("plan with a charge stop", plan_step(w, state, shops=False, battery=None))
     plan = state["plan"]
+    w.check(round(plan["stops"][0]["departurePercent"]) == START_BATTERY, f"the plan starts with {plan['stops'][0]['departurePercent']}%, the car tells {START_BATTERY}%")
     charger = next(s for s in plan["stops"] if s["kind"] == "charger")
     line = decode(plan["polyline"])
     mark = min(range(len(line)), key=lambda j: metres(line[j], (charger["lat"], charger["lon"])))
