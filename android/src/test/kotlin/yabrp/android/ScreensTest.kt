@@ -198,9 +198,9 @@ class ScreensTest {
         text("Connect").performClick()
         text(LOCATION_ASK).assertIsDisplayed()
         text(if (location) "Allow" else "No").performClick()
-        text("Volkswagen e-Golf 2019").assertIsDisplayed()
+        text("Volkswagen e-Golf").assertIsDisplayed()
         picture("02-car")
-        text("Volkswagen e-Golf 2019").performClick()
+        text("Volkswagen e-Golf").performClick()
         app.runOnUiThread { model.setBattery(90) }
         text("Where to?").assertIsDisplayed()
         picture("03-home")
@@ -336,7 +336,7 @@ class ScreensTest {
         app.onAllNodesWithText("Server address")[0].performTextInput(server.url)
         tap("Connect")
         tap("Allow")
-        tap("Volkswagen e-Golf 2019")
+        tap("Volkswagen e-Golf")
         val old = System.currentTimeMillis() - 6 * 60_000
         val cases = listOf(
             { model.setBattery(72); model.carBattery(CarBattery(16.0, live = false, atMs = old)) },

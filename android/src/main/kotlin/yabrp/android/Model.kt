@@ -148,6 +148,9 @@ data class Load(val name: String, val extraPercent: Int, val maxKmh: Int? = null
 /** The first numbers are guesses for the user to change. 80 km/h is the limit with a trailer in Norway. */
 val LOADS = listOf(Load("Roof box", 15), Load("Trailer", 50, 80))
 
+/** So many cars stay at the top of the list. */
+private const val MOST_USED = 4
+
 /** A maximum speed for the way to [goal] only. With another destination it does not count any more. */
 data class TripSpeed(val goal: Place?, val kmh: Int)
 
@@ -172,6 +175,8 @@ data class AppState(
     val mapKey: MapKey = MapKey.NONE,
     val vehicles: List<VehicleSummary> = emptyList(),
     val vehicle: VehicleSummary? = null,
+    /** The IDs of the cars that were chosen, the last one first. */
+    val usedCars: List<String> = emptyList(),
     /** The consumption and battery of [vehicle], as the user set them or the drives taught them. */
     val car: CarSettings = CarSettings(),
     /** From, stops, to. Null is not chosen yet. */
@@ -425,7 +430,7 @@ class Model(
         if (saved != null && now() - saved.atMs > KEEP_MS) store["plan"] = null
         val plan = saved?.response?.takeIf { store["plan"] != null }
         val state = AppState(
-            screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle),
+            screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle), usedCars = read<List<String>>("cars used") ?: listOfNotNull(vehicle?.id),
             preferences = read<Preferences>("preferences")?.copy(weather = null, month = null) ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
             places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
             loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, autoReplan = store["auto replan"] != null, speedCameras = store["speed cameras"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
@@ -593,8 +598,10 @@ class Model(
 
     fun chooseCar(vehicle: VehicleSummary) {
         store["vehicle"] = json.encodeToString(vehicle)
+        val used = (listOf(vehicle.id) + state.value.usedCars).distinct().take(MOST_USED)
+        store["cars used"] = json.encodeToString(used)
         // In the settings, the user stays where they are.
-        set { copy(screen = if (screen == Screen.CAR) Screen.HOME else screen, vehicle = vehicle, car = savedCar(vehicle), error = null) }
+        set { copy(screen = if (screen == Screen.CAR) Screen.HOME else screen, vehicle = vehicle, car = savedCar(vehicle), usedCars = used, error = null) }
         syncCar()
         waitingShare?.let { waitingShare = null; share(it) }
     }

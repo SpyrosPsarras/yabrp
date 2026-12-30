@@ -84,8 +84,11 @@ class PageStack(start: List<String> = emptyList()) {
     val top get() = names.lastOrNull()?.let { Page.valueOf(it.substringBefore(' ')) }
 
     /** The place of the trip that [Page.PLACE] is about. */
-    val place get() = names.lastOrNull()?.substringAfter(' ', "")?.toIntOrNull() ?: 0
-    fun open(page: Page, place: Int = 0) { names += "${page.name} $place" }
+    val place get() = names.lastOrNull()?.split(' ')?.getOrNull(1)?.toIntOrNull() ?: 0
+
+    /** The step of [Page.CARS], see [CarList]. */
+    val step get() = names.lastOrNull()?.split(' ', limit = 3)?.getOrNull(2).orEmpty()
+    fun open(page: Page, place: Int = 0, step: String = "") { names += "${page.name} $place $step".trimEnd(' ') }
     fun back() { names.removeAt(names.lastIndex) }
     fun close() = names.clear()
 }
@@ -103,10 +106,13 @@ val PAGES = listSaver<PageStack, String>({ it.names.toList() }, { PageStack(it) 
 @Composable
 fun Pages(pages: PageStack, state: AppState, model: Model) {
     val page = pages.top ?: return
-    BackHandler { pages.back() }
+    var search by rememberSaveable { mutableStateOf("") }
+    // Back leaves the search first, and then goes one step up.
+    val back = { if (search.isNotEmpty() && page == Page.CARS) search = "" else pages.back() }
+    BackHandler { back() }
     val low = page.low
     val last = state.stops.lastIndex
-    val title = if (page != Page.PLACE) page.title else when (pages.place) { 0 -> "Start"; last -> "Destination"; else -> "Stop ${pages.place}" }
+    val title = if (page == Page.CARS && pages.step.isNotEmpty()) stepTitle(pages.step) else if (page != Page.PLACE) page.title else when (pages.place) { 0 -> "Start"; last -> "Destination"; else -> "Stop ${pages.place}" }
     Box(Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { pages.close() } }) {
         val shape = if (low) RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp) else RoundedCornerShape(0.dp)
         Column(
@@ -114,11 +120,15 @@ fun Pages(pages: PageStack, state: AppState, model: Model) {
                 .clip(shape).background(LocalColours.current.panel).pointerInput(Unit) { detectTapGestures { } }.then(if (low) Modifier.navigationBarsPadding() else Modifier.safeDrawingPadding()).imePadding(),
         ) {
             Box(Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp)) {
-                TopRow(title, if (pages.names.size > 1) ({ RoundButton(R.drawable.ic_back, "Back") { pages.back() } }) else null, { RoundButton(R.drawable.ic_close, "Close") { pages.close() } })
+                TopRow(title, if (pages.names.size > 1) ({ RoundButton(R.drawable.ic_back, "Back", tap = back) }) else null, { RoundButton(R.drawable.ic_close, "Close") { pages.close() } })
             }
+            if (page == Page.CARS && state.vehicles.isNotEmpty()) Box(Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp)) { CarSearch(search) { search = it } }
             // Each page starts at its top.
-            key(pages.names.size, page) {
-                Column(Modifier.weight(1f, !low).verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp)) { Content(page, pages, state, model) }
+            key(pages.names.size, page, search.isEmpty()) {
+                Column(Modifier.weight(1f, !low).verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
+                    if (page == Page.CARS) CarList(state, model, pages.step, search, { search = ""; pages.open(Page.CARS, step = it) }, { search = ""; pages.open(Page.OWN_CAR, it.ordinal) }) { search = ""; while (pages.top == Page.CARS) pages.back() }
+                    else Content(page, pages, state, model)
+                }
             }
         }
     }
@@ -165,13 +175,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             }
         }
 
-        Page.CARS -> {
-            ListBox(listOfNotNull(
-                state.vehicle?.takeIf { it.own }?.let { own -> { Item(R.drawable.ic_settings, "Change ${own.name}") { pages.open(Page.OWN_CAR, OwnCarStart.CHANGE.ordinal) } } },
-                { Item(R.drawable.ic_add, "New own car") { pages.open(Page.OWN_CAR, OwnCarStart.CHOSEN.ordinal) } },
-            ))
-            Cars(state, model) { pages.back() }
-        }
+        // It has a search above it, see [Pages].
+        Page.CARS -> Unit
 
         Page.CHARGING -> {
             Heading("Chargers")
@@ -369,7 +374,7 @@ private fun Weather(state: AppState, model: Model) {
 }
 
 /** A busy phone can tell only where a fast swipe came down and where it left. Compose takes that for a tap. */
-private fun Modifier.clearTaps() = pointerInput(Unit) {
+internal fun Modifier.clearTaps() = pointerInput(Unit) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, PointerEventPass.Initial)
         do {
@@ -377,17 +382,6 @@ private fun Modifier.clearTaps() = pointerInput(Unit) {
             changes.forEach { if (it.id == down.id && it.changedToUp() && (it.position - down.position).getDistance() > viewConfiguration.touchSlop) it.consume() }
         } while (changes.any { it.pressed })
     }
-}
-
-@Composable
-private fun Cars(state: AppState, model: Model, chosen: () -> Unit = {}) {
-    state.error?.let { Message(it, bad = true) }
-    if (state.vehicles.isEmpty()) {
-        Note(state.busy ?: "No cars. Check the server.")
-        if (state.busy == null) WideButton("Try again", tap = model::loadCars)
-    } else ListBox(state.vehicles.map { car ->
-        { Item(R.drawable.ic_car, car.name, Modifier.semantics { selected = car.id == state.vehicle?.id }, value = if (car.own) "Own" else "", end = R.drawable.ic_check.takeIf { car.id == state.vehicle?.id }) { model.chooseCar(car); chosen() } }
-    }, Modifier.clearTaps())
 }
 
 @Composable
@@ -434,9 +428,11 @@ fun chooseTime(context: Context, dark: Boolean, now: Long?, chosen: (Long) -> Un
 // ---- The first run. There is no trip yet, so there is no map either.
 
 @Composable
-private fun FirstPage(title: String, back: (() -> Unit)?, content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun FirstPage(title: String, back: (() -> Unit)?, above: @Composable () -> Unit = {}, step: Any = Unit, content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
     Box(Modifier.widthIn(max = 560.dp).padding(16.dp, 16.dp, 16.dp, 8.dp)) { TopRow(title, back?.let { { RoundButton(R.drawable.ic_back, "Back", tap = it) } }, null) }
-    Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp), content = content)
+    Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 16.dp)) { above() }
+    // Each [step] starts at its top.
+    key(step) { Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp), content = content) }
 }
 
 @Composable
@@ -489,7 +485,19 @@ fun NewCode(state: AppState, model: Model) {
 }
 
 @Composable
-fun FirstCarScreen(state: AppState, model: Model) = FirstPage("Choose your car", { model.back() }) {
-    state.status?.let { status -> warnings(status).forEach { Message(it) } }
-    Cars(state, model)
+fun FirstCarScreen(state: AppState, model: Model) {
+    var step by rememberSaveable { mutableStateOf("") }
+    var search by rememberSaveable { mutableStateOf("") }
+    var own by rememberSaveable { mutableStateOf<OwnCarStart?>(null) }
+    val inside = own != null || search.isNotEmpty() || step.isNotEmpty()
+    val back = { if (own != null) own = null else if (search.isNotEmpty()) search = "" else step = step.substringBeforeLast('\n', "") }
+    BackHandler(inside) { back() }
+    val start = own
+    FirstPage(if (own != null) Page.OWN_CAR.title else stepTitle(step).ifEmpty { "Choose your car" }, { if (inside) back() else model.back() }, above = { if (own == null && state.vehicles.isNotEmpty()) CarSearch(search) { search = it } }, step = listOf(step, search.isEmpty(), own)) {
+        if (start != null) OwnCar(state, model, start, { own = OwnCarStart.EMPTY }) { own = null }
+        else {
+            if (!inside) state.status?.let { status -> warnings(status).forEach { Message(it) } }
+            CarList(state, model, step, search, { search = ""; step = it }, { search = ""; own = it }) { }
+        }
+    }
 }

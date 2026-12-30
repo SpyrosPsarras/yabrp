@@ -58,7 +58,7 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 
 | Page | Holds |
 |---|---|
-| Vehicle | The chosen car (a tap opens the list of all cars and New own car), the dongle with its switch, what is on the car now (roof box, trailer or own), consumption and usable battery, speed compared with the limit, maximum speed |
+| Vehicle | The chosen car (a tap opens the choice: a search that forgives order, dots, spaces and small mistakes, your cars, then make, model and version in steps with usable kWh, fastest charging and years, and New own car at the end. A step with one car is that car. The first start and the page have the same), the dongle with its switch, what is on the car now (roof box, trailer or own), consumption and usable battery, speed compared with the limit, maximum speed |
 | Charging | Networks (Favorite, Prefer, None, Avoid), excluded chargers, minimum charger power, plugs at a station, charge limit, extra time per stop, lowest battery at a charger and at the destination |
 | Routing | Charge stops, weather: the forecast, or for this trip only the usual weather of a month or own numbers to try, replan while driving, speed cameras |
 | Appearance | Dark, Light, Device. In the app also Day and night, and the map |
