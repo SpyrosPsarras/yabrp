@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -48,12 +49,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
@@ -100,11 +103,11 @@ fun driveColumnWidth(screen: Dp, fontScale: Float) = (screen / 3 * fontScale.coe
 /**
  * The map over the whole screen, and the panel on it: a sheet from the bottom, or a card at the left on a wide screen.
  * With a [strip] above it, the status bar lies on that one. A [drive] on a wide screen has a column at the left instead, with the sheet
- * at its bottom, below the turn card that is [above] pixels high.
+ * at its bottom, below the [card] with the turn.
  * [map] gets how much of the map is covered on each side, and the column of a drive.
  */
 @Composable
-fun MapWithSheet(page: SheetPage, modifier: Modifier = Modifier, strip: Boolean = false, drive: Boolean = false, above: Int = 0, buttons: @Composable ColumnScope.() -> Unit, map: @Composable (Rect, DriveColumn?) -> Unit) = BoxWithConstraints(modifier.fillMaxSize()) {
+fun MapWithSheet(page: SheetPage, modifier: Modifier = Modifier, strip: Boolean = false, drive: Boolean = false, card: @Composable () -> Unit = {}, buttons: @Composable ColumnScope.() -> Unit, map: @Composable (Rect, DriveColumn?) -> Unit) = BoxWithConstraints(modifier.fillMaxSize()) {
     val density = LocalDensity.current
     val top = if (strip) 0 else WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density)
     val bottom = WindowInsets.navigationBars.union(WindowInsets.ime).getBottom(density)
@@ -116,16 +119,26 @@ fun MapWithSheet(page: SheetPage, modifier: Modifier = Modifier, strip: Boolean 
         val (start, end) = sides.getLeft(density, LayoutDirection.Ltr) to sides.getRight(density, LayoutDirection.Ltr)
         val column = DriveColumn(with(density) { start.toDp() } + 8.dp, driveColumnWidth(maxWidth, density.fontScale))
         map(Rect(with(density) { (column.start + column.width + 8.dp).roundToPx() }, top, end, bottom), column)
-        // Low it has when, how far and the battery. Pulled up it has the rest, and never covers the turn.
-        val room = whole - top - bottom - above - with(density) { 24.dp.roundToPx() }
-        androidx.compose.runtime.CompositionLocalProvider(LocalColumnRoom provides with(density) { room.toDp() }) { key(page.key) {
-            MovingSheet(
-                page, room, whole, 0, {},
-                Modifier.padding(start = column.start, bottom = with(density) { bottom.toDp() } + 8.dp).width(column.width), RoundedCornerShape(24.dp),
-                // Beside the map it covers none of it, so even low it shows all of the question.
-                share = 1f,
-            )
-        } }
+        // The card and the sheet in one pass, or the sheet lies on a card that grows for one frame.
+        SubcomposeLayout(Modifier.fillMaxSize()) { space ->
+            val high = subcompose("card") { Box { card() } }.single().measure(Constraints(maxWidth = column.width.roundToPx()))
+            // Low it has when, how far and the battery. Pulled up it has the rest, and never covers the turn.
+            val room = (whole - top - bottom - high.height - 32.dp.roundToPx()).coerceAtLeast(0)
+            val sheet = subcompose("sheet") {
+                CompositionLocalProvider(LocalColumnRoom provides room.toDp()) { key(page.key) {
+                    MovingSheet(
+                        page, room, whole, 0, {},
+                        Modifier.padding(start = column.start, bottom = with(density) { bottom.toDp() } + 8.dp).width(column.width), RoundedCornerShape(24.dp),
+                        // Beside the map it covers none of it, so even low it shows all of the question.
+                        share = 1f,
+                    )
+                } }
+            }.map { it.measure(space) }
+            layout(space.maxWidth, space.maxHeight) {
+                high.placeRelative(column.start.roundToPx(), top + 8.dp.roundToPx())
+                sheet.forEach { it.placeRelative(0, 0) }
+            }
+        }
         corner()
     } else if (maxWidth > 800.dp || maxWidth > maxHeight) {
         val edge = with(density) { EDGE.roundToPx() }
@@ -247,7 +260,7 @@ private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, sett
         }
     }
     Column(
-        Modifier.align(Alignment.BottomStart).then(modifier).alpha(if (placed) 1f else 0f).height(with(density) { height.value.toDp() }).shadow(16.dp, shape).clip(shape)
+        Modifier.align(Alignment.BottomStart).then(modifier).alpha(if (placed) 1f else 0f).height(with(density) { minOf(height.value, room.toFloat()).toDp() }).shadow(16.dp, shape).clip(shape)
             .background(LocalColours.current.panel).then(if (page.full) Modifier else Modifier.nestedScroll(nested)),
     ) {
         Column(

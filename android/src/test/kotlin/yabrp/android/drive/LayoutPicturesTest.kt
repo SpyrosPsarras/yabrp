@@ -327,6 +327,27 @@ class LayoutPicturesTest {
         assertTrue("a higher card leaves room for fewer buttons: $far, then $counts", counts[0] < far && counts[1] == far)
     }
 
+    /** In landscape the sheet is below the turn card, and leaves it free on the first page that is drawn with a higher one. */
+    @Test @Config(qualifiers = "w609dp-h274dp-land-420dpi", fontScale = 2.0f)
+    fun `the sheet makes room for a higher card in the same frame`() {
+        prefix = "land-609x274-largest-"
+        bars = true
+        open()
+        driving.begin(plan, activity = null)
+        for (km in listOf(3.0, 4.0)) goTo(km)
+        fun named(name: String) = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }.first { name in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }.boundsInRoot
+        for ((change, next) in listOf(NextTurn(far, 9_000.0, follow = "E 6"), NextTurn(lanes, 450.0), NextTurn(far, 9_000.0, follow = "E 6"), NextTurn(left, 180.0, right)).withIndex()) {
+            driving.turn.value = next
+            page()
+            repeat(4) { later ->
+                val card = named(next.turn!!.text)
+                val sheet = named("Height of the panel")
+                assertTrue("change $change, page $later: the sheet from ${sheet.top} lies on the card to ${card.bottom}", sheet.top >= card.bottom)
+                page()
+            }
+        }
+    }
+
     /** The sign after the end of the app stands on the map for some seconds, has no button, and goes by itself. */
     @Test @Config(qualifiers = "w360dp-h640dp-xhdpi")
     fun `a drive that went on says so for a moment`() {

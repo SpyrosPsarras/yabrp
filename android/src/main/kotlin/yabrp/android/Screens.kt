@@ -229,7 +229,8 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     // The map keeps the car and the charger out from under the card at the top.
     var cardPx by remember { mutableIntStateOf(0) }
     val follow = drives && !overview && !live.asks && !live.atCharger
-    MapWithSheet(page, modifier, strip, drives, cardPx, buttons = {
+    val next = turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort || it?.isOver(live) == true }
+    MapWithSheet(page, modifier, strip, drives, card = { DriveCard(live, next, compact = true) }, buttons = {
         if (state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_menu, "Settings") { pages.open(Page.SETTINGS) }
         if (moved && scene.pins.isNotEmpty() && (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++; moved = state.map == MapKind.GOOGLE }
     }) { covered, column ->
@@ -240,7 +241,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }
             else -> null
         }, northUp = state.northUp, pace = if (drives) (live.speedKmh ?: 0.0) to turn?.takeIf { it.turn != null }?.metres else null, fixes = app.driving.place.takeIf { drives }, hidden = pages.hidesAll(LocalConfiguration.current.screenWidthDp))
-        if (drives) OnTheMap(live, turn.takeUnless { drive.running || live.asks || live.atCharger || live.atPort || it?.isOver(live) == true }, covered, column, overview, state.sound, model, { cardPx = it }) { overview = it }
+        if (drives) OnTheMap(live, next, covered, column, overview, state.sound, model, { cardPx = it }) { overview = it }
     }
 }
 
@@ -248,8 +249,8 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
 fun driveMap(state: AppState, drives: Boolean) = if (drives && state.map == MapKind.GOOGLE && state.mapKey == MapKey.READY && !googleGuides(state.mapKey)) MapKind.OSM else state.map
 
 /**
- * During a drive: the turn at the top, the battery and the speed below it, and the buttons above the sheet. On a wide screen the turn is at
- * the top of the [column] at the left, and the battery and the speed at the top of the map. [high] gets the pixels that the turn takes from the top.
+ * During a drive: the turn at the top, the battery and the speed below it, and the buttons above the sheet. On a wide screen the turn is in
+ * the [column] at the left, see [MapWithSheet], and the battery and the speed are at the top of the map. [high] gets the pixels that the turn takes from the top.
  */
 @Composable
 private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphics.Rect, column: DriveColumn?, overview: Boolean, sound: Sound, model: Model, high: (Int) -> Unit, show: (Boolean) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -265,26 +266,10 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
         // The drive goes on, so it is a sign and not a warning.
         if (LocalContext.current.driving.offline.collectAsState().value) OfflinePill() else if (slowNetwork.collectAsState(false).value) OfflinePill("Slow network")
     }
-    @Composable
-    fun Card() =
-        // Only the card counts for the camera. The pills are small and at the sides, where the road is not.
-        Column(Modifier.onSizeChanged { high(it.height + with(density) { 8.dp.roundToPx() }) }) {
-            val context = LocalContext.current
-            val driving = context.driving
-            val handed by driving.handed.collectAsState()
-            val leads = driving.yielded.collectAsState().value && !live.asks && !live.atCharger && !live.arrived
-            // The turns lead to the charger. The arrow to the charger itself comes when none is left, or when the car has passed it.
-            val goal = live.goal().takeUnless { google || live.asks }?.takeIf { turn?.turn == null || turn.turn.type == "arrive" }
-            if (goal != null) GoalCard(goal, live.missed, compact = column != null)
-            else if (turn != null) TurnCard(turn, live, Modifier, compact = column != null)
-            else if (leads) OtherLeads(handed != null, handed?.let(live::leavesMaps) == true, context::leadWithMaps, context::showMaps, driving::takeTurns)
-            else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
-        }
-
-    if (column != null) Box(Modifier.padding(start = column.start, top = side(covered.top) + 8.dp).width(column.width)) { Card() }
     AboveButtons(top.padding(bottom = side(covered.bottom) + 12.dp), above = {
         Column(Modifier.width(minOf(wide - 16.dp, if (column == null) 480.dp else wide)), Arrangement.spacedBy(8.dp)) {
-            if (column == null) Card()
+            // Only the card counts for the camera. The pills are small and at the sides, where the road is not.
+            if (column == null) DriveCard(live, turn, compact = false, Modifier.onSizeChanged { high(it.height + with(density) { 8.dp.roundToPx() }) })
             // Google draws its own card at the top.
             if (!google) Between { BatteryPill(live); SpeedPill(live) }
         }
@@ -304,6 +289,23 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
         }
     }
 }
+
+/** The turn, the charger, or who leads instead. [compact] in the column at the left of a wide screen. */
+@Composable
+private fun DriveCard(live: DriveState, turn: NextTurn?, compact: Boolean, modifier: Modifier = Modifier) =
+    Column(modifier) {
+        val context = LocalContext.current
+        val google = Guidance.state.collectAsState().value.running
+        val driving = context.driving
+        val handed by driving.handed.collectAsState()
+        val leads = driving.yielded.collectAsState().value && !live.asks && !live.atCharger && !live.arrived
+        // The turns lead to the charger. The arrow to the charger itself comes when none is left, or when the car has passed it.
+        val goal = live.goal().takeUnless { google || live.asks }?.takeIf { turn?.turn == null || turn.turn.type == "arrive" }
+        if (goal != null) GoalCard(goal, live.missed, compact)
+        else if (turn != null) TurnCard(turn, live, Modifier, compact)
+        else if (leads) OtherLeads(handed != null, handed?.let(live::leavesMaps) == true, context::leadWithMaps, context::showMaps, driving::takeTurns)
+        else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
+    }
 
 /**
  * [above] at the top, the [signs] below it, and the [buttons] from the bottom at the right, as many as have room below [above]. The first
