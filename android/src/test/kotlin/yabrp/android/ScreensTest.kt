@@ -512,6 +512,20 @@ class ScreensTest {
         picture("51-location-settings")
     }
 
+    @Test
+    fun `a station with one plug can be like any other`() {
+        name = "390-dark"
+        toPlan(Look.DARK)
+        button("Settings").performClick()
+        tap("Charging")
+        text("A station with one plug").performScrollTo().assertIsDisplayed()
+        tap("Like any other")
+        assertFalse(model.state.value.wishes.avoidSinglePlug)
+        picture("52-one-plug")
+        tap("Rather not")
+        assertTrue(model.state.value.wishes.avoidSinglePlug)
+    }
+
     @Test fun `a drive, dark`() { name = "390-dark"; drive(Look.DARK) }
 
     @Test fun `a drive, light`() { name = "390-light"; drive(Look.LIGHT) }
