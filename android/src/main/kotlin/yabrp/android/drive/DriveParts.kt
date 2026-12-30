@@ -229,6 +229,20 @@ fun UrgencyLine(live: DriveState) {
     Text(urgency.text, color = if (urgency.level > 0) c.bad else c.text, style = if (urgency.level > 1) Type.large else Type.strong)
 }
 
+/** Two rows that nobody may mix up: "+25% use" is about the battery, and "20x" is how fast the demo runs. */
+@Composable
+fun DemoChoice(kind: DemoKind, times: Int, use: (DemoKind) -> Unit, pace: (Int) -> Unit) {
+    @Composable
+    fun Head(icon: Int, text: String) = Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Sign(icon, LocalColours.current.muted)
+        Text(text, color = LocalColours.current.text, style = Type.strong)
+    }
+    Head(R.drawable.ic_battery_medium, "Battery")
+    Segments("Battery", DemoKind.entries.map { it to it.label }, kind, use)
+    Head(R.drawable.ic_gauge, "Pace")
+    Segments("Pace", listOf(1 to "1x", 5 to "5x", 20 to "20x", 100 to "100x"), times, pace)
+}
+
 /** Only in builds for tests: drives the plan without a car. */
 @Composable
 fun DemoButton(response: PlanResponse, modifier: Modifier, started: () -> Unit = {}) {
@@ -244,9 +258,8 @@ fun DemoButton(response: PlanResponse, modifier: Modifier, started: () -> Unit =
             Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(LocalColours.current.panel).verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp),
         ) {
             TopRow("Demo drive", null, { RoundButton(R.drawable.ic_close, "Close") { open = false } })
-            Note("Drives this plan at your desk, without the dongle or a car. At a warning and while yabrp plans it drives on, at 5x at most, so that the answer comes in time. Only Pause stops it.")
-            Segments("What happens", DemoKind.entries.map { it to it.label }, kind) { kind = it }
-            Segments("Speed", listOf(1 to "1x, turns", 5 to "5x", 20 to "20x", 100 to "100x"), times) { times = it }
+            Note("At your desk, without a car", "Drives this plan without the dongle or a car. At a warning and while yabrp plans it drives on, at 5x at most, so that the answer comes in time. Only Pause stops it.")
+            DemoChoice(kind, times, { kind = it }) { times = it }
             WideButton("Start demo", main = true) { open = false; driving.demo(response, kind, times); started() }
         }
     }

@@ -12,7 +12,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class DemoKind(val label: String, val use: Double, val dongleUntil: Double) {
-    NORMAL("Planned", 1.0, 1.0),
+    NORMAL("Normal", 1.0, 1.0),
     MORE_USE("+25% use", 1.25, 1.0),
     LOST_DONGLE("No dongle", 1.0, 0.15),
 }
