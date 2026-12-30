@@ -355,6 +355,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
 
     val isOffRoute get() = off
 
+    /** The car was at this charge stop, or passed it, and drives on. */
+    fun hasLeft(stop: Int) = stops.hasLeft(stop)
+
     /** False when the sample had nothing to use: no time, older than the last one, or impossible values. */
     fun add(sample: LiveSample): Boolean {
         val utc = sample.utc?.takeIf { it.isFinite() && it >= time } ?: return false
@@ -473,6 +476,12 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         if (at < along - BACK_M) {
             battery -= step * mean
             relevel = true
+        }
+        // Too far ahead for any car: it left out a part of the plan, such as the way to a charger and back, and has not used the energy of it.
+        if (before != null && jumped && at > along) {
+            advance()
+            battery -= step * mean
+            markM = at
         }
         // GPS swings a few metres back and forth.
         val wayM = max(0.0, at - along)

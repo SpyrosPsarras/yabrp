@@ -42,6 +42,28 @@ class ChargeStopRulesTest {
         assertTrue(t.low(), "${t.status()}")
     }
 
+    /** The charger is 7 km beside the road, and the driver goes straight on. The way there and back is in the plan and not in the battery. */
+    @Test
+    fun `who skips a charger beside the road has not used the energy of the way to it`() {
+        for (tells in listOf(true, false)) {
+            val road = List(21) { at(it.toDouble()) }
+            val line = road + (1..7).map { at(20.0, eastKm = it.toDouble()) } + (6 downTo 0).map { at(20.0, eastKm = it.toDouble()) } + (21..60).map { at(it.toDouble()) }
+            val straight = plan(chargerKm = 27, endKm = 74, start = 60.0)
+            val charger = at(20.0, eastKm = 7.0)
+            val p = straight.copy(
+                polyline = encodePolyline(line),
+                stops = straight.stops.mapIndexed { i, stop -> if (i == 0) stop else (if (i == 1) charger else at(60.0)).let { stop.copy(lat = it.lat, lon = it.lon) } },
+            )
+            val t = TripTracker(p)
+            val used = 150 / BATTERY_WH * 100
+            t.feed(1_000.0, 0.0, 60.0, 90.0)
+            for (i in 1..350) t.feed(1_000.0 + i * 4, i * 0.1, if (tells && i % 20 == 0) 60 - i * 0.1 * used else null, 90.0)
+            assertEquals(StopVisit.SKIPPED, t.status().visits[1])
+            near(35_000.0 + 14_000, t.status().distanceM, 300.0, "along")
+            near(60 - 35 * used, t.status().batteryPercent, 1.5, "battery, the car tells it: $tells,")
+        }
+    }
+
     @Test
     fun `slow cumulative charge is detected`() {
         val p = plan(chargerKm = 20, endKm = 60, start = 28.0)

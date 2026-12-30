@@ -229,6 +229,9 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     /** Without a position it is nowhere near. */
     fun away(stop: Int) = place?.let { distanceM(it, at(stop)) } ?: Double.MAX_VALUE
 
+    /** The car was at [stop] and is seen driving, or away from it. Silence is no sign, because a phone sleeps at a charger. */
+    fun hasLeft(stop: Int) = visits[stop].let { it != null && it != OPEN } && (isFast || place != null && away(stop) > AT_CHARGER_M)
+
     /** The first point of the line where the car can be after its last stop, when it is there already. */
     fun begin(along: Double) = settled?.takeIf { stopM[it] <= along + 5 }?.let(lineEnd) ?: 0
 

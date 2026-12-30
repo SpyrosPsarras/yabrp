@@ -313,7 +313,7 @@ class Plans(
             val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
             val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
             val via = request.via?.let { place(old, it, request.without, driven) }
-            val ahead = stopsAhead(old, driven, request) { trip.minutesAt(it, now) }
+            val ahead = stopsAhead(old, driven, request, tracker::hasLeft) { trip.minutesAt(it, now) }
             // Going there first is that visit, and not one more. A later visit to the same place stays.
             val meant = via?.let { place -> ahead.filter { distanceM(LatLon(it.lat, it.lon), LatLon(place.lat, place.lon)) < SAME_PLACE_M }.let { same -> same.find { it.label == place.label } ?: same.firstOrNull() } }
             Triple(listOf(here) + listOfNotNull(via) + ahead.filterNot { it === meant } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
@@ -360,14 +360,14 @@ class Plans(
      * The user's stops between here and the destination. A charger near a stop that the plan chose stays, so the stop does not jump.
      * Of a stay that has begun only the rest is left. [minutesAt] is how long the car has been at a stop of the plan.
      */
-    private fun stopsAhead(old: Saved, drivenM: Double, request: ReplanRequest, minutesAt: (Int) -> Double): List<Stop> {
+    private fun stopsAhead(old: Saved, drivenM: Double, request: ReplanRequest, hasLeft: (Int) -> Boolean, minutesAt: (Int) -> Double): List<Stop> {
         val stops = old.trace.request.stops
         val along = old.response.plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
         val planned = old.response.plan.stops.zip(along).withIndex().filter { (_, there) -> there.first.kind == StopKind.STOP }
         return stops.subList(1, stops.lastIndex).zip(planned).filter { (_, there) ->
             val (visit, at) = there.value
-            // At a charger it may still have to charge.
-            val charges = visit.charger != null && request.batteryPercent < (visit.departurePercent ?: 0.0) - 5
+            // At a charger it may still have to charge. Who drives on is done there, also when nobody knows the battery.
+            val charges = visit.charger != null && !hasLeft(there.index) && request.batteryPercent < (visit.departurePercent ?: 0.0) - 5
             // Without the charger near a place, the place stays.
             if (visit.charger?.id in request.without && visit.walkM == null) return@filter false
             at > drivenM + if (charges) -AT_STOP_M else AT_STOP_M

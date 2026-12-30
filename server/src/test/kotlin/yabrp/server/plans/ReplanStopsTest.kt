@@ -80,6 +80,29 @@ class ReplanStopsTest {
         }
     }
 
+    /** Nobody tells the battery, so for yabrp it is as low as on arrival. The first position after the charge is still close to the charger. */
+    @Test
+    fun `a car that stood at its charge stop and drove on is not sent back to it`() {
+        fun left(standsMinutes: Int, km: Double, kmh: Double): List<String> {
+            val made = make(stop(0.0, "Home"), stop(50.0, "Fast").copy(chargeHere = true, chargeToPercent = 80.0), stop(170.0, "End"))
+            fun drives(km: Double, kmh: Double, seconds: Long, percent: Double? = null) = runBlocking {
+                now = now.plusSeconds(seconds)
+                plans.live(made.id, LiveRequest(listOf(at(km).let { LiveSample(now.seconds(), percent, lat = it.lat, lon = it.lon, speed = kmh) })))
+            }
+            drives(0.0, 50.0, 0, 90.0)
+            for (i in 1..100) drives(i * 0.5, 90.0, 20)
+            repeat(standsMinutes * 2) { drives(50.0, 0.0, 30) }
+            // One speed alone can be a wrong one of the phone.
+            drives((50.0 + km) / 2, kmh, 4)
+            drives(km, kmh, 4)
+            return stops(again(made, km, 30.0)).map { it.label!! }
+        }
+        assertEquals(listOf("Your position", "End"), left(10, 50.07, 40.0))
+        // Still there, or not there yet.
+        assertEquals(listOf("Your position", "Fast", "End"), left(10, 50.0, 0.0))
+        assertEquals(listOf("Your position", "Fast", "End"), left(0, 50.07, 40.0))
+    }
+
     @Test
     fun `to go to a place first moves the visit that is meant, and not another one at the same place`() {
         val near = ChargeNear(there.id)
