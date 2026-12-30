@@ -61,7 +61,8 @@ private const val ROSE_POINTS = 2.0
 
 /**
  * What is known about each charge stop of a plan. All of it comes from observations: positions, the measured battery, "it charges" and
- * the driver. It never looks at what the model expects.
+ * the driver. It never looks at what the model expects, but for
+ * one case: a driver who types the battery at the charger corrects what the app shows there.
  *
  * - [OPEN]: the car has not been there. The road into a charger is often the road out of it too, so the car can only be before it.
  * - [UNSURE]: it was there, or nobody saw what it did there.
@@ -142,6 +143,9 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     /** Near [stop]. [lowest] is the lowest measured battery since then. It counts for the stop until the first values after the car has left. */
     private class Visit(val stop: Int, var lowest: Double?) {
         var first: Double? = null
+
+        /** The battery that the app showed before the driver typed the first value here. */
+        var shown: Double? = null
 
         /** Where it stood, once it is known that it was there. */
         var stood: LatLon? = null
@@ -349,8 +353,11 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         if (visit?.stood == null) visit = null
     }
 
-    /** The battery as the car or the driver says it. Without the points that the descents so far gave back, because they are no charge. */
-    fun battery(now: Double, typed: Boolean) {
+    /**
+     * The battery as the car or the driver says it, and what the driver saw before it. Both without the points that the descents so far gave
+     * back, because they are no charge.
+     */
+    fun battery(now: Double, typed: Boolean, shown: Double) {
         val last = value
         before = if (last == null || doubtful) now else max(last, now)
         value = now
@@ -372,6 +379,11 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
                 visit.level = sure
                 visit.roseTime = time
             }
+        }
+        if (typed && isVisiting) {
+            // The last value can be from long ago, or there is none. The driver compares with what the app showed on arrival, and corrects that.
+            val arrived = visit.shown ?: shown.also { visit.shown = it }
+            if (now >= arrived + CHARGED_POINTS) return settle(if (isPlaced(visit)) CHARGED else UNSURE)
         }
         val lowest = visit.lowest
         if (lowest == null) {
