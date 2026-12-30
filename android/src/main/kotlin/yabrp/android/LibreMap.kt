@@ -2,6 +2,7 @@ package yabrp.android
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -143,6 +144,10 @@ class LibreMap(private val context: Context, private val density: Float, private
     private var drawn: Pair<Double, Double>? = null
     private var drawnHeading = 0.0
     private val glide = Glide()
+
+    /** The log of the walks (tools/walks) has positions, so only a debuggable build writes it, and only with the property set over adb. */
+    private val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    private fun logsArrow() = debuggable && Log.isLoggable(ARROW_LOG, Log.VERBOSE)
     private var frameAt = 0L
     private var zoomAt = 0L
     private val loop = FrameLoop { frame(it) }
@@ -182,7 +187,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         shown.onStart()
         shown.onResume()
         // For the walks of tools/walks, with the arrow below: each frame that MapLibre really drew.
-        shown.addOnDidFinishRenderingFrameListener { _, _, _ -> if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "frame ${SystemClock.uptimeMillis()}") }
+        shown.addOnDidFinishRenderingFrameListener { _, _, _ -> if (logsArrow()) Log.v(ARROW_LOG, "frame ${SystemClock.uptimeMillis()}") }
         shown.addOnDidFailLoadingMapListener { loading = false; onNote("The map did not load: $it") }
         shown.addOnDidFinishLoadingMapListener { onNote(null) }
         shown.addOnDidFinishRenderingFrameListener { _, _, _ -> watch.rest(); if (info) MapFrames.phone++ else MapFrames.car++ }
@@ -349,8 +354,8 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     /** With the camera behind the car, or as a part of the map. [zoomMs] is the time that the zoom moves on. */
     private fun drawCar(zoomMs: Double = FRAME_STEP_MS) {
-        // For the walks of tools/walks: `adb shell setprop log.tag.yabrpArrow VERBOSE` logs where each frame draws the arrow, each position (car), each frame MapLibre drew and when the map is seen.
-        if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) drawn?.let { Log.v(ARROW_LOG, "arrow ${SystemClock.uptimeMillis()} ${it.first} ${it.second}") }
+        // For the walks of tools/walks: in a debug build `adb shell setprop log.tag.yabrpArrow VERBOSE` logs where each frame draws the arrow, each position (car), each frame MapLibre drew and when the map is seen.
+        if (logsArrow()) drawn?.let { Log.v(ARROW_LOG, "arrow ${SystemClock.uptimeMillis()} ${it.first} ${it.second}") }
         drawNear()
         val leads = look(zoomMs)
         mark.visibility = if (leads) View.VISIBLE else View.GONE
@@ -449,7 +454,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             return if (seen) drawCar() else Unit
         }
         if (position !== car) {
-            if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "fix $now ${position.lat} ${position.lon} ${position.speedMps}")
+            if (logsArrow()) Log.v(ARROW_LOG, "fix $now ${position.lat} ${position.lon} ${position.speedMps}")
             val far = car?.let { distanceM(LatLon(it.lat, it.lon), LatLon(position.lat, position.lon)) > JUMP_M } ?: true
             car = position
             if (position.track == null) glide.fix(now, position)
@@ -568,7 +573,7 @@ class LibreMap(private val context: Context, private val density: Float, private
     override fun seen(on: Boolean) {
         if (seen == on) return
         seen = on
-        if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "seen ${SystemClock.uptimeMillis()} $on")
+        if (logsArrow()) Log.v(ARROW_LOG, "seen ${SystemClock.uptimeMillis()} $on")
         loop.seen = on
         watch.rest()
         if (!on) {
@@ -594,7 +599,7 @@ class LibreMap(private val context: Context, private val density: Float, private
     }
 
     override fun close() {
-        if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "seen ${SystemClock.uptimeMillis()} false")
+        if (logsArrow()) Log.v(ARROW_LOG, "seen ${SystemClock.uptimeMillis()} false")
         loop.seen = false
         map = null
         if (seen) {
