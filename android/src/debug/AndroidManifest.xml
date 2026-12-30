@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Debug builds only: the counters of docs/measuring.md. Only the shell, which holds DUMP, may ask for a snapshot. -->
+<!-- Debug builds only: the counters of docs/measuring.md, and the fake dongle of the walks (obd/FileDongle.kt). Only the shell, which holds DUMP, may ask for a snapshot. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <provider android:name=".meter.MeterStart" android:authorities="${applicationId}.meter" android:exported="false" />
+        <provider android:name=".obd.FileDongleStart" android:authorities="${applicationId}.filedongle" android:exported="false" />
         <receiver android:name=".meter.MeterReceiver" android:exported="true" android:permission="android.permission.DUMP">
             <intent-filter>
                 <action android:name="yabrp.METER" />
