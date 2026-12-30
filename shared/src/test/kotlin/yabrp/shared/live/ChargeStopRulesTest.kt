@@ -823,4 +823,44 @@ class ChargeStopRulesTest {
         t.add(LiveSample(1221.0, 20.0, source = "manual"))
         assertEquals(StopVisit.UNSURE, t.status().visits[1])
     }
+
+    /** A walk with a simulated dongle: seconds, metres, km/h and battery. 1.7 km to the charger, planned 11.3% there, and the car needs ten times that. */
+    private val shortWay =
+            "0.0/0/0/12.0 3.1/4/0/12.0 5.2/6/0/12.0 8.9/54/47/12.0 10.0/69/49/11.8 14.0/125/48/11.6 17.0/166/48/11.5 21.4/227/54/11.3 24.0/263/54/11.1 " +
+            "25.2/281/52/10.9 29.7/343/47/10.7 33.6/396/50/10.5 38.4/463/48/10.4 41.5/507/53/10.2 45.1/556/48/10.0 46.4/575/54/9.8 49.3/615/54/9.6 50.9/636/52/9.4 " +
+            "55.1/695/53/9.3 56.2/710/49/9.1 57.4/727/52/8.9 59.8/760/54/8.7 62.3/795/52/8.5 66.8/857/48/8.4 70.0/901/54/8.2 73.1/945/49/8.0 75.2/973/52/7.8 " +
+            "77.0/998/51/7.6 80.2/1043/50/7.4 81.7/1064/51/7.3 86.4/1128/49/7.1 88.7/1161/53/6.9 92.0/1207/48/6.7 93.1/1221/52/6.5 95.5/1254/50/6.3 97.5/1283/51/6.2 " +
+            "101.5/1337/48/6.0 102.8/1356/54/6.0 107.4/1420/46/6.0 110.7/1465/52/6.0 113.3/1501/52/6.0 118.1/1568/51/6.0 120.7/1583/18/6.0 122.7/1594/17/6.0 124.1/1602/18/6.0 " +
+            "128.5/1626/20/6.0 132.7/1649/23/6.0 137.0/1673/16/6.0 141.7/1699/17/6.0 145.7/1718/6/6.0 150.1/1719/0/6.0"
+
+    @Test
+    fun `a car that empties fast warns also on a way shorter than the first comparison`() {
+        val t = TripTracker(plan(chargerKm = 2, endKm = 22, start = 12.24))
+        var under = 0.0
+        var warned = 0.0
+        for (row in shortWay.split(" ")) {
+            val (s, metres, kmh, soc) = row.split("/").map { it.toDouble() }
+            t.feed(1000 + s, 0.28 + metres / 1000, null, kmh)
+            t.add(LiveSample(1001 + s, soc, power = if (kmh > 5) 21.6 else 0.0, isCharging = 0))
+            if (soc < 10 && under == 0.0) under = s
+            if (t.low() && warned == 0.0) warned = s
+            // The forecast never leaves the battery that the car tells.
+            assertTrue(t.status().stops.first().arrivalPercent <= soc + 2.1, "after $s s: car $soc, ${t.status().stops.first().arrivalPercent}")
+        }
+        assertTrue(under > 0 && warned in under..under + 40, "below 10% after $under s, and warned after $warned s")
+    }
+
+    @Test
+    fun `a car that needs 40 percent more warns early on 20 km`() {
+        val start = 11.3 + 20 * 150 / 320.0
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = start))
+        val warned = (0..160).first { i ->
+            val km = i * 0.125
+            t.feed(1000.0 + i * 5, km, null, 90.0)
+            // In the steps of the real car.
+            t.add(LiveSample(1001.0 + i * 5, Math.round((start - km * 150 / 320 * 1.4) / 0.44) * 0.44, power = 18.9))
+            t.low()
+        } * 0.125
+        assertTrue(warned < 13, "warned after $warned km")
+    }
 }
