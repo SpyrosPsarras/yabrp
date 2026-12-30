@@ -62,6 +62,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -254,46 +255,40 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
     val google = Guidance.state.collectAsState().value.running
     val wide = maxWidth - side(covered.left + covered.right)
     val top = Modifier.padding(start = side(covered.left) + 8.dp, top = side(covered.top) + 8.dp, end = side(covered.right) + 8.dp)
-    // The pixels from the top that the card, the battery and the speed take. The buttons stay below them.
-    var used by remember { mutableIntStateOf(0) }
     @Composable
     fun Signs() {
         WentOnPill()
         // The drive goes on, so it is a sign and not a warning.
         if (LocalContext.current.driving.offline.collectAsState().value) OfflinePill() else if (slowNetwork.collectAsState(false).value) OfflinePill("Slow network")
     }
-    Column(if (column != null) Modifier.padding(start = column.start, top = side(covered.top) + 8.dp).width(column.width) else top.width(minOf(wide - 16.dp, 480.dp)), Arrangement.spacedBy(8.dp)) {
+    @Composable
+    fun Card() =
         // Only the card counts for the camera. The pills are small and at the sides, where the road is not.
-        Column(Modifier.onSizeChanged { if (column == null) used = it.height }, Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.onSizeChanged { high(it.height + with(density) { 8.dp.roundToPx() }) }) {
-                val context = LocalContext.current
-                val driving = context.driving
-                val handed by driving.handed.collectAsState()
-                val leads = driving.yielded.collectAsState().value && !live.asks && !live.atCharger && !live.arrived
-                // The turns lead to the charger. The arrow to the charger itself comes when none is left, or when the car has passed it.
-                val goal = live.goal().takeUnless { google || live.asks }?.takeIf { turn?.turn == null || turn.turn.type == "arrive" }
-                if (goal != null) GoalCard(goal, live.missed, compact = column != null)
-                else if (turn != null) TurnCard(turn, live, Modifier, compact = column != null)
-                else if (leads) OtherLeads(handed != null, handed?.let(live::leavesMaps) == true, context::leadWithMaps, context::showMaps, driving::takeTurns)
-                else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
-            }
-            // Google draws its own card at the top.
-            if (column == null && !google) Between { BatteryPill(live); SpeedPill(live) }
+        Column(Modifier.onSizeChanged { high(it.height + with(density) { 8.dp.roundToPx() }) }) {
+            val context = LocalContext.current
+            val driving = context.driving
+            val handed by driving.handed.collectAsState()
+            val leads = driving.yielded.collectAsState().value && !live.asks && !live.atCharger && !live.arrived
+            // The turns lead to the charger. The arrow to the charger itself comes when none is left, or when the car has passed it.
+            val goal = live.goal().takeUnless { google || live.asks }?.takeIf { turn?.turn == null || turn.turn.type == "arrive" }
+            if (goal != null) GoalCard(goal, live.missed, compact = column != null)
+            else if (turn != null) TurnCard(turn, live, Modifier, compact = column != null)
+            else if (leads) OtherLeads(handed != null, handed?.let(live::leavesMaps) == true, context::leadWithMaps, context::showMaps, driving::takeTurns)
+            else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
         }
-        if (column == null) Signs()
-    }
-    if (column != null) Column(top, Arrangement.spacedBy(8.dp)) {
-        if (!google) Between(Modifier.onSizeChanged { used = it.height }) { BatteryPill(live); SpeedPill(live) }
-        Signs()
-    }
-    // On a small screen not all of them have room. Share goes first, then the view, and the sound last.
-    val fit = ((maxHeight - side(covered.top + covered.bottom + used) - 20.dp) / (48.dp + 8.dp)).toInt()
-    Column(Modifier.align(Alignment.BottomEnd).padding(end = side(covered.right) + 12.dp, bottom = side(covered.bottom) + 12.dp), Arrangement.spacedBy(8.dp), Alignment.End) {
+
+    if (column != null) Box(Modifier.padding(start = column.start, top = side(covered.top) + 8.dp).width(column.width)) { Card() }
+    AboveButtons(top.padding(bottom = side(covered.bottom) + 12.dp), above = {
+        Column(Modifier.width(minOf(wide - 16.dp, if (column == null) 480.dp else wide)), Arrangement.spacedBy(8.dp)) {
+            if (column == null) Card()
+            // Google draws its own card at the top.
+            if (!google) Between { BatteryPill(live); SpeedPill(live) }
+        }
+    }, signs = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Signs() } }) {
         if (google) BatteryPill(live)
         if (!live.asks) {
-            val view = !google && !live.atCharger
-            if (fit >= if (view) 3 else 2) ShareDrive(live)
-            if (view && fit >= 2) {
+            ShareDrive(live)
+            if (!google && !live.atCharger) {
                 // One button, three views in turn: with the car, north at the top, the whole way.
                 val north = model.state.collectAsState().value.northUp
                 MapButton(if (overview) R.drawable.ic_navigate else if (north) R.drawable.ic_route else R.drawable.ic_compass, if (overview) "Follow the car" else if (north) "Show the way that is left" else "Keep north at the top") {
@@ -301,10 +296,36 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
                 }
             }
             val icon = when (sound) { Sound.ON -> R.drawable.ic_volume_2; Sound.WARNINGS -> R.drawable.ic_volume_1; Sound.OFF -> R.drawable.ic_volume_x }
-            if (fit >= 1) MapButton(icon, "Sound: ${sound.label}") { model.setSound(Sound.entries[(sound.ordinal + 2) % 3]) }
+            MapButton(icon, "Sound: ${sound.label}") { model.setSound(Sound.entries[(sound.ordinal + 2) % 3]) }
         }
     }
 }
+
+/**
+ * [above] at the top, the [signs] below it, and the [buttons] from the bottom at the right, as many as have room below [above]. The first
+ * ones give way. All in one pass, because a button that moves one frame after the card lies on the speed for that frame.
+ */
+@Composable
+private fun AboveButtons(modifier: Modifier, above: @Composable () -> Unit, signs: @Composable () -> Unit, buttons: @Composable () -> Unit) =
+    Layout(listOf(above, signs, buttons), modifier.fillMaxSize()) { (first, second, third), space ->
+        val loose = space.copy(minWidth = 0, minHeight = 0)
+        val gap = 8.dp.roundToPx()
+        val top = first.map { it.measure(loose) }
+        val below = second.map { it.measure(loose) }
+        val round = third.map { it.measure(loose) }
+        val used = top.maxOf { it.height }
+        layout(space.maxWidth, space.maxHeight) {
+            top.forEach { it.placeRelative(0, 0) }
+            below.forEach { it.placeRelative(0, used + gap) }
+            var y = space.maxHeight
+            for (button in round.asReversed()) {
+                y -= button.height
+                if (y < used + gap) break
+                button.placeRelative(space.maxWidth - button.width - 4.dp.roundToPx(), y)
+                y -= gap
+            }
+        }
+    }
 
 /** The chargers of a list. More than these hide each other. */
 private fun finderPins(state: AppState): List<Pin> {

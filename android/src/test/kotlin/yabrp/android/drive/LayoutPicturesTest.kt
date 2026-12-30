@@ -140,9 +140,16 @@ class LayoutPicturesTest {
             assertEquals("$prefix$name: ${text(node)} is cut", text(node).length, line.getLineEnd(0, visibleEnd = true))
             assertTrue("$prefix$name: ${text(node)} ends at ${line.getLineRight(0)} of ${line.size.width}", line.getLineRight(0) <= line.size.width + 1)
         }
-        val pill = all.firstOrNull { text(it) == "km/h" }?.boundsInRoot ?: return
-        val buttons = all.filter { node -> node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == "Share" || it.startsWith("Sound: ") || it == "Keep north at the top" } }
-        for (button in buttons) assertTrue("$prefix$name: a button at ${button.boundsInRoot} lies on the speed at $pill", button.boundsInRoot.top >= pill.bottom)
+        buttonsClear(name)
+    }
+
+    /** How many round buttons are on the map, all of them below the speed. One without room is not placed. */
+    private fun buttonsClear(name: String): Int {
+        val all = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+        val pill = all.firstOrNull { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "km/h" } }?.boundsInRoot ?: return 0
+        val buttons = all.filter { it.layoutInfo.isPlaced }.filter { node -> node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == "Share" || it.startsWith("Sound: ") || it == "Keep north at the top" } }.map { it.boundsInRoot }
+        for (button in buttons) assertTrue("$prefix$name: a button at $button lies on the speed at $pill", button.top >= pill.bottom)
+        return buttons.size
     }
 
     /** Where the car sits in the free part, from the top. */
@@ -290,6 +297,30 @@ class LayoutPicturesTest {
 
     @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
     fun `a small phone in portrait with the largest letters`() { prefix = "port-360x640-largest-"; walk(setOf("far", "lanes", "charger", "charging", "maps")) }
+
+    /** The turn card grows while the car drives. Each frame that the driver sees has the buttons in their right places. */
+    @Test @Config(qualifiers = "w360dp-h500dp-xhdpi", fontScale = 2.0f)
+    fun `the buttons make room for a higher card in the same frame`() {
+        prefix = "port-360x500-largest-"
+        bars = true
+        open()
+        driving.begin(plan, activity = null)
+        for (km in listOf(3.0, 4.0)) goTo(km)
+        turn(far, 9_000.0, follow = "E 6")
+        repeat(3) { page() }
+        val far = buttonsClear("far")
+        val higher = NextTurn(lanes, 450.0, right, toStopM = 700.0)
+        val counts = listOf(higher, NextTurn(this.far, 9_000.0, null, follow = "E 6"), higher).mapIndexed { change, next ->
+            driving.turn.value = next
+            // The first page that is drawn, and then the one that stays.
+            page()
+            val first = buttonsClear("change $change")
+            repeat(3) { page() }
+            assertEquals("$prefix change $change, the first page and the last", buttonsClear("change $change, later"), first)
+            first
+        }
+        assertTrue("a higher card leaves room for fewer buttons: $far, then $counts", counts[0] < far && counts[1] == far)
+    }
 
     /** The sign after the end of the app stands on the map for some seconds, has no button, and goes by itself. */
     @Test @Config(qualifiers = "w360dp-h640dp-xhdpi")
