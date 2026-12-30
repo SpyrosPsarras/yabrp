@@ -188,8 +188,8 @@ class LibreMap(private val context: Context, private val density: Float, private
             // For the walks of tools/walks, with the arrow below: each frame that MapLibre really drew.
             if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "frame ${SystemClock.uptimeMillis()}")
         }
-        val again = object : Runnable { override fun run() { if (seen) fill(); shown.postDelayed(this, 3_000) } }
-        shown.postDelayed(again, 3_000)
+        val again = object : Runnable { override fun run() { if (seen) fill(); shown.postDelayed(this, 1_000) } }
+        shown.postDelayed(again, 1_000)
         shown.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob -> if (r - l != or - ol || b - t != ob - ot) shown.post { fitted?.let(::fit) } }
         listen()
         shown.getMapAsync { ready ->
@@ -335,8 +335,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         source("end")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(scene.end?.let { Feature.fromGeometry(point(it)) })))
         source("failed")?.setGeoJson(lines(scene.failed))
         source("sea")?.setGeoJson(lines(scene.crossings.map { it.line } + listOf(scene.road.takeIf { scene.estimate }.orEmpty())))
-        // THROWAWAY for the proof of the walks: every label changes its size every 3 s, under the old names.
-        val grow = "8".repeat((SystemClock.uptimeMillis() / 3000 % 4).toInt())
+        // THROWAWAY for the proof of the walks: every label changes its size every second, under the old names.
+        val grow = "8".repeat((SystemClock.uptimeMillis() / 1000 % 4).toInt() * 4)
         val pins = scene.pins.map { it.copy(text = it.text + grow) }.mapIndexed { i, pin ->
             style.addImage("pin$i", pinBitmap(context, density, pin, colours(dark == true)).apply { density = (160 * this@LibreMap.density).toInt() })
             Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addStringProperty("image", "pin$i"); addNumberProperty("i", i); addProperty("offset", JsonArray().apply { add(if (pin.beside) 46 else 0); add(if (pin.beside) 22 else 0) }) }
