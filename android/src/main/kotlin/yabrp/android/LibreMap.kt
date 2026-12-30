@@ -183,7 +183,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         shown.onResume()
         shown.addOnDidFailLoadingMapListener { loading = false; onNote("The map did not load: $it") }
         shown.addOnDidFinishLoadingMapListener { onNote(null) }
-        shown.addOnDidFinishRenderingFrameListener { _, _, _ -> if (info) MapFrames.phone++ else MapFrames.car++ }
+        shown.addOnDidFinishRenderingFrameListener { _, _, _ -> watch.rest(); if (info) MapFrames.phone++ else MapFrames.car++ }
         shown.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob -> if (r - l != or - ol || b - t != ob - ot) shown.post { fitted?.let(::fit) } }
         listen()
         shown.getMapAsync { ready ->
@@ -244,17 +244,19 @@ class LibreMap(private val context: Context, private val density: Float, private
         source("held")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(at?.let { Feature.fromGeometry(Point.fromLngLat(it.second, it.first)) })))
     }
 
-    private fun style() {
+    /** [again] is the style that the map has already. The light one comes from the network, and there may be none now. */
+    private fun style(again: String? = null) {
         val map = map ?: return
         val dark = dark ?: return
         // Two at once mix up their answers, and the map stays empty or in the old look.
         if (loading) return
         loading = true
-        val look = if (dark) Style.Builder().fromJson(context.assets.open("map-night.json").bufferedReader().use { it.readText() }) else Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")
+        val look = if (dark) Style.Builder().fromJson(context.assets.open("map-night.json").bufferedReader().use { it.readText() }) else if (again != null) Style.Builder().fromJson(again) else Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")
         map.setStyle(look) { style ->
             loading = false
             dimmed = null
             carOnMap = Unit
+            images.clear()
             if (this.dark != dark) return@setStyle style()
             val c = colours(dark)
             if (dark) style.addImage("shield", shield(), listOf(ImageStretches(6 * density, 18 * density)), listOf(ImageStretches(5 * density, 11 * density)), ImageContent(4 * density, 2 * density, 20 * density, 14 * density))
@@ -329,13 +331,16 @@ class LibreMap(private val context: Context, private val density: Float, private
         source("end")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(scene.end?.let { Feature.fromGeometry(point(it)) })))
         source("failed")?.setGeoJson(lines(scene.failed))
         source("sea")?.setGeoJson(lines(scene.crossings.map { it.line } + listOf(scene.road.takeIf { scene.estimate }.orEmpty())))
+        val names = images.show(scene.pins, dark == true, { name, pin -> style.addImage(name, pinBitmap(context, density, pin, colours(dark == true)).apply { density = (160 * this@LibreMap.density).toInt() }) }, style::removeImage)
         val pins = scene.pins.mapIndexed { i, pin ->
-            style.addImage("pin$i", pinBitmap(context, density, pin, colours(dark == true)).apply { density = (160 * this@LibreMap.density).toInt() })
-            Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addStringProperty("image", "pin$i"); addNumberProperty("i", i); addProperty("offset", JsonArray().apply { add(if (pin.beside) 46 else 0); add(if (pin.beside) 22 else 0) }) }
+            Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addStringProperty("image", names[i]); addNumberProperty("i", i); addProperty("offset", JsonArray().apply { add(if (pin.beside) 46 else 0); add(if (pin.beside) 22 else 0) }) }
         }
         source("pins")?.setGeoJson(FeatureCollection.fromFeatures(pins))
         drawCar()
     }
+
+    private val images = PinImages()
+    private val watch = FrameWatch()
 
     /** The car as a part of the map, null while the camera follows it. Set only when it changes, because each change costs a frame. */
     private var carOnMap: Any? = Unit
@@ -476,6 +481,12 @@ class LibreMap(private val context: Context, private val density: Float, private
             drawCar((now - zoomAt).toDouble())
             frameAt = now
             zoomAt = now
+            // Only a camera that moves needs a frame. The driver can have moved the map away from the car.
+            if (loading || map?.style == null || mark.visibility != View.VISIBLE) watch.rest()
+            else if (watch.stuck(now)) {
+                android.util.Log.w(TAG, "The map drew nothing for ${STUCK_MS / 1000} s while the car moved. Its style loads again.")
+                style(map?.style?.json)
+            }
         }
         return !settled
     }
@@ -556,6 +567,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         if (seen == on) return
         seen = on
         loop.seen = on
+        watch.rest()
         if (!on) {
             // Stops the drawing, and the downloads when no other map is seen. The car has a map of its own.
             shown.onPause()
@@ -599,6 +611,57 @@ class LibreMap(private val context: Context, private val density: Float, private
         /** The tiles, styles and letters that the phone and the car share. MapLibre keeps 50 MB without it. */
         const val CACHE_BYTES = 200_000_000L
         var cacheSet = false
+    }
+}
+
+/**
+ * The images of the labels in the style. A name says all that its image shows, so another image never comes under a name that is in use:
+ * MapLibre 13.8 copies an image that is added again to the place that it had in the last layout. With another size since then each frame
+ * fails, the new layout never comes, and the map stands still (maplibre-native#4968).
+ */
+internal class PinImages(private val most: Int = 60) {
+    // The last used at the end.
+    private val names = LinkedHashSet<String>()
+
+    /** The name for each of the [pins]. A new image is added once. Old ones stay for a while, because the map can still draw the scene before. */
+    fun show(pins: List<Pin>, dark: Boolean, add: (String, Pin) -> Unit, remove: (String) -> Unit): List<String> {
+        val used = pins.map { "$dark ${it.copy(lat = 0.0, lon = 0.0)}" }
+        for ((name, pin) in used.zip(pins)) {
+            if (!names.remove(name)) add(name, pin)
+            names += name
+        }
+        names.take((names.size - maxOf(most, used.toSet().size)).coerceAtLeast(0)).forEach { names -= it; remove(it) }
+        return used
+    }
+
+    /** A new style has none of them. */
+    fun clear() = names.clear()
+}
+
+/** Without a frame for so long, although each step asks for one, the map is stuck. */
+internal const val STUCK_MS = 5_000L
+
+/** The style loads again at most once in this time, also when that did not help. */
+internal const val RELOAD_MS = 60_000L
+
+/** Looks whether the map draws while the camera follows the car. */
+internal class FrameWatch {
+    private var since: Long? = null
+    private var steppedAt = 0L
+    private var reloadedAt: Long? = null
+
+    /** A frame came, or the map has no reason for one. */
+    fun rest() { since = null }
+
+    /** The camera made a step at [now]. True when no frame came in [STUCK_MS] of steps. */
+    fun stuck(now: Long): Boolean {
+        // The car stood in between.
+        if (now - steppedAt > 1_000) since = null
+        steppedAt = now
+        val from = since ?: now.also { since = it }
+        if (now - from < STUCK_MS || reloadedAt.let { it != null && now - it < RELOAD_MS }) return false
+        reloadedAt = now
+        return true
     }
 }
 
