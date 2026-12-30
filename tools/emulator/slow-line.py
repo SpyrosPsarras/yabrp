@@ -8,7 +8,10 @@ the emulator, so a server on this machine is http://10.0.2.2:<its port>.
 
 usage: slow-line.py <port> <control file> <log file> [allowed hosts, comma separated]
 Without the list every host may pass. With it, others get 403, so the updates of other apps do not take the line.
-The control file takes lines while it runs: `net N2`, `gap 60` (seconds from now), `move` (open connections go silent), `reset`.
+The control file takes lines while it runs: `net N2`, `gap 60` (seconds from now), `move` (open connections go silent), `reset`, and
+`cut /replan 25`: the next answer to a plain HTTP request with that text in its path stops after its first segment, as `move` and
+`gap 25` at that moment. `check 204` (the default) answers Android's own check of a network (http://.../generate_204) here, as a real
+network would, without asking anybody. `check 403` refuses it, so Android never calls the network validated.
 The log has one JSON line for each request and each tunnel.
 """
 import asyncio, collections, json, random, sys, time
@@ -29,6 +32,8 @@ net = NETS["N0"]
 net_name = "N0"
 gaps = []
 links = []
+cut = None
+check = 204
 rand = random.Random(1)
 loop = None
 log = None
@@ -149,6 +154,8 @@ class Link:
                     self.ask["down"] += len(chunk)
                 if down and "first" not in self.what:
                     self.what["first"] = round(now() - self.opened, 3)
+                if down and cut and self.ask and cut[0] in self.ask["req"]:
+                    cut_now(self.ask["req"])
         except (ConnectionError, RuntimeError):
             self.close()
 
@@ -184,6 +191,16 @@ class Link:
                     pipe.put(self, data[i:i + SEGMENT])
         except (ConnectionError, asyncio.IncompleteReadError):
             pipe.put(self, EOF)
+
+
+def cut_now(req):
+    """In the middle of an answer: every open connection goes silent, and nothing passes for a while."""
+    global cut
+    gaps.append((now(), now() + cut[1]))
+    for l in links:
+        l.dead = True
+    note(kind="cut", req=req, gap=cut[1])
+    cut = None
 
 
 def handshake(link, rtt, extra):
@@ -224,6 +241,11 @@ async def serve(reader, writer):
         hostport = target[7:].split("/", 1)[0]
         host, port = (hostport.rsplit(":", 1) + ["80"])[:2]
         extra, reply, rest = 1, b"", origin_form(head, link)
+    if method == "GET" and target.split("?")[0].endswith(("/generate_204", "/gen_204")):
+        writer.write(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" if check == 204 else b"HTTP/1.1 403 Not on this line\r\nContent-Length: 0\r\n\r\n")
+        note(kind="check", req=first[:160], answer=check)
+        writer.close()
+        return
     if host == "10.0.2.2":
         host = "127.0.0.1"
     link.what = {"req": f"{method} {target}"[:160]}
@@ -253,7 +275,7 @@ async def serve(reader, writer):
 
 
 async def control(path):
-    global net, net_name
+    global net, net_name, cut, check
     open(path, "a").close()
     with open(path) as f:
         f.seek(0, 2)
@@ -272,6 +294,10 @@ async def control(path):
             elif word[0] == "move":
                 for l in links:
                     l.dead = True
+            elif word[0] == "cut" and len(word) == 3:
+                cut = (word[1], float(word[2]))
+            elif word[0] == "check" and word[1:] in (["204"], ["403"]):
+                check = int(word[1])
             elif word[0] == "reset":
                 for l in list(links):
                     l.close(reset=True)
