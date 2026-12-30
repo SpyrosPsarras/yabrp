@@ -12,4 +12,12 @@ class DisturbedTest {
         assertEquals(listOf("yabrp in front for a while"), disturbed("screen on, yabrp not shown", false, 1.0, 0.4, 0.0, 0))
         assertEquals(listOf("screen off for a while"), disturbed("screen on, yabrp shown, black", false, 0.5, 1.0, 0.0, 0))
     }
+
+    @Test
+    fun `the cover counts whole minutes down to 1 and then 0`() {
+        assertEquals(10L, minutesLeft(600_000))
+        assertEquals(7L, minutesLeft(361_000))
+        assertEquals(1L, minutesLeft(1))
+        assertEquals(0L, minutesLeft(0))
+    }
 }

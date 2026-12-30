@@ -1,5 +1,7 @@
 package yabrp.android.drive
 
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
@@ -19,6 +21,9 @@ import android.os.Vibrator
 import android.provider.Settings
 import android.view.PixelCopy
 import android.view.Window
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -33,6 +38,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import yabrp.android.App
+import yabrp.android.MainActivity
+import yabrp.android.R
 import yabrp.android.ServerException
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.Stop
@@ -45,6 +52,9 @@ import kotlin.math.abs
  * below 2.5% of what the part uses. [stepUah] is the step of the counter, [mA] the current of the part.
  */
 fun neededMinutes(stepUah: Long, mA: Double) = 2 * stepUah / 1000.0 / 0.025 / mA * 60
+
+/** The whole minutes that are left of [ms], at least 1 while anything is left: "1 min left" until the end. */
+fun minutesLeft(ms: Long) = ((ms + 59_999) / 60_000).coerceAtLeast(if (ms > 0) 1 else 0)
 
 /**
  * What made the battery counter of a part more than yabrp, as far as an app can see it: a charger, a screen or an app in front that the
@@ -71,6 +81,9 @@ data class DriveSecond(val t: Int, val lat: Double, val lon: Double, val kmh: Do
 sealed interface Cover {
     data object Black : Cover
     data class Picture(val bitmap: Bitmap) : Cover
+
+    /** The test is done: the result, until the user closes it. */
+    data object Result : Cover
 }
 
 /**
@@ -93,6 +106,9 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
     /** What the page shows. Null before the first test. */
     val status = MutableStateFlow<String?>(null)
     val cover = MutableStateFlow<Cover?>(null)
+
+    /** A line on the cover, so that a black page or a still picture does not look like a frozen app: "Measuring, 7 min left". */
+    val coverNote = MutableStateFlow<String?>(null)
     val result = MutableStateFlow<String?>(null)
     val running get() = job?.isActive == true
 
@@ -105,6 +121,16 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
     private val battery = app.getSystemService(BatteryManager::class.java)
     private val power = app.getSystemService(PowerManager::class.java)
     private val audio = app.getSystemService(AudioManager::class.java)
+    private val marker = app.getSharedPreferences("battery-test", Context.MODE_PRIVATE)
+
+    init {
+        // A test that had begun and never came to its end: Android or the user ended the app.
+        val began = marker.getLong("began", 0)
+        if (began > 0) {
+            status.value = "The last test was ended before it was done, during \"${marker.getString("part", "")}\", ${(System.currentTimeMillis() - began) / 60_000} min after its start or less. Start it again."
+            marker.edit().clear().apply()
+        }
+    }
 
     fun drive(): List<DriveSecond>? = runCatching {
         app.assets.open(DRIVE_FILE).bufferedReader().readLines().filter { !it.startsWith("#") && it.isNotBlank() }.map {
@@ -119,19 +145,26 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         if (running) return
         parts.clear()
         result.value = null
+        marker.edit().putLong("began", System.currentTimeMillis()).apply()
         job = scope.launch {
+            var done = false
             try {
                 run(zeroMinutes * 60_000L, backgroundMinutes * 60_000L)
                 status.value = "Done."
+                done = true
             } catch (e: ServerException) {
                 status.value = "Stopped: ${e.message}"
             } finally {
                 cover.value = null
+                coverNote.value = null
                 if (driving.replaying) driving.end()
                 // Also after a stop: the drive of the test is no drive of the user.
                 planId?.let { id -> scope.launch { forget(id) } }
                 planId = null
                 result.value = report()
+                marker.edit().clear().apply()
+                notify(if (done) "Done. Open yabrp for the result." else null)
+                if (done) cover.value = Cover.Result
             }
         }
     }
@@ -174,26 +207,34 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         background.readings += read(health = true)
         val left = SystemClock.elapsedRealtime()
         // The app may not run at all now. The part ends when it shows again, after the time.
+        var asked = false
         while (SystemClock.elapsedRealtime() - left < backgroundMs || !driving.shows) {
             delay(SAMPLE_MS)
             background.readings += read()
+            if (!asked && SystemClock.elapsedRealtime() - left >= backgroundMs) {
+                asked = true
+                notify("The background part is over. Open yabrp now: the test goes on when it is on the screen.")
+            }
         }
         background.readings += read(health = true)
         parts += background
         picture?.let { cover.value = Cover.Picture(it) }
         measure(Part(if (picture != null) "zero: still picture of the drive" else "zero: black page again, no picture", "screen on, yabrp shown, nothing moves"), zeroMs)
         cover.value = null
-        tell("The test is done. Share the result from this page.")
+        tell("The test is done. The result is on the screen.")
     }
 
     private suspend fun measure(part: Part, ms: Long) {
         status.value = part.name
+        marker.edit().putString("part", part.name).apply()
         part.readings += read(health = true)
         val end = SystemClock.elapsedRealtime() + ms
         while (SystemClock.elapsedRealtime() < end) {
+            minutesLeft(end - SystemClock.elapsedRealtime()).let { left -> "Measuring, $left min left. Do not touch the phone." }.let { if (it != coverNote.value) { coverNote.value = it; notify(it) } }
             delay(minOf(SAMPLE_MS, end - SystemClock.elapsedRealtime()).coerceAtLeast(1))
             part.readings += read()
         }
+        coverNote.value = null
         part.readings += read(health = true)
         parts += part
     }
@@ -221,9 +262,25 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         return bitmap.takeIf { ok }
     }
 
+    /** What the test does or waits for, in the notification shade. Null takes it away. */
+    private fun notify(text: String?) {
+        val shade = NotificationManagerCompat.from(app)
+        if (text == null) return shade.cancel(NOTE_ID)
+        shade.createNotificationChannel(NotificationChannelCompat.Builder(NOTE_CHANNEL, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("Battery test").build())
+        val open = PendingIntent.getActivity(app, NOTE_ID, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val note = NotificationCompat.Builder(app, NOTE_CHANNEL).setSmallIcon(R.drawable.ic_zap).setContentTitle("Battery test").setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(open).setOnlyAlertOnce(true).setSilent(true).build()
+        if (shade.areNotificationsEnabled()) try {
+            shade.notify(NOTE_ID, note)
+        } catch (_: SecurityException) {
+            // No permission for notifications: the page and the voice still tell it.
+        }
+    }
+
     private fun tell(text: String) {
         status.value = text
         if (text.isEmpty()) return
+        notify(text)
         app.getSystemService(Vibrator::class.java)?.let { if (Build.VERSION.SDK_INT >= 26) it.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 200, 400), -1)) else @Suppress("DEPRECATION") it.vibrate(800) }
         driving.speak(text)
     }
@@ -291,6 +348,8 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
     }
 
     private companion object {
+        const val NOTE_ID = 7301
+        const val NOTE_CHANNEL = "battery-test"
         const val DRIVE_FILE = "standard-drive.csv"
         const val SAMPLE_MS = 10_000L
         val NAMES = mapOf("a" to "a: drive, yabrp in front", "b" to "b: drive, screen off", "c" to "c: drive, another app in front", "d" to "d: standing at the charger")
