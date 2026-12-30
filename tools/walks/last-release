@@ -1,0 +1,10 @@
+#!/bin/sh
+# The commit of the app that users have now: main, or on main itself the version tag before this commit. usage: tools/walks/last-release
+set -eu
+if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main 2>/dev/null; then
+    git rev-parse refs/remotes/origin/main
+    exit
+fi
+self=$(git describe --tags --exact-match HEAD 2>/dev/null || true)
+tag=$(git tag --merged HEAD --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | grep -vxF "${self:-none}" | head -n 1)
+git rev-parse "$tag^{commit}"
