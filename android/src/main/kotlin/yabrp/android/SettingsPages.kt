@@ -225,8 +225,10 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Weather(state, model)
             Heading("Replan while driving", "When the next stop gets too low, yabrp asks before it plans again. By itself it takes the new plan and says so. After a charge that yabrp did not see, it still asks.")
             Segments("Replan while driving", listOf(false to "Ask me", true to "By itself"), state.autoReplan, model::setAutoReplan)
-            Heading("Speed cameras", SPEED_CAMERAS)
-            Segments("Speed cameras", listOf(false to "Off", true to "On"), state.speedCameras, model::setSpeedCameras)
+            // A switch would promise what never comes. Before the server has answered nobody knows.
+            val none = state.status?.speedCameras == false
+            Heading("Speed cameras", if (none) CAMERAS_OFF + SPEED_CAMERAS else SPEED_CAMERAS)
+            if (none) Note("Off on your server") else Segments("Speed cameras", listOf(false to "Off", true to "On"), state.speedCameras, model::setSpeedCameras)
         }
 
         Page.EXCLUDED -> {
@@ -301,7 +303,9 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 private const val NO_LIMIT = 160
 
 /** docs/speed-cameras.md has the law of each country. */
-const val SPEED_CAMERAS = "A sign and a short sound 500 m before a fixed speed camera. Only in Norway and Sweden: in Germany, France and Switzerland it is forbidden, and other countries are not checked. The cameras come from OpenStreetMap. Your server needs YABRP_SPEED_CAMERAS=1."
+const val SPEED_CAMERAS = "A sign and a short sound 500 m before a fixed speed camera. Only in Norway and Sweden: in Germany, France and Switzerland it is forbidden, and other countries are not checked. The cameras come from OpenStreetMap."
+
+private const val CAMERAS_OFF = "To switch them on, your server needs YABRP_SPEED_CAMERAS=1 and YABRP_AMENITIES=1, and a restart.\n\n"
 
 /** The test sources refuse to avoid tolls and motorways. */
 private val AppState.canAvoid get() = status?.sources == "google"

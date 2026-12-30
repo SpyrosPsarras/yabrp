@@ -137,10 +137,11 @@ class ScreensTest {
     private var plan = GOOD
     private var name = "390"
     private var code = 200
+    private var cameras = ""
     private val server = TinyServer { asked ->
         when {
             code != 200 -> code to """{"code":"UNAUTHORIZED","message":"x"}"""
-            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000}"""
+            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000$cameras}"""
             "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
             "/search" in asked.line && "hamar" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
             "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
@@ -535,6 +536,7 @@ class ScreensTest {
     /** Eat here, the weather of a month, the speed cameras and the stations with one plug. */
     private fun newest(look: Look) {
         plan = EAT
+        cameras = ""","speedCameras":true"""
         toPlan(look)
         open()
         tap("Mer")
@@ -567,6 +569,17 @@ class ScreensTest {
     private fun open() {
         fun stand() = app.onAllNodesWithContentDescription("Height of the panel").fetchSemanticsNodes().firstOrNull()?.config?.get(SemanticsProperties.StateDescription)
         while (stand().let { it != null && it != "high" }) button("Height of the panel").performClick()
+    }
+
+    @Test
+    fun `a server without speed cameras offers no switch for them`() {
+        name = "390-dark"
+        toPlan(Look.DARK)
+        button("Settings").performClick()
+        tap("Routing")
+        text("Off on your server").performScrollTo().assertIsDisplayed()
+        assertTrue(app.onAllNodesWithText("On").fetchSemanticsNodes().isEmpty())
+        picture("78-cameras-off")
     }
 
     @Test fun `the newest pages, dark`() { name = "390-dark"; newest(Look.DARK) }

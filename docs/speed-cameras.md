@@ -3,7 +3,7 @@
 The app can show a fixed speed camera on the road ahead: a sign with the metres, a pin on the map, and one short tone. It needs two switches, and both are off at first:
 
 1. The self-hoster sets `YABRP_SPEED_CAMERAS=1`. The cameras come with the places of OpenStreetMap, so the server needs `YABRP_AMENITIES=1` or `yabrp import-places` too.
-2. The driver turns on Settings, Routing, Speed cameras. The info button there has the legal note.
+2. The driver turns on Settings, Routing, Speed cameras. The info button there has the legal note. While the server has them off, the app shows "Off on your server" instead of the switch.
 
 ## Where yabrp warns
 

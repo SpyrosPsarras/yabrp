@@ -108,6 +108,11 @@ class ApiTest {
             "startBatteryPercent":$start,"vehicleId":"$vehicle"}"""
 
     @Test
+    fun `the status tells that the plans have no speed cameras`() = server {
+        assertTrue(""""speedCameras":false""" in client.get("/api/v1/status").bodyAsText())
+    }
+
+    @Test
     fun `a plan comes back under its ID, with a trace`() = server {
         val reply = post("/plans", trip())
         val created = reply.read<PlanResponse>()
@@ -150,6 +155,7 @@ class ApiTest {
         val camera = OsmPlace(PlaceKind.SPEED_CAMERA, road[0].lat, road[0].lon, heading = headingDeg(road[0], road[1]).mod(360.0).toInt())
         files.publish(PLACE_FILES, "NO", writePlaces("NO", listOf(OsmPlace(PlaceKind.CAFE, halfWay.lat + 0.001, halfWay.lon), camera)))
         application { module(database, fake, externalSources(database, fake), 1.minutes, amenities = Amenities(files), cameras = SpeedCameras(files)) }
+        assertTrue(client.get("/api/v1/status").read<Status>().speedCameras)
         val line = yabrp.shared.geo.encodePolyline(listOf(halfWay))
         val found = post("/chargers", """{"vehicleId":"vw-e-golf-2019","line":${Json.encodeToString(line)}}""").read<List<FoundCharger>>().single()
         assertEquals(listOf("food" to 110), found.charger.near.map { it.kind to it.metres })

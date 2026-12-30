@@ -165,4 +165,6 @@ data class Status(
     val androidKey: String? = null,
     /** The countries whose chargers are on their way for the first time. A plan that needs them waits. */
     val loading: List<LoadingCountry> = emptyList(),
+    /** The plans have speed cameras. An older server has none and does not say so. */
+    val speedCameras: Boolean = false,
 )
