@@ -221,6 +221,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Weather(state, model)
             Heading("Replan while driving", "When the next stop gets too low, yabrp asks before it plans again. By itself it takes the new plan and says so. After a charge that yabrp did not see, it still asks.")
             Segments("Replan while driving", listOf(false to "Ask me", true to "By itself"), state.autoReplan, model::setAutoReplan)
+            Heading("Speed cameras", SPEED_CAMERAS)
+            Segments("Speed cameras", listOf(false to "Off", true to "On"), state.speedCameras, model::setSpeedCameras)
         }
 
         Page.EXCLUDED -> {
@@ -293,6 +295,9 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 }
 
 private const val NO_LIMIT = 160
+
+/** docs/speed-cameras.md has the law of each country. */
+const val SPEED_CAMERAS = "A sign and a short sound before a fixed speed camera on your road. Only in Norway and Sweden. In Germany, France and Switzerland such a warning while driving is forbidden, and other countries are not checked, so yabrp gives none there. The cameras come from OpenStreetMap with each plan, so the drive needs no network for them. Your server needs the setting YABRP_SPEED_CAMERAS=1."
 
 /** The test sources refuse to avoid tolls and motorways. */
 private val AppState.canAvoid get() = status?.sources == "google"

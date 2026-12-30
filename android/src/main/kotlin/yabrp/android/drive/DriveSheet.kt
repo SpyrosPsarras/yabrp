@@ -480,6 +480,16 @@ fun OfflinePill(text: String = "Offline") {
     }
 }
 
+/** A fixed speed camera ahead: its sign and the metres, in steps of 50. */
+@Composable
+fun CameraPill(ahead: CameraAhead) {
+    val metres = ((ahead.metres / 50).roundToInt() * 50).coerceAtLeast(50)
+    Pill(Modifier.semantics(mergeDescendants = true) { contentDescription = "Speed camera in $metres m" }) {
+        Sign(R.drawable.ic_cctv)
+        Text("$metres m", color = LocalColours.current.text, style = Type.strong)
+    }
+}
+
 /** After the end of the app. It goes by itself. */
 @Composable
 fun WentOnPill() {

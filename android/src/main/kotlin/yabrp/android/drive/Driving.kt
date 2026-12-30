@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.location.LocationManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.SystemClock
 import android.net.ConnectivityManager
 import android.net.Network
@@ -88,6 +90,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** PROTOTYPE. Turns without Google. Null when Google guides, or the plan has no turns. */
     val turn = MutableStateFlow<NextTurn?>(null)
     private var guide: TurnGuide? = null
+
+    /** The fixed speed camera ahead, when the driver wants to know. Null when there is none, or something else comes first. */
+    val camera = MutableStateFlow<CameraAhead?>(null)
+    private var cameras: CameraWatch? = null
 
     /** yabrp gives turns now, without Google. The car has to know, because only one app may. */
     val guiding = MutableStateFlow(false)
@@ -215,6 +221,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     private fun guide(response: PlanResponse) {
         guide = TurnGuide(response.plan).takeIf { it.hasTurns && !googleGuides(app.model.state.value.mapKey) }
+        cameras = CameraWatch(response.plan).takeIf { response.plan.cameras.isNotEmpty() }
         lost = 0
         if (guide == null) turn.value = null
         guiding.value = guide != null && !yielded.value
@@ -224,6 +231,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     private fun add(sample: LiveSample) {
         live.add(sample)
+        watchCameras()
         val (lat, lon) = (sample.lat ?: return) to (sample.lon ?: return)
         val now = live.state.value
         val stop = now.status?.chargeStop
@@ -240,6 +248,15 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
 
     private var toldPast = false
+
+    private fun watchCameras() {
+        val ahead = cameras?.takeIf { app.model.state.value.speedCameras }?.at(live.state.value, turn.value)
+        camera.value = ahead
+        if (ahead?.sound == true && app.model.state.value.sound != Sound.OFF) beep?.startTone(ToneGenerator.TONE_PROP_BEEP, BEEP_MS)
+    }
+
+    /** One short tone, not the voice: quieter than a turn or a warning. Null when the phone has no sound for it, and then the drive goes on without. */
+    private val beep by lazy { runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 60) }.getOrNull() }
 
     private fun say(words: String) {
         if (!yielded.value && app.model.state.value.sound == Sound.ON) voice.say(words)
@@ -687,6 +704,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         roads.value = emptyList()
         roadsFor = null
         turn.value = null
+        cameras = null
+        camera.value = null
         place.value = null
         elsewhere.value = null
         toldPast = false
@@ -704,5 +723,6 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     private companion object {
         const val DEMO_TICK_MS = 100L
+        const val BEEP_MS = 150
     }
 }

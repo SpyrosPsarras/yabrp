@@ -208,6 +208,8 @@ data class AppState(
     val northUp: Boolean = false,
     /** A drive replans without asking the driver. Off by default. */
     val autoReplan: Boolean = false,
+    /** A sign and a sound before a fixed speed camera. Off by default, and the server sends only those where the law allows it. */
+    val speedCameras: Boolean = false,
     /** The server does not take the access code any more. */
     val codeRefused: Boolean = false,
     /** Home, Work and bookmarks by their names. */
@@ -413,7 +415,7 @@ class Model(
             screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle),
             preferences = read<Preferences>("preferences") ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
             places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
-            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, autoReplan = store["auto replan"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
+            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, autoReplan = store["auto replan"] != null, speedCameras = store["speed cameras"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
         return if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }
     }
@@ -1032,6 +1034,11 @@ class Model(
     fun setAutoReplan(on: Boolean) {
         store["auto replan"] = "yes".takeIf { on }
         set { copy(autoReplan = on) }
+    }
+
+    fun setSpeedCameras(on: Boolean) {
+        store["speed cameras"] = "yes".takeIf { on }
+        set { copy(speedCameras = on) }
     }
 
     fun setNorthUp(on: Boolean) {

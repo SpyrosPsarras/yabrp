@@ -606,7 +606,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback {
         draw()
     }
 
-    private fun shown() = only ?: live?.let { driveScene(it, numbers = true, next = carContext.driving.turn.value) } ?: model.state.value.plan?.let { scene(it.plan, numbers = true) } ?: around ?: Scene()
+    private fun shown() = only ?: live?.let { driveScene(it, numbers = true, next = carContext.driving.turn.value, camera = carContext.driving.camera.value?.camera) } ?: model.state.value.plan?.let { scene(it.plan, numbers = true) } ?: around ?: Scene()
 
     /** With nothing to show, Europe and not the whole world. */
     private fun places() = shown().points.ifEmpty { listOf(36.0 to -8.0, 70.0 to 28.0) }

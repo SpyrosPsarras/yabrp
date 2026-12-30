@@ -64,6 +64,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         // Every position of GPS, so that the arrow moves at every frame.
         lifecycleScope.launch { driving.place.collect(map::car) }
         lifecycleScope.launch { driving.live.state.distinctUntilChanged { a, b -> a.sceneKey() == b.sceneKey() }.collect { map.drive(it.takeIf { state -> state.running }) } }
+        lifecycleScope.launch { driving.camera.map { it?.camera }.distinctUntilChanged().drop(1).collect { map.draw() } }
         lifecycleScope.launch { driving.live.state.map { state -> Triple(state.news?.run { Triple(kind, stopIndex, sinceUtc) }, state.offer?.response?.id, state.urgency?.level) }.distinctUntilChanged().collect { warn() } }
         lifecycleScope.launch { driving.live.state.map { it.message }.distinctUntilChanged().collect { it?.let(::tell) } }
         lifecycleScope.launch {

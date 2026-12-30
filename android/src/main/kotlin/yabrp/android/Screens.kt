@@ -80,6 +80,7 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 import yabrp.android.drive.BatteryCover
 import yabrp.android.drive.BatteryPill
+import yabrp.android.drive.CameraPill
 import yabrp.android.drive.DemoButton
 import yabrp.android.drive.DriveFacts
 import yabrp.android.drive.DriveState
@@ -213,9 +214,10 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     val turn by app.driving.turn.collectAsState()
     var overview by rememberSaveable { mutableStateOf(false) }
     val turning = turn?.takeIf { it.metres < 1_500 }?.turn?.lineM
-    val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, state.road, if (drives) listOf(live.sceneKey(), roads, turning, overview) else null) {
+    val camera = app.driving.camera.collectAsState().value?.camera
+    val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, state.road, if (drives) listOf(live.sceneKey(), roads, turning, overview, camera) else null) {
         when {
-            drives -> driveScene(live, roads = roads, next = turn, whole = overview)
+            drives -> driveScene(live, roads = roads, next = turn, whole = overview, camera = camera)
             state.screen == Screen.CHARGERS -> Scene(finderPins(state), state.finder?.line?.takeIf { it.size > 1 }.orEmpty())
             state.screen == Screen.SPOT -> Scene(listOfNotNull(state.spot?.let { Pin(it.lat!!, it.lon!!, R.drawable.ic_map_pin, "", it.label, chosen = true) }))
             planned -> scene(state.plan?.plan, state.alternative, state.chosenStop.takeIf { state.screen == Screen.STOP }, others = state.screen != Screen.STOP)
@@ -259,6 +261,7 @@ private fun OnTheMap(live: DriveState, turn: NextTurn?, covered: android.graphic
     @Composable
     fun Signs() {
         WentOnPill()
+        LocalContext.current.driving.camera.collectAsState().value?.let { CameraPill(it) }
         // The drive goes on, so it is a sign and not a warning.
         if (LocalContext.current.driving.offline.collectAsState().value) OfflinePill() else if (slowNetwork.collectAsState(false).value) OfflinePill("Slow network")
     }
