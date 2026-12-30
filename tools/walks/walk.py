@@ -1202,11 +1202,12 @@ def walk_drive(w, player, events, state):
 
 
 def job_blind(w):
-    """job_slow on a network that Android never calls validated, so the app hears of no new network."""
-    job_slow(w, validated=False)
+    """job_slow on a network that Android never calls validated, so the app hears of no new network. Here the driver types 40% at the
+    start, so the charge stop is not needed, and nothing may lead back to it once the car has passed it."""
+    job_slow(w, validated=False, full=True)
 
 
-def job_slow(w, validated=True):
+def job_slow(w, validated=True, full=False):
     w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
     if not validated:
         w.line.say("check 403")
@@ -1218,6 +1219,21 @@ def job_slow(w, validated=True):
     w.step("start the drive", start_step(w, state, drive))
     player = state["player"]
     charger = next(s for s in state["plan"]["stops"] if s["kind"] == "charger")
+
+    def typed():
+        """The driver knows better than the plan: one quick row of taps, so it is one value."""
+        screen = scroll_to("Battery one higher", 60)
+        before = w.battery_now(screen)
+        x, y = screen.find("Battery one higher").centre
+        for _ in range(40 - (before or 12)):
+            tap_xy(x, y)
+        time.sleep(4)
+        after = w.battery_now(dump())
+        w.check(after is not None and after >= 38, f"the battery shows {after}% after typing 40%")
+        return f"typed {before}% up to {after}%"
+
+    if full:
+        w.step("the driver types 40%", typed, stop_on_fail=False)
 
     def cut():
         """The line cuts the first answer to a new road after its first segment, and nothing passes for 25 s. Then the phone changes network."""
@@ -1267,7 +1283,7 @@ def job_slow(w, validated=True):
 
     w.step("back on the road", back, stop_on_fail=False)
     w.line.say("net N0")
-    w.step("drive past the charger beside the road", past_step(w, player, state, charger, "charger", "leg2"), stop_on_fail=False)
+    w.step("drive past the charger beside the road", past_step(w, player, state, charger, "charger", "leg2", low_ok=not full), stop_on_fail=False)
     player.stopped = True
     end_drive_step(w)
 
@@ -1286,12 +1302,13 @@ def no_way_back(w, state, charger, since):
 BACK_WORDS = ("turn back", "Way back", "You passed the charger")
 
 
-def past_step(w, player, state, charger, at, after, from_m=2_200):
+def past_step(w, player, state, charger, at, after, from_m=2_200, low_ok=False):
     """The car passes [charger] at [at] and drives on to [after]. The battery may not jump down. Within 2 km of the charger the app may
-    look for it (docs/development.md, Skipped), so from [from_m] on no new plan and no text may lead back to it."""
+    look for it (docs/development.md, Skipped), so from [from_m] on no new plan and no text may lead back to it. With [low_ok] a low
+    battery may lead back, when no other charger is in reach, but then the screen must say that the battery is low."""
     def past():
         player.wait(at)
-        shown, said, since, far_at = [], set(), None, None
+        shown, said, since, far_at, low = [], set(), None, None, None
         end_tag = None
         while True:
             screen = dump()
@@ -1305,6 +1322,7 @@ def past_step(w, player, state, charger, at, after, from_m=2_200):
                 since, far_at = w.server.plan_ids(), time.time()
             if since is not None:
                 said |= {t for t in BACK_WORDS if screen.has(t)}
+                low = low or next((n.words for n in screen.nodes if re.match(r"(Arrive with only|Not enough battery|Down to)", n.words)), None)
             if after in player.passed:
                 end_tag = end_tag or time.time()
                 if time.time() - end_tag > 60 or "end" in player.passed:
@@ -1315,9 +1333,10 @@ def past_step(w, player, state, charger, at, after, from_m=2_200):
         if since is None:
             raise Failed(f"the car never got {from_m} m away from {charger['name']}")
         new, back = no_way_back(w, state, charger, since)
-        w.check(not back, f"{len(back)} of {len(new)} new plan(s) from {from_m} m after {charger['name']} on lead back to it")
-        w.check(not said, f"from {from_m} m after the charger on the screen leads back: {', '.join(sorted(said))}")
-        return f"battery {shown[0] if shown else None}% to {shown[-1] if shown else None}%, largest drop {max(drops, default=0)}; from {from_m} m on {len(new)} new plan(s)"
+        if not (low_ok and low):
+            w.check(not back, f"{len(back)} of {len(new)} new plan(s) from {from_m} m after {charger['name']} on lead back to it" + ("" if low_ok else ", with enough battery"))
+            w.check(not said, f"from {from_m} m after the charger on the screen leads back: {', '.join(sorted(said))}" + (", and no low battery is said" if low_ok else ""))
+        return f"battery {shown[0] if shown else None}% to {shown[-1] if shown else None}%, largest drop {max(drops, default=0)}; from {from_m} m on {len(new)} new plan(s), {len(back)} back to {charger['name']}" + (f", the screen says why: {low}" if back and low else "")
     return past
 
 
