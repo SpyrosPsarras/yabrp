@@ -194,7 +194,8 @@ class RandomDrivesTest {
         /** The car has said "charging" or "parked", so it also says when that ends. */
         private var tellsFlags = false
         private var saysChargesUtc = -1e9
-        private var wasLow = false
+        /** The stop of the low warning while the car drove last. */
+        private var lowOnTheWay: Int? = null
         private var nonsense = false
         private var spike = false
         private var speedKnownBefore = false
@@ -324,11 +325,12 @@ class RandomDrivesTest {
             fun send(sample: LiveSample) {
                 tracker.add(sample)
                 unsent += sample
-                val low = tracker.status().notices.any { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }
-                if (low && !wasLow && silentStay && min(stoodSeen, stoodFor) >= 135 && plannedStay) fail("PLANNED: a new low warning in a planned charge without values")
+                // A warning that moves on to another stop is a new one.
+                val low = tracker.status().notices.firstOrNull { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }?.stopIndex
+                if (low != null && low != lowOnTheWay && silentStay && min(stoodSeen, stoodFor) >= 135 && plannedStay) fail("PLANNED: a new low warning in a planned charge without values")
                 // More than 500 m away from an old position, and without a speed, it looks like driving off until the next value.
-                if (low && !wasLow && utc - saysChargesUtc <= 60 && (speedKnown || utc - oldUtc > 60)) fail("MIDDLE: a new low warning while the car says that it charges")
-                wasLow = low
+                if (low != null && low != lowOnTheWay && utc - saysChargesUtc <= 60 && (speedKnown || utc - oldUtc > 60)) fail("MIDDLE: a new low warning while the car says that it charges")
+                if (kmh > 0) lowOnTheWay = low
             }
             if (apart) {
                 val first = noise.nextBoolean()
@@ -589,7 +591,7 @@ class RandomDrivesTest {
             valueKnown = false
             valuesInRow = 0
             freshAt = utc
-            wasLow = false
+            lowOnTheWay = null
             speedKnownBefore = false
             newsAt = utc
             asks = false
@@ -611,7 +613,7 @@ class RandomDrivesTest {
             answered.clear()
             valueKnown = true
             freshAt = utc
-            wasLow = false
+            lowOnTheWay = null
             speedKnownBefore = false
             newsAt = utc
             expected = Double.MAX_VALUE
