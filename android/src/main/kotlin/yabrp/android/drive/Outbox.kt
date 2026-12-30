@@ -62,20 +62,12 @@ class Outbox(private val file: File? = null) {
         if (!saved) file?.delete()
     }
 
-    /** Beside the file first, then in its place in one step, so that a full disk or the end of the app never leaves half a file. */
     private fun save() {
         val file = file ?: return
-        val next = File("${file.path}.new")
         saved = try {
-            FileOutputStream(next).use { out ->
-                out.write((flying + waiting).joinToString("") { line(it) }.toByteArray())
-                out.fd.sync()
-            }
-            // rename(2), which replaces the old file in one step.
-            if (!next.renameTo(file)) throw IOException("no rename")
+            file.replaceWith((flying + waiting).joinToString("") { line(it) })
             true
         } catch (e: Exception) {
-            next.delete()
             // java.util.logging reaches the log of Android, and works in the tests without Android.
             Logger.getLogger("yabrp").warning("The samples that wait are not saved, the old file stays: ${e.javaClass.simpleName}")
             false
@@ -133,6 +125,22 @@ class Outbox(private val file: File? = null) {
         } finally {
             sending.unlock()
         }
+    }
+}
+
+/** Beside the file first, then in its place in one step, so that a full disk or the end of the app never leaves half a file. */
+internal fun File.replaceWith(text: String) {
+    val next = File("$path.new")
+    try {
+        FileOutputStream(next).use { out ->
+            out.write(text.toByteArray())
+            out.fd.sync()
+        }
+        // rename(2), which replaces the old file in one step.
+        if (!next.renameTo(this)) throw IOException("no rename")
+    } catch (e: Exception) {
+        next.delete()
+        throw e
     }
 }
 

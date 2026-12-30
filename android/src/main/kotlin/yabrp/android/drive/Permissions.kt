@@ -59,6 +59,10 @@ const val LOCATION_ASK = "For plans from where you are, and drives. Only to your
 @Composable
 fun LocationQuestion(model: Model) = Reason("Your location", LOCATION_ASK, "Allow", { model.setLocation(true) }, "No", { model.setLocation(false) }, LOCATION_CONSENT)
 
+/** A drive that Android ended more than 2 hours ago. */
+@Composable
+fun KeptQuestion(to: String, answer: (Boolean) -> Unit) = Reason("Your drive", "Go on with the drive to $to?", "Yes", { answer(true) }, "No", { answer(false) })
+
 private const val ASKED = "asked for notifications"
 private val Context.asked get() = getSharedPreferences("drive", Context.MODE_PRIVATE)
 

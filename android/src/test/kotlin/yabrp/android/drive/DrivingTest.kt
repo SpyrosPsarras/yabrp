@@ -1,6 +1,14 @@
 package yabrp.android.drive
 
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import android.app.Service
+import java.io.File
+import yabrp.android.json
+import yabrp.shared.api.StopVisit
 import android.Manifest
 import android.app.NotificationManager
 import android.content.Intent
@@ -100,6 +108,7 @@ class DrivingTest {
 
     @After
     fun end() {
+        others.forEach { (other, scope) -> other.end(); wait(0.1); scope.cancel() }
         driving.end()
         wait(1.0)
         services.forEach { it.destroy() }
@@ -112,10 +121,10 @@ class DrivingTest {
         app.model.setLocation(true)
     }
 
-    private fun goTo(km: Double) {
+    private fun goTo(km: Double, mps: Float = 25f) {
         val here = at(km)
-        gps.simulateLocation(Location("fused").apply { latitude = here.lat; longitude = here.lon; accuracy = 5f; speed = 25f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
-        gps.simulateLocation(Location("gps").apply { latitude = here.lat; longitude = here.lon; accuracy = 5f; speed = 25f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+        gps.simulateLocation(Location("fused").apply { latitude = here.lat; longitude = here.lon; accuracy = 5f; speed = mps; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+        gps.simulateLocation(Location("gps").apply { latitude = here.lat; longitude = here.lon; accuracy = 5f; speed = mps; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
         wait(6.0)
     }
 
@@ -123,6 +132,114 @@ class DrivingTest {
         driving.demo(plan, kind, times = 100)
         repeat(2_000) { if (!until(state)) wait(0.25) }
         assertTrue("$state", until(state))
+    }
+
+    /** The app that Android starts again after it ended this one. */
+    private val others = mutableListOf<Pair<Driving, CoroutineScope>>()
+    private fun again() = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).let { scope -> Driving(app, scope).also { others += it to scope } }
+
+    private val kept = listOf("drive", "drive-plan").map { File(app.filesDir, it) }
+
+    /** Android ends the app: only its files stay. */
+    private fun die() {
+        val files = kept.filter { it.exists() }.associateWith { it.readBytes() }
+        driving.end()
+        wait(1.0)
+        files.forEach { (file, bytes) -> file.writeBytes(bytes) }
+    }
+
+    private fun age(ms: Long) = kept[0].writeText(json.encodeToString(json.decodeFromString<KeptDrive>(kept[0].readText()).run { copy(atMs = atMs - ms) }))
+
+    @Test
+    fun `a drive that Android ended goes on by itself where the car is, with what it knew`() {
+        allow()
+        driving.begin(roadPlan(chargerKm = 5, endKm = 20), activity = null)
+        val started = shadowOf(app).nextStartedService
+        val service = Robolectric.buildService(LiveService::class.java, started).create().also { services += it }
+        assertEquals("Android may start it again", Service.START_STICKY, service.get().onStartCommand(started, 0, 1))
+        (0..5).forEach { goTo(it.toDouble()) }
+        repeat(25) { goTo(5.0, mps = 0f) }
+        driving.live.charges()
+        repeat(5) { goTo(5.0, mps = 0f) }
+        (6..8).forEach { goTo(it.toDouble()) }
+        driving.live.type(60)
+        goTo(8.5)
+        wait(11.0)
+        val before = state
+        assertEquals("${before.status}", StopVisit.CHARGED, before.status!!.visits[1])
+        die()
+        val other = again()
+        val now = other.live.state.value
+        assertTrue(now.running)
+        assertEquals(before.plan!!.id, now.plan!!.id)
+        assertEquals("Drive goes on.", now.message)
+        assertEquals(before.passed, now.passed)
+        assertTrue("the typed battery", now.typed)
+        goTo(9.0)
+        val status = other.live.state.value.status!!
+        assertEquals("a charge that was known stays known", StopVisit.CHARGED, status.visits[1])
+        assertEquals(before.status!!.correction.driving, status.correction.driving, 0.05)
+        assertEquals(before.status!!.batteryPercent, status.batteryPercent, 2.0)
+    }
+
+    @Test
+    fun `an older drive is a question, and No ends it for good`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        (0..3).forEach { goTo(it.toDouble()) }
+        wait(11.0)
+        die()
+        val drives = app.model.state.value.drives.size
+        age(3 * 3_600_000L)
+        val other = again()
+        assertFalse(other.live.state.value.running)
+        assertEquals("End", other.keptTo.value)
+        other.goOnWithKept(false)
+        assertNull(other.keptTo.value)
+        assertFalse(other.live.state.value.running)
+        assertEquals("what was driven is in the drives", drives + 1, app.model.state.value.drives.size)
+        assertTrue(kept.none { it.exists() })
+        assertNull(again().keptTo.value)
+    }
+
+    @Test
+    fun `an older drive goes on after Yes`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        goTo(0.0)
+        goTo(1.0)
+        wait(11.0)
+        die()
+        age(3 * 3_600_000L)
+        val other = again()
+        other.goOnWithKept(true)
+        assertTrue(other.live.state.value.running)
+        assertNull(other.keptTo.value)
+    }
+
+    @Test
+    fun `an ended drive, a demo and a drive after a No to the location never come back`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        goTo(0.0)
+        goTo(1.0)
+        wait(11.0)
+        driving.end()
+        wait(1.0)
+        assertFalse(again().live.state.value.running)
+        demoUntil(DemoKind.NORMAL) { (it.status?.distanceM ?: 0.0) > 5_000 }
+        wait(11.0)
+        die()
+        assertFalse(again().live.state.value.running)
+        driving.begin(roadPlan(), activity = null)
+        goTo(0.0)
+        wait(11.0)
+        die()
+        app.model.setLocation(false)
+        val other = again()
+        assertFalse(other.live.state.value.running)
+        assertNull(other.keptTo.value)
+        assertTrue(kept.none { it.exists() })
     }
 
     @Test
