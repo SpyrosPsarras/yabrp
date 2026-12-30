@@ -849,7 +849,7 @@ def start_step(w, state, drive):
         w.parked.stopped = True
         state["player"] = player = Player(drive.rows)
         player.start()
-        wait_for("Sound:", 30)
+        wait_driving(30)
         return "driving"
     return start
 
@@ -1083,7 +1083,7 @@ def walk_drive(w, player, events, state):
             sh("am", "start", "-a", "android.intent.action.VIEW", "-d", "'geo.action:?act=exit_navigation'", PACKAGE)
         time.sleep(3)
         screen = dump()
-        w.check(not screen.has("Sound:"), "the drive did not end")
+        w.check(not driving(screen), "the drive did not end")
         return "drive ended"
 
     w.step("end the drive", end)
@@ -1166,7 +1166,7 @@ def end_drive_step(w):
         if not tap("End drive", True):
             sh("am", "start", "-a", "android.intent.action.VIEW", "-d", "'geo.action:?act=exit_navigation'", PACKAGE)
         time.sleep(3)
-        w.check(not dump().has("Sound:"), "the drive did not end")
+        w.check(not driving(dump()), "the drive did not end")
         return "drive ended"
     w.step("end the drive", end)
 
@@ -1333,7 +1333,7 @@ def job_interrupt(w):
         sh("input", "keyevent", "KEYCODE_WAKEUP")
         sh("wm", "dismiss-keyguard")
         time.sleep(3)
-        screen = wait_for("Sound:", 20)
+        screen = wait_driving(20)
         return f"screen off 35 s, the drive is in front again, battery {w.battery_now(screen)}%"
 
     w.step("screen off during the drive", screen_off, stop_on_fail=False)
@@ -1343,7 +1343,7 @@ def job_interrupt(w):
         time.sleep(35)
         w.check(ongoing(), "no notification of the drive while Settings is in front")
         sh("am", "start", "-n", ACTIVITY)
-        screen = wait_for("Sound:", 20)
+        screen = wait_driving(20)
         return f"Settings in front 35 s, back in the drive, battery {w.battery_now(screen)}%"
 
     w.step("another app in front during the drive", other_app, stop_on_fail=False)
@@ -1360,14 +1360,14 @@ def job_interrupt(w):
         time.sleep(4)
         screen = dump()
         unstick(screen)
-        resumed = screen.has("Sound:") or wait_quietly("Sound:", 15)
+        resumed = driving(screen) or wait_driving(15, quiet=True)
         if w.check(resumed, "the drive is gone after the restart (F2)"):
             screen = dump()
         else:
             # As a person would: the trip is still there, so start it again.
             tap("to Trondheim") or tap("Trondheim")
             need_tap("Start drive", 20, exact=True)
-            screen = wait_for("Sound:", 30)
+            screen = wait_driving(30)
         end = time.time() + 30
         while screen.has("Waiting for GPS") and time.time() < end:
             time.sleep(2)
@@ -1390,6 +1390,24 @@ def job_interrupt(w):
     w.step("the charge stop is not taken as done", at_charger, stop_on_fail=False)
     player.stopped = True
     end_drive_step(w)
+
+
+def driving(screen):
+    """The screen of a drive: the battery pill ("Battery now 12%, ...") or the sound button, which hides when there is no room."""
+    return any(re.match(r"Battery now \d+%", n.words) or n.words.startswith("Sound:") for n in screen.nodes)
+
+
+def wait_driving(seconds, quiet=False):
+    end = time.time() + seconds
+    while True:
+        screen = dump()
+        if driving(screen):
+            return screen
+        if time.time() > end:
+            if quiet:
+                return None
+            raise Failed(f"no drive on the screen after {seconds} s")
+        time.sleep(1)
 
 
 def wait_quietly(text, seconds):
