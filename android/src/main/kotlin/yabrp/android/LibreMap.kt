@@ -503,7 +503,6 @@ class LibreMap(private val context: Context, private val density: Float, private
         return !settled
     }
 
-    /** Puts the camera behind the car: the car low in the free part, the road ahead above it. False when the camera is elsewhere. */
     /** Tiles one level lower at speed, see [MapThrift.lessData]. */
     private var lessNow = false
     private var tileShift = 0.0
@@ -516,6 +515,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         map.tileLodZoomShift = shift
     }
 
+    /** Puts the camera behind the car: the car low in the free part, the road ahead above it. False when the camera is elsewhere. */
     private fun look(zoomMs: Double): Boolean {
         val (lat, lon) = drawn ?: return false
         val map = map ?: return false
