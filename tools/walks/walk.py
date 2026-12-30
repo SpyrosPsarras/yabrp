@@ -570,6 +570,9 @@ class Walk:
     # ---- Pieces of the walks
 
     def prepare_phone(self):
+        # The size comes from the skin of the emulator, the density from here: together they make the phone's width in dp.
+        if os.environ.get("WALK_DENSITY"):
+            sh("wm", "density", os.environ["WALK_DENSITY"])
         sh("settings", "put", "system", "screen_off_timeout", "1800000")
         sh("svc", "power", "stayon", "true")
         sh("input", "keyevent", "KEYCODE_WAKEUP")
@@ -1404,12 +1407,13 @@ def question(screen):
     return title
 
 
-JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt}
+JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive}
 
 
 def main(job, out):
     os.makedirs(out, exist_ok=True)
-    w = Walk(job, out)
+    size, density = os.environ.get("WALK_SIZE"), os.environ.get("WALK_DENSITY")
+    w = Walk(f"{job}, {size} at {density} dpi ({int(size.split('x')[0]) * 160 // int(density)} dp)" if size and density else job, out)
     code = 1
     try:
         w.server.start()
