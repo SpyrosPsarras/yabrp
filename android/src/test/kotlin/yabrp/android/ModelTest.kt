@@ -357,6 +357,18 @@ class ModelTest {
     }
 
     @Test
+    fun `own weather from a server of 9_1 is still for trying`() {
+        // It takes own weather, but its answer does not say that it is to try.
+        val model = ready()
+        model.tripWeather(yabrp.shared.plan.FixedWeather(-5.0), null)
+        model.plan()
+        model.waitFor()
+        assertEquals(-5.0, request().preferences.weather!!.temperatureC, 0.0)
+        assertTrue(model.state.value.plan!!.plan.weatherToTry)
+        assertEquals("-5 °C", triedWeather(model.state.value))
+    }
+
+    @Test
     fun `an alternative becomes a checked plan through its own chargers`() {
         val model = ready()
         model.plan()

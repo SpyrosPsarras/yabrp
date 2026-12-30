@@ -152,7 +152,10 @@ class YabrpClient(
     /** A plan can need several slow sources. */
     suspend fun plan(request: PlanRequest, why: PlanWhy = PlanWhy.START): PlanResponse {
         val sent = request.copy(preferences = request.preferences.forServer(known()))
-        return call("plans?why=${why.name.lowercase()}", json.encodeToString(sent), timeoutMs = 180_000)
+        val response: PlanResponse = call("plans?why=${why.name.lowercase()}", json.encodeToString(sent), timeoutMs = 180_000)
+        // A server of 9.1 takes own weather and does not say that it is to try. The phone knows what it asked for.
+        val tried = sent.preferences.weather != null || sent.preferences.month != null
+        return if (tried && !response.plan.weatherToTry) response.copy(plan = response.plan.copy(weatherToTry = true)) else response
     }
 
     /** A page with the plan for somebody without the access code. The start stays hidden. */
