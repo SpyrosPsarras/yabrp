@@ -10,7 +10,8 @@ usage: slow-line.py <port> <control file> <log file> [allowed hosts, comma separ
 Without the list every host may pass. With it, others get 403, so the updates of other apps do not take the line.
 The control file takes lines while it runs: `net N2`, `gap 60` (seconds from now), `move` (open connections go silent), `reset`, and
 `cut /replan 25`: the next answer to a plain HTTP request with that text in its path stops after its first segment, as `move` and
-`gap 25` at that moment.
+`gap 25` at that moment. `check 204` (the default) answers Android's own check of a network (http://.../generate_204) here, as a real
+network would, without asking anybody. `check 403` refuses it, so Android never calls the network validated.
 The log has one JSON line for each request and each tunnel.
 """
 import asyncio, collections, json, random, sys, time
@@ -32,6 +33,7 @@ net_name = "N0"
 gaps = []
 links = []
 cut = None
+check = 204
 rand = random.Random(1)
 loop = None
 log = None
@@ -239,6 +241,11 @@ async def serve(reader, writer):
         hostport = target[7:].split("/", 1)[0]
         host, port = (hostport.rsplit(":", 1) + ["80"])[:2]
         extra, reply, rest = 1, b"", origin_form(head, link)
+    if method == "GET" and target.split("?")[0].endswith(("/generate_204", "/gen_204")):
+        writer.write(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" if check == 204 else b"HTTP/1.1 403 Not on this line\r\nContent-Length: 0\r\n\r\n")
+        note(kind="check", req=first[:160], answer=check)
+        writer.close()
+        return
     if host == "10.0.2.2":
         host = "127.0.0.1"
     link.what = {"req": f"{method} {target}"[:160]}
@@ -268,7 +275,7 @@ async def serve(reader, writer):
 
 
 async def control(path):
-    global net, net_name, cut
+    global net, net_name, cut, check
     open(path, "a").close()
     with open(path) as f:
         f.seek(0, 2)
@@ -289,6 +296,8 @@ async def control(path):
                     l.dead = True
             elif word[0] == "cut" and len(word) == 3:
                 cut = (word[1], float(word[2]))
+            elif word[0] == "check" and word[1:] in (["204"], ["403"]):
+                check = int(word[1])
             elif word[0] == "reset":
                 for l in list(links):
                     l.close(reset=True)

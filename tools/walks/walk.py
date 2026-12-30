@@ -575,6 +575,9 @@ class Walk:
         sh("input", "keyevent", "KEYCODE_WAKEUP")
         sh("wm", "dismiss-keyguard")
         sh("settings", "put", "global", "http_proxy", f"10.0.2.2:{LINE_PORT}")
+        # Android checks each network with these. Over plain HTTP the line answers them itself, so no request leaves the runner.
+        for name in ("captive_portal_https_url", "captive_portal_http_url", "captive_portal_fallback_url"):
+            sh("settings", "put", "global", name, "http://connectivitycheck.gstatic.com/generate_204")
         adb("logcat", "-c")
         adb("logcat", "-b", "crash", "-c")
         self.parked = Parked(START)
@@ -1079,8 +1082,15 @@ def walk_drive(w, player, events, state):
 # ---- Job 4: a slow line, and a change of network with a gap in the middle of an answer
 
 
-def job_slow(w):
+def job_blind(w):
+    """job_slow on a network that Android never calls validated, so the app hears of no new network."""
+    job_slow(w, validated=False)
+
+
+def job_slow(w, validated=True):
     w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
+    if not validated:
+        w.line.say("check 403")
     state = {}
     w.line.say("net N3")
     w.step("plan on a weak line (100 kbit/s, 500 ms)", plan_step(w, state))
@@ -1192,6 +1202,7 @@ def demo_step(w, pace):
         back, jumps, steps, ratios = arrow_faults(arrow)
         off = [r for r in ratios if not 0.6 <= r <= 1.6]
         w.check(sum(p[0] == "arrow" for p in arrow) >= 20, "fewer than 20 arrow frames in the log")
+        w.check(len(ratios) >= 3, f"only {len(ratios)} stretches between positions of the car to compare")
         w.check(len(off) <= len(ratios) // 5, f"the arrow did not keep up with the car: {len(off)} of {len(ratios)} stretches outside 0.6 to 1.6 times the car's road, {sorted(round(r, 2) for r in ratios)}")
         w.check(not back, f"the arrow went backwards {len(back)} times, up to {max(back, default=0):.0f} m")
         w.check(len(jumps) <= 1, f"the arrow jumped {len(jumps)} times, up to {max(jumps, default=0):.0f} m against {steps:.1f} m a frame")
@@ -1383,7 +1394,7 @@ def question(screen):
     return title
 
 
-JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "demo": job_demo, "interrupt": job_interrupt}
+JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt}
 
 
 def main(job, out):
