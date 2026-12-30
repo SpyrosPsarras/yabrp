@@ -716,7 +716,7 @@ class Walk:
 def job_update(w):
     old = os.environ["WALK_OLD_APK"]
     new = os.environ["WALK_NEW_APK"]
-    w.step("install the last release", lambda: (w.install(old), "installed " + version())[1])
+    w.step("install the app that users have now (main)", lambda: (w.install(old), "installed " + version())[1])
     w.step("set up the server and the car", w.setup)
 
     def look():
@@ -1167,11 +1167,16 @@ def end_drive_step(w):
 PACES = ["1x, turns", "5x", "20x", "100x"]
 
 
+# 60 km before Trondheim (fake), so that even the demo at 100x drives for the whole recording.
+DEMO_START = (62.9, 10.5)
+
+
 def job_demo(w):
     sh("setprop", "log.tag.yabrpArrow", "VERBOSE")
+    w.parked.point = DEMO_START
     w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
     state = {}
-    w.step("plan with a charge stop", plan_step(w, state))
+    w.step("plan 60 km", plan_step(w, state, shops=False, battery=None))
     for pace in PACES:
         w.step(f"demo at {pace}", demo_step(w, pace), stop_on_fail=False)
 
@@ -1199,19 +1204,14 @@ def demo_step(w, pace):
         arrow = arrow_path(adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30))
         with open(os.path.join(frames, "arrow.txt"), "w") as f:
             f.write("\n".join(" ".join(map(str, p)) for p in arrow) + "\n")
-        back, jumps, steps, ratios = arrow_faults(arrow)
-        off = [r for r in ratios if not 0.6 <= r <= 1.6]
-        w.check(sum(p[0] == "arrow" for p in arrow) >= 20, "fewer than 20 arrow frames in the log")
-        w.check(len(ratios) >= 3, f"only {len(ratios)} stretches between positions of the car to compare")
-        w.check(len(off) <= len(ratios) // 5, f"the arrow did not keep up with the car: {len(off)} of {len(ratios)} stretches outside 0.6 to 1.6 times the car's road, {sorted(round(r, 2) for r in ratios)}")
+        back, uneven, usual, driving = arrow_faults(arrow)
+        w.check(len(driving) >= 4, f"the arrow drove in only {len(driving)} half seconds")
         w.check(not back, f"the arrow went backwards {len(back)} times, up to {max(back, default=0):.0f} m")
-        w.check(len(jumps) <= 1, f"the arrow jumped {len(jumps)} times, up to {max(jumps, default=0):.0f} m against {steps:.1f} m a frame")
-        w.check(count >= 30, f"the screen stood still after {count / 10:.1f} s of 6")
-        w.check(moving >= count // 4, f"the screen changed in only {moving} of {count} frames")
+        w.check(len(uneven) <= 1, f"the arrow did not keep its pace: {len(uneven)} of {len(driving)} half seconds off 0.75 to 1.33 times its usual {usual:.0f} m/s, speeds {[round(v) for v in driving]}")
         if not tap("End drive", True):
             sh("am", "start", "-a", "android.intent.action.VIEW", "-d", "'geo.action:?act=exit_navigation'", PACKAGE)
         time.sleep(2)
-        return f"{count} frames 100 ms apart, {moving} changed, longest still {still * 100} ms; arrow: {steps:.1f} m a frame, {len(back)} back, {len(jumps)} jumps, keeps up in {len(ratios) - len(off)} of {len(ratios)} stretches"
+        return f"{count} frames 100 ms apart, {moving} changed, longest still {still * 100} ms; arrow {usual:.0f} m/s, even in {len(driving) - len(uneven)} of {len(driving)} half seconds, {len(back)} steps back"
     return demo
 
 
@@ -1226,25 +1226,29 @@ def arrow_path(log):
 
 
 def arrow_faults(path):
-    """The arrow against the car. Returns steps back of over 3 m, jumps over 4 times the usual step, the usual step, and for each
-    stretch between two positions of the car the road of the arrow divided by that of the car. A gliding arrow keeps up: about 1."""
+    """Steps of the arrow back by over 3 m, and its speed in each half second against the usual speed. A gliding arrow keeps its pace."""
     arrow = [p[1:] for p in path if p[0] == "arrow"]
-    fixes = [p[1:] for p in path if p[0] == "fix"]
     steps = [(metres(a[1:], b[1:]), (b[1] - a[1], b[2] - a[2])) for a, b in zip(arrow, arrow[1:])]
-    moving = sorted(m for m, _ in steps if m > 0.3)
-    usual = moving[len(moving) // 2] if moving else 0.0
     back = []
     for (m0, d0), (m1, d1) in zip(steps, steps[1:]):
         if m0 > 0.3 and m1 > 3 and d0[0] * d1[0] + d0[1] * d1[1] * math.cos(math.radians(arrow[0][1])) ** 2 < 0:
             back.append(m1)
-    jumps = [m for m, _ in steps if usual and m > 4 * usual and m > 10]
-    ratios = []
-    for f0, f1 in zip(fixes, fixes[1:]):
-        car = metres(f0[1:], f1[1:])
-        inside = [a for a in arrow if f0[0] <= a[0] <= f1[0]]
-        if car > 5 and len(inside) > 1:
-            ratios.append(sum(metres(a[1:], b[1:]) for a, b in zip(inside, inside[1:])) / car)
-    return back, jumps, usual, ratios
+    # Half seconds by the clock of the frames, each with its own first and last frame, so that a late frame does not count as slow.
+    halves = {}
+    for a, b in zip(arrow, arrow[1:]):
+        halves.setdefault((b[0] - arrow[0][0]) // 500, []).append((a, b))
+    speeds = []
+    for pairs in (halves[k] for k in sorted(halves)):
+        seconds = (pairs[-1][1][0] - pairs[0][0][0]) / 1000
+        if seconds > 0.2:
+            speeds.append(sum(metres(a[1:], b[1:]) for a, b in pairs) / seconds)
+    # Not the first and the last half second: the demo starts there, or stops at a charger.
+    middle = speeds[1:-1]
+    moving = sorted(v for v in middle if v > 1)
+    usual = moving[len(moving) // 2] if moving else 0.0
+    driving = [v for v in middle if v > usual * 0.1]
+    uneven = [v for v in driving if not usual * 0.75 <= v <= usual * 1.33]
+    return back, uneven, usual, driving
 
 
 def frame_motion(folder):

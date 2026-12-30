@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The tags, for the last release
+          # main and the tags, for the app that users have now
           fetch-depth: 0
       - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -36,22 +36,22 @@ jobs:
           java-version: "21"
           cache: gradle
       - id: old
-        run: echo "tag=$(tools/walks/last-release)" >> "$GITHUB_OUTPUT"
-      # The app of the last release and the debug key that signed it. An update needs the same key.
+        run: echo "commit=$(tools/walks/last-release)" >> "$GITHUB_OUTPUT"
+      # The app that users have now (main) and the debug key that signed it. An update needs the same key.
       - id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: walk-old
-          key: walk-old-${{ steps.old.outputs.tag }}-1
+          key: walk-old-${{ steps.old.outputs.commit }}-1
       - if: steps.cache.outputs.cache-hit == 'true'
         run: mkdir -p ~/.android && cp walk-old/debug.keystore ~/.android/debug.keystore
       # Google's copy of Maven Central first, see ci.yml
       - run: ./gradlew :server:installDist :android:assembleDebug -I .github/gradle/mirror.init.gradle.kts
       - if: steps.cache.outputs.cache-hit != 'true'
         env:
-          TAG: ${{ steps.old.outputs.tag }}
+          OLD: ${{ steps.old.outputs.commit }}
         run: |
-          git worktree add ../old "$TAG"
+          git worktree add ../old "$OLD"
           (cd ../old && ./gradlew :android:assembleDebug -I "$GITHUB_WORKSPACE/.github/gradle/mirror.init.gradle.kts")
           mkdir -p walk-old
           cp ../old/android/build/outputs/apk/debug/android-debug.apk walk-old/old.apk

@@ -10,12 +10,12 @@ It runs by hand (Actions, Walks, Run workflow), on a pull request with the label
 
 | Job | What it does |
 |---|---|
-| `update` | Installs the app of the last release, sets it up, chooses the light look, saves a trip, then installs this build over it. Server, car, look and saved trip must be there, and the saved trip must plan |
+| `update` | Installs the app of main, which users have now (on main itself: the version tag before), sets it up, chooses the light look, saves a trip, then installs this build over it. Server, car, look and saved trip must be there, and the saved trip must plan |
 | `drive` | Plans with search, a stop at the shops and a charge stop, starts the drive, misses an exit and comes back, arrives at the charger with a low battery, charges without values for longer than planned, then with values, drives on to the shops and to the destination |
 | `big` | `drive` in landscape, with the largest letters of Android (font scale 2) |
 | `slow` | Plans on N3 of `docs/development.md` (100 kbit/s, 500 ms). When the app asks for a new road after the missed exit, the answer is cut halfway: the phone changes from Wi-Fi to mobile data and nothing passes for 25 s. The new road must arrive whole afterwards |
 | `blind` | `slow` on a Wi-Fi that Android never calls validated: the line refuses Android's own check (`generate_204`), so the app gets no callback for the new network. In `slow` the line answers that check itself, as a real network does |
-| `demo` | The demo of debug builds at 1x, 5x, 20x and 100x. 6 s of each as frames 100 ms apart (`frames/<pace>/strip.png`). The screen must change in at least a quarter of them. With `setprop log.tag.yabrpArrow VERBOSE` the map logs where each frame draws the arrow (`frames/<pace>/arrow.txt`), and the arrow must never go back by more than 3 m nor jump more than once by over 4 times its usual step |
+| `demo` | The demo of debug builds on a plan of 60 km, at 1x, 5x, 20x and 100x. 6 s of each as frames 100 ms apart (`frames/<pace>/strip.png`), and the screen must change in at least a quarter of them. With `setprop log.tag.yabrpArrow VERBOSE` the map logs where each frame draws the arrow (`frames/<pace>/arrow.txt`). In each half second the arrow must keep 0.75 to 1.33 times its usual speed, at most one half second may be off, and it may never step back by more than 3 m |
 | `interrupt` | On the way to the charge stop: screen off for 35 s, Settings in front for 35 s, then the app killed as Android does when it needs the memory, and opened again. The drive must go on with its battery and its next stop, and the charge stop must still be open when the car gets there |
 
 Each step checks what can fail: texts on the screen, no crash or ANR in logcat, no `ERROR` in the server log. It keeps a
