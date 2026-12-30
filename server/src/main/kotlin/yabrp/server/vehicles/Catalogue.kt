@@ -3,6 +3,7 @@ package yabrp.server.vehicles
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.Json
+import yabrp.shared.api.CarKind
 import yabrp.shared.api.CarValue
 import yabrp.shared.api.VehicleDetails
 import yabrp.shared.plan.ValueOrigin
@@ -21,6 +22,7 @@ private class Dataset(val source: String, val cars: List<Car>)
 private class Car(
     val id: String, val name: String, val grossKwh: Double, val usableKwh: Double, val massKg: Double, val plugs: Set<VehiclePlug>, val acKw: Double, val dcKw: Double,
     val referenceWhPerKm: Double, val regenMaxKw: Double, val estimates: Set<String>,
+    val make: String, val model: String, val version: String, val firstYear: Int, val lastYear: Int,
 )
 
 private fun resource(name: String) = checkNotNull(VehicleProfile::class.java.classLoader.getResource("vehicles/$name")) { "The file vehicles/$name is missing" }.readText()
@@ -28,9 +30,13 @@ private fun resource(name: String) = checkNotNull(VehicleProfile::class.java.cla
 /** Fields of a profile that hold no number of the car. */
 private val noNumber = setOf("id", "name", "origins", "source", "healthPercent", "chargeCurve")
 
+private val data by lazy { Json.decodeFromString<Dataset>(resource("open-ev-data.json")) }
+
+/** Where each car of the [catalogue] stands, by its ID: the make comes from the data and not from the name. */
+val carKinds: Map<String, CarKind> by lazy { data.cars.associate { it.id to CarKind(it.make, it.model, it.version, it.firstYear, it.lastYear) } + (OWN to CarKind("Volkswagen", "e-Golf", "", 2019, 2019)) }
+
 /** The cars that come with the server. The e-Golf is made by hand. The others are from open-ev-data. */
 val catalogue: List<VehicleProfile> = Json.decodeFromString<VehicleProfile>(resource("$OWN.json")).let { own ->
-    val data = Json.decodeFromString<Dataset>(resource("open-ev-data.json"))
     val fields = VehicleProfile.serializer().descriptor.elementNames.toSet() - noNumber
     val known = setOf("grossKwh", "usableKwh", "massKg", "plugs", "acKw", "dcKw")
     listOf(own) + data.cars.map { car ->

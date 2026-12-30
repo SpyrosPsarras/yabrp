@@ -66,6 +66,7 @@ import yabrp.server.share.shared
 import yabrp.server.tag
 import yabrp.server.vehicles.CarProblem
 import yabrp.server.vehicles.OwnCars
+import yabrp.server.vehicles.carKinds
 import yabrp.server.vehicles.catalogue
 import yabrp.server.vehicles.details
 import yabrp.server.vehicles.numbers
@@ -125,7 +126,7 @@ private fun badRequest(message: String) = RequestException(HttpStatusCode.BadReq
 
 private fun notFound(what: String) = RequestException(HttpStatusCode.NotFound, ApiError("NOT_FOUND", "$what does not exist"))
 
-private fun summary(car: VehicleProfile, own: Boolean) = VehicleSummary(car.id, car.name, car.facts, car.numbers(), own)
+private fun summary(car: VehicleProfile, own: Boolean) = VehicleSummary(car.id, car.name, car.facts, car.numbers(), own, carKinds[car.id])
 
 /** Every failed request answers with an [ApiError], and never with the inside of the server. */
 fun Application.installErrorReplies() {

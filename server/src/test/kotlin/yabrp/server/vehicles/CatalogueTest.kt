@@ -34,6 +34,21 @@ class CatalogueTest {
     }
 
     @Test
+    fun `every car has its make, model, version and years, and no two look the same in the list`() {
+        assertEquals(catalogue.map { it.id }.toSet(), carKinds.keys)
+        for (car in catalogue) carKinds.getValue(car.id).run {
+            assertTrue(make.isNotBlank() && model.isNotBlank() && version == version.trim(), car.name)
+            assertTrue(firstYear in 2010..lastYear && "$firstYear" in car.name && "$lastYear" in car.name, car.name)
+        }
+        assertEquals(catalogue.size, catalogue.distinctBy { carKinds.getValue(it.id) to listOf(it.usableKwh, it.dcKw) }.size)
+        // More than one word, so the first word of the name is not the make.
+        assertEquals("MG Motor", carKinds.getValue("mg-motor-mg4-2023").make)
+        // The same make has one spelling.
+        val makes = carKinds.values.map { it.make }.distinct()
+        assertEquals(makes.size, makes.distinctBy { it.lowercase() }.size)
+    }
+
+    @Test
     fun `the numbers of every car can be right`() {
         for (car in catalogue) {
             assertTrue(car.usableKwh < car.grossKwh && car.usableKwh in 15.0..150.0, car.name)

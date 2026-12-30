@@ -100,7 +100,13 @@ data class VehicleSummary(
     val numbers: CarNumbers? = null,
     /** The user made it, and can change and delete it. */
     val own: Boolean = false,
+    /** Where the car stands in the catalogue. Null for an own car, and from an old server. */
+    val kind: CarKind? = null,
 )
+
+/** The [make] ("Alfa Romeo"), the [model] without it, and the [version], which is empty for the plain one. Sold from [firstYear] to [lastYear]. */
+@Serializable
+data class CarKind(val make: String, val model: String, val version: String = "", val firstYear: Int, val lastYear: Int)
 
 /** What the user gives for an own car. The rest comes from the car [from] of the catalogue, or is guessed. */
 @Serializable

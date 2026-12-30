@@ -80,7 +80,8 @@ def main():
             continue
         make, model = car["make"]["name"], car["model"]["name"]
         kind = (car.get("variant") or {}).get("name") or car["trim"]["name"]
-        name = " ".join(dict.fromkeys(filter(None, [make if not model.startswith(make) else "", model, "" if kind in ("Base", "Standard", model) else kind])))
+        kind = "" if kind in ("Base", "Standard", model) else kind
+        name = " ".join(dict.fromkeys(filter(None, [make if not model.startswith(make) else "", model, kind])))
         name = re.sub(r"\b(\S+)( \1\b)+", r"\1", name)
         # The usable battery is never the whole one. The e-Golf uses 89%, newer cars around 94%.
         guessed = usable > gross * 0.985
@@ -97,18 +98,30 @@ def main():
             "acKw": charging["ac"]["max_power_kw"], "dcKw": dc, "referenceWhPerKm": wh,
             "regenMaxKw": round(min(150, max(40, 0.4 * car["powertrain"].get("system_power_kw", 100)))), "estimates": sorted(estimates),
         }
-        cars.setdefault((make, model, json.dumps(profile, sort_keys=True)), []).append((name, car["year"]))
+        cars.setdefault((make, model, json.dumps(profile, sort_keys=True)), []).append((name, car["year"], kind))
     # The same numbers over several years and trims are one car, with the shortest name.
-    cars = {(min((name for name, _ in seen), key=len), profile): [year for _, year in seen] for (_, _, profile), seen in cars.items()}
+    kinds = {}
+    merged = {}
+    for (make, model, profile), seen in cars.items():
+        name, _, kind = min(seen, key=lambda one: len(one[0]))
+        # For the steps in the app and on the page: the make, the model without it, and the version without the words of the model.
+        model = model.removeprefix(make).strip() or model
+        kinds[name, profile] = {"make": make, "model": model, "version": " ".join(word for word in kind.split() if word not in model.split())}
+        merged[name, profile] = [year for _, year, _ in seen]
+    cars = merged
     # Two of one name and year get their battery in the name.
     twins = collections.Counter((name, min(years)) for (name, _), years in cars.items())
     result = []
     for (name, profile), years in cars.items():
         first, last = min(years), max(years)
+        kind = dict(kinds[name, profile])
         if twins[name, first] > 1:
-            name += f" {json.loads(profile)['usableKwh']:.0f} kWh"
+            battery = f" {json.loads(profile)['usableKwh']:.0f} kWh"
+            name += battery
+            kind["version"] = (kind["version"] + battery).strip()
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower().replace("š", "s").replace("ë", "e").replace("é", "e")).strip("-")
         car = {"id": f"{slug}-{first}", "name": f"{name} {first}" + (f" to {last}" if last > first else ""), **json.loads(profile)}
+        car |= {**kind, "firstYear": first, "lastYear": last}
         if any(other["id"] == car["id"] for other in result):
             left_out["twice with other numbers"] += 1
             odd.append(f"{car['name']}: twice")
