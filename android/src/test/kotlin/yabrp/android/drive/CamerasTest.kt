@@ -61,4 +61,16 @@ class CamerasTest {
         assertEquals(60_000 - before.status!!.distanceM, CameraWatch(trip.plan).at(before, null)!!.metres, 5.0)
         assertNull("the car is past it", CameraWatch(trip.plan).at(state(60.3, trip), null))
     }
+
+    @Test
+    fun `a car beside the planned road gets no camera of it`() {
+        val near = state(59.7)
+        fun beside(metres: Double) = near.copy(position = near.position!!.let { LatLon(it.lat, it.lon + metres / 111_195 / kotlin.math.cos(Math.toRadians(it.lat))) })
+        for (metres in listOf(60.0, 400.0)) {
+            // Also when Google or another app gives the turns, and yabrp has none.
+            for (turn in listOf(null, NextTurn(null, metres))) assertNull("$metres m", CameraWatch(plan.plan).at(beside(metres), turn))
+        }
+        assertTrue("GPS is never exact", CameraWatch(plan.plan).at(beside(25.0), null) != null)
+        assertNull("nobody knows where the car is", CameraWatch(plan.plan).at(near.copy(position = null), null))
+    }
 }
