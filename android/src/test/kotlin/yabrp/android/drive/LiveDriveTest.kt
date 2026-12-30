@@ -286,7 +286,7 @@ class LiveDriveTest {
         var utc = 3_000.0
         fun beside(km: Double) { utc += 5; drive.add(at(km, eastKm = 3.0).let { LiveSample(utc, 80.0, lat = it.lat, lon = it.lon) }); main.idle() }
         for (i in 0..3) beside(21.0 + i * 0.1)
-        assertTrue("it asked and got nothing", state.status!!.offRoute && state.noRoad == 1)
+        assertTrue("it asked and got nothing, which is no refusal", state.status!!.offRoute && state.noRoad == 0)
         url = good
         beside(21.5)
         assertEquals("without a new network it waits", "p1", state.plan?.id)

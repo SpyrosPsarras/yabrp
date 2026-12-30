@@ -42,6 +42,7 @@ import yabrp.shared.plan.Stop
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.atan2
 
@@ -542,21 +543,29 @@ class LiveDrive(
         val old = state.value
         val plan = old.plan ?: return
         if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < roadPauses.nextAt(ROAD, situation())) return
+        if (time < failedUntil) return
         if (time < tookRoadAt + NEXT_ROAD_S && !turned && old.status.let { it.offRoute || old.guess || it.distanceM < FOLLOWED_M }) return
         mutable.update { it.copy(rerouting = true) }
         val before = networks
         scope.launch {
+            var failed = false
             val response = try {
                 // The first time it asks once more, because the car has gone on. After that the server has said all it knows.
                 planAhead(plan, tries = if (refused == 0) 2 else 1, fromHere = nearCharger(plan, old.status) != null, why = why) { request -> nearCharger(plan, old.status)?.let { request.copy(via = it) } ?: request }?.response?.takeIf { problem(it.plan) == null && !it.plan.estimated }
-            } catch (e: ServerException) {
-                if (e.code == "UNREACHABLE" || e.code == NETWORK_CHANGED) unreachable = true
+            } catch (_: ServerException) {
+                // Cut, timed out, unreachable, another network or an error: no whole answer, so no refusal either.
+                unreachable = true
+                failed = true
                 null
             }
             // A real road instead of a guess must not wait long. A road that the car took and then left is no refusal: the driver needs the
-            // next one. What failed between two networks goes out again at once.
+            // next one. A call that failed asks again after 10, 20, 40, then every 60 s, and at once with a network or another call that comes through.
+            if (failed) {
+                failedUntil = if (networks != before) 0.0 else time + min(FAILED_S * 2.0.pow(fails++), MOST_FAILED_S)
+                return@launch mutable.update { it.copy(rerouting = false) }
+            }
+            fails = 0
             when {
-                response == null && networks != before -> Unit
                 // The caps of a moving car hold here too.
                 plan.plan.estimated -> roadPauses.missed(ROAD, time, situation(), GUESS_S)
                 response != null -> roadPauses.wake()
@@ -616,10 +625,16 @@ class LiveDrive(
     /** Goes up with each network that comes. */
     private var networks = 0
 
+    /** A new road that failed without an answer of the server, and until when the next one waits. */
+    private var fails = 0
+    private var failedUntil = 0.0
+
     /** A tap of the driver: the next question goes out at once. */
     fun wake() {
         warningPauses.wake()
         roadPauses.wake()
+        fails = 0
+        failedUntil = 0.0
     }
 
     /**
@@ -741,6 +756,11 @@ class LiveDrive(
             val ahead = if (fromHere || status.offRoute || status.pastChargeStop || lostRoad(old)) 0.0 else leadM(old.speedKmh, answerS, thinkS)
             val heading = heading.takeIf { ahead == 0.0 && (old.speedKmh ?: 0.0) >= STANDS_KMH }
             val response = plan(plan, status, here, why) { request -> wish(request.copy(aheadM = ahead, headingDeg = heading)) }
+            // A call came through, so the network is back for the one that failed.
+            if (unreachable) {
+                unreachable = false
+                scope.launch { online() }
+            }
             // Never below the first guess: one fast answer said nothing about the next one, and a slow line would then answer too late.
             answerS = max(FIRST_ANSWER_S * if (old.demo) DEMO_ANSWER_TIMES else 1, time - since)
             val now = state.value
@@ -870,6 +890,8 @@ class LiveDrive(
 }
 
 private const val NEXT_ROAD_S = 30.0
+private const val FAILED_S = 10.0
+private const val MOST_FAILED_S = 60.0
 private const val FOLLOWED_M = 200.0
 private const val TURNED_DEG = 60.0
 private const val TURNED_M = 50.0

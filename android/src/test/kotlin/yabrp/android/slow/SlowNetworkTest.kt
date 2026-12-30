@@ -32,6 +32,8 @@ import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.geo.encodePolyline
 import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 
 /** The drive on a slow line, where answers take long and come in another order than they were asked. Short enough for CI. */
 class SlowNetworkTest {
@@ -292,6 +294,52 @@ class SlowNetworkTest {
         wrongRoads(minutes = 20, joinEastKm = 1_000.0)
         println("SLOW-COUNT 20 minutes of wrong roads at 100 km/h: $offRoad questions")
         assertTrue("$offRoad questions", offRoad <= WRONG_ROADS_20_MIN)
+    }
+
+    /**
+     * As the walk on the emulated phone: on N3 the answer of a new road is cut after its first bytes, and for 25 s nothing gets through.
+     * Android tells nothing. The cut throws UNREACHABLE ("Cannot reach your server"), from the IOException of the read. It asks again
+     * after 10 s, and the road came 29 s after the cut. Before, the cut was a refusal: the next question came 35 s after it, when the car
+     * was 1 km on, and the road after 38 s. Takes about 40 s.
+     */
+    @Test
+    fun `a new road cut in the middle of its answer is asked for again after 10 s, without a word from Android`() {
+        line.net = Nets.N3
+        gate("off_road").countDown()
+        var cutMs = Double.NaN
+        onAsked = {
+            onAsked = {}
+            val asked = line.now()
+            thread(isDaemon = true) {
+                while (line.firstByteAfter(asked) == null) Thread.sleep(1)
+                cutMs = line.now()
+                line.gap(cutMs, 25_000.0)
+                line.reset()
+            }
+        }
+        drive.start(roadPlan(), demo = true)
+        DemoDrive(roadPlan().plan, DemoKind.NORMAL, 1_000.0).run { while ((state.status?.distanceM ?: 0.0) < 20_000) drive.add(next()!!) }
+        // The car on the clock of the line, beside the plan on a real road 3 km east, to the north at 100 km/h.
+        val startMs = line.now()
+        val tries = mutableListOf<Double>()
+        var sampleMs = startMs
+        var rerouting = false
+        while (state.plan?.id != "p-off_road" && line.now() - startMs < 150_000) {
+            if (line.now() >= sampleMs) {
+                val s = (sampleMs - startMs) / 1000
+                drive.add(at(20 + s * 0.0278, eastKm = 3.0).let { LiveSample(3_000.0 + s, 80.0, speed = 100.0, lat = it.lat, lon = it.lon) })
+                sampleMs += 1_000
+            }
+            main.run()
+            if (state.rerouting && !rerouting && !cutMs.isNaN()) tries += line.now() - cutMs
+            rerouting = state.rerouting
+            Thread.sleep(20)
+        }
+        val tookS = (line.now() - cutMs) / 1000
+        println("SLOW-COUNT cut on N3: asked again ${tries.map { (it / 1000).roundToInt() }} s after the cut, the road came after ${tookS.roundToInt()} s, $offRoad questions reached the server")
+        assertEquals("p-off_road", state.plan?.id)
+        assertTrue("the next question ${tries.firstOrNull()} ms after the cut", tries.isNotEmpty() && tries.first() in 8_000.0..13_000.0)
+        assertTrue("the road came $tookS s after the cut", tookS <= 45)
     }
 
     /** Wi-Fi lost in the middle of the answer of a new road, then some time without any network, then the mobile network. */
