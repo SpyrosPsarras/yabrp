@@ -111,6 +111,12 @@ A debug build has the page Dongle test in the settings. It connects, sends one c
 
 The conversion to the battery % of the dashboard is two numbers in `EGolf.kt`, `DASHBOARD_FACTOR` and `DASHBOARD_OFFSET`.
 
+A debug build has a fake dongle for the emulator: `FileDongle.kt` in `android/src/debug` answers as an ELM327 in an e-Golf, through the real `DongleReader`. It is the chosen dongle when the app finds `files/fake-dongle.txt` at its start. The last line of the file is the car now, for example `volts=13.5 mode=6 soc=40 voltage=360 current=-105`, so the walk `dongle` of `tools/walks` changes the car by writing it:
+
+```sh
+adb shell "run-as com.example.evplanner.temporary sh -c 'mkdir -p files && echo volts=13.5 mode=1 soc=60 > files/fake-dongle.txt'"
+```
+
 ## Consumption and battery of the car
 
 A plan counts with the profile of the car, or with the user's own numbers in `PlanRequest.car`: the consumption at a steady 110 km/h and the usable battery. `CarSettings` in `yabrp.shared.car` holds them with what the drives taught. The app and the web page share them through `GET` and `PUT /api/v1/vehicles/{id}/settings`, and the newest wins.

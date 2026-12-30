@@ -66,6 +66,7 @@ class Node:
         b = list(map(int, re.findall(r"\d+", attrs.get("bounds", "[0,0][0,0]"))))
         self.bounds = b if len(b) == 4 else [0, 0, 0, 0]
         self.scrollable = attrs.get("scrollable") == "true"
+        self.checked = attrs.get("checked") == "true"
 
     @property
     def words(self):
@@ -378,9 +379,11 @@ class Parked(threading.Thread):
 class Player(threading.Thread):
     """Plays the rows of a drive at their times, and tells which tags have passed."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, cars=None):
         super().__init__(daemon=True)
         self.rows = rows
+        # What the fake dongle tells at each row, see FileDongle.kt. Written after the position.
+        self.cars = cars
         self.passed = {}
         self.where = None
         self.history = []
@@ -396,6 +399,8 @@ class Player(threading.Thread):
                 time.sleep(0.05)
             try:
                 fix(lat, lon, kmh)
+                if self.cars:
+                    fake_car(self.cars[len(self.history)])
             except subprocess.TimeoutExpired:
                 pass
             with self.lock:
@@ -413,6 +418,11 @@ class Player(threading.Thread):
             if not self.lock.wait_for(lambda: tag in self.passed, seconds):
                 raise Failed(f"the drive did not reach {tag}")
             return self.passed[tag]
+
+
+def fake_car(line):
+    """What the fake dongle of a debug build tells from now on (android/src/debug/.../obd/FileDongle.kt)."""
+    sh("run-as", PACKAGE, "sh", "-c", f"'mkdir -p files && echo {line} > files/fake-dongle.txt'", timeout=15)
 
 
 # ---- The server and the slow line
@@ -1410,6 +1420,163 @@ def wait_driving(seconds, quiet=False):
         time.sleep(1)
 
 
+# ---- Job: the fake dongle of debug builds
+
+
+def car_line(mode, soc, current, volts=13.5):
+    return f"volts={volts} mode={mode} soc={soc:.1f} voltage=360 current={current} tmax=18 tmin=16"
+
+
+def job_dongle(w):
+    """A drive with the car's own values: from the battery at home to a low arrival, a fast charge with Read and Always, and its end."""
+    def setup():
+        w.install(os.environ["WALK_NEW_APK"])
+        fake_car(car_line(1, START_BATTERY, 20))
+        return w.setup()
+
+    w.step("install, a fake dongle, set up", setup)
+
+    def at_home():
+        need_tap("Settings", 10, exact=True)
+        need_tap("Vehicle", 10)
+        screen = scroll_to(FAKE_DONGLE, 30)
+        screen = wait_for("Reads the battery", 30)
+        sh("input", "keyevent", "KEYCODE_BACK")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        return f"{FAKE_DONGLE}: reads the battery"
+
+    w.step("the dongle reads the car at home", at_home)
+    state = {}
+    w.step("plan with a charge stop", plan_step(w, state, shops=False))
+    plan = state["plan"]
+    charger = next(s for s in plan["stops"] if s["kind"] == "charger")
+    line = decode(plan["polyline"])
+    mark = min(range(len(line)), key=lambda j: metres(line[j], (charger["lat"], charger["lon"])))
+
+    # The positions, and what the car tells at each of them.
+    d, cars = Drive(seed=17), []
+    def put_rows(make, car):
+        before = len(d.rows)
+        make()
+        cars.extend(car(i, len(d.rows) - before) for i in range(len(d.rows) - before))
+    put_rows(lambda: (d.put(line[0], 0.0, "start"), d.stand(4)), lambda i, n: car_line(1, START_BATTERY, 20))
+    # Faster empty than planned: down to 6% 600 m before the charger, so the arrival is too low.
+    put_rows(lambda: d.along(line[:mark + 1], 50, slow_end_m=200, tag="road"), lambda i, n: car_line(1, max(6.0, START_BATTERY - 6.0 * i / max(1, n * 0.7)), 60))
+    put_rows(lambda: d.stand(4, "charger"), lambda i, n: car_line(1, 6.0, 0))
+    # A DC charge of 38 kW, one point every 6 s.
+    put_rows(lambda: d.stand(150, "charging"), lambda i, n: car_line(6, 6.0 + 25.0 * i / max(1, n), -105))
+    put_rows(lambda: d.stand(20, "unplugged"), lambda i, n: car_line(1, 31.0, 0))
+    put_rows(lambda: d.along(line[mark:], 90, slow_end_m=300, tag="on"), lambda i, n: car_line(1, 31.0 - 3.0 * i / max(1, n), 50))
+    put_rows(lambda: d.stand(30, "destination"), lambda i, n: car_line(1, 28.0, 0))
+    d.save(os.path.join(w.out, "positions.csv"))
+    with open(os.path.join(w.out, "car.txt"), "w") as f:
+        f.write("\n".join(cars) + "\n")
+
+    def start():
+        need_tap("Start drive", 20, exact=True)
+        time.sleep(2)
+        if dump().has("Your trip starts where you are"):
+            tap("Continue", True)
+        w.parked.stopped = True
+        state["player"] = Player(d.rows, cars)
+        state["player"].start()
+        wait_driving(30)
+        return "driving"
+
+    w.step("start the drive", start)
+    player = state["player"]
+
+    def from_car():
+        player.wait("road")
+        time.sleep(20)
+        screen = dump()
+        said = next((n.words for n in screen.nodes if n.words.startswith("Battery now")), "")
+        w.check("car" in said.lower(), f"the battery is not from the car: {said}")
+        return said
+
+    w.step("the battery comes from the car", from_car, stop_on_fail=False)
+
+    def low():
+        seen = None
+        while "charger" not in player.passed and not seen:
+            screen = dump()
+            seen = next((n.words for n in screen.nodes if re.match(r"(Arrive with only|Not enough battery|Down to)", n.words)), None)
+            time.sleep(2)
+        if not seen:
+            raise Failed("no low warning before the charger, though the car told 6%")
+        question(dump())
+        return f"warned: {seen}"
+
+    w.step("low arrival from the car's values", low, stop_on_fail=False)
+
+    def read():
+        player.wait("charging")
+        # The card of Read: its words are one description for TalkBack.
+        screen = wait_for("Fast charging", 60)
+        w.check(not any(re.fullmatch(r"\d+ kW", n.words) for n in screen.nodes), "a kW before Read")
+        tap("Read", True, screen)
+        return "a DC charge asks for Read, and Read was tapped"
+
+    w.step("a fast charge waits for Read", read, stop_on_fail=False)
+
+    def kw():
+        end = time.time() + 60
+        while time.time() < end:
+            screen = dump()
+            power = next((n.words for n in screen.nodes if re.fullmatch(r"\d+ kW", n.words)), None)
+            if power:
+                break
+            time.sleep(2)
+        else:
+            raise Failed("no kW within 60 s of Read")
+        w.check(power == "38 kW", f"the charge shows {power}, the car charges with 37.8 kW")
+        always = tap("Always", True, screen)
+        w.check(always, "no offer Always after Read")
+        return f"{power}; Always tapped" if always else power
+
+    w.step("the charge shows its kW, and Always", kw, stop_on_fail=False)
+
+    def rising():
+        player.wait("unplugged")
+        screen = dump()
+        now = w.battery_now(screen)
+        w.check(now is not None and now >= 25, f"the battery shows {now}% at the end of a charge to 31%")
+        return f"battery {now}% at the end of the charge"
+
+    w.step("the battery rises while it charges", rising, stop_on_fail=False)
+
+    def charge_end():
+        asked = None
+        while "destination" not in player.passed:
+            screen = dump()
+            asked = asked or next((n.words for n in screen.nodes if re.match(r"(Did you charge|Charged at)", n.words)), None)
+            question(screen)
+            time.sleep(3)
+        screen = dump()
+        now = w.battery_now(screen)
+        w.check(asked is None, f"the car told the charge, and still asked: {asked}")
+        w.check(now is not None and now >= 26, f"the battery shows {now}% at the destination, the car tells 28%")
+        return f"no question about the charge; battery {now}% at the destination"
+
+    w.step("the end of the charge is known without a question", charge_end, stop_on_fail=False)
+    player.stopped = True
+    end_drive_step(w)
+
+    def switch_on():
+        need_tap("Settings", 10, exact=True)
+        need_tap("Vehicle", 10)
+        screen = scroll_to("Read battery while charging", 30)
+        label = screen.find("Read battery while charging")
+        row = next((n for n in screen.nodes if n.checked and n.bounds[1] <= label.bounds[1] and label.bounds[3] <= n.bounds[3]), None)
+        w.check(row is not None, "the switch Read battery while charging is off after Always")
+        return "Read battery while charging is on"
+
+    w.step("Always turned on Read battery while charging", switch_on, stop_on_fail=False)
+
+
+FAKE_DONGLE = "Fake dongle (file)"
+
+
 def wait_quietly(text, seconds):
     try:
         wait_for(text, seconds)
@@ -1441,7 +1608,7 @@ def question(screen):
     return title
 
 
-JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive}
+JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "dongle": job_dongle}
 
 
 def main(job, out):
