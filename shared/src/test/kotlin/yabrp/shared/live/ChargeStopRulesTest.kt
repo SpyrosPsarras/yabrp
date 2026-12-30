@@ -735,4 +735,26 @@ class ChargeStopRulesTest {
         for (i in 0..10) t.feed(2200.0 + i * 5, 30.0 + i * 0.125, null, 90.0)
         assertEquals(41.0, t.status().stops.first().arrivalPercent, 1.5)
     }
+
+    /** Seed 157010: the first word about charging comes right after a wrong speed of the standing phone. */
+    @Test
+    fun `charging begins also after one wrong speed`() {
+        val t = atPlannedCharge()
+        for (s in 5..1_200 step 5) {
+            t.feed(1040.0 + s, 20.0, null, if (s == 600) 12.0 else 0.0)
+            if (s >= 600 && s % 60 == 0) t.feed(1041.0 + s, null, 19.0, charging = 1)
+            assertFalse(t.low(), "after $s s")
+        }
+        assertEquals(StopVisit.CHARGED, t.status().visits[1])
+    }
+
+    /** The same when it is the only word for a minute. */
+    @Test
+    fun `the first charging flag counts at once at the place of the stand`() {
+        val t = atPlannedCharge()
+        for (s in 5..300 step 5) t.feed(1040.0 + s, 20.0, null, 0.0)
+        t.feed(1345.0, 20.0, null, 12.0)
+        t.feed(1346.0, null, 19.0, charging = 1)
+        assertEquals(StopVisit.CHARGED, t.status().visits[1])
+    }
 }
