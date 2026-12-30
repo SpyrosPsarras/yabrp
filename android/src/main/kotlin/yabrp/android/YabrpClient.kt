@@ -155,13 +155,15 @@ class YabrpClient(private val server: String, private val code: String, private 
         }
         val (status, text) = try {
             val sent = CoroutineScope(network).async { send(path, body, timeoutMs, method, waiting, gzip) }
-            select<Pair<Int, String>?> { sent.onAwait { it }; waiting.gone.onAwait { null } } ?: throw ServerException(NETWORK_CHANGED, "The phone changed its network.\nAsk again.")
-        } catch (e: ServerException) {
-            if (e.message?.startsWith(SLOW_NETWORK) == true) timedOut.value = true
-            throw e
+            select<Pair<Int, String>?> { sent.onAwait { it }; waiting.gone.onAwait { null } } ?: throw networkChanged()
         } catch (e: CancellationException) {
             // Nobody waits for the answer any more, for example a plan that a new one replaced. It must not take the line from that one.
             waiting.connection?.disconnect()
+            throw e
+        } catch (e: Exception) {
+            // The new network closes the connection under the call. How the call fails then is chance, for Java also with a NullPointerException.
+            if (waiting.gone.isCompleted) throw networkChanged()
+            if (e is ServerException && e.message?.startsWith(SLOW_NETWORK) == true) timedOut.value = true
             throw e
         } finally {
             pending.remove(waiting)
@@ -214,6 +216,8 @@ class YabrpClient(private val server: String, private val code: String, private 
             connection.disconnect()
         }
     }
+
+    private fun networkChanged() = ServerException(NETWORK_CHANGED, "The phone changed its network.\nAsk again.")
 
     private fun unreachable() = ServerException("UNREACHABLE", "Cannot reach your server.\nCheck that it runs at ${name()}, and that this phone is on the right network.")
 
