@@ -1856,7 +1856,9 @@ def job_long(w):
 
 
 def job_charge_tap(w):
-    """Arrive low at a charger whose car tells nothing, tap Charging on the warning, and stand there 7 minutes: no red page comes back."""
+    """Arrive low at a charger whose car tells nothing, wait until its quiet time is over (the planned stay and 10 minutes), tap Charging on
+    the warning, and stand there 8 minutes more: no red page comes back. Before 9.1 the tap counted 5 minutes (LiveDriveTest, "a slow
+    charge that nobody sees")."""
     def setup():
         w.install(os.environ["WALK_NEW_APK"])
         fake_car(car_line(1, START_BATTERY, 20))
@@ -1879,7 +1881,7 @@ def job_charge_tap(w):
     # Down to 6% before the charger, as in the walk dongle, so that the arrival is low.
     put_rows(lambda: d.along(line[:mark + 1], 50, slow_end_m=200, tag="road"), lambda i, n: car_line(1, max(6.0, START_BATTERY - 6.0 * i / max(1, n * 0.7)), 60))
     # At the charger the car tells nothing: no state, so the dongle reads no value.
-    put_rows(lambda: (d.stand(4, "charger"), d.stand(11 * 60, "")), lambda i, n: "volts=13.5")
+    put_rows(lambda: (d.stand(4, "charger"), d.stand(24 * 60, "")), lambda i, n: "volts=13.5")
     d.save(os.path.join(w.out, "positions.csv"))
     with open(os.path.join(w.out, "car.txt"), "w") as f:
         f.write("\n".join(cars) + "\n")
@@ -1899,27 +1901,27 @@ def job_charge_tap(w):
     player = state["player"]
 
     def tap_charging():
-        player.wait("charger")
+        arrived = player.wait("charger")
+        # Without values the charge stop is quiet for its planned stay and 10 minutes. The tap comes after that, as in the test.
+        after = arrived + (charger.get("chargeMinutes", 0) + 10) * 60 + 60
+        while time.time() < after:
+            time.sleep(10)
         end = time.time() + 180
         while time.time() < end:
-            screen = dump()
-            node = screen.find("The car charges here", exact=True)
+            node = dump().find("The car charges here", exact=True)
             if node:
                 tap_xy(*node.centre)
                 state["tapped"] = time.time()
                 time.sleep(3)
-                return "the warning at the charger offered Charging, and the driver tapped it"
-            question_seen = next((n.words for n in screen.nodes if re.match(r"(Arrive with only|Not enough battery|Down to)", n.words)), None)
-            if question_seen and time.time() - player.passed["charger"] > 120:
-                break
-            time.sleep(2)
-        raise Failed("no warning with Charging at the charger in 3 minutes")
+                return f"{(state['tapped'] - arrived) / 60:.1f} min after the arrival the warning offered Charging, and the driver tapped it"
+            time.sleep(3)
+        raise Failed(f"no warning with Charging {(after - arrived) / 60:.0f} to {(after + 180 - arrived) / 60:.0f} min after the arrival at the charger")
 
     w.step("tap Charging on the warning at the charger", tap_charging)
 
     def quiet():
         seen, looks = None, 0
-        end = state["tapped"] + 7 * 60
+        end = state["tapped"] + 8 * 60
         while time.time() < end and not seen:
             screen = dump()
             looks += 1
@@ -1928,9 +1930,9 @@ def job_charge_tap(w):
         if seen:
             w.shot("red-page-while-it-charges")
             raise Failed(f"{(time.time() - state['tapped']) / 60:.1f} min after Charging, the warning came back: {seen}")
-        return f"no red page in 7 minutes after Charging ({looks} looks)"
+        return f"no red page in 8 minutes after Charging ({looks} looks)"
 
-    w.step("7 minutes at the charger after Charging: no red page", quiet, stop_on_fail=False)
+    w.step("8 minutes at the charger after Charging: no red page", quiet, stop_on_fail=False)
     player.stopped = True
     end_drive_step(w)
 

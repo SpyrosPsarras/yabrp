@@ -77,7 +77,7 @@ jobs:
   walk:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.job == 'long' && 55 || 25 }}
+    timeout-minutes: ${{ matrix.job == 'long' && 55 || matrix.job == 'charge-tap' && 35 || 25 }}
     strategy:
       fail-fast: false
       matrix:
