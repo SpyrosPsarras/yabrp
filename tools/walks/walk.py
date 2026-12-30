@@ -1075,7 +1075,7 @@ def walk_drive(w, player, events, state):
             time.sleep(2)
         raise Failed("not on the screen after 40 s: You have arrived" + (f"; questions: {'; '.join(asked)}" if asked else ""))
 
-    w.step("destination", destination)
+    w.step("destination", destination, stop_on_fail=False)
 
     def end():
         player.wait("end")
