@@ -533,9 +533,10 @@ class Walk:
             if p[0] == "seen":
                 seen = p[2]
             elif p[0] == "fix":
-                fixes.append((p[1], p[2], p[3], seen))
-        for (t0, la0, lo0, s0), (t1, la1, lo1, s1) in zip(fixes, fixes[1:]):
-            if s0 and s1 and t1 - t0 <= 6_000 and metres((la0, lo0), (la1, lo1)) > 5:
+                fixes.append((p[1], p[2], p[3], seen, p[4] if len(p) > 4 else None))
+        # Moving: the speed that the phone tells, because a car that stands has a few metres of GPS noise.
+        for (t0, la0, lo0, s0, v0), (t1, la1, lo1, s1, v1) in zip(fixes, fixes[1:]):
+            if s0 and s1 and t1 - t0 <= 6_000 and (v1 or 0) > 2 and metres((la0, lo0), (la1, lo1)) > 5:
                 if moving and t0 - moving[-1][1] <= 1_000:
                     moving[-1][1] = t1
                 else:
