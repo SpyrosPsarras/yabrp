@@ -171,7 +171,7 @@ data class Status(
     val androidKey: String? = null,
     /** The countries whose chargers are on their way for the first time. A plan that needs them waits. */
     val loading: List<LoadingCountry> = emptyList(),
-    /** The plans have speed cameras. An older server has none and does not say so. */
+    /** The plans can have speed cameras: the server has some, and shows them. An older server has none and does not say so. */
     val speedCameras: Boolean = false,
     /** The version whose fields of a plan request this server takes. 10 has month and avoidSinglePlug. An older one refuses a field that it does not know, and says nothing, which is 9. */
     val api: Int = 9,

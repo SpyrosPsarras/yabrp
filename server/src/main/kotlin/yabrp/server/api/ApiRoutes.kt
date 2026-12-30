@@ -45,6 +45,7 @@ import yabrp.server.google.PlaceSearch
 import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.google.withoutMessage
 import yabrp.server.places.Amenities
+import yabrp.server.places.SpeedCameras
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
@@ -150,7 +151,7 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetry: Telemetry, history: History, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant, saved: SavedPlaces, amenities: Amenities? = null, speedCameras: Boolean = false) {
+fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetry: Telemetry, history: History, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant, saved: SavedPlaces, amenities: Amenities? = null, speedCameras: SpeedCameras? = null) {
     suspend fun find(id: String?) = id?.let { withContext(Dispatchers.IO) { own.find(it) } }
     suspend fun RoutingContext.car() = find(call.parameters["id"]) ?: throw notFound("This car")
 
@@ -189,7 +190,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
             val (count, imported) = chargers.summary()
             val age = imported?.let { (Instant.now().epochSecond - it.epochSecond).coerceAtLeast(0) }
             val (store, stamp) = withContext(Dispatchers.IO) { saved.version() }
-            call.respond(Status(VERSION, sourcesName, count, age, androidKey, (near as? RoadChargers)?.loading().orEmpty(), speedCameras, api = 10, savedStore = store, savedStamp = stamp))
+            call.respond(Status(VERSION, sourcesName, count, age, androidKey, (near as? RoadChargers)?.loading().orEmpty(), speedCameras?.any() == true, api = 10, savedStore = store, savedStamp = stamp))
         }
         // The own cars come first.
         get("/vehicles/catalogue") { tagged(withContext(Dispatchers.IO) { own.all() }.map { summary(it, true) } + catalogue.map { summary(it, false) }) }

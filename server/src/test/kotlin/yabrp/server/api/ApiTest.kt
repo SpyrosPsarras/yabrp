@@ -162,6 +162,19 @@ class ApiTest {
         files.publish(PLACE_FILES, "NO", writePlaces("NO", listOf(OsmPlace(PlaceKind.CAFE, halfWay.lat + 0.001, halfWay.lon), camera)))
         application { module(database, fake, externalSources(database, fake), 1.minutes, amenities = Amenities(files), cameras = SpeedCameras(files)) }
         assertTrue(client.get("/api/v1/status").read<Status>().speedCameras)
+        // The setting without a camera of a known direction is a server that shows none.
+        val none = FileStore(dir.resolve("none"), listOf(PLACE_FILES))
+        suspend fun told(): Boolean {
+            var told = false
+            testApplication {
+                application { module(database, fake, externalSources(database, fake), cameras = SpeedCameras(none)) }
+                told = client.get("/api/v1/status").read<Status>().speedCameras
+            }
+            return told
+        }
+        assertEquals(false, told(), "no place file")
+        none.publish(PLACE_FILES, "NO", writePlaces("NO", listOf(camera.copy(heading = null))))
+        assertEquals(false, told(), "only a camera whose direction nobody knows")
         val line = yabrp.shared.geo.encodePolyline(listOf(halfWay))
         val found = post("/chargers", """{"vehicleId":"vw-e-golf-2019","line":${Json.encodeToString(line)}}""").read<List<FoundCharger>>().single()
         assertEquals(listOf("food" to 110), found.charger.near.map { it.kind to it.metres })

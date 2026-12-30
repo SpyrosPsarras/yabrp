@@ -54,6 +54,11 @@ class SpeedCameras(private val store: FileStore) {
         }.groupBy { cell(it.at.lat, it.at.lon) })
     }!!.second
 
+    /** Whether there is any camera that a plan can have. */
+    suspend fun any(): Boolean = withContext(Dispatchers.Default) {
+        store.all.any { it.entry.kind == PLACE_FILES.name && it.entry.country in CAMERA_COUNTRIES && cells(it).isNotEmpty() }
+    }
+
     /** The cameras that measure the cars on this [line], in its order. */
     fun on(line: List<LatLon>): List<SpeedCamera> {
         val all = store.all.filter { it.entry.kind == PLACE_FILES.name }.map(::cells)

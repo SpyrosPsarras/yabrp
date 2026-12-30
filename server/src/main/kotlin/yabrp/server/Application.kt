@@ -224,7 +224,7 @@ fun Application.module(
         get("/healthz") { call.respond(Health("ok")) }
         apiRoutes(
             plans, cars, own, telemetry, history, sources.places, ChargerStore(database), chargers, sources.routes, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"),
-            code, behindProxy, metrics, timeLimit, if (sourcesName == "google") null else LinkStore(database), clock, SavedPlaces(database) { clock().toEpochMilli() }, amenities, speedCameras = cameras != null,
+            code, behindProxy, metrics, timeLimit, if (sourcesName == "google") null else LinkStore(database), clock, SavedPlaces(database) { clock().toEpochMilli() }, amenities, speedCameras = cameras,
         )
         abrpRoutes(telemetry, { token -> code == null || code.matches(token) || sending?.matches(token) == true }, behindProxy, metrics)
         metricsPort(env)?.let { localPort(it) { get("/metrics") { call.respondText(metrics.text(ChargerStore(database))) } } }

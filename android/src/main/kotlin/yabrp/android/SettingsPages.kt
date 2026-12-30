@@ -321,7 +321,7 @@ private const val NO_LIMIT = 160
 /** docs/speed-cameras.md has the law of each country. */
 const val SPEED_CAMERAS = "A sign and a short sound 500 m before a fixed speed camera. Only in Norway and Sweden: in Germany, France and Switzerland it is forbidden, and other countries are not checked. The cameras come from OpenStreetMap."
 
-private const val CAMERAS_OFF = "To switch them on, your server needs YABRP_SPEED_CAMERAS=1 and YABRP_AMENITIES=1, and a restart.\n\n"
+private const val CAMERAS_OFF = "To switch them on, your server needs YABRP_SPEED_CAMERAS=1 and YABRP_AMENITIES=1, a restart, and time to load the map.\n\n"
 
 /** The test sources refuse to avoid tolls and motorways. */
 private val AppState.canAvoid get() = status?.sources == "google"
