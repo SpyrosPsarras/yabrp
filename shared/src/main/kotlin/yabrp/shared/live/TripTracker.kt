@@ -376,7 +376,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         }
         val open = stops.open
         if (position != null) move(position, sample.speed)
-        stops.tell(utc, sample.isCharging?.let { it == 1 }, sample.isParked?.let { it == 1 }, sample.speed)
+        stops.tell(utc, sample.isCharging?.let { it == 1 }, sample.isParked?.let { it == 1 }, sample.speed, byDriver = sample.source == "manual")
         val typed = battery != null && sample.source == "manual"
         if (battery != null && !typed) carTells = true
         // The model says what the battery does on the road, so the state of the car comes first.
