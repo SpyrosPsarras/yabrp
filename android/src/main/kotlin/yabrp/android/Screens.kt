@@ -801,6 +801,9 @@ private fun NavigateButton(state: AppState, live: DriveState, model: Model) {
 
 // ---- One stop
 
+/** A meal, as a stay that the user can change on the new stop. */
+private const val EAT_MINUTES = 45
+
 private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage {
     val stops = state.shownStops
     val stop = stops.getOrNull(state.chosenStop) ?: return planPage(state, Drive(), live, model, PageStack())
@@ -866,7 +869,9 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                 val wish = at?.let { state.stops[it]?.wish } ?: StopWish()
                 StopWishes(wish, own != null, stop, time?.second) { change -> model.wish(i, change) }
                 if (own == null) ChargeNearChoice(stop, wish) { change -> model.wish(i, change) }
+                val food = own?.near?.firstOrNull { it.kind == "food" && it.lat != null }
                 if (own != null) ListBox(listOfNotNull(
+                    if (food != null) ({ Item(R.drawable.ic_utensils, "Eat here", second = "${food.name ?: "Food"} · ${food.metres} m · $EAT_MINUTES min") { model.eatNear(i, food, EAT_MINUTES); model.back() } }) else null,
                     { Item(R.drawable.ic_replace, "Use another charger here") { model.openReplace(i) } },
                     { Item(R.drawable.ic_ban, "Never use this charger", end = null) { model.exclude(own) } },
                     if (at != null) ({ Item(R.drawable.ic_trash_2, "Take it out of the trip", end = null) { model.removeStop(at); model.back() } }) else null,

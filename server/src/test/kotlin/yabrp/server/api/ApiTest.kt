@@ -45,7 +45,6 @@ import yabrp.server.places.OsmPlace
 import yabrp.server.places.PLACE_FILES
 import yabrp.server.places.PlaceKind
 import yabrp.server.places.writePlaces
-import yabrp.shared.plan.Amenity
 import yabrp.shared.api.ApiError
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.Network
@@ -153,9 +152,9 @@ class ApiTest {
         application { module(database, fake, externalSources(database, fake), 1.minutes, amenities = Amenities(files), cameras = SpeedCameras(files)) }
         val line = yabrp.shared.geo.encodePolyline(listOf(halfWay))
         val found = post("/chargers", """{"vehicleId":"vw-e-golf-2019","line":${Json.encodeToString(line)}}""").read<List<FoundCharger>>().single()
-        assertEquals(listOf(Amenity("food", 110)), found.charger.near)
+        assertEquals(listOf("food" to 110), found.charger.near.map { it.kind to it.metres })
         val plan = post("/plans", trip(start = 65)).read<PlanResponse>().plan
-        assertEquals(listOf(Amenity("food", 110)), plan.stops.single { it.charger != null }.charger!!.near)
+        assertEquals(listOf("food" to 110), plan.stops.single { it.charger != null }.charger!!.near.map { it.kind to it.metres })
         assertContains(plan.sources, Amenities.CREDIT)
         assertEquals(road[0].lat, plan.cameras.single().lat, 1e-5)
         assertContains(plan.sources, SpeedCameras.CREDIT)

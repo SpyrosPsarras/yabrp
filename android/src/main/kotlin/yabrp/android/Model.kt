@@ -26,6 +26,7 @@ import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.nearest
+import yabrp.shared.plan.Amenity
 import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.car.CarSettings
@@ -833,6 +834,14 @@ class Model(
             new.wish.empty && stop.kind == StopKind.CHARGER -> copy(stops = stops.filterIndexed { i, _ -> i != at })
             else -> copy(stops = stops.mapIndexed { i, old -> if (i == at) new else old })
         }
+    }
+
+    /** A stop of its own at the place to eat beside the charger of stop [index], for [minutes]. The car charges at that charger meanwhile. */
+    fun eatNear(index: Int, food: Amenity, minutes: Int) = set {
+        val charger = shownStops.getOrNull(index)?.charger ?: return@set this
+        val place = Place(food.name ?: "Food", food.lat ?: return@set this, food.lon, wish = StopWish(stay = minutes, chargeNear = ChargeNear(charger.id, charger.plug)))
+        val at = placeOf(index)
+        copy(stops = stops.toMutableList().apply { if (at != null) set(at, place) else add(slot(index), place) })
     }
 
     /** The same for the place [at] of the trip, before there is a plan. */

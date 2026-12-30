@@ -17,6 +17,7 @@ import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.decodePolyline
+import yabrp.shared.plan.Amenity
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.Preferences
 import yabrp.shared.api.VehicleSummary
@@ -308,6 +309,19 @@ class ModelTest {
         model.waitFor()
         assertEquals(listOf(false, true, false), request().stops.map { it.chargeHere })
         assertEquals("the form keeps only the user's places", 2, model.state.value.stops.size)
+    }
+
+    @Test
+    fun `eat here is a stop of its own beside the charger, and the car charges there during the meal`() {
+        val model = ready()
+        model.plan()
+        model.waitFor()
+        model.eatNear(1, Amenity("food", 120, "Kafé", 60.791, 11.071), 45)
+        model.plan()
+        model.waitFor()
+        val stops = request().stops
+        assertEquals(3, stops.size)
+        assertEquals(listOf<Any?>("Kafé", 60.791, 11.071, 45.0, false, CHARGER.id), stops[1].run { listOf(label, lat, lon, stayMinutes, chargeHere, chargeNear?.chargerId) })
     }
 
     @Test

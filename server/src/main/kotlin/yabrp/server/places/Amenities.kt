@@ -30,13 +30,13 @@ private val SHOWN = mapOf(
 
 /** Food, toilets, shops and playgrounds near chargers, from the place files in the [store]. */
 class Amenities(private val store: FileStore) {
-    private class Spot(val kind: String, val at: LatLon)
+    private class Spot(val kind: String, val at: LatLon, val name: String?)
 
     /** By cell of [CELL_DEG] degrees. */
     private val read = ConcurrentHashMap<String, Pair<StoredFile, Map<Long, List<Spot>>>>()
 
     private fun cells(file: StoredFile) = read.compute(file.entry.country) { country, old ->
-        old?.takeIf { it.first === file } ?: (file to readPlaces(file.bytes, country).mapNotNull { place -> SHOWN[place.kind]?.let { Spot(it, LatLon(place.lat, place.lon)) } }.groupBy { cell(it.at.lat, it.at.lon) })
+        old?.takeIf { it.first === file } ?: (file to readPlaces(file.bytes, country).mapNotNull { place -> SHOWN[place.kind]?.let { Spot(it, LatLon(place.lat, place.lon), place.name) } }.groupBy { cell(it.at.lat, it.at.lon) })
     }!!.second
 
     /** The nearest place of each kind within [WALK_M], the nearest first. */
@@ -45,17 +45,17 @@ class Amenities(private val store: FileStore) {
         if (files.isEmpty()) return emptyList()
         val dLat = WALK_M / METRES_PER_DEGREE
         val dLon = dLat / cos(here.lat / 180 * PI).coerceAtLeast(0.01)
-        val best = HashMap<String, Double>()
+        val best = HashMap<String, Pair<Double, Spot>>()
         for (file in files) {
             val cells = cells(file)
             for (lat in cellOf(here.lat - dLat)..cellOf(here.lat + dLat)) for (lon in cellOf(here.lon - dLon)..cellOf(here.lon + dLon)) {
                 for (spot in cells[key(lat, lon)].orEmpty()) {
                     val metres = distanceM(here, spot.at)
-                    if (metres <= WALK_M && metres < (best[spot.kind] ?: Double.MAX_VALUE)) best[spot.kind] = metres
+                    if (metres <= WALK_M && metres < (best[spot.kind]?.first ?: Double.MAX_VALUE)) best[spot.kind] = metres to spot
                 }
             }
         }
-        return best.entries.sortedBy { it.value }.map { Amenity(it.key, (it.value / 10).roundToInt() * 10) }
+        return best.values.sortedBy { it.first }.map { (metres, spot) -> Amenity(spot.kind, (metres / 10).roundToInt() * 10, spot.name, spot.at.lat, spot.at.lon) }
     }
 
     /** Every charger of the plan and of its alternatives with what is near it, and the credit when there is any. */

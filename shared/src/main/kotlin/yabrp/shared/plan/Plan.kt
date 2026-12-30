@@ -175,10 +175,10 @@ data class PlanCharger(
 
 /**
  * The nearest place of one [kind] within a short walk, [metres] in a straight line. The kinds are "food", "toilets", "shop" and
- * "playground". A newer server can have more, so a text and not an enum.
+ * "playground". A newer server can have more, so a text and not an enum. An older one sends no position.
  */
 @Serializable
-data class Amenity(val kind: String, val metres: Int)
+data class Amenity(val kind: String, val metres: Int, val name: String? = null, val lat: Double? = null, val lon: Double? = null)
 
 /** What the source knew at [atMs] about [known] plugs. Those that are neither free nor broken are in use. */
 @Serializable
