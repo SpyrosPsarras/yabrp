@@ -96,7 +96,7 @@ fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): Sheet
     // On a ferry, at the end and before the first position there is no next stop to count down to.
     live.status == null || live.aboard != null || live.arrived || live.ahead.isEmpty() -> SheetPage(
         "drive", first = Stand.LOW,
-        head = { Between { Text(driveTitle(live), color = LocalColours.current.text, style = Type.title); if (live.demo) Badge("Demo") } },
+        head = { Between { Text(driveTitle(live), color = LocalColours.current.text, style = Type.title); if (live.demo) DemoBadge() } },
         summary = { Trouble(live); DriveFacts(live) },
         body = { Rest(live, sound, model) },
     )
@@ -135,7 +135,7 @@ private fun OnTheWay(live: DriveState) = SmallScreen { Column(Modifier.fillMaxWi
             Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
             // The card has the name when the charger is near. Then its plugs are here.
             Text(live.goal()?.stop?.charger?.let(::plugsAndPower) ?: stop.charger?.network?.takeIf { !stop.chargesNear } ?: stop.name.substringBefore(','), Modifier.weight(1f), c.text, style = if (LocalColumnRoom.current == null) HEAD else HEAD.copy(fontSize = 19.sp, lineHeight = 26.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (live.demo) Badge("Demo")
+            if (live.demo) DemoBadge()
             Sign(R.drawable.ic_battery_medium, if (live.low != null) c.bad else c.text, 28.dp, "Battery on arrival")
             // A number is never broken. The name before it gets shorter.
             Text(percent(next.arrivalPercent), color = if (live.low != null) c.bad else c.text, style = ROW, maxLines = 1, softWrap = false)
@@ -296,7 +296,7 @@ private fun questionPage(live: DriveState): SheetPage {
             Row(Modifier.semantics { heading(); liveRegion = LiveRegionMode.Assertive }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Sign(if (low) R.drawable.ic_triangle_alert else if (offer != null && offer.savedMinutes < 0) R.drawable.ic_route else R.drawable.ic_clock, if (low) c.bad else c.accent, 28.dp)
                 Text(questionTitle(live), Modifier.weight(1f), c.text, style = HEAD)
-                if (live.demo) Badge("Demo")
+                if (live.demo) DemoBadge()
             }
         },
         summary = {
@@ -305,7 +305,7 @@ private fun questionPage(live: DriveState): SheetPage {
                 if (live.seeking) {
                     Text("Looking for a charger", color = c.text, style = Type.text)
                     LinearProgressIndicator(Modifier.fillMaxWidth(), c.accent, c.control)
-                } else live.status?.let { Text(offlineAdvice(live.plan!!.plan, it), color = c.text, style = Type.text) }
+                } else live.noOffer?.let { Text(noOfferText(it), color = c.text, style = Type.text) }
             } else {
                 Change(offer.added, offer.removed)
                 val next = offer.response.plan.stops.getOrNull(1)
@@ -314,7 +314,7 @@ private fun questionPage(live: DriveState): SheetPage {
                 note?.let { Text("$it.", color = c.text, style = Type.small) }
             }
             if (low) UrgencyLine(live)
-            if (low && (offer != null || live.seeking)) live.slowerText()?.let { Slower("Or: ${it.replaceFirstChar(Char::lowercase)}") }
+            if (low) live.slowerText()?.let { Slower(if (offer != null || live.seeking) "Or: ${it.replaceFirstChar(Char::lowercase)}" else it) }
         },
         foot = {
             val driving = LocalContext.current.driving
@@ -373,7 +373,7 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Sign(R.drawable.ic_zap, c.charge, 28.dp)
                 Text(if (live.charging) "Charging" else driveTitle(live), Modifier.weight(1f).semantics { heading() }, c.text, style = Type.title)
-                if (live.demo) Badge("Demo")
+                if (live.demo) DemoBadge()
             }
         },
         summary = {

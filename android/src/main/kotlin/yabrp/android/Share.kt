@@ -35,14 +35,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
-import yabrp.android.drive.AT_STOP_M
 import yabrp.android.drive.CardText
 import yabrp.android.drive.DriveState
 import yabrp.android.drive.askThenDrive
-import yabrp.android.drive.atCharger
 import yabrp.android.drive.driveGoal
 import yabrp.android.drive.driving
 import yabrp.android.drive.legs
+import yabrp.shared.api.StopVisit
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import yabrp.shared.plan.Preferences
@@ -69,8 +68,8 @@ fun mapsLink(stops: List<PlanStop>, wishes: Preferences, from: PlanStop? = null,
 /** "3 stops", or what happens when Google does not take all of them. */
 fun stopsText(count: Int, most: Int) = if (count > most) "First $most of $count stops" else if (count == 1) "1 stop" else "$count stops"
 
-/** The stops that are left. The one where the car charges now is behind it for Google. */
-val DriveState.stopsLeft: List<PlanStop> get() = plan?.plan?.stops.orEmpty().let { stops -> ahead.drop(if (atCharger) 1 else 0).mapNotNull { stops.getOrNull(it.index) } }
+/** The stops that are left. A charger stays until its charge is known or the driver goes on, because a red light can be near it too. */
+val DriveState.stopsLeft: List<PlanStop> get() = plan?.plan?.stops.orEmpty().let { stops -> ahead.filter { status?.visits?.get(it.index) != StopVisit.CHARGED }.mapNotNull { stops.getOrNull(it.index) } }
 
 /** Google Maps leads to other stops than yabrp counts with: the plan changed, or the last one that Google took is reached. */
 fun DriveState.leavesMaps(handed: List<LatLon>): Boolean {
@@ -80,9 +79,8 @@ fun DriveState.leavesMaps(handed: List<LatLon>): Boolean {
         val on = handed.dropWhile { distanceM(it, places.first()) > SAME_M }
         return on.isEmpty() || on.size > places.size || on.zip(places).any { (a, b) -> distanceM(a, b) > SAME_M }
     }
-    val left = ahead.mapNotNull { plan!!.plan.stops.getOrNull(it.index) }
-    // Google did not get the charger where the car stood then.
-    return other(left) && !((ahead.firstOrNull()?.distanceM ?: 0.0) < AT_STOP_M && left.size > 1 && !other(left.drop(1)))
+    // A charger that was done when Google got the stops is not in them, and not in these either.
+    return other(stopsLeft)
 }
 
 private const val SAME_M = 50.0

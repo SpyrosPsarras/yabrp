@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import yabrp.android.NETWORK_CHANGED
 import yabrp.android.SLOW_NETWORK
 import yabrp.android.ServerException
@@ -41,6 +42,7 @@ import yabrp.shared.plan.Stop
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.atan2
 
@@ -68,6 +70,9 @@ private const val NEAR_CHARGER_M = 3_000.0
 
 /** After a failed call to the server. */
 private const val AGAIN_S = 60.0
+
+/** Before a new road the samples that wait get this long, also when a send is on its way. The road comes first, the rest goes later. */
+private const val SAMPLES_FIRST_MS = 5_000L
 
 /** The road service was at its limit when the guess came, so not so often. */
 private const val GUESS_S = 120.0
@@ -115,6 +120,9 @@ data class Offer(
     val changesNothing get() = added.isEmpty() && removed.isEmpty() && abs(savedMinutes) < WORTH_MINUTES
 }
 
+/** Why a warning has no offer, after the last answer. */
+enum class NoOffer { OFFLINE, SLOW, SAME, NO_CHARGER, SERVER }
+
 data class DriveState(
     /** The plan that the car follows. Null without a trip. */
     val plan: PlanResponse? = null,
@@ -158,6 +166,8 @@ data class DriveState(
     val unseenInstead: Boolean = false,
     /** Only with a low battery. */
     val urgency: Urgency? = null,
+    /** Why the warning has no offer. Null when nothing is known. */
+    val noOffer: NoOffer? = null,
 ) {
     val running get() = plan != null
 
@@ -246,27 +256,35 @@ class LiveDrive(
         lesson = Lesson()
     }
 
-    fun start(response: PlanResponse, demo: Boolean = false) {
+    /** The battery that the driver typed, while no value of the car came after it. */
+    var typedSample: LiveSample? = null
+        private set
+
+    /** A [kept] drive goes on where Android ended the app, with what it knew. */
+    fun start(response: PlanResponse, demo: Boolean = false, kept: KeptDrive? = null) {
         teach()
         if (response.plan.profile == null || response.plan.status != PlanStatus.OK) {
             mutable.value = DriveState(message = "yabrp has no road for this plan, so it cannot follow it. Plan the trip again.")
             return
         }
         time = 0.0
-        againAt = 0.0
         tookAt = Double.NEGATIVE_INFINITY
+        tookRoadAt = Double.NEGATIVE_INFINITY
         mayHaveCharged = false
         refused = 0
         wake()
         // In a demo the clock of the car runs faster than that of the server.
         answerS = FIRST_ANSWER_S * if (demo) DEMO_ANSWER_TIMES else 1
         fixTime = now()
-        follow(response)
-        mutable.value = DriveState(response, demo, toRoad = true)
+        follow(response, kept)
+        mutable.value = DriveState(response, demo, toRoad = true, passed = kept?.passed ?: 0, message = GOES_ON.takeIf { kept != null })
+        typedSample = kept?.typed?.takeIf { it.soc != null && tracker!!.add(it) }
+        if (typedSample != null) mutable.update { it.copy(typed = true) }
     }
 
-    private fun follow(response: PlanResponse) {
-        tracker = TripTracker(response.plan)
+    private fun follow(response: PlanResponse, kept: KeptDrive? = null) {
+        // After the end of the app the tracker knows only what the phone kept, as on the server after a restart.
+        tracker = TripTracker(response.plan, kept?.correction ?: response.plan.correction, if (kept == null) emptyMap() else null).also { kept?.visits?.let(it::take) }
         profile = response.plan.profile
         profileVersion = 0
         forecast = forecastChange(null, null)
@@ -302,6 +320,7 @@ class LiveDrive(
         time = sample.utc ?: time
         sample.speed?.let { speed -> mutable.update { it.copy(speedKmh = speed) } }
         if (sample.soc != null) mutable.update { it.copy(typed = sample.source == "manual") }
+        if (sample.soc != null) typedSample = sample.takeIf { it.source == "manual" }
         if (sample.soc != null) mayHaveCharged = false else if (state.atCharger) mayHaveCharged = true
         val lowest = min(sample.soc ?: 100.0, if (state.atCharger) lowestSoc else 100.0)
         if (sample.soc != null) lowestSoc = lowest
@@ -312,6 +331,7 @@ class LiveDrive(
             fixTime = time
             val here = LatLon(lat, lon)
             state.position?.takeIf { distanceM(it, here) > 10 }?.let { heading = Math.toDegrees(atan2(eastM(it, here), northM(it, here))) }
+            turns(here)
             mutable.update { it.copy(position = here, headingDeg = heading, noGps = false, toRoad = it.toRoad && it.plan?.plan?.let { plan -> onRoad(plan, here) } == false) }
         }
         refresh()
@@ -360,7 +380,6 @@ class LiveDrive(
         }
         if (refused > 0 && !now.guess && !status.offRoute && status.distanceM > refusedAtM + 1_000) {
             refused = 0
-            againAt = 0.0
             mutable.update { it.copy(noRoad = 0) }
         }
         // Who drives past the charger looks for it, so the road back comes by itself.
@@ -372,7 +391,8 @@ class LiveDrive(
         if (now.offer.let { it != null && (status.distanceM > it.fromM + OLD_OFFER_M || status.distanceM > it.untilM) }) {
             asked -= notice.key
             thinkS = min(thinkS * 2, LONGEST_THINK_S)
-            mutable.update { it.copy(offer = null) }
+            // The server said that the plan stays as it is.
+            mutable.update { it.copy(offer = null, noOffer = NoOffer.SAME.takeIf { _ -> now.offer!!.changesNothing }) }
         }
         if (notice.kind == NoticeKind.SURPLUS && nothingNew?.let { (since, more) -> time - since < SURPLUS_AGAIN_S && abs(status.more - more) < SURPLUS_POINTS } == true) return
         if (time >= max(asked[notice.key] ?: 0.0, warningPauses.nextAt(notice.kind, situation()))) seek(notice.kind, if (notice.kind == NoticeKind.SURPLUS) PlanWhy.SURPLUS else PlanWhy.LOW, notice.key)
@@ -465,16 +485,20 @@ class LiveDrive(
         scope.launch {
             var message: String? = null
             var failed = false
+            var none: NoOffer? = null
             val offer = try {
                 // Near the last charger there is no time for a long look ahead.
                 val answer = planAhead(plan, if ((old.urgency?.level ?: 0) > 0) THINK_S else thinkS, fromHere = now, why = why, wish = wish)
                 val problem = answer?.let { problem(it.response.plan) }
                 if (problem != null && kind == null) message = "${problem.second} The old plan stays."
                 if (answer == null && kind == null) message = TOO_LATE
+                // Too late for the car twice: the answer was slow.
+                none = if (answer == null) NoOffer.SLOW else if (answer.response.plan.status == PlanStatus.ERROR) NoOffer.SERVER else if (problem != null) NoOffer.NO_CHARGER else null
                 if (answer != null && problem == null) offer(plan.plan, answer, kind, wish) else null
             } catch (e: ServerException) {
                 if (kind == null) message = if (e.code == "UNREACHABLE") "${if (e.message?.startsWith(SLOW_NETWORK) == true) SLOW_NETWORK else "No connection to your server."} The old plan stays." else e.message
                 failed = true
+                none = if (e.code != "UNREACHABLE" && e.code != NETWORK_CHANGED) NoOffer.SERVER else if (e.message?.startsWith(SLOW_NETWORK) == true) NoOffer.SLOW else NoOffer.OFFLINE
                 null
             }
             // No plan works from here, or none that changes anything for the driver. A few minutes later one may, and later still when
@@ -497,7 +521,7 @@ class LiveDrive(
                 return@launch take(offer)
             }
             if (kind == NoticeKind.SURPLUS) nothingNew = if (good) null else time to old.status.more
-            mutable.update { it.copy(seeking = false, offer = if (good) offer else it.offer, message = message ?: it.message) }
+            mutable.update { it.copy(seeking = false, offer = if (good) offer else it.offer, message = message ?: it.message, noOffer = if (kind == null) it.noOffer else none) }
             // More battery than planned is no question when nothing gets faster.
             if (kind == NoticeKind.SURPLUS && offer != null && !good) ignore() else refresh()
         }
@@ -518,28 +542,44 @@ class LiveDrive(
     fun reroute(why: PlanWhy = PlanWhy.OFF_ROAD) {
         val old = state.value
         val plan = old.plan ?: return
-        if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < max(againAt, roadPauses.nextAt(ROAD, situation()))) return
+        if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < roadPauses.nextAt(ROAD, situation())) return
+        if (time < failedUntil) return
+        if (time < tookRoadAt + NEXT_ROAD_S && !turned && old.status.let { it.offRoute || old.guess || it.distanceM < FOLLOWED_M }) return
         mutable.update { it.copy(rerouting = true) }
         val before = networks
         scope.launch {
+            var failed = false
             val response = try {
                 // The first time it asks once more, because the car has gone on. After that the server has said all it knows.
                 planAhead(plan, tries = if (refused == 0) 2 else 1, fromHere = nearCharger(plan, old.status) != null, why = why) { request -> nearCharger(plan, old.status)?.let { request.copy(via = it) } ?: request }?.response?.takeIf { problem(it.plan) == null && !it.plan.estimated }
-            } catch (e: ServerException) {
-                if (e.code == "UNREACHABLE" || e.code == NETWORK_CHANGED) unreachable = true
+            } catch (_: ServerException) {
+                // Cut, timed out, unreachable, another network or an error: no whole answer, so no refusal either.
+                unreachable = true
+                failed = true
                 null
             }
             // A real road instead of a guess must not wait long. A road that the car took and then left is no refusal: the driver needs the
-            // next one. What failed between two networks goes out again at once.
+            // next one. A call that failed asks again after 10, 20, 40, then every 60 s, and at once with a network or another call that comes through.
+            if (failed) {
+                failedUntil = if (networks != before) 0.0 else time + min(FAILED_S * 2.0.pow(fails++), MOST_FAILED_S)
+                return@launch mutable.update { it.copy(rerouting = false) }
+            }
+            fails = 0
             when {
-                response == null && networks != before -> againAt = 0.0
-                plan.plan.estimated -> againAt = time + GUESS_S
+                // The caps of a moving car hold here too.
+                plan.plan.estimated -> roadPauses.missed(ROAD, time, situation(), GUESS_S)
                 response != null -> roadPauses.wake()
                 else -> roadPauses.missed(ROAD, time, situation())
             }
             refused = if (response == null) refused + 1 else 0
             refusedAtM = if (response != null && state.value.plan === plan) 0.0 else old.status.distanceM
-            if (response != null && state.value.plan === plan) adopt(response)
+            if (response != null && state.value.plan === plan) {
+                adopt(response)
+                tookRoadAt = time
+                tookHeading = heading
+                turnFrom = null
+                turned = false
+            }
             mutable.update { it.copy(rerouting = false, noRoad = refused) }
         }
     }
@@ -567,8 +607,6 @@ class LiveDrive(
     /** Up to where on the line of the plan the turns may go. */
     val lineEndM get() = tracker?.lineEndM
 
-    private var againAt = 0.0
-
     /** Before the same question goes out again: one for the warnings, one for a new road. */
     private val warningPauses = Pauses()
     /** A car that drives without turns ahead waits at most 90 s or 2 km for its next road. An answer is about 28 KB. */
@@ -587,10 +625,16 @@ class LiveDrive(
     /** Goes up with each network that comes. */
     private var networks = 0
 
+    /** A new road that failed without an answer of the server, and until when the next one waits. */
+    private var fails = 0
+    private var failedUntil = 0.0
+
     /** A tap of the driver: the next question goes out at once. */
     fun wake() {
         warningPauses.wake()
         roadPauses.wake()
+        fails = 0
+        failedUntil = 0.0
     }
 
     /**
@@ -600,7 +644,6 @@ class LiveDrive(
     fun online() {
         networks++
         wake()
-        againAt = 0.0
         asked.entries.removeAll { it.value != Double.MAX_VALUE }
         refresh()
     }
@@ -618,7 +661,9 @@ class LiveDrive(
         follow(response)
         mutable.update { DriveState(response, it.demo, position = it.position, typed = it.typed, speedKmh = it.speedKmh, replanning = it.replanning, rerouting = it.rerouting, headingDeg = it.headingDeg, toRoad = !response.plan.startsOnShip && !onRoad(response.plan, here)) }
         // The plan starts at this battery %. Only a value of the car may count as live.
-        tracker?.add(LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon, source = if (old.typed) "manual" else null))
+        val first = LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon, source = if (old.typed) "manual" else null)
+        tracker?.add(first)
+        typedSample = first.takeIf { old.typed }
         refresh()
         onPlan(response)
     }
@@ -711,6 +756,11 @@ class LiveDrive(
             val ahead = if (fromHere || status.offRoute || status.pastChargeStop || lostRoad(old)) 0.0 else leadM(old.speedKmh, answerS, thinkS)
             val heading = heading.takeIf { ahead == 0.0 && (old.speedKmh ?: 0.0) >= STANDS_KMH }
             val response = plan(plan, status, here, why) { request -> wish(request.copy(aheadM = ahead, headingDeg = heading)) }
+            // A call came through, so the network is back for the one that failed.
+            if (unreachable) {
+                unreachable = false
+                scope.launch { online() }
+            }
             // Never below the first guess: one fast answer said nothing about the next one, and a slow line would then answer too late.
             answerS = max(FIRST_ANSWER_S * if (old.demo) DEMO_ANSWER_TIMES else 1, time - since)
             val now = state.value
@@ -731,6 +781,21 @@ class LiveDrive(
 
     private var thinkS = THINK_S
     private var heading: Double? = null
+
+    /**
+     * A new road that the car took and left again is no refusal, but the next one waits [NEXT_ROAD_S], or a car beside the road asks every
+     * few seconds. Not when the car followed the new road, or turned into another one: more than [TURNED_DEG] from the heading then, for [TURNED_M].
+     */
+    private var tookRoadAt = Double.NEGATIVE_INFINITY
+    private var tookHeading: Double? = null
+    private var turnFrom: LatLon? = null
+    private var turned = false
+
+    private fun turns(here: LatLon) {
+        val (now, then) = (heading ?: return) to (tookHeading ?: return)
+        if (abs((now - then + 540) % 360 - 180) <= TURNED_DEG) turnFrom = null
+        else if (distanceM(turnFrom ?: here.also { turnFrom = it }, here) >= TURNED_M) turned = true
+    }
 
     /** Beside the road of the plan, but not yet the kilometre of [LiveStatus.offRoute]. */
     private fun lostRoad(now: DriveState) = now.rerouting
@@ -782,7 +847,7 @@ class LiveDrive(
         val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
         // The samples that wait go first, or the server's trip, which is at the replan then, drops them from its history. A forecast in
         // the answer comes again with the next call.
-        state.value.let { outbox.send(client(), profileVersion, now(), force = true, it.status?.visits.orEmpty(), it.plan?.id) }
+        withTimeoutOrNull(SAMPLES_FIRST_MS) { state.value.let { outbox.send(client(), profileVersion, now(), force = true, it.status?.visits.orEmpty(), it.plan?.id) } }
         try {
             // The old network took the first question with it. The new one gets it again at once, not after the pause of a failure. A drive that ended meanwhile asks nothing.
             return try { client().replan(old.id, asked, why) } catch (e: ServerException) { if (e.code == NETWORK_CHANGED && state.value.plan === old) client().replan(old.id, asked, why) else throw e }
@@ -824,6 +889,13 @@ class LiveDrive(
     }
 }
 
+private const val NEXT_ROAD_S = 30.0
+private const val FAILED_S = 10.0
+private const val MOST_FAILED_S = 60.0
+private const val FOLLOWED_M = 200.0
+private const val TURNED_DEG = 60.0
+private const val TURNED_M = 50.0
+private const val GOES_ON = "Drive goes on."
 private const val TOO_LATE = "The car was past the first new turn before the plan came, two times. The old plan stays. Tap again."
 private const val BESIDE_WH_PER_M = 0.2
 

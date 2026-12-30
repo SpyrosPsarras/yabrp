@@ -2,7 +2,7 @@
 :root {
   --panel: #14161b; --card: #24272f; --control: #3b404c; --line: #3b404c;
   --text: #f1f3f7; --muted: #aeb5c2;
-  --accent: #b7a3ff; --route-next: #6246d8; --on-accent: #1a1430; --accent-soft: #352c5c; --on-accent-soft: #d9ceff;
+  --accent: #b7a3ff; --route: #9478ff; --route-next: #4a2fb5; --route-edge: #f1ecff; --on-accent: #1a1430; --accent-soft: #352c5c; --on-accent-soft: #d9ceff;
   --charge: #5fd0c5; --bad: #ff8f87; --bad-soft: #4a1f20;
   --shadow: 0 4px 20px #0007;
   --gap: 16px; --radius: 24px; --card-radius: 18px;
@@ -11,7 +11,7 @@
 :root[data-theme=light] {
   --panel: #eff1f5; --card: #fff; --control: #dfe2ea; --line: #d5d9e2;
   --text: #171a21; --muted: #555d6c;
-  --accent: #5a3fc0; --route-next: #a78cff; --on-accent: #fff; --accent-soft: #e4ddff; --on-accent-soft: #412c94;
+  --accent: #5a3fc0; --route: #5a3fc0; --route-next: #a78cff; --route-edge: #fff; --on-accent: #fff; --accent-soft: #e4ddff; --on-accent-soft: #412c94;
   --charge: #0c746b; --bad: #a8231c; --bad-soft: #fde4e2;
   --shadow: 0 4px 20px #0003;
   color-scheme: light;
@@ -26,7 +26,7 @@ h1 { font-size: 20px; font-weight: 650; text-align: center; overflow: hidden; te
 h2 { font-size: 15px; font-weight: 600; margin: 20px 0 8px; }
 .icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .muted { color: var(--muted); } .small { font-size: 14px; } .note { color: var(--muted); font-size: 14px; margin-top: 8px; }
-a { color: inherit; } a.secondary { text-decoration: none; }
+a { color: inherit; } a.secondary, a.item { text-decoration: none; }
 
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; background: none; padding: 0; touch-action: manipulation; }
@@ -34,7 +34,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; touch-action:
 .round { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 24px; background: var(--control); flex: none; }
 .primary, .secondary { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 48px; padding: 8px 16px; border-radius: 24px; font-weight: 600; }
 .primary { background: var(--accent); color: var(--on-accent); } .secondary { background: var(--control); }
-.plain { display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 12px; border-radius: 12px; font-weight: 500; }
+.plain { display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 12px; border-radius: 12px; font-weight: 500; white-space: nowrap; }
 .field { display: flex; align-items: center; gap: 10px; min-width: 0; height: 48px; padding: 0 16px; border-radius: 24px; background: var(--card); color: var(--muted); text-align: left; }
 .field input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; color: var(--text); outline: none; }
 .field:focus-within { outline: 3px solid var(--accent); }
@@ -52,6 +52,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; touch-action:
 .pin.chosen { background: var(--accent); color: var(--on-accent); z-index: 1; } .pin.chosen::after { border-top-color: var(--accent); } .pin.chosen .icon { color: inherit; }
 .pin.other { background: var(--accent-soft); color: var(--on-accent-soft); } .pin.other::after { border-top-color: var(--accent-soft); }
 .grip-road { cursor: grab; }
+.leaflet-container .credit { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
 .leaflet-marker-icon:focus-visible { outline: none; } .leaflet-marker-icon:focus-visible .pin { outline: 3px solid var(--accent); }
 #tools { position: fixed; z-index: 900; right: var(--gap); top: var(--gap); display: grid; gap: 8px; }
 #tools .round { background: var(--card); box-shadow: var(--shadow); }
@@ -77,6 +78,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; touch-action:
   #head { position: relative; } #head h1 { touch-action: none; }
   .desk { display: none !important; }
   .leaflet-top .leaflet-control-attribution { margin: 8px 0 0 8px; border-radius: 8px; max-width: calc(100vw - 88px); }
+  .leaflet-top .credit { margin: 8px 0 0 8px; }
 }
 
 .card { background: var(--card); border-radius: var(--card-radius); padding: 14px; margin-bottom: 12px; }

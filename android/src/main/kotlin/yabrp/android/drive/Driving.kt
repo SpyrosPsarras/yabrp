@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.location.LocationManager
+import android.os.SystemClock
 import android.net.ConnectivityManager
 import android.net.Network
 import androidx.core.location.LocationManagerCompat
@@ -343,7 +344,65 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         }
     }
 
+    // ---- A drive that Android ended goes on
+
+    private val keeper = DriveKeeper(app.filesDir)
+
+    /** The drive that ran when Android ended the app, until it goes on or the driver says No. */
+    private var kept = keeper.load()
+
+    /** The destination of a kept drive that is too old to go on by itself. The phone asks, and [goOnWithKept] takes the answer. */
+    val keptTo = MutableStateFlow<String?>(null)
+
+    /** A young drive goes on by itself, where the car is now. Without the yes to the location there is none. */
+    private fun resumeKept() {
+        val (response, drive) = kept ?: return
+        if (!app.mayFollow) return goOnWithKept(false)
+        if (System.currentTimeMillis() - drive.atMs < GOES_ON_MS) goOnWithKept(true) else keptTo.value = response.plan.stops.last().name
+    }
+
+    fun goOnWithKept(yes: Boolean) {
+        val (response, drive) = kept ?: return
+        kept = null
+        keptTo.value = null
+        notifier.reopen(null)
+        if (yes && app.mayFollow) begin(response, activity = null, kept = drive)
+        recorder.record = drive.record
+        if (!live.state.value.running) {
+            // What was driven still goes into the drives.
+            recorder.finish()?.let(app.model::keepDrive)
+            return keeper.forget()
+        }
+        drive.handed?.map { LatLon(it.lat, it.lon) }?.let(::handOver)
+    }
+
+    /** Android started the service again after it ended the app, and nobody may look. */
+    internal fun restarted() {
+        keepAlive(live.state.value.running, dongle.state.value == DongleState.Reading)
+        keptTo.value?.let { notifier.reopen("Go on with the drive to $it?", "Tap to answer.", urgent = false) }
+    }
+
+    /** Written when the drive changes, at most every 10 seconds. A demo and a battery test are no drives of the car. */
+    private fun keepDrive() = scope.launch {
+        var savedAt = Long.MIN_VALUE / 2
+        combine(live.state, handed, ::Pair).collectLatest { (state, stops) ->
+            val plan = state.plan?.takeIf { !state.demo && replay == null }
+            // A drive that ended never comes back. One that waits for the answer of the driver stays.
+            if (plan == null) {
+                if (kept == null) keeper.forget()
+                return@collectLatest
+            }
+            // Before the first position the tracker knows nothing yet, and the drive that went on keeps its file.
+            val status = state.status ?: return@collectLatest
+            delay(savedAt + KEEP_EVERY_MS - android.os.SystemClock.elapsedRealtime())
+            savedAt = android.os.SystemClock.elapsedRealtime()
+            keeper.save(plan, KeptDrive(plan.id, System.currentTimeMillis(), state.passed, status.visits, status.correction, live.typedSample, stops?.map { Position(it.lat, it.lon) }, recorder.record))
+        }
+    }
+
     init {
+        // A No that was saved before the app ended, or a permission taken back, comes before anything can be sent.
+        if (!app.mayLocate) live.forgetPositions()
         watchNetwork()
         // A plan that waits for a pause goes out at once with the network back. LiveDrive.online is the one rule for it.
         scope.launch { networks.drop(1).collect { live.online() } }
@@ -462,6 +521,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
                 guided = it.running
             }
         }
+        keepDrive()
+        resumeKept()
     }
 
     /** Android starts the service only while a yabrp screen shows on the phone, or from the car. Without it a drive stops when the phone sleeps. */
@@ -472,6 +533,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         // Without the service Android could stop the reading at any time, with a request on its way.
         if (!alive && reads) dongle.stop()
         trouble.value = if (alive || !running) null else "Android may stop this drive when yabrp is not on the screen. Open yabrp on the phone once, when you are parked."
+        // Nobody sees a screen, for example after Android started the service again. One tap opens yabrp, and then Android allows it.
+        notifier.reopen(live.state.value.plan?.takeIf { !alive && running && visible == 0 }?.let { "Tap to go on with the drive to ${it.plan.stops.last().name}" }, "Android did not let it go on in the background.")
     }
 
     /** A yabrp screen shows. On the phone that also checks the dongle (design 11.7, rule 1). */
@@ -498,7 +561,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
 
     /** The driver tapped Navigate or Start drive. Google's terms need an [activity]. */
-    fun begin(response: PlanResponse, activity: Activity?, guided: Boolean = true) {
+    fun begin(response: PlanResponse, activity: Activity?, guided: Boolean = true, kept: KeptDrive? = null) {
         yielded.value = false
         handed.value = null
         passenger.value = false
@@ -511,7 +574,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         recorder.finish()?.let(app.model::keepDrive)
         beforeDemo = null
         dongle.blocked = false
-        live.start(response)
+        live.start(response, kept = kept)
         driven = response
         guide(response)
         oneMoreTry = OneMoreTry()
@@ -538,33 +601,47 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         beforeDemo = response
         demo = scope.launch {
             var plan = response
-            // The turns need a car that moves in small steps.
             val car = DemoDrive(plan.plan, kind, utc())
+            // One clock for the tracker, the turns and the arrow. The loop and the frames of the map only look at it, so a late one costs nothing.
+            val clock = DemoClock(SystemClock.uptimeMillis(), car.utc, times.toDouble())
+            val said = ArrayDeque<LiveSample>()
+            // The turns need a car that moves in small steps.
+            fun drive(nowMs: Long) { said += car.run(clock.utc(nowMs), if (times < 20) 1.0 else 5.0) }
+            val track = DemoTrack(times, car, clock, ::drive)
+            demoPace.value = times
+            // The arrow is there from the first moment, and not only with the first position.
+            place.value = car.place.let { Fix(it.lat, it.lon, track = track) }
             while (true) {
+                delay(DEMO_TICK_MS)
+                val nowMs = SystemClock.uptimeMillis()
                 val waits = live.state.value.run { replanning || seeking || rerouting || asks }
                 // A real car goes on too, but at 100x the answer would come 30 km too late.
-                val pace = if (waits) min(times, DEMO_ANSWER_TIMES) else times
-                delay(if (pace < 20) 1000L / pace else TICK_MS)
-                val state = live.state.value
-                val now = state.plan ?: return@launch
-                if (paused.value) continue
+                val pace = if (paused.value) 0 else if (waits) min(times, DEMO_ANSWER_TIMES) else times
+                clock.go(nowMs, pace.toDouble(), atOnce = pace == 0)
+                demoPace.value = pace
+                drive(nowMs)
+                while (said.isNotEmpty()) {
+                    val sample = said.removeFirst()
+                    place.value = Fix(sample.lat!!, sample.lon!!, sample.speed?.div(3.6), track = track)
+                    add(sample)
+                }
+                val now = live.state.value.plan ?: return@launch
                 if (now.id != plan.id) {
                     plan = now
                     car.follow(plan.plan)
-                }
-                repeat(if (pace < 20) 1 else max(1, (pace * TICK_MS / 5_000).toInt())) {
-                    car.next(if (pace < 20) 1.0 else 5.0)?.let { sample ->
-                        place.value = Fix(sample.lat!!, sample.lon!!, sample.speed?.div(3.6))
-                        add(sample)
-                    }
                 }
             }
         }
     }
 
+    /** The pace of the demo now. It is slower while yabrp waits for an answer. */
+    val demoPace = MutableStateFlow(1)
+
     /** The driver has charged at stop number [index], or goes on without it. A tap, so the dongle may ask the car again. */
     fun goOn(index: Int?) {
         dongle.retry()
+        // The car drives off now, so GPS does not wait for the next value of the car.
+        gps.charging(false)
         // Google would still lead to a charger that the driver skips.
         if (index != null && handed.value != null && !live.state.value.atCharger) handed.value = emptyList()
         index?.let(live::goOn)
@@ -577,7 +654,6 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
 
     private fun cleanUp() {
-        // shortcut: a drive is written when it ends, so one that Android or an empty phone cuts off is lost. Write it on the way when that happens to somebody.
         recorder.finish()?.takeIf { replay == null }?.let(app.model::keepDrive)
         replay?.cancel()
         replay = null
@@ -612,6 +688,6 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     }
 
     private companion object {
-        const val TICK_MS = 250L
+        const val DEMO_TICK_MS = 100L
     }
 }

@@ -83,6 +83,7 @@ import yabrp.android.drive.DemoButton
 import yabrp.android.drive.DriveFacts
 import yabrp.android.drive.DriveState
 import yabrp.android.drive.DriveStrip
+import yabrp.android.drive.KeptQuestion
 import yabrp.android.drive.LocationQuestion
 import yabrp.android.drive.driveGoal
 import yabrp.android.drive.follows
@@ -166,6 +167,7 @@ fun YabrpApp(model: Model) {
             }
         }
         if (asksLocation(state, live.running || drive.running)) LocationQuestion(model)
+        app.keptTo.collectAsState().value?.let { KeptQuestion(it, app::goOnWithKept) }
         if (app.canDemo) BatteryCover(app.batteryTest)
     }
 }

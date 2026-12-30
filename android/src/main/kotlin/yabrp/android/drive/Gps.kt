@@ -25,6 +25,9 @@ private const val MOVES_KMH = 7f
 /** While the car itself says that it charges. It cannot drive then, and the charge stops need a position at least every minute (ChargeStops.kt). */
 internal const val CHARGING_EVERY_MS = 20_000L
 
+/** So far beyond its accuracy a position is away from where the car charged, also without a speed. */
+private const val AWAY_M = 50f
+
 /** While somebody sees the map, as Google Maps asks. */
 private const val SEEN_MS = 1_000L
 
@@ -32,7 +35,7 @@ private const val SEEN_MS = 1_000L
 private const val EARLY_MS = 500L
 
 /** A position from GPS, with its speed and direction when GPS knows them, and how old it was when it came. Each object is one position. */
-class Fix(val lat: Double, val lon: Double, val speedMps: Double? = null, val headingDeg: Double? = null, val ageMs: Long = 0)
+class Fix(val lat: Double, val lon: Double, val speedMps: Double? = null, val headingDeg: Double? = null, val ageMs: Long = 0, /** Only in a demo. */ val track: Track? = null)
 
 /** A worse position can be on another road. */
 private const val WORST_ACCURACY_M = 200f
@@ -85,6 +88,10 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
     private var seen = false
     private var sentAt = -100_000L
     private var check = SpeedCheck()
+    private var place: LatLon? = null
+
+    /** Where the car was when the slow rhythm began. */
+    private var stood: LatLon? = null
 
     /** Every position, also those between two of the trip. */
     var onPlace: (Fix) -> Unit = {}
@@ -134,6 +141,7 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
         val every = if (on) CHARGING_EVERY_MS else EVERY_MS
         if (every == everyMs) return
         everyMs = every
+        stood = place.takeIf { on }
         val running = listener ?: return
         LocationManagerCompat.removeUpdates(manager, running)
         listener = null
@@ -145,11 +153,15 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
         val now = SystemClock.elapsedRealtime()
         fixAt = now
         val age = if (location.elapsedRealtimeNanos > 0) now - location.elapsedRealtimeNanos / 1_000_000 else 0
-        val speed = check.believed(now - age, LatLon(location.latitude, location.longitude), location.speed.toDouble().takeIf { location.hasSpeed() })
+        val here = LatLon(location.latitude, location.longitude)
+        val speed = check.believed(now - age, here, location.speed.toDouble().takeIf { location.hasSpeed() })
         // Without a speed the last one stays.
         if (speed != null) speedKmh = speed.toFloat() * 3.6f
+        val away = stood?.let { distanceM(it, here) > AWAY_M + (if (location.hasAccuracy()) location.accuracy else 0f) } == true
         // It moves, whatever the car said before.
-        if (speed != null && speedKmh > MOVES_KMH) charging(false)
+        if (speed != null && speedKmh > MOVES_KMH || away) charging(false)
+        place = here
+        if (everyMs == CHARGING_EVERY_MS && stood == null) stood = here
         onPlace(Fix(location.latitude, location.longitude, speed, location.bearing.toDouble().takeIf { location.hasBearing() }, age))
         // The trip, the turns and the server keep the rhythm that their rules were made for.
         if (now - sentAt < EVERY_MS - EARLY_MS) return
@@ -166,5 +178,7 @@ class Gps(private val context: Context, private val onFix: (LiveSample, Float?) 
         sentAt = -100_000L
         speedKmh = 0f
         check = SpeedCheck()
+        place = null
+        stood = null
     }
 }

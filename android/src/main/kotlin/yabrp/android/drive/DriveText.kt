@@ -239,6 +239,15 @@ private fun points(profile: EnergyProfile, fromM: Double, toM: Double, correctio
     return wh / profile.batteryWh * 100
 }
 
+/** Why a warning has no other plan, in few words. */
+fun noOfferText(why: NoOffer) = when (why) {
+    NoOffer.OFFLINE -> "No network. yabrp tries again."
+    NoOffer.SLOW -> "Slow network. yabrp tries again."
+    NoOffer.SAME -> "No better plan."
+    NoOffer.NO_CHARGER -> "No charger in reach."
+    NoOffer.SERVER -> "Your server cannot plan now. yabrp tries again."
+}
+
 /** What the driver can do when the server cannot make a new plan. It uses only what the phone knows. */
 fun offlineAdvice(plan: Plan, status: LiveStatus): String {
     val start = "No connection to your server, so no new plan."

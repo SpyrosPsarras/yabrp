@@ -69,7 +69,7 @@ fun DriveFacts(state: DriveState) = CardBox {
         Sign(R.drawable.ic_battery_medium, c.charge, 28.dp)
         Text(facts.battery, color = c.text, style = Type.title.copy(fontSize = 34.sp, lineHeight = 40.sp))
         Text(facts.source, Modifier.weight(1f), c.muted, style = Type.small)
-        if (state.demo) Badge("Demo")
+        if (state.demo) DemoBadge()
     }
     Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Sign(facts.icon, if (facts.icon == R.drawable.ic_zap) c.charge else c.text)

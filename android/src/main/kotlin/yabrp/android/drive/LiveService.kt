@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
@@ -59,11 +60,14 @@ class LiveService : Service() {
     }
     private val carSwitch = Observer<Int> { car.value = it != CarConnection.CONNECTION_TYPE_NOT_CONNECTED }
 
+    /** One, because each connection listens to the car by itself. */
+    private val carType by lazy { CarConnection(this).type }
+
     override fun onCreate() {
         running = this
         screen.value = getSystemService(PowerManager::class.java)?.isInteractive != false
         ContextCompat.registerReceiver(this, screenSwitch, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }, ContextCompat.RECEIVER_NOT_EXPORTED)
-        CarConnection(this).type.observeForever(carSwitch)
+        carType.observeForever(carSwitch)
         scope.launch {
             // The ticks give an old charge value its age.
             val ticks = flow { while (true) { emit(Unit); delay(30_000) } }
@@ -87,12 +91,14 @@ class LiveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) {
-            if (driving.live.state.value.running) driving.end() else driving.dongle.stop()
-        } else {
-            show(types)
+        when {
+            intent?.action == STOP -> if (driving.live.state.value.running) driving.end() else driving.dongle.stop()
+            // Android started it again after it ended the app. The drive came back from its file, or there is none and it stops.
+            intent == null -> driving.restarted()
+            else -> show(types)
         }
-        return START_NOT_STICKY
+        // Where Android allows it, a drive goes on with its voice and warnings after Android ended the app, without a tap.
+        return if (types and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION != 0) START_STICKY else START_NOT_STICKY
     }
 
     private fun show(types: Int) = ServiceCompat.startForeground(this, ID, ongoing(this), types)
@@ -100,7 +106,7 @@ class LiveService : Service() {
     override fun onDestroy() {
         scope.cancel()
         unregisterReceiver(screenSwitch)
-        CarConnection(this).type.removeObserver(carSwitch)
+        carType.removeObserver(carSwitch)
         running = null
     }
 
@@ -248,6 +254,10 @@ class Notifier(private val context: Context) {
         }
     }
 
+    /** One tap opens yabrp: a drive that Android did not let go on, or one that waits for a yes. Null takes it away. */
+    fun reopen(title: String?, text: String = "", urgent: Boolean = true) =
+        if (title == null) NotificationManagerCompat.from(context).cancel(REOPEN_ID) else post(REOPEN_ID, if (urgent) WARNINGS else NEWS, title, text)
+
     /** The car stands now, or the drive is over, and the dongle is still in the car. */
     fun unplug(now: Boolean) = if (now) post(DONGLE_ID, NEWS, UNPLUG_SHORT, UNPLUG) else NotificationManagerCompat.from(context).cancel(DONGLE_ID)
 
@@ -270,5 +280,6 @@ class Notifier(private val context: Context) {
         const val WARNING_ID = 2
         const val LOST_ID = 3
         const val DONGLE_ID = 4
+        const val REOPEN_ID = 5
     }
 }
