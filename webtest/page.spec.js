@@ -88,7 +88,7 @@ test('plans a trip', async ({ page }) => {
   // The first plan asks for the car.
   const dialog = page.getByRole('dialog', { name: 'Choose your car' })
   await dialog.getByLabel('Search a car').fill('e-Golf')
-  await dialog.getByRole('button', { name: 'Volkswagen e-Golf 2019' }).click()
+  await dialog.getByRole('button', { name: /^Volkswagen e-Golf/ }).click()
   await expect(page.locator('#head h1')).toHaveText('Trondheim (fake)', { timeout: 45_000 })
   await expect(page.locator('.plans .badge').first()).toHaveText('Best plan')
   await expect(page.locator('.stops .card.stop').filter({ hasText: 'Test network' }).first()).toBeVisible()
@@ -268,6 +268,48 @@ async function driveAlong(request, from, to, end, hoursAgo) {
   }
   return plan
 }
+
+test('finds a car in steps and with the search', async ({ page }) => {
+  await before(page, [])
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Vehicle settings' }).click()
+  const dialog = page.getByRole('dialog'), title = dialog.getByRole('heading', { level: 1 })
+  await dialog.getByRole('button', { name: 'Volkswagen e-Golf 2019' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Your cars' })).toBeVisible()
+  // A few rows and not all 250 cars.
+  expect(await dialog.locator('.item').count()).toBeLessThan(60)
+  await picture(page, 'cars-makes')
+  await dialog.getByRole('button', { name: /^Volkswagen, \d+ cars/ }).click()
+  await expect(title).toHaveText('Volkswagen')
+  await picture(page, 'cars-models')
+  await dialog.getByRole('button', { name: /^ID\.3, \d+ cars/ }).click()
+  await expect(title).toHaveText('Volkswagen ID.3')
+  await expect(dialog.getByRole('button', { name: /^PRO S.*77 kWh.*135 kW.*2023/ })).toBeVisible()
+  await picture(page, 'cars-versions')
+  await dialog.getByRole('button', { name: 'Back' }).click()
+  await expect(title).toHaveText('Volkswagen')
+  await dialog.getByRole('button', { name: 'Back' }).click()
+  const search = dialog.getByLabel('Search a car')
+  for (const text of ['id4', 'ID.4 vw', 'volkswagon id 4']) {
+    await search.fill(text)
+    await expect(dialog.locator('.item').first()).toContainText('Volkswagen ID.4')
+  }
+  await search.fill('model3')
+  await expect(dialog.locator('.item').first()).toContainText('Tesla Model 3')
+  await picture(page, 'cars-search')
+  await search.fill('quattroporte')
+  await expect(dialog.getByText('No such car')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'New own car' })).toBeVisible()
+  await search.fill('')
+  await dialog.getByRole('button', { name: /^Tesla, \d+ cars/ }).click()
+  await dialog.getByRole('button', { name: /^Model 3, \d+ cars/ }).click()
+  await dialog.getByRole('button', { name: /^Performance/ }).click()
+  // Back at the page of the car, however deep the choice was.
+  await expect(title).toHaveText('Vehicle')
+  await dialog.getByRole('button', { name: 'Tesla Model 3 Performance 2024 to 2025' }).click()
+  await expect(dialog.locator('.item').nth(0)).toContainText('Tesla Model 3 Performance')
+  await expect(dialog.locator('.item').nth(1)).toContainText('Volkswagen e-Golf')
+})
 
 test('makes, changes and deletes an own car', async ({ page, errors }) => {
   await before(page, [])

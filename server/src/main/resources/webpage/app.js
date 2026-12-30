@@ -6,7 +6,7 @@ const usual = {
   minArrivalChargerPercent: 10, minArrivalDestinationPercent: 10, maxChargePercent: 100, chargeStops: 'optimal', minChargerKw: 0,
   favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, avoidSinglePlug: true, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
 }
-const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
+const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], usedCars: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
 // Google's places may stay 29 days (design 9.1).
 const KEEP_GOOGLE_MS = 29 * 86400000
@@ -383,27 +383,80 @@ const settingsPage = () => ({
   ],
 })
 const carName = () => cars.find(car => car.id === kept.car)?.name
-/** The choice of the car. The list follows the typing, and the input stays. [then] goes on after the choice. */
-function carPage(then) {
-  const input = h('input', { class: 'box', type: 'search', placeholder: 'Search, for example ID.4', 'aria-label': 'Search a car', autocomplete: 'off' })
-  const list = h('div', { class: 'list' }), found = h('span', { role: 'status' })
-  const choose = async car => {
-    if (car.id !== kept.car) { kept.car = car.id; keep(); numbers = { automatic: true, changedMs: 0 }; await loadNumbers() }
-    pages.pop()
-    if (then) { closeDialog(); then() } else if (pages.length) drawDialog(); else closeDialog()
+/** Small letters without accents, dots and spaces: "ID.4" and "id 4" are the same. */
+const plainText = text => text.toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, '')
+const carTitle = ({ kind, name }) => kind ? `${kind.make} ${kind.model} ${kind.version}`.trim() : name
+const carYears = ({ kind }) => kind && (kind.firstYear === kind.lastYear ? `${kind.firstYear}` : `${kind.firstYear} to ${kind.lastYear}`)
+/** How many letters are wrong, missing, too much, or in the place of their neighbour. The same as in Cars.kt of the app. */
+function mistakes(a, b) {
+  const rows = [...Array(a.length + 1)].map((_, i) => [...Array(b.length + 1)].map((_, j) => i ? j ? 0 : i : j))
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    rows[i][j] = Math.min(rows[i - 1][j] + 1, rows[i][j - 1] + 1, rows[i - 1][j - 1] + (a[i - 1] !== b[j - 1]))
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) rows[i][j] = Math.min(rows[i][j], rows[i - 2][j - 2] + 1)
+  }
+  return rows[a.length][b.length]
+}
+/** The cars with every word of [text], in any order, the best first. When there is none, a small mistake in a word is fine. */
+function findCars(text) {
+  const words = text.split(' ').map(plainText).filter(Boolean).map(word => ({ vw: 'volkswagen', merc: 'mercedes' })[word] ?? word)
+  const all = cars.map(car => {
+    const title = carTitle(car), known = title.split(/[ .-]/).map(plainText).filter(Boolean), whole = plainText(title), battery = car.numbers ? `${Math.round(car.numbers.usableKwh)}kwh` : ''
+    return { car, known, whole, battery, starts: [...known, whole, ...car.kind ? [plainText(car.kind.model)] : []] }
+  })
+  const fits = ({ car: { kind }, whole, battery, starts }, word) => starts.includes(word) ? 0 : starts.some(start => start.startsWith(word)) || word.length > 1 && battery.startsWith(word) ? 1
+    : whole.includes(word) || kind && /^\d{4}$/.test(word) && +word >= kind.firstYear && +word <= kind.lastYear ? 2 : null
+  const almost = (one, word) => fits(one, word) ?? (word.length > 3 && !/\d/.test(word) && one.known.some(known => known.length > 3 && [-1, 0, 1].some(more => mistakes(word, known.slice(0, word.length + more)) <= (word.length < 8 ? 1 : 2))) ? 3 : null)
+  const rated = rate => all.map(one => ({ car: one.car, rates: words.map(word => rate(one, word)) })).filter(({ rates }) => !rates.includes(null))
+    .map(({ car, rates }) => ({ car, sum: rates.reduce((a, b) => a + b, 0) })).sort((a, b) => a.sum - b.sum).map(({ car }) => car)
+  const right = rated(fits)
+  return right.length ? right : rated(almost)
+}
+const MOST_FOUND = 30
+/** Leaves the pages of the car list, however deep the choice was. */
+const leaveCars = () => { while (pages.at(-1)?.cars) pages.pop(); if (pages.length) drawDialog(); else closeDialog() }
+async function chooseCar(id) {
+  if (id === kept.car) return
+  kept.usedCars = [...new Set([id, kept.car, ...kept.usedCars])].filter(Boolean).slice(0, 4)
+  kept.car = id
+  numbers = { automatic: true, changedMs: 0 }
+  keep()
+  await loadNumbers()
+}
+/**
+ * The cars in steps, as in the app: your cars and the makes, then the models of a [make], then the versions of a [model]. The list follows
+ * the typing, and the input stays. [then] goes on after the choice.
+ */
+function carPage(then, make, model) {
+  const input = h('input', { class: 'box', type: 'search', placeholder: 'Model 3, ID.4', 'aria-label': 'Search a car', autocomplete: 'off' })
+  const content = h('div'), found = h('p', { role: 'status', class: 'small muted', style: 'margin: 8px 0' })
+  const list = (...rows) => h('div', { class: 'list' }, rows)
+  const carRow = (car, title) => {
+    const fact = (sign, spoken, text) => h('span', { class: 'row', style: 'gap: 6px' }, icon(sign), h('span', { class: 'sr' }, spoken), text)
+    const row = button('item', car.id, async () => { await chooseCar(car.id); if (then) { closeDialog(); then() } else leaveCars() },
+      h('span', { class: 'grow' }, title, h('span', { class: 'car-facts small muted' }, car.numbers && fact('battery-medium', 'Usable battery', `${Math.round(car.numbers.usableKwh)} kWh`), car.numbers && fact('zap', 'Fastest charging', `${Math.round(car.numbers.dcKw)} kW`), h('span', {}, car.own ? 'Own' : carYears(car)))),
+      car.id === kept.car && icon('check'))
+    row.setAttribute('aria-pressed', car.id === kept.car)
+    return row
+  }
+  // Without accents, or Škoda comes after Zeekr. A group with one car is that car.
+  const groups = (of, by, title, open) => [...of.reduce((all, car) => all.set(by(car), [...all.get(by(car)) ?? [], car]), new Map())].sort(([a], [b]) => plainText(a) < plainText(b) ? -1 : 1).map(([name, some]) => some.length === 1 ? carRow(some[0], title(some[0]))
+    : withLabel(button('item', name, () => openDialog(open(name)), h('span', { class: 'grow' }, name), h('span', { class: 'muted' }, some.length), icon('chevron-right')), `${name}, ${some.length} cars`))
+  const own = () => list(item('plus', 'New own car', '', () => openDialog(ownCarPage(false, !kept.car))))
+  const known = cars.filter(car => car.kind)
+  const steps = () => {
+    if (model) return [list(...known.filter(car => car.kind.make === make && car.kind.model === model)
+      .sort((a, b) => a.kind.version.localeCompare(b.kind.version) || (a.numbers?.usableKwh ?? 0) - (b.numbers?.usableKwh ?? 0) || b.kind.lastYear - a.kind.lastYear).map(car => carRow(car, car.kind.version || model)))]
+    if (make) return [list(...groups(known.filter(car => car.kind.make === make), car => car.kind.model, car => `${car.kind.model} ${car.kind.version}`.trim(), name => carPage(then, make, name)))]
+    const yours = [...new Set([...[kept.car, ...kept.usedCars].map(id => cars.find(car => car.id === id)).filter(Boolean), ...cars.filter(car => car.own)])]
+    return [yours.length > 0 && [h('h2', {}, 'Your cars'), list(...yours.map(car => carRow(car, carTitle(car)))), h('h2', {}, 'Makes')], list(...groups(known, car => car.kind.make, carTitle, name => carPage(then, name))), own()].flat()
   }
   const show = () => {
-    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean), fits = cars.filter(car => words.every(word => car.name.toLowerCase().includes(word)))
-    found.textContent = fits.length ? count(fits.length, 'car') : 'No such car'
-    list.replaceChildren(...fits.map(car => {
-      const row = button('item', car.id, () => choose(car), icon('car'), h('span', { class: 'grow' }, car.name), car.own && h('span', { class: 'muted' }, 'Own'), car.id === kept.car && icon('check'))
-      row.setAttribute('aria-pressed', car.id === kept.car)
-      return row
-    }))
+    const text = input.value.trim(), fits = text ? findCars(text) : []
+    found.textContent = !text ? '' : !fits.length ? 'No such car' : count(fits.length, 'car')
+    content.replaceChildren(...(text ? [fits.length > 0 && list(...fits.slice(0, MOST_FOUND).map(car => carRow(car, carTitle(car)))), fits.length > MOST_FOUND && h('p', { class: 'small muted' }, `${fits.length - MOST_FOUND} more`), own()] : steps()).filter(Boolean))
   }
   input.addEventListener('input', show)
-  show()
-  return () => ({ title: 'Choose your car', side: true, content: [input, note(found, 'Not there? Make an own car: Settings, Vehicle, New own car.'), h('p', { style: 'height: 8px' }), list] })
+  return Object.assign(() => { show(); return { title: [make, model].filter(Boolean).join(' ') || 'Choose your car', side: true, content: [input, found, content] } }, { cars: true })
 }
 const origins = { estimate: 'Estimate', specification: 'From the maker', 'open-ev-data': 'open-ev-data', own: 'Yours' }
 const PLUGS = [['TYPE2', 'Type 2'], ['CCS2', 'CCS'], ['CHADEMO', 'CHAdeMO']]
@@ -432,9 +485,9 @@ function ownCarPage(change, empty) {
   }))
   const after = async id => {
     cars = await api('/vehicles/catalogue')
-    if (id !== kept.car) { kept.car = id; keep(); numbers = { automatic: true, changedMs: 0 }; await loadNumbers() }
+    await chooseCar(id)
     pages.pop()
-    drawDialog()
+    leaveCars()
   }
   const save = async event => {
     event.preventDefault()

@@ -92,6 +92,9 @@ button { cursor: pointer; border: 0; background: none; padding: 0; touch-action:
 .list > * + * { border-top: 1px solid var(--line); }
 .item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 8px 14px; text-align: left; }
 .item .grow { flex: 1; min-width: 0; overflow-wrap: break-word; } .item > .icon { color: var(--muted); }
+.car-facts { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 2px; } .car-facts .icon { width: 16px; height: 16px; }
+/* Only for a screen reader. */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .stop-row { display: flex; align-items: center; background: var(--card); } .stop-row .item { flex: 1; min-width: 0; padding-left: 4px; } .stop-row .round { background: none; }
 .saved-row { display: flex; align-items: center; } .saved-row .item { flex: 1; min-width: 0; } .saved-row .round { background: none; }
 .stop-row .grip { display: grid; place-items: center; width: 44px; height: 48px; color: var(--muted); cursor: grab; touch-action: none; }
