@@ -617,6 +617,13 @@ class Walk:
         # Android checks each network with these. Over plain HTTP the line answers them itself, so no request leaves the runner.
         for name in ("captive_portal_https_url", "captive_portal_http_url", "captive_portal_fallback_url"):
             sh("settings", "put", "global", name, "http://connectivitycheck.gstatic.com/generate_204")
+        # The emulator's network can come some time after the boot. The walk starts when the runner answers.
+        for _ in range(60):
+            if " 0% packet loss" in sh("ping", "-c", "1", "-W", "2", "10.0.2.2", timeout=10):
+                break
+            time.sleep(2)
+        else:
+            raise Failed("the emulator does not reach the runner (10.0.2.2) in 2 minutes")
         # The map logs its frames, the arrow, the positions and when it is seen (LibreMap.kt). That needs room in the log.
         sh("setprop", "log.tag.yabrpArrow", "VERBOSE")
         adb("logcat", "-G", "32M")
@@ -654,6 +661,13 @@ class Walk:
         sh("input", "keyevent", "KEYCODE_BACK")
         time.sleep(1)
         need_tap("Connect", 20, exact=True)
+        # A network that came late: a person taps Connect again.
+        for _ in range(3):
+            time.sleep(5)
+            screen = dump()
+            if not screen.has("Cannot reach your server"):
+                break
+            tap("Connect", True, screen)
         self.home(90)
         return "connected, e-Golf chosen"
 
