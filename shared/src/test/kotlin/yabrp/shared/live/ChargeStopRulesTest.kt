@@ -9,11 +9,13 @@ import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.StopVisit
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.Correction
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 /** Single cases that a review found. [RandomDrivesTest] checks the rules behind them. */
 class ChargeStopRulesTest {
@@ -24,7 +26,7 @@ class ChargeStopRulesTest {
     }
 
     @Test
-    fun `six percent warning survives waiting and leaving without charge`() {
+    fun `a six percent warning waits at the charger and comes back when it leaves without a charge`() {
         val p = plan(chargerKm = 20, endKm = 60, start = 28.0)
         val t = TripTracker(p)
         val c = TestCar(t, p.profile!!, 15.0)
@@ -33,7 +35,7 @@ class ChargeStopRulesTest {
         assertTrue(t.low())
         c.stand(3.0, 0.0)
         assertEquals(StopVisit.UNSURE, t.status().visits[1])
-        assertTrue(t.low(), "${t.status()}")
+        assertFalse(t.low(), "${t.status()}")
         assertTrue(t.status().stops.last().arrivalPercent < 10)
         c.drive(21.0)
         assertTrue(t.low(), "${t.status()}")
@@ -862,5 +864,49 @@ class ChargeStopRulesTest {
             t.low()
         } * 0.125
         assertTrue(warned < 13, "warned after $warned km")
+    }
+
+    private fun TripTracker.lowStop() = status().notices.firstOrNull { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }?.stopIndex
+
+    /**
+     * From a walk with a simulated dongle: the warning for the charger went on as one for the stop after it. Each drive differs in the battery at
+     * arrival, the noise of the positions, the place of the car park, and when the last value comes.
+     */
+    @Test
+    fun `a car that stands at a charger gets no new low warning for what comes after it`() {
+        var warnedBefore = 0
+        for (seed in 1..400) {
+            val random = Random(seed)
+            val arrives = random.nextDouble(2.0, 15.0)
+            val km = random.nextInt(2, 25)
+            val planned = random.nextDouble(11.0, 16.0)
+            val start = planned + km * 150 / 320.0
+            val noise = random.nextDouble(0.0, 0.03)
+            val park = random.nextDouble(-0.15, 0.15)
+            val told = random.nextBoolean()
+            // The last value before the arrival, or up to 6 minutes after it. The battery does not rise in this time.
+            val lastValueS = random.nextInt(-120, 360)
+            val t = TripTracker(plan(chargerKm = km, endKm = km + random.nextInt(8, 60), start = start))
+            var utc = 1000.0
+            fun step(at: Double, kmh: Double, soc: Double?) {
+                utc += 5
+                t.feed(utc, at + random.nextDouble(-noise, noise), null, kmh.takeIf { told })
+                if (soc != null) t.add(LiveSample(utc + 1, soc, isCharging = 0))
+            }
+            val steps = km * 8
+            for (i in 0..steps) step(km * i / steps.toDouble(), 90.0, (start + (arrives - start) * i / steps).takeIf { (i - steps) * 5 <= lastValueS })
+            if (t.lowStop() == 1) warnedBefore++
+            for (s in 5..600 step 5) {
+                step(km + park, 0.0, arrives.takeIf { s <= lastValueS })
+                val low = t.lowStop()
+                // For the charger itself it may stay on, until the tracker knows that the car is there.
+                if (low == 2) fail("seed $seed: arrived with $arrives, $s s at the charger, park $park, noise $noise, speed $told, last value at $lastValueS s: ${t.status().visits} ${t.status().notices}")
+            }
+            // It drives off without a charge. Then a true one comes at once.
+            val rest = t.status().stops.last().arrivalPercent
+            for (i in 1..8) step(km + 0.125 * i, 90.0, arrives - i * 0.06)
+            if (rest < 5) assertEquals(2, t.lowStop(), "seed $seed: it left with $arrives and needs more")
+        }
+        assertTrue(warnedBefore > 100, "only $warnedBefore of the drives had a warning before the charger")
     }
 }

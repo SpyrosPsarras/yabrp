@@ -898,10 +898,10 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         fun notice(kind: NoticeKind, percent: Double, plannedPercent: Double, minimum: Double, text: String) =
             Notice(kind, time, arrival.index, max(0.0, percent), plannedPercent, minimum, text = text)
 
+        // At the charger the next stop is always far, so also a warning that was on for the way there waits for the charge.
+        if (stops.isQuiet) return null
         // It goes on when the car gets to the next stop without a charge.
         val on = active.any { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }
-        // At the charger the next stop is always far. A warning that is on stays, and a new one waits for the charge.
-        if (!on && stops.isQuiet) return null
         val doubt = doubt(arrival)
         /** Close to the minimum it waits for a sure estimate. Below the minimum it waits less and less, the nearer the place is. */
         fun isLow(percent: Double, limit: Double, minimum: Double, atM: Double) =
