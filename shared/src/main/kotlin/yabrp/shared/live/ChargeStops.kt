@@ -118,6 +118,9 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     private var parksTime = Double.NEGATIVE_INFINITY
     private var chargesTime = Double.NEGATIVE_INFINITY
 
+    /** The driver said so and not the car. He says it once, so it counts until the car moves or tells something else. */
+    private var driverSaid = false
+
     /** Where it said "charging". Null until the next position when the last one is old. */
     private var flagPlace: LatLon? = null
 
@@ -133,8 +136,8 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     private var kmhTime = Double.NEGATIVE_INFINITY
     private val isFast get() = fast && time - speedTime <= FRESH_FIX_S
 
-    /** The car says so. */
-    val isCharging get() = charges && time - chargesTime <= UNSEEN_S
+    /** The car or the driver says so. */
+    val isCharging get() = charges && (driverSaid || time - chargesTime <= UNSEEN_S)
 
     /** Metres by the speed of the car since its position has not changed. A phone in a tunnel can repeat the last one. */
     private var hiddenM = 0.0
@@ -409,7 +412,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     }
 
     /** What a sample says about the car. Null is unknown and changes nothing. Call it after [move] and before [battery]. */
-    fun tell(utc: Double, charges: Boolean?, parks: Boolean?, kmh: Double?) {
+    fun tell(utc: Double, charges: Boolean?, parks: Boolean?, kmh: Double?, byDriver: Boolean) {
         time = utc
         drives(kmh)
         // One speed does not end a charge, but none begins on the way out of the place. At the place itself the speed was a wrong one.
@@ -419,6 +422,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         if (parks != null) parksTime = utc
         if (charges != null) {
             chargesTime = utc
+            driverSaid = charges && (byDriver || driverSaid)
             jumpPlace = null
             flagPlace = place?.takeIf { utc - placeTime <= FRESH_FIX_S }
         }

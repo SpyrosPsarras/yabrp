@@ -909,4 +909,21 @@ class ChargeStopRulesTest {
         }
         assertTrue(warnedBefore > 100, "only $warnedBefore of the drives had a warning before the charger")
     }
+
+    /** A slow charge that the car does not tell. The battery needs 15 minutes for a point. */
+    @Test
+    fun `the word of the driver that it charges counts until the car moves`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        for (i in 0..160) t.feed(1000.0 + i * 5, i * 0.125, 28.0 - i * 0.14, 90.0)
+        for (s in 5..880 step 5) t.feed(1800.0 + s, 20.0, 5.6, 0.0)
+        assertTrue(t.low(), "after 14 minutes without a charge")
+        val here = at(20.0)
+        t.add(LiveSample(2681.0, lat = here.lat, lon = here.lon, isCharging = 1, source = "manual"))
+        for (s in 5..1_800 step 5) {
+            t.feed(2681.0 + s, 20.0, 5.6 + s / 900, 0.0)
+            assertFalse(t.low(), "$s s after the tap")
+        }
+        for (i in 1..8) t.feed(4490.0 + i * 5, 20.0 + i * 0.125, 7.5, 90.0)
+        assertTrue(t.low(), "it left with too little")
+    }
 }
