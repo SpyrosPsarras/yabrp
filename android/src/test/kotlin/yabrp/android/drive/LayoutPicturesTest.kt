@@ -13,8 +13,12 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.AndroidUiDispatcher
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -125,11 +129,28 @@ class LayoutPicturesTest {
         }
     }
 
+    /** No distance without its unit, no half road number, no broken word on a button, and no round button on the card, the battery or the speed. */
+    private fun clear(name: String) {
+        val all = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+        fun text(node: SemanticsNode) = node.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString("") { it.text }
+        for (node in all.filter { Regex("[0-9.]+ k?m|E [0-9]+|Others|Skip").matches(text(it)) }) {
+            val drawn = mutableListOf<TextLayoutResult>()
+            node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(drawn)
+            val line = drawn.single()
+            assertEquals("$prefix$name: ${text(node)} is cut", text(node).length, line.getLineEnd(0, visibleEnd = true))
+            assertTrue("$prefix$name: ${text(node)} ends at ${line.getLineRight(0)} of ${line.size.width}", line.getLineRight(0) <= line.size.width + 1)
+        }
+        val pill = all.firstOrNull { text(it) == "km/h" }?.boundsInRoot ?: return
+        val buttons = all.filter { node -> node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == "Share" || it.startsWith("Sound: ") || it == "Keep north at the top" } }
+        for (button in buttons) assertTrue("$prefix$name: a button at ${button.boundsInRoot} lies on the speed at $pill", button.boundsInRoot.top >= pill.bottom)
+    }
+
     /** Where the car sits in the free part, from the top. */
     private val carAt = Class.forName("yabrp.android.LibreMap").getDeclaredField("CAR_AT").apply { isAccessible = true }.getDouble(null)
 
     private fun picture(name: String) {
         val bitmap = page()
+        clear(name)
         val sketch = sketches(activity.window.decorView).single()
         val free = sketch.covered.let { android.graphics.RectF(it.left.toFloat(), it.top.toFloat(), (bitmap.width - it.right).toFloat(), (bitmap.height - it.bottom).toFloat()) }
         val canvas = Canvas(bitmap)
@@ -219,7 +240,9 @@ class LayoutPicturesTest {
             if (wanted("charging")) {
                 driving.dongle.show(LiveSample(System.currentTimeMillis() / 1000.0, 62.0, power = -48.0, isCharging = 1, isDcfc = 1, source = "obd"))
                 wait(2.0)
+                repeat(3) { page() }
                 picture("7-charging")
+                assertTrue("$prefix the charge page is there", stand() != "none")
             }
         }
         driving.end()
@@ -267,6 +290,38 @@ class LayoutPicturesTest {
 
     @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
     fun `a small phone in portrait with the largest letters`() { prefix = "port-360x640-largest-"; walk(setOf("far", "lanes", "charger", "charging", "maps")) }
+
+    /** The sign after the end of the app stands on the map for some seconds, has no button, and goes by itself. */
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    fun `a drive that went on says so for a moment`() {
+        prefix = "port-360x640-"
+        bars = true
+        open()
+        driving.begin(plan, activity = null)
+        for (km in listOf(3.0, 4.0)) goTo(km)
+        fun texts() = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+        turn(far, 9_000.0, follow = "E 6")
+        repeat(3) { page() }
+        driving.wentOn.value = true
+        picture("10-went-on")
+        assertTrue("${texts()}", "Drive goes on" in texts() && "OK" !in texts())
+        wait(7.0)
+        page()
+        assertTrue("${texts()}", "Drive goes on" !in texts())
+    }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    fun `a small phone in portrait`() { prefix = "port-360x640-"; bars = true; walk(setOf("far", "lanes", "then", "charger")) }
+
+    @Test @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun `a narrow phone`() { prefix = "port-320x640-"; bars = true; walk(setOf("far", "lanes", "then", "charger")) }
+
+    @Test @Config(qualifiers = "w320dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `a narrow phone with the largest letters`() { prefix = "port-320x640-largest-"; bars = true; walk(setOf("far", "lanes", "then", "charger")) }
+
+    /** As the phone of the automatic walks, 720 x 1600 pixels with 420 dpi. */
+    @Test @Config(qualifiers = "w274dp-h609dp-420dpi")
+    fun `narrower than any phone`() { prefix = "port-274x609-"; bars = true; walk(setOf("far", "lanes", "then", "charger")) }
 
     private companion object {
         const val CHARGER_KM = 20.0

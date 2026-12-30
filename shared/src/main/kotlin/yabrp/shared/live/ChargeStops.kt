@@ -166,6 +166,9 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     /** Since when it is known that the car was there, once for each stop. */
     private val quietSince = mutableMapOf<Int, Double>()
 
+    /** Where it stood at the charger itself, and not only near it. */
+    private val atCharger = mutableSetOf<Int>()
+
     /** How long the car told nothing there. In that time nobody knew whether it charges, so it does not count. */
     private val silentS = mutableMapOf<Int, Double>()
     private var carTime = Double.NEGATIVE_INFINITY
@@ -435,11 +438,18 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         // The stops before it are behind the car, and nobody saw a charge there.
         for (stop in visits.keys) if (stop < visit.stop && visits[stop] == OPEN) visits[stop] = UNSURE
         if (visits[visit.stop] != CHARGED) visits[visit.stop] = state
-        if (visit.stood == null || !visit.left && (isCharging || away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else stand
+        if (visit.stood == null || !visit.left && (isCharging || !drove && away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else place
         val stood = visit.stood ?: at(visit.stop)
         stoodAt[visit.stop] = stood
         // Without positions it can only be known that it was near, and its time begins when it stands there.
-        if (isStanding && !visit.left) quietSince.getOrPut(visit.stop) { min(time, standSince + STAND_S) }
+        if (isStanding && !visit.left) {
+            // A queue before the charger does not use up the time of the charge.
+            if (away(visit.stop) <= AT_CHARGER_M && atCharger.add(visit.stop)) {
+                quietSince[visit.stop] = min(time, stillSince + STAND_S)
+                silentS -= visit.stop
+            }
+            quietSince.getOrPut(visit.stop) { min(time, standSince + STAND_S) }
+        }
         if (isPlaced(visit)) visit.placed = true
         doubtful = true
         passed = null
