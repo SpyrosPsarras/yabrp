@@ -35,7 +35,7 @@ private const val SEEN_MS = 1_000L
 private const val EARLY_MS = 500L
 
 /** A position from GPS, with its speed and direction when GPS knows them, and how old it was when it came. Each object is one position. */
-class Fix(val lat: Double, val lon: Double, val speedMps: Double? = null, val headingDeg: Double? = null, val ageMs: Long = 0)
+class Fix(val lat: Double, val lon: Double, val speedMps: Double? = null, val headingDeg: Double? = null, val ageMs: Long = 0, /** Only in a demo. */ val track: Track? = null)
 
 /** A worse position can be on another road. */
 private const val WORST_ACCURACY_M = 200f

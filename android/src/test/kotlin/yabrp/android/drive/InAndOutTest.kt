@@ -106,6 +106,13 @@ class InAndOutTest {
         assertEquals(listOf(late.lat to late.lon) + road, road.under(late, spot(0, 0)))
         assertEquals("there it is the road itself", road, road.under(spot(0, 0), spot(0, 0)))
         assertEquals("beside the road no line leads to the car", road, road.under(spot(-20, 0), spot(-20, 0)))
+        // At 100x the arrow is some hundred metres further than the last position, and nothing of the line may stay behind it.
+        val long = List(30) { at(it * 0.1).let { place -> place.lat to place.lon } }
+        val arrow = at(0.55)
+        assertEquals("as on a real drive", long, long.under(arrow, at(0.0)))
+        val cut = long.under(arrow, at(0.0), anywhere = true)
+        assertEquals(arrow.lat, cut.first().first, 1e-6)
+        assertEquals("the rest of the road", long.drop(6), cut.drop(1))
         assertEquals("no line across the map from an old place", road, road.under(spot(-150, -90), spot(0, 0)))
         assertEquals("further on it is shorter", road.size - 1, road.under(spot(2, 14), spot(2, 14)).size)
     }
