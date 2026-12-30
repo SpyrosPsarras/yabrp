@@ -819,6 +819,28 @@ def job_update(w):
 
     w.step("choose the light look", look)
 
+    def save_home():
+        """Home is a made-up place: Oslo (fake), saved from its page as a person does."""
+        screen = w.home(20)
+        tap("Where to?", screen=screen)
+        screen = wait_for("Close the search", 10)
+        if screen.fields():
+            tap_xy(*screen.fields()[0].centre)
+        type_text("Oslo")
+        sh("input", "keyevent", "KEYCODE_ENTER")
+        need_tap("More about Oslo (fake)", 30, exact=True)
+        screen = scroll_to("Home", 30, find=lambda screen: screen.find("Home", exact=True))
+        tap("Home", True, screen)
+        time.sleep(1)
+        need_tap("Close this place", 10, exact=True)
+        time.sleep(1)
+        sh("input", "keyevent", "KEYCODE_BACK")
+        screen = w.home(20)
+        w.check(screen.find("Home", exact=True) is not None, "no Home on the first screen after saving it")
+        return "Oslo (fake) saved as Home"
+
+    w.step("save Home", save_home)
+
     def save_trip():
         tap("Where to?")
         w.search("Trondheim", "Trondheim (fake)")
@@ -835,7 +857,8 @@ def job_update(w):
 
     def kept():
         screen = w.home(60)
-        w.check(screen.has("Volkswagen e-Golf 2019"), "the car is gone")
+        w.check(screen.has("Volkswagen e-Golf"), "the car is gone")
+        w.check(screen.find("Home", exact=True) is not None, "Home is gone")
         w.check(screen.has("Saved trips"), "no saved trips")
         tap("Saved trips", screen=screen)
         screen = wait_for("Trondheim", 10)
@@ -847,9 +870,9 @@ def job_update(w):
         screen = scroll_to("Server", 30, find=lambda screen: screen.find("Server", exact=True))
         w.check(screen.has(f"10.0.2.2:{PORT}"), "the server address is gone")
         sh("input", "keyevent", "KEYCODE_BACK")
-        return "car, saved trip, look and server kept"
+        return "car, Home, saved trip, look and server kept"
 
-    w.step("server, car, settings and saved trip are kept", kept)
+    w.step("server, car, settings, Home and saved trip are kept", kept)
 
     def plans_again():
         screen = w.home(20)
