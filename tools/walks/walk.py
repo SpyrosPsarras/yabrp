@@ -502,6 +502,7 @@ class Walk:
         os.makedirs(os.path.join(out, "trace"), exist_ok=True)
         TRACE.append(os.path.join(out, "trace"))
         self.server = Server(out)
+        self.gaps_until = 0
         self.line = None
         self.soft = []
 
@@ -515,9 +516,41 @@ class Walk:
         # Only the app's own: uiautomator crashes now and then too.
         lines = [line for line in adb("logcat", "-b", "crash", "-d", timeout=30).splitlines() if PACKAGE in line]
         anr = [line for line in adb("logcat", "-d", "-s", "ActivityManager:E", timeout=30).splitlines() if "ANR in " + PACKAGE in line]
-        found = lines + anr
+        # The watchdog of the map (9.1), and the fault of MapLibre that makes it stand still (maplibre-native#4968).
+        stuck = [line for line in adb("logcat", "-d", timeout=60).splitlines() if "The map drew nothing for" in line or "out of range destination coordinates" in line]
+        found = lines + anr + stuck
         new = found[self.crash_lines:]
         self.crash_lines = len(found)
+        return new
+
+    def map_gaps(self):
+        """New stretches of 5 s or more without a frame of the map while the car moved and the map was seen. Times are the phone's uptime."""
+        log = arrow_path(adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=60))
+        frames = sorted(p[1] for p in log if p[0] == "frame")
+        seen, moving = True, []
+        fixes = []
+        for p in log:
+            if p[0] == "seen":
+                seen = p[2]
+            elif p[0] == "fix":
+                fixes.append((p[1], p[2], p[3], seen, p[4] if len(p) > 4 else None))
+        # Moving: the speed that the phone tells, because a car that stands has a few metres of GPS noise.
+        for (t0, la0, lo0, s0, v0), (t1, la1, lo1, s1, v1) in zip(fixes, fixes[1:]):
+            if s0 and s1 and t1 - t0 <= 6_000 and (v1 or 0) > 2 and metres((la0, lo0), (la1, lo1)) > 5:
+                if moving and t0 - moving[-1][1] <= 1_000:
+                    moving[-1][1] = t1
+                else:
+                    moving.append([t0, t1])
+        gaps = []
+        for a, b in moving:
+            inside = [a] + [f for f in frames if a < f < b] + [b]
+            gaps += [(x, y) for x, y in zip(inside, inside[1:]) if y - x >= 5_000]
+        new = [g for g in gaps if g[0] >= self.gaps_until]
+        if gaps:
+            self.gaps_until = max(self.gaps_until, max(y for _, y in gaps))
+        if new:
+            with open(os.path.join(self.out, "map-gaps.txt"), "a") as f:
+                f.write("".join(f"{a} {b} {(b - a) / 1000:.1f} s\n" for a, b in new))
         return new
 
     def shot(self, name):
@@ -546,6 +579,9 @@ class Walk:
         crashed = self.crashes()
         if crashed:
             status, note = "fail", f"{note}; crash: {crashed[0][:200]}"
+        gaps = self.map_gaps()
+        if gaps:
+            status, note = "fail", f"{note}; the map drew no frame for {max(b - a for a, b in gaps) / 1000:.1f} s while the car moved ({len(gaps)} times)"
         errors = self.server.errors()
         if errors:
             status, note = "fail", f"{note}; server error: {errors[0][:200]}"
@@ -581,6 +617,16 @@ class Walk:
         # Android checks each network with these. Over plain HTTP the line answers them itself, so no request leaves the runner.
         for name in ("captive_portal_https_url", "captive_portal_http_url", "captive_portal_fallback_url"):
             sh("settings", "put", "global", name, "http://connectivitycheck.gstatic.com/generate_204")
+        # The emulator's network can come some time after the boot. The walk starts when the runner answers.
+        for _ in range(60):
+            if " 0% packet loss" in sh("ping", "-c", "1", "-W", "2", "10.0.2.2", timeout=10):
+                break
+            time.sleep(2)
+        else:
+            raise Failed("the emulator does not reach the runner (10.0.2.2) in 2 minutes")
+        # The map logs its frames, the arrow, the positions and when it is seen (LibreMap.kt). That needs room in the log.
+        sh("setprop", "log.tag.yabrpArrow", "VERBOSE")
+        adb("logcat", "-G", "32M")
         adb("logcat", "-c")
         adb("logcat", "-b", "crash", "-c")
         self.parked = Parked(START)
@@ -615,6 +661,13 @@ class Walk:
         sh("input", "keyevent", "KEYCODE_BACK")
         time.sleep(1)
         need_tap("Connect", 20, exact=True)
+        # A network that came late: a person taps Connect again.
+        for _ in range(3):
+            time.sleep(5)
+            screen = dump()
+            if not screen.has("Cannot reach your server"):
+                break
+            tap("Connect", True, screen)
         self.home(90)
         return "connected, e-Golf chosen"
 
@@ -1182,7 +1235,6 @@ DEMO_START = (62.9, 10.5)
 
 
 def job_demo(w):
-    sh("setprop", "log.tag.yabrpArrow", "VERBOSE")
     w.parked.point = DEMO_START
     w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
     state = {}
@@ -1230,6 +1282,10 @@ def arrow_path(log):
     """What LibreMap logs: each frame's arrow and each position of the car, as (kind, ms, lat, lon)."""
     out = []
     for line in log.splitlines():
+        other = re.search(r"yabrpArrow\s*:\s*(frame|seen) (\d+)(?: (true|false))?", line)
+        if other:
+            out.append((other[1], int(other[2])) + ((other[3] == "true",) if other[1] == "seen" else ()))
+            continue
         hit = re.search(r"yabrpArrow\s*:\s*(arrow|fix) (\d+) (-?[\d.]+) (-?[\d.]+)(?: (\S+))?", line)
         if hit:
             speed = float(hit[5]) if hit[5] and hit[5] != "null" else None
