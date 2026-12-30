@@ -20,6 +20,7 @@ import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.plan.PlanRequest
@@ -285,7 +286,7 @@ class LiveDriveTest {
         var utc = 3_000.0
         fun beside(km: Double) { utc += 5; drive.add(at(km, eastKm = 3.0).let { LiveSample(utc, 80.0, lat = it.lat, lon = it.lon) }); main.idle() }
         for (i in 0..3) beside(21.0 + i * 0.1)
-        assertTrue("it asked and got nothing", state.status!!.offRoute && state.noRoad == 1)
+        assertTrue("it asked and got nothing, which is no refusal", state.status!!.offRoute && state.noRoad == 0)
         url = good
         beside(21.5)
         assertEquals("without a new network it waits", "p1", state.plan?.id)
@@ -336,6 +337,7 @@ class LiveDriveTest {
         waitFor { !it.seeking }
         assertTrue(state.asks)
         assertNull(state.offer)
+        assertEquals(NoOffer.OFFLINE, state.noOffer)
         url = server.url
         car.driveTo(63.0)
         waitFor { it.offer != null }
@@ -348,6 +350,7 @@ class LiveDriveTest {
         waitFor { !it.seeking }
         assertTrue("the warning stays", state.asks)
         assertNull(state.offer)
+        assertEquals(NoOffer.NO_CHARGER, state.noOffer)
         replan = { 200 to json.encodeToString(newPlan(it)) }
         // After each answer without a plan it waits longer, up to 15 minutes (PausesTest).
         var km = 60.0
@@ -368,6 +371,16 @@ class LiveDriveTest {
         println("Asked at ${asked.map { (it - first).toInt() }} s, ${state.status!!.utc - first} s in all")
         assertTrue("$waits", waits.isNotEmpty() && waits.zipWithNext().all { (a, b) -> b >= a - 5 } && waits.first() >= 60)
         assertTrue("${asked.size}", asked.size < (state.status!!.utc - first) / 60 / 2)
+    }
+
+    @Test
+    fun `an answer that changes nothing is no better plan, also when it is old`() {
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> minutesLeft(state.plan!!.plan, state.status!!).let { left -> plan.copy(totals = PlanTotals(1.0, left, 0.0, left)) } }) }
+        val car = demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        var km = 60.0
+        while (!(state.notice != null && state.offer == null && !state.seeking) && km < 140) car.driveTo(++km)
+        assertNull(state.offer)
+        assertEquals(NoOffer.SAME, state.noOffer)
     }
 
     @Test
@@ -492,6 +505,35 @@ class LiveDriveTest {
             main.idle()
             after()
         }
+    }
+
+    @Test
+    fun `a car beside each new road asks at most every 30 s, and at once when it turns into another road`() {
+        // Each new road leads east from the car, and the car goes on to the north beside it.
+        replan = { 200 to json.encodeToString(newPlan(it) { plan -> plan.copy(polyline = encodePolyline(List(40) { i -> at(kmOf(it.lat), eastKm = i.toDouble()) })) }) }
+        drive.start(roadPlan())
+        val asked = mutableListOf<Double>()
+        var utc = 1_000.0
+        fun fix(km: Double, eastKm: Double = 0.0, check: Boolean = true) {
+            utc += 5
+            val before = server.asked.count { "/replan" in it.line }
+            drive.add(at(km, eastKm).let { LiveSample(utc, 80.0, speed = 80.0, lat = it.lat, lon = it.lon) })
+            // As Driving does after three positions without a turn of the plan.
+            if (check) drive.reroute(PlanWhy.NO_TURNS)
+            main.idle()
+            if (server.asked.count { "/replan" in it.line } > before) asked += utc
+        }
+        for (i in 0 until 30) fix(1.0 + i * 0.11)
+        val waits = asked.zipWithNext { a, b -> b - a }
+        assertTrue("$waits", asked.size in 3..6 && waits.all { it >= 30 })
+        // Right after a question it turns west, into another road.
+        var km = 4.3
+        repeat(12) { if (asked.last() != utc) fix(km.also { km += 0.11 }) }
+        assertEquals(utc, asked.last(), 0.0)
+        val last = asked.last()
+        fix(km - 0.11, eastKm = -0.11, check = false)
+        fix(km - 0.11, eastKm = -0.22)
+        assertEquals("at once after the turn", last + 10, asked.last(), 0.0)
     }
 
     @Test

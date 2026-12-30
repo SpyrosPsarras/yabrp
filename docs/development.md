@@ -300,13 +300,16 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 | `LiveDrive.kt` | The trip: `TripTracker`, warnings, replan. Plain Kotlin, one thread, no Android |
 | `DriveText.kt` | Every text about the drive, and the advice for a replan without a server |
 | `Outbox.kt` | Samples on their way to the server. They wait in the file `outbox` until the server has confirmed them. A new file is written beside it and takes its place in one step |
-| `Pauses.kt` | After a new plan that brought nothing, the next one waits 1, 2, 4, 8, then 15 minutes, unless the battery rises, the car charges, the driver taps or the network is back. A new road also asks again 1, 2, 4 km from the place of the refusal, and once when the car is on the road of an answer that did not fit. While the car drives, a new road waits at most 90 s or 2 km, because an answer is about 28 KB and the driver has no turns. A new road that the car took and left again is no refusal |
+| `Pauses.kt` | After a new plan that brought nothing, the next one waits 1, 2, 4, 8, then 15 minutes, unless the battery rises, the car charges, the driver taps or the network is back. A new road also asks again 1, 2, 4 km from the place of the refusal, and once when the car is on the road of an answer that did not fit. While the car drives, a new road waits at most 90 s or 2 km, because an answer is about 28 KB and the driver has no turns. A new road that the car took and left again is no refusal, but the next one waits 30 s, unless the car followed it for 200 m or turned into another road (more than 60° for 50 m), or a car beside the road asks every few seconds. A call without a whole answer (cut, timeout, no network, any error) is no refusal: a new road asks again after 10, 20, 40, then every 60 s, and at once when another call comes through or a network comes |
+| `KeptDrive.kt` | The running drive in the files `drive` and `drive-plan`, written as the outbox is, when it changes and at most every 10 seconds: plan, passed stops, the state of each charge stop, typed battery, learned correction, the stops for Google Maps and the drive so far |
 | `Driving.kt` | Joins GPS, dongle, guidance, service and demo |
 | `LiveService.kt` | The foreground service and the notifications |
 | `DrivePanel.kt`, `DriveParts.kt` | The phone |
 | `CarDrive.kt` | The car |
 | `Permissions.kt` | Asks for the user's yes to the location (design 10.3), then for Android's permissions for the location and the notifications, each with its reason. Without the yes yabrp reads no position and sends no values of the dongle outside a drive |
 | `DongleTest.kt` | The page Dongle test in the settings of test builds |
+
+**After Android ended the app.** When yabrp starts again, a drive younger than 2 hours goes on by itself where the car is, with "Drive goes on". An older one asks "Go on with the drive to X?", and No keeps what was driven in the drives. A drive that the driver ended, a demo, or a drive after a No to the location never comes back. Charge stops keep only what was known, the others become unsure as after a restart of the server. During a drive the service is `START_STICKY`. From Android 12 Android may refuse to start it from the background, and from Android 14 a service with the location needs a screen of yabrp unless an exemption holds. Then a notification opens yabrp with one tap, and the drive goes on.
 
 Without a Google key the button says Start drive, and the trip runs without turns. With a key it says Navigate, and trip and guidance start and end together.
 
