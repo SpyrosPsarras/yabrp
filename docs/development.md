@@ -425,7 +425,22 @@ The numbers are estimates. They decide only between chargers that are almost as 
 
 ## Saved places and trips
 
-`SavedPlaces.kt` in `yabrp.server.plans` keeps Home, Work, bookmarks and trips of the web page in the table `saved`, so every browser has them, and the backup too. `GET /api/v1/saved` lists them, the newest first. `PUT /api/v1/saved/places` or `/trips` with `{"name":"Home","value":{...}}` keeps one, `DELETE /api/v1/saved/places?name=Home` forgets it. A value is a place as the page keeps it, or a list of them. A position from Google loses `lat`, `lon` and `placeId` after 29 days, also on the disk, and the page then searches for it again. The app keeps its own on the phone.
+`SavedPlaces.kt` in `yabrp.server.plans` keeps Home, Work, bookmarks and trips of the web page in the table `saved`, so every browser has them, and the backup too. `GET /api/v1/saved` lists them, the newest first. `PUT /api/v1/saved/places` or `/trips` with `{"name":"Home","value":{...}}` keeps one, `DELETE /api/v1/saved/places?name=Home` forgets it. A value is a place as the page keeps it, or a list of them. A position from Google loses `lat`, `lon` and `placeId` after 29 days, also on the disk, and the page then searches for it again.
+
+The app keeps its own copy on the phone, so they work without a server, and joins it with the server's (`SavedJoin.kt`, `POST /api/v1/saved/sync`). The rules are in `SavedRules` of `yabrp.shared.api`, the same for both sides:
+
+| Rule | How |
+|---|---|
+| Conflict | the newest change of each entry wins, by name. The phone sends the time of its own change, the page has the time of the server. A time ahead of the server counts as now |
+| Deletion | stays on the server as a row without a value, with its time. An older copy from the other side does not bring it back, a newer change does |
+| First join of a phone with a server | loses nothing. An entry of the phone whose name the server has with another value comes as "Home (phone)". A deletion on the server does not hold against the phone, and the phone deletes nothing |
+| When | only when something changed: the status has `savedStamp`, which grows with each change on the server, and the phone sends its waiting changes. A call that fails keeps them for the next time |
+| New or reset server | the status has `savedStore`, an ID of the store. Another ID, or a stamp lower than the phone's, is a new join with everything of the phone. It never deletes anything on the phone |
+| Older server | without `savedStore` the app does not ask and keeps its own |
+| Across | a place has label, position, Google's `placeId` and `googleMs`, a charger and the wishes. The page knows only the ID of a charger, and the phone then shows its power as unknown. A time to leave belongs to one day and stays where it was set. The phone's own position travels as a place without a position |
+| Google | each side takes a position from Google away after 29 days. The server does it without a new stamp, so it does not wake the phone |
+
+Deletions stay for ever, a row of a name each.
 
 ## Links and live data for others
 

@@ -81,6 +81,7 @@ import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.RoadReply
 import yabrp.shared.api.RoadRequest
 import yabrp.shared.api.SavedItem
+import yabrp.shared.api.SavedSync
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.ShareRequest
@@ -186,7 +187,8 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
         get("/status") {
             val (count, imported) = chargers.summary()
             val age = imported?.let { (Instant.now().epochSecond - it.epochSecond).coerceAtLeast(0) }
-            call.respond(Status(VERSION, sourcesName, count, age, androidKey, (near as? RoadChargers)?.loading().orEmpty(), speedCameras, api = 10))
+            val (store, stamp) = withContext(Dispatchers.IO) { saved.version() }
+            call.respond(Status(VERSION, sourcesName, count, age, androidKey, (near as? RoadChargers)?.loading().orEmpty(), speedCameras, api = 10, savedStore = store, savedStamp = stamp))
         }
         // The own cars come first.
         get("/vehicles/catalogue") { tagged(withContext(Dispatchers.IO) { own.all() }.map { summary(it, true) } + catalogue.map { summary(it, false) }) }
@@ -322,6 +324,10 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
             call.respond(HttpStatusCode.NoContent)
         }
         get("/saved") { call.respond(withContext(Dispatchers.IO) { saved.all() }) }
+        post("/saved/sync") {
+            val sync = read<SavedSync>()
+            call.respond(withContext(Dispatchers.IO) { saved.sync(sync) })
+        }
         fun RoutingContext.kind() = SavedKind.entries.find { it.name.lowercase() == call.parameters["kind"] } ?: throw notFound("This kind")
         put("/saved/{kind}") {
             val item = read<SavedItem>()
