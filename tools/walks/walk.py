@@ -695,8 +695,14 @@ class Walk:
             if screen.has("Your trip starts where you are", "For plans from where you are"):
                 tap("Continue", True, screen) or tap("Allow", True, screen)
             elif screen.has("Choose your car"):
-                scroll_to("Volkswagen e-Golf 2019", 60)
-                tap("Volkswagen e-Golf 2019")
+                # Older versions have one long list, newer ones a search.
+                if tap("Search a car", screen=screen):
+                    sh("input", "text", "e-golf")
+                    wait_for("Volkswagen e-Golf", 10)
+                    tap("Volkswagen e-Golf")
+                else:
+                    scroll_to("Volkswagen e-Golf 2019", 60)
+                    tap("Volkswagen e-Golf 2019")
             elif screen.find("Allow", exact=True):
                 tap("Allow", True, screen)
             elif screen.has("Where to?"):
