@@ -1450,7 +1450,6 @@ def job_dongle(w):
     # The battery of the plan is the one that the car tells.
     w.step("plan with a charge stop", plan_step(w, state, shops=False, battery=None))
     plan = state["plan"]
-    w.check(round(plan["stops"][0]["departurePercent"]) == START_BATTERY, f"the plan starts with {plan['stops'][0]['departurePercent']}%, the car tells {START_BATTERY}%")
     charger = next(s for s in plan["stops"] if s["kind"] == "charger")
     line = decode(plan["polyline"])
     mark = min(range(len(line)), key=lambda j: metres(line[j], (charger["lat"], charger["lon"])))
@@ -1475,6 +1474,7 @@ def job_dongle(w):
         f.write("\n".join(cars) + "\n")
 
     def start():
+        w.check(round(plan["stops"][0]["departurePercent"]) == START_BATTERY, f"the plan starts with {plan['stops'][0]['departurePercent']}%, the car tells {START_BATTERY}%")
         need_tap("Start drive", 20, exact=True)
         time.sleep(2)
         if dump().has("Your trip starts where you are"):
