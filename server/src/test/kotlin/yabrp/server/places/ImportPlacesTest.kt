@@ -174,4 +174,36 @@ class ImportPlacesTest {
         assertEquals("https://maps.example/both", mapFile(index, "SE"))
         assertNull(mapFile(index, "DK"))
     }
+
+    /** What 9.1 wrote. */
+    private fun fromBefore(country: String) = ByteArrayOutputStream().apply {
+        GZIPOutputStream(this).use { it.write("""{"format":1,"country":"$country","licence":"","licenceUrl":"","credit":"","changes":"","places":{"SPEED_CAMERA":["60.40000 11.00000 80 -"]}}""".toByteArray()) }
+    }.toByteArray()
+
+    private val withCameras = mapOf("YABRP_AMENITIES" to "1", "YABRP_SPEED_CAMERAS" to "1", "YABRP_CHARGER_SOURCE" to "own")
+
+    @Test
+    fun `with speed cameras on, a file from before they had a direction comes again at once, and only once`() = runBlocking {
+        val mine = store()
+        for (country in listOf("NO", "DE")) mine.publish(PLACE_FILES, country, fromBefore(country))
+        assertEquals(emptyList(), amenityKeeper(withCameras - "YABRP_SPEED_CAMERAS", geofabrik, mine, dir)!!.due(setOf("NO", "DE")), "no new load without them")
+        val keeper = amenityKeeper(withCameras, geofabrik, mine, dir)!!
+        assertEquals(listOf("NO"), keeper.due(setOf("NO", "DE")), "yabrp never warns in Germany")
+        keeper.makeDue(setOf("NO"))
+        assertEquals(places.toSet(), readPlaces(mine.find("places", "NO")!!.bytes, "NO").toSet())
+        assertEquals(emptyList(), keeper.due(setOf("NO")))
+        assertEquals(emptyList(), amenityKeeper(withCameras, geofabrik, store(), dir)!!.due(setOf("NO")), "also after a restart")
+    }
+
+    @Test
+    fun `a data server that still has the old file is asked once a day, not every minute`() = testApplication {
+        val served = store("shared").apply { publish(PLACE_FILES, "NO", fromBefore("NO")) }
+        application { dataServer(served) }
+        val asked = mutableListOf<String>()
+        val http = HttpClient(MockEngine { request -> asked += request.url.encodedPath; respond(client.get(request.url.encodedPath).bodyAsBytes()) })
+        val mine = store().apply { publish(PLACE_FILES, "NO", fromBefore("NO"), Instant.now() - Duration.ofDays(2)) }
+        val keeper = amenityKeeper(withCameras - "YABRP_CHARGER_SOURCE" + ("YABRP_DATA_URL" to "http://data"), http, mine, dir)!!
+        repeat(3) { keeper.makeDue(setOf("NO")) }
+        assertEquals(listOf("/v1/files.json"), asked)
+    }
 }

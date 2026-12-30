@@ -26,13 +26,16 @@ import yabrp.server.files.FileKeeper
 import yabrp.server.files.FileStore
 import yabrp.server.files.Made
 import yabrp.server.files.SharedFiles
+import yabrp.server.files.StoredFile
 import yabrp.server.planner.headingDeg
 import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
+import java.time.Instant
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.fileSize
@@ -75,14 +78,26 @@ private val log = LoggerFactory.getLogger("yabrp.places")
 private val EVERY = Duration.ofDays(30)
 private val RETRY = Duration.ofDays(1)
 
-/** For the data server: makes the places from the map of the country. */
-fun placeKeeper(client: HttpClient, files: FileStore, dataDir: Path) = FileKeeper(files, PLACE_FILES, EVERY, RETRY) { country -> Made(geofabrikPlaces(country, client, dataDir) { log.info("$country: $it") }) }
+/**
+ * With `YABRP_SPEED_CAMERAS=1`, a file from before the cameras had a heading is no good, because only a few of them have a direction there.
+ * Only where yabrp warns, so no other map of gigabytes comes again.
+ */
+private fun withoutHeadings(env: Map<String, String>): (StoredFile) -> Boolean {
+    if (env.setting("YABRP_SPEED_CAMERAS") != "1") return { false }
+    val good = ConcurrentHashMap<String, Boolean>()
+    return { file -> file.entry.country in CAMERA_COUNTRIES && !good.computeIfAbsent(file.entry.sha256) { hasHeadings(file.bytes, file.entry.country) } }
+}
+
+/** Makes the places from the map of the country, for the data server and for a yabrp server without one. */
+fun placeKeeper(client: HttpClient, files: FileStore, dataDir: Path, env: Map<String, String> = emptyMap()) = FileKeeper(files, PLACE_FILES, EVERY, RETRY, outdated = withoutHeadings(env)) { country -> Made(geofabrikPlaces(country, client, dataDir) { log.info("$country: $it") }) }
 
 /** For a yabrp server: takes them from the data server. Null without one, and then only the command import-places loads them. */
 fun sharedPlaceKeeper(env: Map<String, String>, client: HttpClient, files: FileStore): FileKeeper? {
     val url = (env.setting("YABRP_DATA_URL") ?: SHARED_DATA_SERVER).takeIf { env.setting("YABRP_CHARGER_SOURCE") in listOf(null, "shared") } ?: return null
     val shared = SharedFiles(client, url)
-    return FileKeeper(files, PLACE_FILES, EVERY, RETRY) { shared.file(PLACE_FILES, it, files.find(PLACE_FILES.name, it)?.bytes) }
+    val old = withoutHeadings(env)
+    // The data server can have the old file too, so not again before a day is over.
+    return FileKeeper(files, PLACE_FILES, EVERY, RETRY, outdated = { it.checked <= Instant.now() - RETRY && old(it) }) { shared.file(PLACE_FILES, it, files.find(PLACE_FILES.name, it)?.bytes) }
 }
 
 /**
@@ -90,7 +105,7 @@ fun sharedPlaceKeeper(env: Map<String, String>, client: HttpClient, files: FileS
  * setting, and then only the command import-places loads them.
  */
 fun amenityKeeper(env: Map<String, String>, client: HttpClient, files: FileStore, dataDir: Path): FileKeeper? =
-    if (env.setting("YABRP_AMENITIES") != "1") null else sharedPlaceKeeper(env, client, files) ?: placeKeeper(client, files, dataDir)
+    if (env.setting("YABRP_AMENITIES") != "1") null else sharedPlaceKeeper(env, client, files) ?: placeKeeper(client, files, dataDir, env)
 
 /** Loads the map of a country from Geofabrik, keeps the places that yabrp shows, and deletes the map. */
 suspend fun geofabrikPlaces(country: String, client: HttpClient, dataDir: Path, say: (String) -> Unit): ByteArray {

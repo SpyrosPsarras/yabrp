@@ -5,6 +5,8 @@ The app can show a fixed speed camera on the road ahead: a sign with the metres,
 1. The self-hoster sets `YABRP_SPEED_CAMERAS=1`. The cameras come with the places of OpenStreetMap, so the server needs `YABRP_AMENITIES=1` or `yabrp import-places` too.
 2. The driver turns on Settings, Routing, Speed cameras. The info button there has the legal note. While the server has them off, the app shows "Off on your server" instead of the switch.
 
+A place file of version 9.1 or older has no direction for most cameras. With `YABRP_SPEED_CAMERAS=1` and `YABRP_AMENITIES=1` the server sees that and loads the map of Norway and Sweden again by itself, once, in the background: 1.4 and 1.1 GB. From a data server it takes the new file, and asks once a day until that one has it. If you loaded the places with `yabrp import-places`, run it again.
+
 ## Where yabrp warns
 
 Only in Norway and Sweden. Checked on 30 December 2026:

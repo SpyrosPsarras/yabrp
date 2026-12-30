@@ -38,6 +38,8 @@ private class PlacesFile(
      * known, and the heading of its cars after them when it is known, `- - 130`. An older yabrp server reads only the first two.
      */
     val places: Map<String, List<String>>,
+    /** False in a file from before the speed cameras got the heading of their cars. */
+    val headings: Boolean = false,
 )
 
 private fun String.word() = filterNot { it.isWhitespace() }.take(20).ifEmpty { "-" }
@@ -51,12 +53,11 @@ private fun text(place: OsmPlace): String {
 fun writePlaces(country: String, places: List<OsmPlace>): ByteArray {
     val texts = places.groupBy { it.kind }.toSortedMap().map { (kind, same) -> kind.name to same.map(::text).distinct().sorted() }.toMap()
     val bytes = ByteArrayOutputStream()
-    GZIPOutputStream(bytes).use { it.write(fileJson.encodeToString(PlacesFile(PLACES_FORMAT, country, LICENCE, LICENCE_URL, OSM_CREDIT, CHANGES, texts)).toByteArray()) }
+    GZIPOutputStream(bytes).use { it.write(fileJson.encodeToString(PlacesFile(PLACES_FORMAT, country, LICENCE, LICENCE_URL, OSM_CREDIT, CHANGES, texts, headings = true)).toByteArray()) }
     return bytes.toByteArray()
 }
 
-/** Reads a file from the internet. Throws when anything in it cannot be right. */
-fun readPlaces(gzip: ByteArray, country: String): List<OsmPlace> {
+private fun unpack(gzip: ByteArray, country: String): PlacesFile {
     check(gzip.size <= MAX_PLACES_BYTES) { "The places of $country are too large" }
     val file = try {
         val text = GZIPInputStream(gzip.inputStream()).use { it.readNBytes(MAX_UNPACKED_BYTES + 1) }
@@ -68,7 +69,15 @@ fun readPlaces(gzip: ByteArray, country: String): List<OsmPlace> {
         throw IllegalStateException("The places of $country have an unexpected format", e)
     }
     check(file.format == PLACES_FORMAT && file.country == country) { "The file with the places of $country is of another country or version" }
-    return file.places.flatMap { (name, texts) ->
+    return file
+}
+
+/** Whether the file has the heading of the speed cameras that have one. */
+internal fun hasHeadings(gzip: ByteArray, country: String) = unpack(gzip, country).headings
+
+/** Reads a file from the internet. Throws when anything in it cannot be right. */
+fun readPlaces(gzip: ByteArray, country: String): List<OsmPlace> {
+    return unpack(gzip, country).places.flatMap { (name, texts) ->
         // A newer data server can have more kinds.
         val kind = PlaceKind.entries.find { it.name == name } ?: return@flatMap emptyList()
         texts.map { text ->
