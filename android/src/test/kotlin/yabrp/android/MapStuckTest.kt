@@ -63,12 +63,51 @@ class MapStuckTest {
         assertEquals(2, added)
     }
 
+    /** As maplibre-native#4968: an image that is added again goes to its place in the last layout, and a frame fails when it has another size there. */
+    private class Atlas {
+        private val sizes = mutableMapOf<String, Int>()
+        private var layout = mapOf<String, Int>()
+        private val again = mutableSetOf<String>()
+
+        fun add(name: String, size: Int) { if (sizes.put(name, size) == size) again += name else again -= name }
+        fun remove(name: String) { sizes -= name; again -= name }
+
+        /** False when it fails. Then there is no new layout either. */
+        fun frame(): Boolean {
+            if (again.any { layout[it] != null && layout[it] != sizes[it] }) return false
+            layout = sizes.toMap()
+            again.clear()
+            return true
+        }
+    }
+
+    /** The drive is on the map. The map is hidden, the labels change, it is seen again, and the next scene comes before a frame. */
+    private fun backFromSettings(show: (List<Pin>, Atlas) -> Unit): List<Boolean> {
+        val atlas = Atlas()
+        show(listOf(pin("9%"), pin("47%")), atlas)
+        val before = atlas.frame()
+        val changed = listOf(pin("100%"), pin("2 min"))
+        show(changed, atlas)
+        show(changed, atlas)
+        return listOf(before, atlas.frame(), atlas.frame())
+    }
+
     @Test
-    fun `a map that draws nothing while the car moves is stuck, once`() {
+    fun `labels that changed while the map was hidden do not stop it`() {
+        assertEquals("with the names of version 9 it stops for good", listOf(true, false, false), backFromSettings { pins, atlas -> pins.forEachIndexed { i, pin -> atlas.add("pin$i", pin.text.length) } })
+        val images = PinImages()
+        assertEquals(listOf(true, true, true), backFromSettings { pins, atlas -> images.show(pins, true, { name, pin -> atlas.add(name, pin.text.length) }, atlas::remove) })
+    }
+
+    private fun FrameWatch.reloads(times: LongProgression) = times.filter { stuck(it) }
+
+    @Test
+    fun `a map that draws nothing while the car moves loads its style again, and never in a loop`() {
         val watch = FrameWatch()
-        assertEquals(listOf(5_000L), (0L..60_000L step 100).filter { watch.stuck(it) })
-        watch.drew()
-        assertEquals("and again after it drew", listOf(75_000L), (70_000L..90_000L step 100).filter { watch.stuck(it) })
+        assertEquals(listOf(5_000L, 65_000L, 125_000L), watch.reloads(0L..130_000L step 100))
+        val broken = FrameWatch()
+        // It draws one frame after the style loaded, and stops again.
+        assertEquals(listOf(5_000L, 65_000L, 125_000L), (0L..130_000L step 100).filter { now -> broken.stuck(now).also { if (it) broken.rest() } })
     }
 
     @Test
@@ -76,12 +115,13 @@ class MapStuckTest {
         val watch = FrameWatch()
         for (now in 0L..60_000L step 100) {
             assertFalse(watch.stuck(now))
-            if (now % 2_000 == 0L) watch.drew()
+            if (now % 2_000 == 0L) watch.rest()
         }
-        watch.drew()
-        // A red light: no step for a minute, and then one.
-        assertFalse(watch.stuck(120_000))
+        // A red light: no step for a minute, and then some.
+        assertEquals(emptyList<Long>(), watch.reloads(120_000L..124_900L step 100))
         watch.rest()
-        assertFalse("seen again after an hour", watch.stuck(3_720_000))
+        assertEquals("seen again after an hour", emptyList<Long>(), watch.reloads(3_720_000L..3_724_900L step 100))
+        // Steps so rare that each one can be the first after a stop.
+        assertEquals(emptyList<Long>(), FrameWatch().reloads(0L..60_000L step 1_500))
     }
 }
