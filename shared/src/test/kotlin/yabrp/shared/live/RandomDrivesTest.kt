@@ -206,6 +206,7 @@ class RandomDrivesTest {
         private var kmBackUnseen = 0.0
         private var goesBack = false
         private val net = Random(seed + 4_000_000)
+        private val typing = Random(seed + 6_000_000)
         private var server = TripTracker(plan)
         private var serverPlan = plan
         private var syncAt = 0.0
@@ -683,6 +684,23 @@ class RandomDrivesTest {
             }
             leftWith[n] = percent
             leftAt[n] = kmDriven
+            typeAtCharger(n)
+        }
+
+        /** Without values some drivers type the battery before they leave. When it is much more than the app shows, it was a charge. */
+        private fun typeAtCharger(n: Int) {
+            if (utc < noValuesUntil && typing.nextInt(3) == 0 && n in seenThere && !mixedUp.contains(n)) {
+                event("typed at the charger")
+                val shown = tracker.status().batteryPercent
+                tracker.add(LiveSample(utc, percent.roundToInt().toDouble(), source = "manual"))
+                kmWithoutValue = 0.0
+                heatedUnseen = 0.0
+                valueKnown = true
+                val state = tracker.status().visits[stopOf[n]]
+                if (n in charged && percent >= shown + 7 && state != StopVisit.CHARGED) fail("TYPED: %.0f%% after %.0f%% at the charger is $state".format(percent, shown))
+                // Typed 5 points more than the app shows is a charge for the tracker, also when the app was that wrong.
+                if (percent.roundToInt() >= shown + 4.5) mixedUp += n
+            }
         }
 
         private fun charge(n: Int, need: Int) {
