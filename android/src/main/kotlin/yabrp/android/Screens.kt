@@ -67,7 +67,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -436,7 +435,7 @@ private fun searchPage(state: AppState, model: Model, instead: (Place) -> Boolea
             val c = LocalColours.current
             var text by rememberSaveable { mutableStateOf(state.searchText) }
             val focus = remember { FocusRequester() }
-            val keyboard = LocalFocusManager.current
+            val done = closesKeyboard()
             LaunchedEffect(Unit) { if (state.results == null) focus.requestFocus() }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).heightIn(48.dp).background(c.card, RoundedCornerShape(24.dp)).padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -445,10 +444,11 @@ private fun searchPage(state: AppState, model: Model, instead: (Place) -> Boolea
                         text, { text = it }, Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = question }, singleLine = true,
                         textStyle = Type.text.copy(color = c.text), cursorBrush = SolidColor(c.accent), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         // One search for each tap, because Google counts every search.
-                        keyboardActions = KeyboardActions { keyboard.clearFocus(); model.search(text) },
+                        keyboardActions = KeyboardActions { done(); model.search(text) },
                         decorationBox = { field -> Box { if (text.isEmpty()) Text(question, color = c.muted, style = Type.text); field() } },
                     )
-                    if (text.isNotBlank()) Text("Search", Modifier.clip(CircleShape).clickable(role = Role.Button) { keyboard.clearFocus(); model.search(text) }.padding(8.dp, 12.dp), c.accent, style = Type.strong)
+                    // In the strip above the keyboard its own search key does it.
+                    if (text.isNotBlank() && !LocalStrip.current) Text("Search", Modifier.clip(CircleShape).clickable(role = Role.Button) { done(); model.search(text) }.padding(8.dp, 12.dp), c.accent, style = Type.strong)
                 }
                 RoundButton(R.drawable.ic_close, "Close the search") { model.back() }
             }

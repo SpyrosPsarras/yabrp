@@ -23,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -39,12 +38,12 @@ import kotlin.math.roundToInt
 @Composable
 fun CarSearch(text: String, change: (String) -> Unit) {
     val c = LocalColours.current
-    val focus = LocalFocusManager.current
+    val done = closesKeyboard()
     Row(Modifier.fillMaxWidth().heightIn(48.dp).background(c.card, RoundedCornerShape(24.dp)).padding(start = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Sign(R.drawable.ic_search, c.muted)
         BasicTextField(
             text, change, Modifier.weight(1f).padding(vertical = 12.dp).semantics { contentDescription = "Search a car" }, singleLine = true, textStyle = Type.text.copy(color = c.text), cursorBrush = SolidColor(c.accent),
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { focus.clearFocus() },
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { done() },
             decorationBox = { field -> Box { if (text.isEmpty()) Text("Model 3, ID.4", color = c.muted, style = Type.text, maxLines = 1); field() } },
         )
         if (text.isNotEmpty()) RoundButton(R.drawable.ic_close, "Clear the search", color = Color.Transparent) { change("") }

@@ -144,10 +144,18 @@ fun MapWithSheet(page: SheetPage, modifier: Modifier = Modifier, strip: Boolean 
         val edge = with(density) { EDGE.roundToPx() }
         val wide = minOf(420.dp, maxWidth * 0.5f)
         map(remember(wide, top) { Rect(edge + with(density) { wide.roundToPx() }, top, 0, bottom) }, null)
+        // While somebody types on a low screen the search takes all of the width, between a camera hole and the buttons of Android.
+        val strip = page.full && keyboardLeavesStrip()
+        val sides = WindowInsets.displayCutout.union(WindowInsets.navigationBars)
+        val (left, right) = with(density) { sides.getLeft(density, LayoutDirection.Ltr).toDp() to sides.getRight(density, LayoutDirection.Ltr).toDp() }
+        val air = if (strip) 2.dp else 8.dp
         key(page.key) {
-            Panel(page, Modifier.padding(start = EDGE, top = with(density) { top.toDp() } + 8.dp, bottom = with(density) { bottom.toDp() } + 8.dp).width(wide), RoundedCornerShape(24.dp))
+            Panel(
+                page, Modifier.padding(start = if (strip) left + 8.dp else EDGE, top = with(density) { top.toDp() } + air, bottom = with(density) { bottom.toDp() } + air)
+                    .width(if (strip) this@BoxWithConstraints.maxWidth - left - right - 16.dp else wide), RoundedCornerShape(24.dp),
+            )
         }
-        corner()
+        if (!strip) corner()
     } else {
         var settled by remember { mutableIntStateOf(0) }
         // The map moves only when the sheet stands still, and at HIGH it stays as it was at MIDDLE.
@@ -177,11 +185,14 @@ private fun Foot(page: SheetPage, modifier: Modifier = Modifier) = page.foot?.le
 
 @Composable
 private fun Panel(page: SheetPage, modifier: Modifier, shape: RoundedCornerShape) =
-    Column(modifier.shadow(12.dp, shape).clip(shape).background(LocalColours.current.panel)) {
-        Box(Modifier.padding(EDGE, 16.dp, EDGE, 12.dp)) { page.head() }
-        Contents(page, remember { ScrollState(0) }, fill = false)
-        Foot(page)
-    }
+    SearchFrame(
+        page.full && keyboardLeavesStrip(), modifier = modifier.shadow(12.dp, shape).clip(shape).background(LocalColours.current.panel), fills = false, title = {},
+        search = { val air = if (LocalStrip.current) 4.dp else 16.dp; Box(Modifier.padding(EDGE, air, EDGE, 12.dp)) { page.head() } },
+        list = { Column {
+            Contents(page, remember { ScrollState(0) }, fill = false)
+            Foot(page)
+        } },
+    )
 
 @Composable
 private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, settled: (Int) -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), shape: RoundedCornerShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), share: Float = 0.6f) = Box(Modifier.fillMaxSize()) {

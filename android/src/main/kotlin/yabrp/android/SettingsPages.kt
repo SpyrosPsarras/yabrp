@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import java.time.Instant
@@ -120,23 +121,24 @@ fun Pages(pages: PageStack, state: AppState, model: Model) {
     val title = if (page == Page.CARS && pages.step.isNotEmpty()) stepTitle(pages.step) else if (page != Page.PLACE) page.title else when (pages.place) { 0 -> "Start"; last -> "Destination"; else -> "Stop ${pages.place}" }
     Box(Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { pages.close() } }) {
         val shape = if (low) RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp) else RoundedCornerShape(0.dp)
-        Column(
-            Modifier.align(if (low) Alignment.BottomCenter else Alignment.TopEnd).widthIn(max = PAGE_DP.dp).fillMaxWidth().then(if (low) Modifier else Modifier.fillMaxHeight())
+        val strip = page == Page.CARS && keyboardLeavesStrip()
+        SearchFrame(
+            strip, fills = !low,
+            modifier = Modifier.align(if (low) Alignment.BottomCenter else Alignment.TopEnd).widthIn(max = if (strip) Dp.Infinity else PAGE_DP.dp).fillMaxWidth().then(if (low) Modifier else Modifier.fillMaxHeight())
                 .clip(shape).background(LocalColours.current.panel).pointerInput(Unit) { detectTapGestures { } }.then(if (low) Modifier.navigationBarsPadding() else Modifier.safeDrawingPadding()).imePadding(),
-        ) {
-            Box(Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp)) {
+            title = { Box(Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp)) {
                 TopRow(title, if (pages.names.size > 1) ({ RoundButton(R.drawable.ic_back, "Back", tap = back) }) else null, { RoundButton(R.drawable.ic_close, "Close") { pages.close() } })
-            }
-            if (page == Page.CARS && state.vehicles.isNotEmpty()) Box(Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp)) { CarSearch(search) { search = it } }
+            } },
+            search = { if (page == Page.CARS && state.vehicles.isNotEmpty()) Box(Modifier.padding(16.dp, if (strip) 4.dp else 0.dp, 16.dp, 8.dp)) { CarSearch(search) { search = it } } },
             // Each page starts at its top.
-            key(pages.names.size, page, search.isEmpty()) {
+            list = { key(pages.names.size, page, search.isEmpty()) {
                 val scroll = if (page == Page.CARS && search.isEmpty()) spots.getOrPut(pages.step) { ScrollState(0) } else rememberScrollState()
-                Column(Modifier.weight(1f, !low).verticalScroll(scroll).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.then(if (low) Modifier else Modifier.fillMaxHeight()).verticalScroll(scroll).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
                     if (page == Page.CARS) CarList(state, model, pages.step, search, { search = ""; spots -= it; pages.open(Page.CARS, step = it) }, { search = ""; pages.open(Page.OWN_CAR, it.ordinal) }) { search = ""; while (pages.top == Page.CARS) pages.back() }
                     else Content(page, pages, state, model)
                 }
-            }
-        }
+            } },
+        )
     }
 }
 
@@ -434,12 +436,13 @@ fun chooseTime(context: Context, dark: Boolean, now: Long?, chosen: (Long) -> Un
 // ---- The first run. There is no trip yet, so there is no map either.
 
 @Composable
-private fun FirstPage(title: String, back: (() -> Unit)?, above: @Composable () -> Unit = {}, step: Any = Unit, content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-    Box(Modifier.widthIn(max = 560.dp).padding(16.dp, 16.dp, 16.dp, 8.dp)) { TopRow(title, back?.let { { RoundButton(R.drawable.ic_back, "Back", tap = it) } }, null) }
-    Box(Modifier.widthIn(max = 560.dp).padding(horizontal = 16.dp)) { above() }
+private fun FirstPage(title: String, back: (() -> Unit)?, above: (@Composable () -> Unit)? = null, step: Any = Unit, content: @Composable ColumnScope.() -> Unit) = SearchFrame(
+    above != null && keyboardLeavesStrip(), modifier = Modifier.fillMaxSize().safeDrawingPadding(), most = 560.dp,
+    title = { Box(Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp)) { TopRow(title, back?.let { { RoundButton(R.drawable.ic_back, "Back", tap = it) } }, null) } },
+    search = { Box(Modifier.padding(16.dp, 4.dp)) { above?.invoke() } },
     // Each [step] starts at its top.
-    key(step) { Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp), content = content) }
-}
+    list = { key(step) { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp), content = content) } },
+)
 
 @Composable
 fun SetupScreen(state: AppState, model: Model) {
@@ -499,7 +502,7 @@ fun FirstCarScreen(state: AppState, model: Model) {
     val back = { if (own != null) own = null else if (search.isNotEmpty()) search = "" else step = step.substringBeforeLast('\n', "") }
     BackHandler(inside) { back() }
     val start = own
-    FirstPage(if (own != null) Page.OWN_CAR.title else stepTitle(step).ifEmpty { "Choose your car" }, { if (inside) back() else model.back() }, above = { if (own == null && state.vehicles.isNotEmpty()) CarSearch(search) { search = it } }, step = listOf(step, search.isEmpty(), own)) {
+    FirstPage(if (own != null) Page.OWN_CAR.title else stepTitle(step).ifEmpty { "Choose your car" }, { if (inside) back() else model.back() }, above = if (own == null && state.vehicles.isNotEmpty()) ({ CarSearch(search) { search = it } }) else null, step = listOf(step, search.isEmpty(), own)) {
         if (start != null) OwnCar(state, model, start, { own = OwnCarStart.EMPTY }) { own = null }
         else {
             if (!inside) state.status?.let { status -> warnings(status).forEach { Message(it) } }

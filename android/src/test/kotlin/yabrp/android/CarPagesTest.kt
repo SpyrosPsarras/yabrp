@@ -3,9 +3,13 @@ package yabrp.android
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -13,9 +17,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -119,6 +125,50 @@ class CarPagesTest {
 
     @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
     fun `the steps in landscape`() { name = "cars-land"; walk() }
+
+    /** The keyboard of the emulated phone in landscape leaves 133 dp. */
+    private fun typeOnALowScreen(first: Boolean) {
+        name = "keyboard-" + name
+        var closed = 0
+        val keyboard = object : SoftwareKeyboardController {
+            override fun show() = Unit
+            override fun hide() { closed++ }
+        }
+        if (first) saved -= "vehicle" else pages.open(Page.CARS)
+        app.runOnUiThread { model.loadCars(); app.activity.setContent { val state by model.state.collectAsState(); CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) { YabrpTheme(true) { if (first) FirstCarScreen(state, model) else Pages(pages, state, model) } } } }
+        app.waitForIdle()
+        field().performClick()
+        app.activity.keyboard(202)
+        field().assertIsFocused()
+        field().performTextInput("id")
+        field().performTextInput("4")
+        app.waitForIdle()
+        picture(if (first) "first" else "settings")
+        field().assertIsFocused()
+        for (found in CarIndex(cars).find("id4").take(2)) {
+            val box = row(found.place()!!.run { "$make $model $version" }).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$found $box", box.top >= 24.dp && box.bottom <= (360 - 202).dp)
+        }
+        // The key of the keyboard closes it, and the title is there again.
+        field().performImeAction()
+        assertEquals("the app closes the keyboard itself", 1, closed)
+        app.activity.keyboard(0)
+        app.waitForIdle()
+        row(if (first) "Choose your car" else "Choose car").assertIsDisplayed()
+        assertEquals("id4", field().fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text)
+    }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi")
+    fun `two results are above the keyboard in landscape`() { name = "800x360"; typeOnALowScreen(first = false) }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi", fontScale = 2f)
+    fun `two results are above the keyboard in landscape with the largest text`() { name = "800x360-largest"; typeOnALowScreen(first = false) }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi", fontScale = 2f)
+    fun `two results are above the keyboard on the first start`() { name = "800x360-largest"; typeOnALowScreen(first = true) }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `two results are above the keyboard on a small phone in landscape`() { name = "640x360"; typeOnALowScreen(first = false) }
 
     @Test
     fun `cars that were used are on top, also after another choice, and a deleted one is gone`() {

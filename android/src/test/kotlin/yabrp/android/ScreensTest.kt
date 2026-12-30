@@ -11,6 +11,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
@@ -195,7 +196,7 @@ class ScreensTest {
         app.runOnUiThread { model.setLook(look) }
         picture("01-setup")
         app.onAllNodesWithText("Server address")[0].performTextInput(server.url)
-        text("Connect").performClick()
+        tap("Connect")
         text(LOCATION_ASK).assertIsDisplayed()
         text(if (location) "Allow" else "No").performClick()
         text("Volkswagen e-Golf").assertIsDisplayed()
@@ -518,6 +519,32 @@ class ScreensTest {
         assertEquals(true, model.state.value.location)
         picture("51-location-settings")
     }
+
+    /** The place search opens with the keyboard. Its first two places are above it in landscape, and so are two results. */
+    private fun placesAboveTheKeyboard() {
+        toPlan(Look.DARK)
+        button("Back to the trip").performClick()
+        app.runOnUiThread { model.openSearch(1) }
+        app.waitForIdle()
+        app.activity.keyboard(202)
+        app.waitForIdle()
+        fun above(text: String) = app.onAllNodesWithText(text)[0].assertIsDisplayed().getUnclippedBoundsInRoot().let { assertTrue("$text $it", it.top.value >= 24 && it.bottom.value <= 360 - 202) }
+        above("Current position")
+        above(model.state.value.recent.first().label)
+        picture("81-places")
+        search("trondheim", "Trondheim S")
+        above("Trondheim")
+        above("Trondheim S")
+        picture("82-results")
+        app.activity.keyboard(0)
+        button("Close the search").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi")
+    fun `two places are above the keyboard in landscape`() { name = "keyboard-800x360"; placesAboveTheKeyboard() }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi", fontScale = 2f)
+    fun `two places are above the keyboard in landscape with the largest text`() { name = "keyboard-800x360-largest"; placesAboveTheKeyboard() }
 
     @Test
     fun `a station with one plug can be like any other`() {
