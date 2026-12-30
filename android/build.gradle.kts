@@ -18,7 +18,7 @@ android {
         manifestPlaceholders["appName"] = providers.gradleProperty("appName").getOrElse("@string/app_name")
         minSdk = 24
         targetSdk = 36
-        versionCode = 9
+        versionCode = 10
         versionName = "0.1"
     }
 

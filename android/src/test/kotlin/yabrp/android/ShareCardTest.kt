@@ -71,4 +71,19 @@ class ShareCardTest {
 
     @Test @Config(fontScale = 2f)
     fun `with the largest letters`() = looks("62-share-large")
+
+    private fun demo(name: String) {
+        app.runOnUiThread {
+            app.activity.setContent {
+                YabrpTheme(true) { Column(Modifier.fillMaxSize().background(LocalColours.current.panel).padding(16.dp), Arrangement.spacedBy(12.dp)) { yabrp.android.drive.DemoChoice(yabrp.android.drive.DemoKind.MORE_USE, 20, {}, {}) } }
+            }
+        }
+        picture(name)
+        for (text in listOf("Battery", "+25% use", "Pace", "100x")) app.onNodeWithText(text).assertIsDisplayed()
+    }
+
+    @Test fun `the demo has a row for the battery and one for the pace`() = demo("64-demo")
+
+    @Test @Config(fontScale = 2f)
+    fun `also with the largest letters`() = demo("64-demo-large")
 }
