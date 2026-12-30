@@ -416,7 +416,9 @@ private fun NotHere(stop: PlanStop, live: DriveState) {
     val stands = (live.speedKmh ?: 0.0) < STANDS_KMH
     // In the narrow column the word needs all the room.
     val air = if ((LocalColumnRoom.current ?: ONE_ROW) < ONE_ROW) 0.dp else 6.dp
-    SmallScreen { tight -> Row(Modifier.fillMaxWidth().padding(vertical = air), Arrangement.spacedBy(8.dp)) {
+    SmallScreen { small -> Row(Modifier.fillMaxWidth().padding(vertical = air), Arrangement.spacedBy(8.dp)) {
+        // On the charge page they stand in a card, so in the column there is room for the word only.
+        val tight = small || live.atCharger && LocalColumnRoom.current != null
         val high = Modifier.weight(1f).heightIn(if (stands) 64.dp else 48.dp)
         if (other == null) WideButton("Others", high.semantics { contentDescription = "The charger is not here, show others near it" }, icon = R.drawable.ic_replace.takeUnless { tight }) { driving.notHere(stop) }
         else WideButton("Back", high.semantics { contentDescription = "Back, keep this charger" }, icon = R.drawable.ic_back.takeUnless { tight }) { driving.stay() }
@@ -474,6 +476,15 @@ fun OfflinePill(text: String = "Offline") {
         Box(Modifier.size(10.dp).background(c.bad, CircleShape))
         Text(text, color = c.text, style = Type.strong)
     }
+}
+
+/** After the end of the app. It goes by itself. */
+@Composable
+fun WentOnPill() {
+    val driving = LocalContext.current.driving
+    if (!driving.wentOn.collectAsState().value) return
+    LaunchedEffect(Unit) { driving.sawWentOn() }
+    Pill(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) { Text("Drive goes on", color = LocalColours.current.text, style = Type.strong) }
 }
 
 @Composable

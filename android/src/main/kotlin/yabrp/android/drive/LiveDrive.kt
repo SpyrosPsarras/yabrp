@@ -277,7 +277,7 @@ class LiveDrive(
         answerS = FIRST_ANSWER_S * if (demo) DEMO_ANSWER_TIMES else 1
         fixTime = now()
         follow(response, kept)
-        mutable.value = DriveState(response, demo, toRoad = true, passed = kept?.passed ?: 0, message = GOES_ON.takeIf { kept != null })
+        mutable.value = DriveState(response, demo, toRoad = true, passed = kept?.passed ?: 0)
         typedSample = kept?.typed?.takeIf { it.soc != null && tracker!!.add(it) }
         if (typedSample != null) mutable.update { it.copy(typed = true) }
     }
@@ -895,7 +895,6 @@ private const val MOST_FAILED_S = 60.0
 private const val FOLLOWED_M = 200.0
 private const val TURNED_DEG = 60.0
 private const val TURNED_M = 50.0
-private const val GOES_ON = "Drive goes on."
 private const val TOO_LATE = "The car was past the first new turn before the plan came, two times. The old plan stays. Tap again."
 private const val BESIDE_WH_PER_M = 0.2
 

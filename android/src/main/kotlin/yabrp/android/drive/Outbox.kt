@@ -99,9 +99,10 @@ class Outbox(private val file: File? = null) {
                 repeat(batch.size) { waiting.removeFirst() }
                 flying = batch
                 val samples = batch.map { it.sample.short() }
+                val packed = dueAt != null && !telemetry
                 try {
                     if (planId == null || telemetry) client.telemetry(samples)
-                    else client.live(planId, LiveRequest(samples, profileVersion, if (planId == of) visits else emptyMap(), status = false), gzip = dueAt != null).let { answer ->
+                    else client.live(planId, LiveRequest(samples, profileVersion, if (planId == of) visits else emptyMap(), status = false), gzip = packed).let { answer ->
                         reply = answer
                         dueAt = answer.nextS?.let { now + it }
                         duePlan = planId
@@ -109,8 +110,10 @@ class Outbox(private val file: File? = null) {
                     flying = emptyList()
                 } catch (e: ServerException) {
                     if (planId != null && e.code in FORGOTTEN) forgotten += planId
+                    // An older server took the place of the one that knew gzip: once more, as it wants them.
+                    if (e.code == "BAD_REQUEST" && packed) dueAt = null
                     // The server will never take these.
-                    if (e.code == "BAD_REQUEST") flying = emptyList()
+                    else if (e.code == "BAD_REQUEST") flying = emptyList()
                     else if (e.code == TOO_LARGE && batch.size > 1) most = batch.size / 2
                     // A forgotten trip goes on as telemetry. Anything else tries again later.
                     else if (e.code !in FORGOTTEN || telemetry) return reply

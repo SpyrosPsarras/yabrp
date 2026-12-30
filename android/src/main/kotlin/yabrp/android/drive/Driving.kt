@@ -361,12 +361,19 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         if (System.currentTimeMillis() - drive.atMs < GOES_ON_MS) goOnWithKept(true) else keptTo.value = response.plan.stops.last().name
     }
 
+    /** A kept drive went on. The map says so for a moment, and needs no answer. */
+    val wentOn = MutableStateFlow(false)
+
+    /** The sign is on the screen now, and stays for 6 seconds. */
+    fun sawWentOn() = scope.launch { delay(6_000); wentOn.value = false }
+
     fun goOnWithKept(yes: Boolean) {
         val (response, drive) = kept ?: return
         kept = null
         keptTo.value = null
         notifier.reopen(null)
         if (yes && app.mayFollow) begin(response, activity = null, kept = drive)
+        wentOn.value = yes && live.state.value.running
         recorder.record = drive.record
         if (!live.state.value.running) {
             // What was driven still goes into the drives.
@@ -562,6 +569,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     /** The driver tapped Navigate or Start drive. Google's terms need an [activity]. */
     fun begin(response: PlanResponse, activity: Activity?, guided: Boolean = true, kept: KeptDrive? = null) {
+        wentOn.value = false
         yielded.value = false
         handed.value = null
         passenger.value = false
