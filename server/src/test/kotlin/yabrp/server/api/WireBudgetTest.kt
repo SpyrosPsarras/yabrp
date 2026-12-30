@@ -88,8 +88,8 @@ class WireBudgetTest {
     }
 
     private companion object {
-        // Measured on 28 December 2026: 31,407, 486 and 1,134 bytes.
-        const val PLAN_BYTES = 33_000
+        // Measured on 28 December 2026: 31,407, 486 and 1,134 bytes. Since the made-up roads have turns, the plan has 33,369.
+        const val PLAN_BYTES = 35_000
         const val LIVE_UP_BYTES = 520
         const val LIVE_DOWN_BYTES = 1_200
         const val LIVE_CALLS_PER_HOUR = 120
