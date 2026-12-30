@@ -1267,7 +1267,7 @@ def job_slow(w, validated=True):
 
     w.step("back on the road", back, stop_on_fail=False)
     w.line.say("net N0")
-    w.step("drive past the charger beside the road", past_step(w, player, state, charger, "charger", "leg1"), stop_on_fail=False)
+    w.step("drive past the charger beside the road", past_step(w, player, state, charger, "charger", "leg2"), stop_on_fail=False)
     player.stopped = True
     end_drive_step(w)
 
