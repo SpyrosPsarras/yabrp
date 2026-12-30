@@ -371,7 +371,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         standing = stops.isStanding
         if (standing) drivingSince = utc
         val good = battery != null && !typed && believe(battery, charges = stops.isVisiting)
-        if (typed || good) stops.battery(battery!! - road.descentWh(along) / fullWh * 100, typed)
+        if (typed || good) (road.descentWh(along) / fullWh * 100).let { back -> stops.battery(battery!! - back, typed, percent(estimateWh()) - back) }
         stops.observe()
         standing = stops.isStanding
         if (stops.open != open) arrived()

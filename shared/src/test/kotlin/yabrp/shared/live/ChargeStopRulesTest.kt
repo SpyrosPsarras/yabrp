@@ -783,4 +783,44 @@ class ChargeStopRulesTest {
             assertFalse(t.low(), "after $s s")
         }
     }
+
+    /** From four walks with the app: no value of the car at all, and the driver types the battery at the charger. */
+    @Test
+    fun `a typed value that is higher than the battery on arrival is a charge`() {
+        for (early in listOf(false, true)) {
+            val t = TripTracker(plan(chargerKm = 4, endKm = 24, start = 12.0))
+            for (i in 0..32) {
+                t.feed(1000.0 + i * 5, i * 0.125, null, 90.0)
+                // Also when the driver has typed one on the way.
+                if (early && i == 8) t.add(LiveSample(1040.0, 11.5, source = "manual"))
+            }
+            for (s in 5..180 step 5) t.feed(1160.0 + s, 4.0, null, 0.0)
+            assertEquals(StopVisit.UNSURE, t.status().visits[1])
+            assertEquals(10.0, t.status().batteryPercent, 0.6)
+            val here = at(4.0)
+            t.add(LiveSample(1343.0, 18.0, lat = here.lat, lon = here.lon, source = "manual"))
+            assertEquals(StopVisit.CHARGED, t.status().visits[1], "early $early")
+            for (i in 1..60) {
+                t.feed(1345.0 + i * 5, 4.0 + i * 0.125, null, 90.0)
+                assertNull(t.unseenCharge, "after ${i * 125} m")
+            }
+        }
+    }
+
+    @Test
+    fun `one point more with each tap is a charge too`() {
+        val t = atPlannedCharge()
+        for (s in 5..180 step 5) t.feed(1040.0 + s, 20.0, null, 0.0)
+        val now = t.status().batteryPercent
+        for (i in 1..8) t.add(LiveSample(1220.0 + i, now + i, source = "manual"))
+        assertEquals(StopVisit.CHARGED, t.status().visits[1])
+    }
+
+    @Test
+    fun `a typed value at the charger as expected is no charge`() {
+        val t = atPlannedCharge()
+        for (s in 5..180 step 5) t.feed(1040.0 + s, 20.0, null, 0.0)
+        t.add(LiveSample(1221.0, 20.0, source = "manual"))
+        assertEquals(StopVisit.UNSURE, t.status().visits[1])
+    }
 }
