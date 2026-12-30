@@ -63,6 +63,7 @@ const round = (name, label, onclick, className = 'round') => {
   return element
 }
 const say = text => { $('live').textContent = text }
+const pressed = (element, on) => { element.setAttribute('aria-pressed', on); return element }
 
 const minutes = m => { m = Math.round(m); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min` }
 const percent = p => `${Math.round(p)}%`
@@ -125,7 +126,7 @@ async function connect() {
   try {
     [server, cars] = await Promise.all([api('/status'), api('/vehicles/catalogue')])
     if (!cars.some(car => car.id === kept.car)) kept.car = cars.length === 1 ? cars[0].id : null
-    await Promise.all([loadNumbers(), askCar()])
+    await Promise.all([loadNumbers(), askCar(), loadSaved()])
   } catch (error) { problem = { title: 'No connection', text: error.message, again: connect } }
   render()
 }
@@ -364,7 +365,8 @@ const settingsPage = () => ({
       item('zap', 'Charging', '', () => openDialog(chargingPage)),
       item('route', 'Routing', '', () => openDialog(routingPage))),
     h('div', { class: 'list' }, item('monitor', 'Appearance', LOOKS.find(([key]) => key === kept.look)?.[1], () => openDialog(lookPage)),
-      item('history', 'Your drives', driveCount ?? '', openDrives)),
+      item('history', 'Your drives', driveCount ?? '', openDrives),
+      item('bookmark', 'Saved places and trips', saved.places.length + saved.trips.length || 'None', () => openDialog(savedPage))),
     h('div', { class: 'list' }, item('info', 'About and data', '', () => openDialog(aboutPage))),
   ],
 })
@@ -535,7 +537,7 @@ const aboutPage = () => ({
     card(h('p', {}, 'yabrp plans trips for electric cars on your own server.'),
       h('p', { class: 'note' }, server ? `Version ${server.version}. Sources: ${server.sources}. ${server.chargers} usable charging stations.` : 'The server does not answer.')),
     card(h('p', { class: 'small' }, 'Place search: Photon by Komoot, © OpenStreetMap contributors. Map: © OpenStreetMap contributors. Icons: Lucide, ISC License.')),
-    h('p', { class: 'note' }, 'Your trip, places, settings and access code stay in this browser.'),
+    h('p', { class: 'note' }, 'Your trip, last places, settings and access code stay in this browser. Saved places and trips are on your server.'),
     h('p', { style: 'height: 12px' }),
     button('secondary', 'forget', () => { localStorage.removeItem('yabrp'); localStorage.removeItem('yabrpCode'); location.reload() }, icon('trash-2'), 'Forget them'),
   ],
@@ -663,7 +665,6 @@ const nearCharge = (charger, metres) => h('div', { class: 'row battery' }, h('sp
 function nearChoice(stop, wish, change, redraw) {
   if (!stop.chargersNear?.length) return null
   const put = chargeNear => { change(old => ({ ...old, chargeNear, ...(chargeNear?.chargerId && old.stay == null && !old.leaveAt && { stay: 45 }) })); setTimeout(redraw) }
-  const pressed = (element, on) => { element.setAttribute('aria-pressed', on); return element }
   const used = one => wish.chargeNear ? wish.chargeNear.chargerId === one.charger.id && [undefined, null, one.charger.plug].includes(wish.chargeNear.plug)
     : near(stop) && stop.charger.id === one.charger.id && stop.charger.plug === one.charger.plug
   return [
@@ -786,6 +787,11 @@ function openSpot(lat, lon) {
       kept.trip.at(-1) && [button('primary', 'add this place', () => { closeDialog(); if (view === 'plan') return addAlong(place, alongRoad(lat, lon)); kept.trip.splice(-1, 0, place); keep(); view === 'edit' ? (render(), drawMap()) : go('edit') }, icon('plus'), 'Add to the trip'), h('p', { style: 'height: 8px' })],
       button('secondary', 'go to this place', () => { kept.trip[kept.trip.length - 1] = place; keep(); closeDialog(); go('edit') }, icon('navigation'), 'Go here'), h('p', { style: 'height: 8px' }),
       button('secondary', 'chargers near this place', () => openChargers('Chargers nearby', encode([[lat, lon]]), 10000, one => { kept.trip.splice(kept.trip.at(-1) ? -1 : kept.trip.length - 1, kept.trip.at(-1) ? 0 : 1, asPlace(one)); keep(); go('edit') }, 0), icon('zap'), 'Chargers nearby'),
+      h('h2', {}, 'Save as'),
+      h('div', { class: 'chips' }, ['Home', 'Work', shortName(place.label)].map((name, i) => {
+        const on = saved.places.some(one => one.name === name && one.value.lat === lat && one.value.lon === lon)
+        return pressed(button('chip', `save as ${i < 2 ? name : 'bookmark'}`, () => changeSaved('places', name, on ? null : place), icon(savedIcon(i < 2 ? name : '')), i < 2 ? name : 'Bookmark'), on)
+      })),
     ],
   })
   openDialog(page)
@@ -923,6 +929,42 @@ async function openLinks() {
   })
 }
 
+// ---- Home, Work, bookmarks and trips, on the server, so that every browser has them
+
+let saved = { places: [], trips: [] }
+const loadSaved = () => api('/saved').then(found => { saved = found }).catch(() => { /* the page works without them */ })
+const savedIcon = name => ({ Home: 'house', Work: 'briefcase' })[name] ?? 'bookmark'
+const tripName = () => `${shortName(kept.trip[0].label)} to ${shortName(kept.trip.at(-1).label)}`
+/** This trip as it is now. Another one of the same name is replaced by Save. */
+const tripSaved = () => saved.trips.some(one => one.name === tripName() && JSON.stringify(one.value) === JSON.stringify(kept.trip))
+/** Keeps [value] under [name], or forgets it without one. */
+async function changeSaved(kind, name, value) {
+  try {
+    await (value ? api(`/saved/${kind}`, { name, value }, undefined, 'PUT') : api(`/saved/${kind}?name=${encodeURIComponent(name)}`, undefined, undefined, 'DELETE'))
+  } catch (error) { problem = { title: 'Not saved', text: error.message } }
+  await loadSaved()
+  $('dialog').open ? drawDialog() : render(true)
+}
+/** A position from Google goes after 29 days. Then the user searches for it again. */
+function goSaved(place) {
+  if (place.lat == null) return go('search', kept.trip.length - 1)
+  kept.trip[kept.trip.length - 1] = place
+  keep()
+  go('edit')
+}
+function openTrip(places) {
+  kept.trip = places.map(place => place?.lat == null ? null : place)
+  keep()
+  go('edit')
+}
+const savedRow = (name, text, open, forget) => h('div', { class: 'saved-row' }, item(name, text, '', open), round('trash-2', `Forget ${text}`, forget))
+const savedPage = () => ({
+  title: 'Saved', side: true, content: saved.places.length || saved.trips.length ? [
+    saved.trips.length > 0 && [h('h2', {}, 'Trips'), h('div', { class: 'list' }, saved.trips.map(({ name, value }) => savedRow('route', name, () => { closeDialog(); openTrip(value) }, () => changeSaved('trips', name))))],
+    saved.places.length > 0 && [h('h2', {}, 'Places'), h('div', { class: 'list' }, saved.places.map(({ name, value }) => savedRow(savedIcon(name), name, () => { closeDialog(); goSaved(value) }, () => changeSaved('places', name))))],
+  ] : [note('None yet', 'Press long on the map, or click it with the right button, to save a place. Tap Save under a plan to save the trip. Your server keeps them for every browser.')],
+})
+
 // ---- The panel, one function per view
 
 const batterySlider = label => slider(label, kept.battery, {}, value => { kept.battery = value }, icon('battery-medium'))
@@ -966,7 +1008,11 @@ const views = {
     return {
       wide: true,
       head: [button('field', 'where', () => go('search', kept.trip.length - 1), h('span', { class: 'mark', 'aria-hidden': 'true' }, markIcon()), 'Where to?'), optionsButton()],
-      body: [problem && message(problem), vehicleCard(), from && to && button('secondary', 'last trip', () => go('edit'), icon('history'), h('span', { class: 'one-line' }, `${shortName(from.label)} to ${shortName(to.label)}`))],
+      body: [problem && message(problem),
+        (saved.places.length > 0 || saved.trips.length > 0) && h('div', { class: 'chips' },
+          saved.trips.length > 0 && button('chip', 'saved trips', () => openDialog(savedPage), icon('route'), 'Saved trips'),
+          saved.places.map(({ name, value }) => button('chip', `saved ${name}`, () => goSaved(value), icon(savedIcon(name)), name))),
+        vehicleCard(), from && to && button('secondary', 'last trip', () => go('edit'), icon('history'), h('span', { class: 'one-line' }, `${shortName(from.label)} to ${shortName(to.label)}`))],
     }
   },
 
@@ -1067,7 +1113,8 @@ const views = {
           h('span', { class: 'grow' }, `Max ${plan.slower.maxSpeedKmh} km/h, ${minutes(plan.slower.savedMinutes)} faster`, h('span', { class: 'muted small', style: 'display: block' }, `${minutes(plan.slower.totalMinutes)} · ${count(plan.slower.chargeStops, 'charge stop')}`)), icon('chevron-right'))),
         !changed() && tripKmh() && h('div', { class: 'list', style: 'margin-top: 12px' }, button('item', 'no limit', () => { tripSpeed = null; planAgain() }, icon('turtle'),
           h('span', { class: 'grow' }, `Max ${tripKmh()} km/h on this trip`), icon('x'))),
-        h('div', { class: 'chips', style: 'margin-top: 12px' }, button('chip', 'chargers along', openAlong, 'Chargers on the way'), button('chip', 'share', () => openDialog(sharePage), 'Share')),
+        h('div', { class: 'chips', style: 'margin-top: 12px' }, button('chip', 'chargers along', openAlong, 'Chargers on the way'), button('chip', 'share', () => openDialog(sharePage), 'Share'),
+          pressed(button('chip', 'save trip', () => changeSaved('trips', tripName(), tripSaved() ? null : kept.trip), icon('bookmark'), 'Save'), tripSaved())),
         plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
         note && message({ info: true, text: note + '.' }),
         picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: '~ Estimate\nThe dotted line is the road of the best plan.' })

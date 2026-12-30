@@ -20,7 +20,7 @@ The sheet of the page has two heights, and the one of the app three. Low shows t
 
 ## Main flow
 
-1. **Home.** Search field, Plan options, and the car with its battery slider. The last trip is one tap away.
+1. **Home.** Search field, Plan options, and the car with its battery slider. Home, Work, bookmarks and saved trips are chips, and the last trip is one tap away. A long press on the map saves a place, Save under a plan saves the trip. The page keeps them on the server.
 2. **Search.** The panel grows to full height. Recent places first, then results. One tap chooses.
 3. **Your trip.** One row per place: grip to move it, name, menu. Below: Add stop, Reverse, the car, and the wide Plan button. The map already shows the plain road, pale, with its time and distance without charging. Pull it, and the trip gets a stop there. With Google as the source there is no road before the plan, because each one costs. The menu of the start has the battery when you leave and the departure time.
 4. **Plan.** See below. When a setting changes, Plan again appears at the bottom. ABRP's app does the same: Drive stays at the bottom, also when the list scrolls, and turns into Replan when the plan is old or changed.

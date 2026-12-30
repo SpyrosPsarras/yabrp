@@ -93,6 +93,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; touch-action:
 .item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 8px 14px; text-align: left; }
 .item .grow { flex: 1; min-width: 0; overflow-wrap: break-word; } .item > .icon { color: var(--muted); }
 .stop-row { display: flex; align-items: center; background: var(--card); } .stop-row .item { flex: 1; min-width: 0; padding-left: 4px; } .stop-row .round { background: none; }
+.saved-row { display: flex; align-items: center; } .saved-row .item { flex: 1; min-width: 0; } .saved-row .round { background: none; }
 .stop-row .grip { display: grid; place-items: center; width: 44px; height: 48px; color: var(--muted); cursor: grab; touch-action: none; }
 .stop-row.moving { background: var(--control); } .one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { position: relative; } .dot::after { content: ''; position: absolute; right: 12px; top: 11px; width: 8px; height: 8px; border-radius: 4px; background: var(--accent); }
