@@ -955,4 +955,17 @@ class ChargeStopRulesTest {
             assertEquals(2, t.lowStop(), "speed $told: ${t.status().visits}")
         }
     }
+
+    /** Seed 206646. The phone tells no speed, and the car leaves the charger without a charge. */
+    @Test
+    fun `a queue 300 m after the charger keeps the low warning, also without speeds`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 24.0))
+        for (i in 0..160) t.feed(1000.0 + i * 5, i * 0.125, 24.0 - i * 0.09, null)
+        for (s in 5..200 step 5) t.feed(1800.0 + s, 20.0, 9.0, null)
+        for (i in 1..5) t.feed(2000.0 + i * 5, 20.0 + i * 0.06, 9.0, null)
+        for (s in 5..600 step 5) {
+            t.feed(2025.0 + s, 20.3, 8.8, null)
+            if (s > 20) assertEquals(2, t.lowStop(), "$s s in the queue, ${t.status().visits}")
+        }
+    }
 }

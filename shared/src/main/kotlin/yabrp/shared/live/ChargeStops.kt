@@ -460,7 +460,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         // The stops before it are behind the car, and nobody saw a charge there.
         for (stop in visits.keys) if (stop < visit.stop && visits[stop] == OPEN) visits[stop] = UNSURE
         if (visits[visit.stop] != CHARGED) visits[visit.stop] = state
-        if (visit.stood == null || !visit.left && (isCharging || !drove && away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else place
+        if (visit.stood == null || !visit.left && (isCharging || !drove && time - stillSince >= STAND_S && away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else place
         val stood = visit.stood ?: at(visit.stop)
         stoodAt[visit.stop] = stood
         // Without positions it can only be known that it was near, and its time begins when it stands there.

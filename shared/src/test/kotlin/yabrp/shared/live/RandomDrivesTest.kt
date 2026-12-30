@@ -297,6 +297,8 @@ class RandomDrivesTest {
             val gps = utc >= noGpsUntil
             val stuck = utc < frozenUntil
             val dongle = utc >= noValuesUntil
+            // What it charged in a silence, or just before it, shows only with the first values after it. Nobody can tell when it was.
+            if (dongle && utc - toldUtc > 120 && chargedUtc > toldUtc - 120) chargedUtc = utc
             if (dongle) toldUtc = utc
             val at = stopOf.keys.firstOrNull { kmh == 0.0 && here.to(charger(it)) < 0.01 }
             val speedKnown = speedTold && (gps || !apart)
