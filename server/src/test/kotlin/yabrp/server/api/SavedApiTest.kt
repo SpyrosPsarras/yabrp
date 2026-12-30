@@ -68,6 +68,9 @@ class SavedApiTest {
             "places" to """{"name":"","value":{"label":"A","lat":1,"lon":2}}""",
             "trips" to """{"name":"One","value":[{"label":"A","lat":1,"lon":2}]}""",
             "trips" to """{"name":"Text","value":["A","B"]}""",
+            "places" to """{"name":"Far","value":{"label":"A","lat":999,"lon":2}}""",
+            "places" to """{"name":"Text","value":{"label":"A","lat":"NaN","lon":2}}""",
+            "trips" to """{"name":"Far","value":[{"label":"A","lat":1,"lon":2},{"label":"B","lat":1,"lon":-181}]}""",
             "cars" to """{"name":"Car","value":{"label":"A","lat":1,"lon":2}}""",
         )) assertTrue(save(kind, body).status.value in 400..404, body)
         assertEquals(Saved(), saved())

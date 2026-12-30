@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 import yabrp.server.db.Database
 import yabrp.shared.api.Saved
@@ -39,7 +40,7 @@ class SavedPlaces(private val database: Database, private val clock: () -> Long)
             item.name.isBlank() || item.name.length > 60 -> "The name must have 1 to 60 characters"
             text.length > MOST_CHARACTERS -> "This is too long to keep"
             kind == SavedKind.PLACES && !value.isPlace() -> "A place needs a label and a position"
-            kind == SavedKind.TRIPS && (value !is JsonArray || value.size !in 2..27 || value.any { it !is JsonObject && it != JsonNull }) ->
+            kind == SavedKind.TRIPS && (value !is JsonArray || value.size !in 2..27 || value.any { it != JsonNull && !it.isPlace() }) ->
                 "A trip needs 2 to 27 places"
             else -> null
         }
@@ -78,7 +79,8 @@ class SavedPlaces(private val database: Database, private val clock: () -> Long)
 private fun JsonElement.isPlace(): Boolean {
     if (this !is JsonObject) return false
     val label = this["label"] as? JsonPrimitive
-    return label?.isString == true && listOf("lat", "lon").all { (this[it] as? JsonPrimitive)?.content?.toDoubleOrNull() != null }
+    fun number(name: String) = (this[name] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
+    return label?.isString == true && (number("lat") ?: Double.NaN) in -90.0..90.0 && (number("lon") ?: Double.NaN) in -180.0..180.0
 }
 
 private fun withoutOld(value: JsonElement, nowMs: Long): JsonElement = when (value) {
