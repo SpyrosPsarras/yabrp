@@ -33,7 +33,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 15 | Notification with progress line, arrival and End | free | app | Have. The line shows the trip, and the battery at a charger | | | |
 | 16 | A better route appears as a notification over other apps | free | help | Have for #7 | | | |
 | 17 | No signal: red "Offline", the drive goes on | free | app | Have, with a sign on the map. The phone calculates by itself and gives advice | | | |
-| 18 | Speed cameras on the map and as a warning | Premium | app (switches), help | Nothing | Everything. Illegal to use while driving in some countries, so off by default | M | data: OpenStreetMap |
+| 18 | Speed cameras on the map and as a warning | Premium | app (switches), help | Fixed cameras of OpenStreetMap as a sign, a pin and a tone, in Norway and Sweden only. Off by default, for the server and the driver ([speed-cameras.md](speed-cameras.md)) | Average speed sections, other countries, a sign on the car screen | | data: OpenStreetMap |
 | 19 | Arrival: the trip ends by itself | free | app | Says "You have arrived", ends after 30 minutes or with End | | | |
 | 20 | Search along the route during the drive | free | app (button) | Chargers ahead, in the list of the drive | Other places | L | data |
 

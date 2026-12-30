@@ -60,7 +60,7 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 |---|---|
 | Vehicle | The chosen car (a tap opens the list of all cars and New own car), the dongle with its switch, what is on the car now (roof box, trailer or own), consumption and usable battery, speed compared with the limit, maximum speed |
 | Charging | Networks (Favorite, Prefer, None, Avoid), excluded chargers, minimum charger power, plugs at a station, charge limit, extra time per stop, lowest battery at a charger and at the destination |
-| Routing | Charge stops, weather: the forecast or own numbers to try |
+| Routing | Charge stops, weather: the forecast or own numbers to try, replan while driving, speed cameras |
 | Appearance | Dark, Light, Device. In the app also Day and night, and the map |
 | About and data | Version, sources, credits, forget everything |
 
@@ -91,6 +91,8 @@ This is what ABRP's app does, and yabrp follows it. What is still missing is in 
 2. Battery now in a pill at the left. Speed limit with own speed at the right.
 3. Round buttons at the lower right: compass when the map does not follow, whole way or follow, sound (off, warnings only, on).
 4. Low sheet with three lines: minutes to the **next stop**, then clock and distance, then the stop with free plugs and the battery on arrival. Without a stop ahead the same for the destination.
+
+**Speed camera**, only when the driver and the server turned it on, and only in Norway and Sweden ([speed-cameras.md](speed-cameras.md)): 500 m before it a pill with the camera and the metres below the turn card, a pin on the map, and one short tone. Never while a turn, a stop or a warning is near.
 
 Pulled up, the sheet has the stops, the battery with - and +, Add stop, Settings and a red End.
 
