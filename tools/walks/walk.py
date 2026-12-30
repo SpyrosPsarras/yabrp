@@ -698,8 +698,17 @@ class Walk:
                 # Older versions have one long list, newer ones a search.
                 if tap("Search a car", screen=screen):
                     sh("input", "text", "e-golf")
-                    wait_for("Volkswagen e-Golf", 10)
-                    tap("Volkswagen e-Golf")
+                    time.sleep(1)
+                    trace("car-search", dump())
+                    # In landscape the keyboard covers the whole list. A person closes it, then scrolls.
+                    if "mInputShown=true" in sh("dumpsys", "input_method"):
+                        sh("input", "keyevent", "KEYCODE_BACK")
+                        time.sleep(1)
+                    screen = scroll_to("Volkswagen e-Golf", 30)
+                    trace("car-found", screen)
+                    tap("Volkswagen e-Golf", screen=screen)
+                    time.sleep(2)
+                    trace("car-tapped", dump())
                 else:
                     scroll_to("Volkswagen e-Golf 2019", 60)
                     tap("Volkswagen e-Golf 2019")
