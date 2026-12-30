@@ -628,12 +628,17 @@ class Walk:
         for name in ("captive_portal_https_url", "captive_portal_http_url", "captive_portal_fallback_url"):
             sh("settings", "put", "global", name, "http://connectivitycheck.gstatic.com/generate_204")
         # The emulator's network can come some time after the boot. The walk starts when the runner answers.
-        for _ in range(60):
+        for attempt in range(120):
             if " 0% packet loss" in sh("ping", "-c", "1", "-W", "2", "10.0.2.2", timeout=10):
                 break
+            if attempt == 60:
+                # A Wi-Fi of the emulator that never came up: off and on, as a person would.
+                sh("svc", "wifi", "disable")
+                time.sleep(3)
+                sh("svc", "wifi", "enable")
             time.sleep(2)
         else:
-            raise Failed("the emulator does not reach the runner (10.0.2.2) in 2 minutes")
+            raise Failed("the emulator does not reach the runner (10.0.2.2) in 4 minutes")
         # The map logs its frames, the arrow, the positions and when it is seen (LibreMap.kt). That needs room in the log.
         sh("setprop", "log.tag.yabrpArrow", "VERBOSE")
         adb("logcat", "-G", "32M")
