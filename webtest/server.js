@@ -86,3 +86,5 @@ module.exports = async function setup() {
 module.exports.PORTS = PORTS
 module.exports.CODE = CODE
 module.exports.UNKNOWN = UNKNOWN
+// For tools/walks/server.js
+Object.assign(module.exports, { healthy, seed, places })
