@@ -102,7 +102,7 @@ cd webtest && npm ci && npx playwright install chromium && npx playwright test
 
 `yabrp.android.obd` reads an e-Golf 2019 through a Vgate vLinker MC+. `DongleReader` holds the safety rules of design 11.7. Nothing else may send a request to the car.
 
-A DC charge is read only after a tap on Read, every 30 seconds, until the charge ends (design 11.7, rule 7). AC charging is not read. The switch "Read battery while charging" on the dongle's card changes that: DC every 30 seconds and AC every 60 seconds, without a tap, and no reminder to unplug the dongle. It is for a car without an active alarm, dongle always plugged in, no problem known (one car). It is off by default, `readWhileCharging` in `Dongle.kt` keeps it, and `DongleReader` applies it. The question, the switch and the charge line "72% · 38 kW · 18 min" of the charge page, the dongle's card and the notification are in `drive/ReadCharge.kt`.
+A DC charge is read only after a tap on Read, every 30 seconds, until the charge ends (design 11.7, rule 7). AC charging is not read. The switch "Read battery while charging" on the dongle's page changes that: DC every 30 seconds and AC every 60 seconds, without a tap, and no reminder to unplug the dongle. It is for a car without an active alarm, dongle always plugged in, no problem known (one car). It is off by default, `readWhileCharging` in `Dongle.kt` keeps it, and `DongleReader` applies it. The question, the switch and the charge line "72% · 38 kW · 18 min" of the charge page, the dongle's card and the notification are in `drive/ReadCharge.kt`.
 
 A debug build has the page Dongle test in the settings. It connects, sends one check or reads one round, and gives text to copy. That text is a recording. To make it a test:
 

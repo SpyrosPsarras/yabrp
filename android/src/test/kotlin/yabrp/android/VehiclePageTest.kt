@@ -96,25 +96,99 @@ class VehiclePageTest {
     private fun theSwitch() = app.onNodeWithText("Read battery while charging")
 
     @Test
-    fun `the switch of the dongle is there without scrolling`() {
+    fun `the row of the dongle opens its page, with the switch in sight`() {
         open()
         picture("60-vehicle")
         app.onNodeWithText(golf.name).assertIsDisplayed()
+        app.onNodeWithText("Car off", useUnmergedTree = true).assertIsDisplayed()
+        app.onNodeWithText("Dongle").performClick()
         theSwitch().assertIsDisplayed()
+        picture("65-dongle")
     }
 
     @Test
     @Config(qualifiers = "w360dp-h740dp-xhdpi", fontScale = 2f)
-    fun `the switch of the dongle is there without scrolling with the largest text on a narrow phone`() {
+    fun `the numbers of the car and the page of the dongle with the largest text on a narrow phone`() {
         open()
         picture("60-vehicle-large")
         app.onNodeWithText("190 Wh/km").performScrollTo()
         picture("60-vehicle-large-numbers")
         val number = app.onNodeWithText("190 Wh/km").getUnclippedBoundsInRoot()
         assertTrue("on one line: $number", number.bottom - number.top < 60.dp)
-        app.onNodeWithText(golf.name).performScrollTo()
+        app.onNodeWithText("Dongle").performScrollTo().performClick()
         theSwitch().assertIsDisplayed()
+        picture("65-dongle-large")
     }
+
+    @Test
+    fun `the page shows the choice wherever it was made, and only Remove with a yes ends it`() {
+        open()
+        app.onNodeWithText("Dongle").performClick()
+        // As the first tap beside the old "Try now": it asks.
+        app.onNodeWithText("Remove").performScrollTo().performClick()
+        app.waitForIdle()
+        assertEquals("vLinker MC", dongle.chosen)
+        app.onNodeWithText("Remove vLinker MC from yabrp?").assertIsDisplayed()
+        picture("66-dongle-remove")
+        app.onNodeWithText("Keep").performClick()
+        for (reason in StopReason.entries) {
+            app.runOnUiThread { dongle.show(DongleState.Stopped(reason)) }
+            app.waitForIdle()
+            app.onNodeWithText("vLinker MC").assertIsDisplayed()
+        }
+        app.onNodeWithText("Remove").performScrollTo().performClick()
+        app.onNodeWithText("Remove").performScrollTo().performClick()
+        app.waitForIdle()
+        assertEquals(null, dongle.chosen)
+        app.onNodeWithText("Allow Bluetooth").assertIsDisplayed()
+        // Chosen elsewhere while the page is open.
+        app.runOnUiThread { dongle.choose(PairedDongle("OBDII", "00:00:00:00:00:02")) }
+        app.onNodeWithText("OBDII").assertIsDisplayed()
+    }
+
+    /** The paired devices of the phone, as Android tells them. */
+    private fun paired(vararg names: String) {
+        val adapter = org.robolectric.Shadows.shadowOf(app.activity.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter)
+        org.robolectric.Shadows.shadowOf(app.activity.application).grantPermissions(android.Manifest.permission.BLUETOOTH_CONNECT)
+        adapter.setEnabled(true)
+        adapter.setBondedDevices(names.mapIndexed { i, name -> org.robolectric.shadows.ShadowBluetoothDevice.newInstance("00:00:00:00:00:0$i").also { org.robolectric.Shadows.shadowOf(it).setName(name) } }.toSet())
+    }
+
+    private fun choose(suffix: String) {
+        paired("Car audio", "vLinker MC-IOS", "Watch")
+        open()
+        app.runOnUiThread { dongle.choose(null) }
+        app.onNodeWithText("None", useUnmergedTree = true).assertIsDisplayed()
+        app.onNodeWithText("Dongle").performScrollTo().performClick()
+        app.onNodeWithText("1234").performScrollTo().assertIsDisplayed()
+        picture("67-dongle-none$suffix")
+        app.onNodeWithText("Watch").assertDoesNotExist()
+        app.onNodeWithText("Other devices").performScrollTo().performClick()
+        app.onNodeWithText("vLinker MC-IOS").performScrollTo().assertIsDisplayed()
+        // Paired in Android's settings, and back in yabrp.
+        paired("Car audio", "Watch", "vLinker MC-Android")
+        app.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+        app.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        app.onNodeWithText("Tap your dongle").performScrollTo()
+        picture("68-dongle-likely$suffix")
+        app.onNodeWithText("vLinker MC-Android").performScrollTo().performClick()
+        app.waitForIdle()
+        assertEquals("vLinker MC-Android", dongle.chosen)
+        theSwitch().performScrollTo().assertIsDisplayed()
+        // Android forgets it. yabrp does not.
+        paired("Car audio")
+        app.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+        app.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        app.onNodeWithText("Not paired any more").performScrollTo().assertIsDisplayed()
+        assertEquals("vLinker MC-Android", dongle.chosen)
+        picture("69-dongle-unpaired$suffix")
+    }
+
+    @Test fun `none paired, then one tap on the likely one, and a pairing that Android forgot`() = choose("")
+
+    @Test
+    @Config(qualifiers = "w360dp-h740dp-xhdpi", fontScale = 2f)
+    fun `the way to a dongle with the largest text on a narrow phone`() = choose("-large")
 
     @Test
     fun `a tap chooses a car and goes back to its page`() {
@@ -128,7 +202,7 @@ class VehiclePageTest {
         assertEquals("volvo-ex30-twin-motor-2023", model.state.value.vehicle?.id)
         assertEquals(Page.VEHICLE, pages.top)
         app.onNodeWithText("Volvo EX30 Twin Motor 2023 to 2025").assertIsDisplayed()
-        theSwitch().assertIsDisplayed()
+        app.onNodeWithText("Dongle").assertIsDisplayed()
     }
 
     @Test

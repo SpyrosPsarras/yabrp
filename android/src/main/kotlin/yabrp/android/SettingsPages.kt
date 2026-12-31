@@ -65,7 +65,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
-import yabrp.android.drive.DongleSettings
+import yabrp.android.drive.DonglePage
+import yabrp.android.drive.DongleRow
 import yabrp.android.drive.BatteryTestPage
 import yabrp.android.drive.DongleTest
 import yabrp.android.drive.LOCATION_CONSENT
@@ -76,7 +77,7 @@ import yabrp.shared.plan.FixedWeather
 
 /** Pages above the map. OPTIONS and PLACE come from the bottom, the others fill the screen. */
 enum class Page(val title: String) {
-    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CARS("Choose car"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE_TEST("Dongle test"), BATTERY_TEST("Battery test"), OWN_CAR("Own car"),
+    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CARS("Choose car"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE("Dongle"), DONGLE_TEST("Dongle test"), BATTERY_TEST("Battery test"), OWN_CAR("Own car"),
 }
 
 /** The open pages, so that Back goes to the page before. */
@@ -171,7 +172,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.VEHICLE -> {
             state.error?.let { Message(it, bad = true) }
             ListBox(listOf({ Item(R.drawable.ic_car, state.vehicle?.name ?: "Choose car", value = if (state.vehicle?.own == true) "Own" else "") { pages.open(Page.CARS) } }))
-            DongleSettings()
+            DongleRow { pages.open(Page.DONGLE) }
             Loads(state, model)
             CarNumbers(state, model)
             Heading("How you drive")
@@ -292,6 +293,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 
         Page.DRIVE -> state.drives.getOrNull(pages.place)?.let { record -> OneDrive(record) { pages.back(); model.forgetDrive(record) } }
 
+        Page.DONGLE -> DonglePage()
         Page.DONGLE_TEST -> DongleTest()
 
         Page.BATTERY_TEST -> BatteryTestPage()

@@ -83,6 +83,7 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 - **An alternative** has a button to use it. The server then works it out in full. The way without a ferry is asked for with ferries avoided, or the server takes the ferry again.
 - **A running drive** is on every other page as a strip at the very top: "Driving to Oslo" and End. A tap goes back to the drive. The plan page of another trip shows nothing of the drive. Its main button is then "End the drive to Oslo and start this one", with Demo below it in test builds. A replan of the drive never touches the other trip.
 - **Your drives**, in Settings: the sum, then one row for each drive, with battery and consumption. A drive has its chart, its charge stops and a table to share. Demo drives are not in it, and it stays on the phone.
+- **Dongle.** One row on the page of the car: its name and what it does, or "None". Its own page has Try now, Read battery while charging, and Remove, which asks first. Without one: likely dongles by their name, the other paired devices behind one row, and with none paired two steps with the code 1234 and a button to Android's Bluetooth settings. The choice stays when the dongle is out of reach, Bluetooth is off or not allowed, or Android has forgotten the pairing. The page says which.
 - **Where the battery comes from** is in plain words: "Read from the car 5 min ago". Without a dongle there is no such line, because the number is what the user sets.
 
 ## Driving
