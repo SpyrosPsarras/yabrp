@@ -2528,8 +2528,20 @@ def job_maps(w):
         screen = wait_for("Skip this stop and leave without a charge", 30)
         tap_desc(screen, "Skip this stop and leave without a charge")
         time.sleep(3)
-        screen = wait_for("New stops", 30)
-        tap("Send", True, screen)
+        # Without the charge the battery is low: a driver who goes on answers Ignore, then sends the new stops.
+        asked, sent, end = [], False, time.time() + 60
+        while time.time() < end and not sent:
+            screen = dump()
+            q = question(screen)
+            if q:
+                asked.append(q)
+                continue
+            if screen.has("New stops") and screen.find("Send", exact=True):
+                tap("Send", True, screen)
+                sent = True
+            time.sleep(2)
+        if not sent:
+            raise Failed("no card New stops with Send after Skip" + (f"; answered Ignore to: {'; '.join(asked)}" if asked else ""))
         got = maps.got()
         w.shot("maps-got-the-new-way")
         if not got or not got[-1].startswith("view "):
@@ -2540,7 +2552,7 @@ def job_maps(w):
         w.check(navigates, "the link does not navigate")
         w.check(len(stops) == len(left) and all(metres(a, (b["lat"], b["lon"])) < 50 for a, b in zip(stops, left)), f"the new link has {stops}, the stops left without the charger are {[(s['lat'], s['lon']) for s in left]}")
         back_to_yabrp()
-        return "Skip, then New stops, Send: " + ", ".join(s["name"] for s in left)
+        return "Skip, then New stops, Send: " + ", ".join(s["name"] for s in left) + (f"; answered Ignore to: {'; '.join(asked)}" if asked else "")
 
     def killed():
         player.wait("on")
@@ -2549,13 +2561,26 @@ def job_maps(w):
         sh("run-as", PACKAGE, "kill", "-9", pid)
         time.sleep(5)
         sh("am", "start", "-n", ACTIVITY)
-        screen = wait_driving(40)
+        wait_driving(40)
+        screen = card_after_questions()
         w.check(screen.has("Google Maps leads"), "after the restart the card Google Maps leads is gone")
         return "the drive goes on after the kill, and Google Maps still leads"
 
+    def card_after_questions(seconds=30):
+        """The screen with the card of Google Maps, after Ignore to the questions that cover it."""
+        end = time.time() + seconds
+        while True:
+            screen = dump()
+            if question(screen):
+                continue
+            if screen.has("Google Maps leads", "New stops") or time.time() > end:
+                return screen
+            time.sleep(2)
+
     def use_yabrp():
-        screen = dump()
-        tap("Use yabrp", True, screen)
+        screen = card_after_questions()
+        if not tap("Use yabrp", True, screen):
+            raise Failed("no Use yabrp on the screen")
         time.sleep(4)
         screen = dump()
         w.check(not screen.has("Google Maps leads"), "the card stays after Use yabrp")
