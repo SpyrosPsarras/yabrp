@@ -233,6 +233,10 @@ class LiveDrive(
     /** Over all plans of this drive. */
     private var passed = PassedChargers()
     val passedChargers get() = passed.all
+
+    /** Those that the driver skipped with a tap. For them the card never comes back in this drive, also when a new plan has one because the battery is low. */
+    var skippedChargers = emptySet<String>()
+        private set
     private var passedNews = false
 
     /** True once for each charger that the car drives past, for the voice. */
@@ -295,6 +299,7 @@ class LiveDrive(
         tookRoadAt = Double.NEGATIVE_INFINITY
         mayHaveCharged = false
         passed = PassedChargers(kept?.passedChargers.orEmpty())
+        skippedChargers = kept?.skippedChargers.orEmpty()
         passedNews = false
         refused = 0
         wake()
@@ -366,7 +371,12 @@ class LiveDrive(
     }
 
     private fun refresh() {
-        val status = tracker?.status() ?: return
+        var status = tracker?.status() ?: return
+        // Each new plan has a tracker that knows nothing of the tap.
+        if (chargerAt(status.passedChargeStop) in skippedChargers) {
+            tracker?.forgetPassed()
+            status = tracker?.status() ?: return
+        }
         val open = status.notices.filter { notice -> notice.kind != NoticeKind.OFF_ROUTE && ignored[notice.key].let { it == null || status.arrival(notice) < it - WORSE_POINTS } }
         // It got worse, so the old answer does not count.
         open.forEach { if (ignored.remove(it.key) != null) asked -= it.key }
@@ -413,7 +423,7 @@ class LiveDrive(
         }
         if (status.pastChargeStop && chargerAt(status.chargeStop)?.let(passed::tell) == true) passedNews = true
         // After a charge it is behind him, and later in the trip it is a charger like all others.
-        for ((stop, visit) in status.visits) if (visit == StopVisit.CHARGED) chargerAt(stop)?.let(passed::want)
+        for ((stop, visit) in status.visits) if (visit == StopVisit.CHARGED) chargerAt(stop)?.let { passed.want(it); skippedChargers -= it }
         // Who drives past the charger looks for it, so the road back comes by itself.
         if (status.offRoute || status.pastChargeStop) return reroute(if (status.offRoute) PlanWhy.OFF_ROAD else PlanWhy.PAST_CHARGER)
         if (now.guess) reroute(PlanWhy.GUESS)
@@ -662,7 +672,7 @@ class LiveDrive(
             mutable.update { it.copy(seeking = false) }
         }
         wayBack = null
-        chargerAt(state.value.status?.passedChargeStop)?.let(passed::leave)
+        chargerAt(state.value.status?.passedChargeStop)?.let { passed.leave(it); skippedChargers += it }
         tracker?.forgetPassed()
         refresh()
     }
