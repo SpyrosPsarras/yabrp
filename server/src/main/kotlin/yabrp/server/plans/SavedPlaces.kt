@@ -84,10 +84,10 @@ class SavedPlaces(private val database: Database, private val clock: () -> Long)
     }
 
     /** [forgetGoogle] for ever. A database that fails once, for example a full disk, is asked again the next time. */
-    suspend fun keepForgetting(every: Duration) {
+    suspend fun keepForgetting(every: Duration, forget: () -> Unit = ::forgetGoogle) {
         while (true) {
             try {
-                forgetGoogle()
+                forget()
             } catch (e: SQLException) {
                 log.error("Old positions from Google are not forgotten yet", e)
             }

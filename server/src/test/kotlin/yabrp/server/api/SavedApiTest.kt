@@ -14,6 +14,7 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -38,7 +39,9 @@ import yabrp.shared.api.SavedSyncReply
 import yabrp.shared.api.Status
 import java.io.ByteArrayOutputStream
 import java.nio.file.Path
+import java.sql.SQLException
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -183,16 +186,16 @@ class SavedApiTest {
 
     @Test
     fun `the hourly forgetting goes on after a database error`() = runBlocking {
-        // The table comes only later, so the first rounds fail.
-        val late = Database(dir.resolve("late.db"))
-        val places = SavedPlaces(late) { now.toEpochMilli() }
-        val forgetting = launch(Dispatchers.IO) { places.keepForgetting(20.milliseconds) }
-        delay(200)
-        late.migrate()
+        // The first two rounds fail as a full disk would. Nothing else writes meanwhile: a second writer every few milliseconds could
+        // wait longer than the busy timeout of 5 s on a slow machine.
+        val places = SavedPlaces(database) { now.toEpochMilli() }
         places.put(SavedKind.PLACES, SavedItem("Home", Json.parseToJsonElement("""{"label":"Found","lat":59.9,"lon":10.7,"googleMs":0}""")))
-        val gone = withTimeoutOrNull(10.seconds) { while ("lat" in late.read { db -> db.createStatement().use { it.executeQuery("SELECT value FROM saved").use { row -> row.next(); row.getString(1) } } }) delay(20) }
-        forgetting.cancel()
-        assertNotNull(gone, "the position is still there")
+        val rounds = AtomicInteger()
+        val forgetting = launch(Dispatchers.IO) { places.keepForgetting(20.milliseconds) { if (rounds.incrementAndGet() <= 2) throw SQLException("database or disk is full") else places.forgetGoogle() } }
+        val gone = withTimeoutOrNull(10.seconds) { while ("lat" in database.read { db -> db.createStatement().use { it.executeQuery("SELECT value FROM saved").use { row -> row.next(); row.getString(1) } } }) delay(20) }
+        forgetting.cancelAndJoin()
+        assertNotNull(gone, "the position is still there after ${rounds.get()} rounds")
+        assertTrue(rounds.get() > 2)
     }
 
     @Test
