@@ -248,6 +248,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     /** The point of the line at a stop. The two are the same but for the rounding of the metres. */
     private fun lineEnd(stop: Int) = road.lineAt(stopM[stop]).let { end -> lineM.indexOfFirst { it >= end - 5 } }.let { if (it == -1) line.lastIndex else it }
 
+    /** Not in 0.9.1, see there. */
+    var queue get() = stops.queue; set(value) { stops.queue = value }
     private val stops = ChargeStops(plan, line, stopM, ::lineEnd, known)
 
     private var standing = false

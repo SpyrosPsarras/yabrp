@@ -76,6 +76,8 @@ private const val ROSE_POINTS = 2.0
  * [known] is what is known at the start. Empty for a new plan, and null when nobody knows, because this follows a drive that has begun without it.
  */
 internal class ChargeStops(private val plan: Plan, private val line: List<LatLon>, private val stopM: List<Double>, private val lineEnd: (Int) -> Int, private val known: Map<Int, StopVisit>?) {
+    /** Not in 0.9.1: with the repair for a queue 300 m after a charger. For [yabrp.shared.live.Shadow]. */
+    var queue = false
     private val visits = plan.stops.indices.filter { it > 0 && plan.stops[it].chargeMinutes > 0 }.associateWithTo(sortedMapOf()) { known?.get(it) ?: OPEN }
     val states: Map<Int, StopVisit> get() = visits
 
@@ -456,7 +458,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         // The stops before it are behind the car, and nobody saw a charge there.
         for (stop in visits.keys) if (stop < visit.stop && visits[stop] == OPEN) visits[stop] = UNSURE
         if (visits[visit.stop] != CHARGED) visits[visit.stop] = state
-        if (visit.stood == null || !visit.left && (isCharging || !drove && away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else place
+        if (visit.stood == null || !visit.left && (isCharging || !drove && (!queue || time - stillSince >= STAND_S) && away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else place
         val stood = visit.stood ?: at(visit.stop)
         stoodAt[visit.stop] = stood
         // Without positions it can only be known that it was near, and its time begins when it stands there.
