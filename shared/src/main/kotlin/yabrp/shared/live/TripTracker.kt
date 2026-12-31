@@ -128,9 +128,11 @@ private const val ON_LINE_M = 60.0
 /** GPS moves a car that stands, or the repeated position of a phone, by less than this. */
 private const val SAME_PLACE_M = 30.0
 
-/** The steps of the search for a fork, and how many times as fast as planned a car can be. */
-private const val FORK_STEP_M = 50.0
+/** A car is seen to move when it is this far from its last anchor. One wrong position is nearer. */
+private const val ANCHOR_M = 300.0
+
 private const val WALKS_KMH = 7.0
+/** So many times as fast as planned a car can be. */
 private const val FASTEST = 2.0
 
 /** Somewhat faster than so far, which is no surprise. */
@@ -225,7 +227,6 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
 
     private var time = 0.0
     private var startTime = 0.0
-    private var along = 0.0
     private var fixTime: Double? = null
     private var farFixes = 0
     private var off = false
@@ -244,7 +245,6 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     }
     private var aboard = false
     private var onRoad = false
-    private var lastPlace: LatLon? = null
 
     /** A new plan, and the car has not been on it. */
     private var fresh = known?.isEmpty() == true
@@ -290,8 +290,6 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     private var batteryVar = wh(2.0).pow(2)
     private var drivingVar = DRIVING_SPREAD.pow(2) * (1 - start.trust)
     private var bothVar = 0.0
-    private var markM = 0.0
-    private var markTime = 0.0
     private var gapSinceMark = false
 
     /** The measured power, when the car tells it, and how much the climbs so far have taken. */
@@ -338,6 +336,219 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
 
     /** The driver goes on without the charger that the car has passed. */
     fun forgetPassed() = stops.forgetPassed()
+
+    /** One entry for each part of the way, for the tests: from where to where on the road, and what it took. */
+    internal var onWay: ((Taken, Double, Double, Double) -> Unit)? = null
+
+    internal enum class Taken {
+        /** Along the road of the plan, or back on it. */
+        ROAD, BACK,
+        /** The short way between two places of the road, because there was no time for the road between them. */
+        SHORT,
+        /** Off the road of the plan. */
+        BESIDE,
+        /** The same place has another number on the road, or a value of the battery came after this part of the road. Takes nothing. */
+        SAME_PLACE, TOLD,
+    }
+
+    /**
+     * Where the car is on the road of the plan, and the only one that takes energy for a way. Nobody else can change the place or the mark,
+     * so no part of the road can get lost: each one is taken once, or it has a name in [Taken].
+     */
+    private inner class Way {
+        /** The battery is counted up to here. Past a charger that is still the next stop, it is on the road out of it. */
+        var placeM = 0.0
+            private set
+
+        /** The same for everything that looks ahead. Past a charger it stays before it, because the car has to go back. */
+        var along = 0.0
+            private set
+
+        /** The [battery] is the one at this place. The model still has to take the road from here to [placeM], see [rolling]. */
+        var markM = 0.0
+            private set
+        var markTime = 0.0
+            private set
+
+        /** The last position, and the last one that is [ANCHOR_M] from the one before. */
+        private var place: LatLon? = null
+        private var anchor: LatLon? = null
+
+        /** So long nobody knows what the car did since the [anchor]. A phone in a tunnel repeats its last position, and that tells nothing. */
+        private var hiddenS = 0.0
+        private var lastTime = 0.0
+        private var isPlaced = false
+
+        /** When the position was a new one, last. */
+        var seenTime = 0.0
+            private set
+
+        fun begin() {
+            // A new plan begins where the car is.
+            if (isNew) place = line.first()
+            markTime = time
+            lastTime = time
+            seenTime = time
+        }
+
+        /** Call it with each position, before anything else. */
+        fun see(position: LatLon, kmh: Double?) {
+            val same = place?.let { distanceM(it, position) <= SAME_PLACE_M } == true
+            // Only a phone that says so stands.
+            if (!(same && kmh != null && kmh < WALKS_KMH && time - lastTime <= FRESH_FIX_S)) hiddenS += time - lastTime
+            lastTime = time
+            if (!same) seenTime = time
+        }
+
+        /** The battery at [placeM] by the model, and the mark is there. */
+        fun mark() {
+            val part = road.between(markM, placeM)
+            val now = rolling()
+            predict(part.drivingWh(speed), part.hillWh, placeM - markM)
+            battery = now
+            told()
+        }
+
+        /** The same when the battery is known. */
+        fun told(at: Double = time) {
+            markM = placeM
+            markTime = at
+        }
+
+        /** The car is at [position], which is [toM] on the road. */
+        fun go(toM: Double, position: LatLon, isPast: Boolean = false) {
+            // A car that has not moved has taken nothing, and what it hides is known only at a new place.
+            if (isPlaced && place?.let { distanceM(it, position) <= SAME_PLACE_M } == true) return
+            // Found on the way: it has heated until here.
+            if (!isPlaced && !isNew) told(time - road.between(placeM, max(placeM, toM)).seconds / speed)
+            val hidden = hiddenS > FRESH_FIX_S
+            // The battery was told while nobody knew where the car was. Only the way after that counts.
+            val told = soc?.takeIf { hidden && relevel && socTime > seenBefore + FRESH_FIX_S }
+            val farM = if (hidden) farthest(position, toM) else toM
+            if (told != null) {
+                battery = wh(told)
+                val from = min(placeM, farM)
+                val way = road.between(from, farM)
+                val share = min(1.0, (time - socTime) * speed * QUICK / max(way.seconds, 1.0))
+                name(Taken.TOLD, farM - (farM - from) * share)
+                // It has heated since then too.
+                told(socTime)
+                less = 0.0
+            }
+            when {
+                farM > placeM -> if (isShort(farM, position)) short(farM, position) else road(farM)
+                farM < placeM - BACK_M -> if (isShort(farM, position)) short(farM, position) else back(farM)
+            }
+            // The doubt is paid, and teaches nothing about the car.
+            if (farM > toM && placeM > toM) {
+                name(Taken.SAME_PLACE, toM)
+                relevel = true
+            }
+            isPlaced = true
+            place = position
+            if (farM > toM || anchor?.let { distanceM(it, position) > ANCHOR_M } != false) {
+                anchor = position
+                hiddenS = 0.0
+            }
+            if (!isPast) along = placeM
+        }
+
+        /** It drives beside the road of the plan. Nobody knows that road, so it counts as somewhat longer than the straight way. */
+        fun beside(position: LatLon) {
+            mark()
+            val from = place ?: position
+            if (distanceM(from, position) <= SAME_PLACE_M && place != null) return
+            take(Taken.BESIDE, placeM, distanceM(from, position) * BESIDE * mean)
+            place = position
+            anchor = position
+            hiddenS = 0.0
+        }
+
+        /** Back on the road at [toM]. What it drove since it left the road is taken. */
+        fun backOnRoad(toM: Double, position: LatLon) {
+            beside(position)
+            name(Taken.SAME_PLACE, toM)
+            place = position
+            along = placeM
+        }
+
+        /** At the charge stop now, and the battery there can be another one. */
+        fun arrive(stopM: Double) {
+            if (!isPlaced) markTime = time - road.between(markM, stopM).seconds / speed
+            if (placeM < stopM) road(stopM)
+            mark()
+            along = placeM
+        }
+
+        private fun road(toM: Double) {
+            onWay?.invoke(Taken.ROAD, placeM, toM, road.between(placeM, toM).wh(correction))
+            placeM = toM
+        }
+
+        private fun back(toM: Double) {
+            mark()
+            val part = road.between(toM, placeM)
+            val hillWh = if (part.hillWh > 0) -part.hillWh * GIVEN_BACK else -part.hillWh / GIVEN_BACK
+            take(Taken.BACK, toM, driving * part.drivingWh(speed) + part.heatWh / speed + hillWh)
+            relevel = true
+        }
+
+        private fun short(toM: Double, position: LatLon) {
+            mark()
+            take(Taken.SHORT, toM, distanceM(place!!, position) * BESIDE * mean)
+            relevel = true
+        }
+
+        private fun take(what: Taken, toM: Double, wh: Double) {
+            onWay?.invoke(what, placeM, toM, wh)
+            battery = min(fullWh, battery - wh)
+            placeM = toM
+            told()
+        }
+
+        private fun name(what: Taken, toM: Double) {
+            if (what == Taken.SAME_PLACE) mark()
+            onWay?.invoke(what, placeM, toM, 0.0)
+            placeM = toM
+            told()
+        }
+
+        /**
+         * The road of the plan between the two places is much longer than the way between them, the car was seen all the time, and none is so
+         * fast that it drove that road. The only case in which a part of the road takes less than the plan says. A car whose first position is
+         * far from the start of its plan was not seen.
+         */
+        private fun isShort(toM: Double, position: LatLon): Boolean {
+            val step = place?.let { distanceM(it, position) } ?: return false
+            val seen = hiddenS <= FRESH_FIX_S && (isPlaced || step <= START_M)
+            return seen && abs(toM - placeM) > 2 * step + BACK_M && !canDrive(min(placeM, toM), max(placeM, toM))
+        }
+
+        private fun canDrive(fromM: Double, toM: Double) = road.between(fromM, toM).seconds / speed / FASTEST <= hiddenS
+
+        /**
+         * The road can pass the same place again, as on the way to a charger and back. Who was not seen in between can be at the later one, so
+         * the energy counts up to the last one that he can have reached.
+         */
+        private fun farthest(position: LatLon, toM: Double): Double {
+            var i = line.lastIndex - 1
+            val first = indexAt(road.lineAt(max(placeM, toM)))
+            while (i > first) {
+                if (canDrive(placeM, road.distanceAt(lineM[i]))) {
+                    val spot = line.nearest(position, i, i + 1)
+                    if (spot.distanceM <= ON_LINE_M) return max(toM, metresAt(spot))
+                }
+                i--
+            }
+            return toM
+        }
+    }
+
+    private val way = Way()
+    private val along get() = way.along
+
+    /** When the last position was a new one, before the one of now. */
+    private var seenBefore = 0.0
 
     /** The driver does not want the next charge stop. */
     fun goOn() {
@@ -387,7 +598,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         if (battery == null && position == null) return false
         if (time == 0.0) {
             startTime = utc
-            markTime = utc
+            time = utc
+            way.begin()
             // A new plan starts on the way.
             drivingSince = if ((sample.speed ?: 0.0) > 30) utc - LATE_S else utc
         }
@@ -414,7 +626,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
             typed -> typed(battery)
             (standing || off || aboard || relevel || guessed) && good -> level()
             !off && utc - socTime > FRESH_S && (standing || aboard) -> pause()
-            !standing && !off && !aboard && !relevel && good && along - markM >= (if (levelShown) LEARN_FIRST_M else LEARN_EVERY_M) -> learn()
+            !standing && !off && !aboard && !relevel && good && way.placeM - way.markM >= (if (levelShown) LEARN_FIRST_M else LEARN_EVERY_M) -> learn()
         }
         if (typed || good) compare(battery!!, typed)
         watch()
@@ -425,11 +637,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     private fun arrived() {
         val last = stops.states.entries.lastOrNull { it.value != StopVisit.OPEN }?.key ?: return
         if (stops.passed == last) step(StepKind.PASSED, "without a charge at stop $last")
-        if (stops[last] != StopVisit.SKIPPED && along < stopM[last]) {
-            advance()
-            along = stopM[last]
-            markM = along
-        }
+        if (stops[last] != StopVisit.SKIPPED && along < stopM[last]) way.arrive(stopM[last])
         relevel = true
     }
 
@@ -440,34 +648,16 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val here = road.lineAt(along)
         val sea = crossings.find { along >= it.start - OFF_ROUTE_M && along < it.endInclusive }
         val steady = (soc ?: 0.0) >= (roadSoc ?: soc ?: 0.0) - STEADY_POINTS
-        // A repeated position is no new one, so its time does not count.
-        val seenBefore = if (seenPlace == null) startTime else seenTime
-        see(position)
+        seenBefore = way.seenTime
+        way.see(position, kmh)
         tellsDrive = kmh != null && kmh > WALKS_KMH
-        if (fresh && along == 0.0 && !plan.startsOnShip) {
-            val first = begin(position) ?: return
-            if (isNew && first > START_M) leaveOut(first, time - startTime)
-            along = first
-        }
+        if (fresh && along == 0.0 && !plan.startsOnShip) (begin(position) ?: return).let { if (it > 0) way.go(it, position) }
         val end = stops.move(position, time, kmh)
         if (stops.past) {
-            // Neither off the route nor on the way out. What it drives now is not in the plan, but the road out with its hills is.
-            val out = stops.open?.let { metresAt(line.nearest(position, lineEnd(it), line.lastIndex)) } ?: along
-            val told = toldSince(seenBefore)
-            if (told != null) battery = told - lastWh(if (onWayOut) besideM else along, out)
-            else if (onWayOut) battery -= beside(position, out)
-            else {
-                advance()
-                battery -= wayWh(along, out, gapS)
-            }
-            // The battery is that of here, and not of the last place before the charger.
-            markM = along
-            markTime = time
-            onWayOut = true
-            besidePlace = position
-            besideM = out
-            farFixes = 0
+            // Neither off the route nor on the way out. The road out counts, and the way back to the charger comes on top, see [arrivals].
             relevel = true
+            way.go(stops.open?.let { metresAt(line.nearest(position, lineEnd(it), line.lastIndex)) } ?: along, position, isPast = true)
+            farFixes = 0
             fixTime = time
             return
         }
@@ -475,12 +665,12 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val around = line.nearest(position, from, min(max(indexAt(here + 300 + 60 * seconds) + 1, from), end))
         val anywhere = line.nearest(position, 0, end)
         // A ship can pass near a later road of the plan.
-        val spot = if (sea != null && steady || around.distanceM <= anywhere.distanceM + 50) around else anywhere
+        val spot = if (sea != null && steady && atSea(crossings.indexOf(sea), position) || around.distanceM <= anywhere.distanceM + 50) around else anywhere
         val at = metresAt(spot)
         if (spot.distanceM > if (off) BACK_ON_ROUTE_M else OFF_ROUTE_M) {
             if (steady && !off && (if (sea != null) atSea(crossings.indexOf(sea), position) else plan.startsOnShip && !onRoad)) {
                 // Ships do not sail along the straight line of the plan. And a plan made on board starts at the other port.
-                if (sea != null) along = max(along, min(at, sea.endInclusive - ON_BOARD_M))
+                if (sea != null) way.go(max(along, min(at, sea.endInclusive - ON_BOARD_M)), position)
                 aboard = true
                 relevel = true
                 return
@@ -489,6 +679,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
                 if (!off) pause()
                 off = true
                 aboard = false
+                way.beside(position)
             }
             return
         }
@@ -499,7 +690,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         val wasOff = off
         if (before == null) startedOnTheWay = at > OFF_ROUTE_M
         // The battery was taken as it is while nobody knew where the car was, so the road since then does not belong to it.
-        if (before != null && markTime > before + FRESH_FIX_S) relevel = true
+        if (before != null && way.markTime > before + FRESH_FIX_S) relevel = true
         off = false
         if (aboard || crossings.any { along < it.endInclusive && at > it.start + ON_BOARD_M }) relevel = true
         // No car is that fast, so the last positions were old ones, and the battery has moved on without them. When it seemed to stand, all of it has.
@@ -512,142 +703,16 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
             gapSinceMark = true
             if (stopM.indices.any { stopM[it] > along && stopM[it] < at && plan.stops[it].chargeMinutes > 0 }) relevel = true
         }
-        // The way back and forth again is on no plan, but in the battery.
-        if (at < along - BACK_M) {
-            // The way until here first, because the car can be set back on it.
-            advance()
-            battery -= beside(position, at)
-            relevel = true
-        } else {
-            besidePlace = position
-            besideM = at
-        }
-        if (onWayOut && at > along) {
-            along = at
-            markM = at
-            markTime = time
-        } else if (before != null && !wasOff) leaveOut(at, gapS)
-        onWayOut = false
-        // GPS swings a few metres back and forth.
-        val wasAt = min(along, at)
-        if (at > along || jumped) along = at
-        if (along < markM) markM = along
-        // What the car told since the last position is newer than what the model knows from there.
-        toldSince(seenBefore)?.takeIf { relevel }?.let {
-            battery = it - lastWh(wasAt, along)
-            markM = along
-            markTime = time
-            less = 0.0
-        }
+        if (wasOff) way.backOnRoad(at, position) else way.go(at, position)
         aboard = crossings.any { along > it.start + ON_BOARD_M && along < it.endInclusive - LANDED_M }
         if (!aboard) roadSoc = soc
         fixTime = time
     }
 
-    /** The last place that counted, and where it is on the road, for a car that drives on the road of the plan but not as the plan does. */
-    private var besidePlace: LatLon? = null
-    private var besideM = 0.0
-
-    /** What the way since the last call took from the battery. GPS moves a car that stands, and that takes nothing. */
-    private fun beside(position: LatLon, atM: Double): Double {
-        val step = distanceM(besidePlace ?: position.also { besidePlace = it; besideM = atM }, position)
-        if (step <= SAME_PLACE_M) return 0.0
-        val from = besideM
-        besidePlace = position
-        besideM = atM
-        // It has changed to another part of the road, which can be just beside this one.
-        if (abs(atM - from) > 1.5 * step + BACK_M) return step * mean
-        val part = road.between(min(from, atM), max(from, atM))
-        val hillWh = if (atM >= from) part.hillWh else if (part.hillWh > 0) -part.hillWh * GIVEN_BACK else -part.hillWh / GIVEN_BACK
-        return driving * part.drivingWh(speed) + part.heatWh / speed + hillWh
-    }
-
     private fun metresAt(spot: Spot) = road.distanceAt(lineM[spot.index] + (lineM.getOrElse(spot.index + 1) { lineM.last() } - lineM[spot.index]) * spot.part)
-
-    /** The longest time without a new position on the last kilometre. A phone in a tunnel repeats the last one, and that tells nothing. */
-    private var gapS = 0.0
-    private var gapM = 0.0
-    private var seenPlace: LatLon? = null
-    private var seenTime = 0.0
 
     /** The phone says that the car drives. When its position is the same for a minute then, it is one of a tunnel, and teaches nothing. */
     private var tellsDrive = false
-
-    /** Past a charger that is still the next stop, on the road out of it. */
-    private var onWayOut = false
-
-    /** The battery that the car or the driver told well after the last new position. */
-    private fun toldSince(seen: Double) = soc?.takeIf { socTime > seen + FRESH_FIX_S }?.let(::wh)
-
-    /** What the way took since the last value of the battery: all of it when there was time for it, else its last part. */
-    private fun lastWh(fromM: Double, toM: Double): Double {
-        val way = road.between(fromM, toM)
-        val share = min(1.0, (time - socTime) * speed * QUICK / max(way.seconds, 1.0))
-        return road.between(toM - (toM - fromM) * share, toM).wh(correction)
-    }
-
-    /** What the road takes from one place to another, without a detour that the car cannot have driven in [seconds]. */
-    private fun wayWh(fromM: Double, toM: Double, seconds: Double): Double {
-        var at = fromM
-        var wh = 0.0
-        while (true) {
-            val (fork, back) = detour(at, toM) ?: break
-            if (seconds > road.between(fork, back).seconds / speed / FASTEST) break
-            wh += road.between(at, fork).wh(correction)
-            at = back
-        }
-        return wh + road.between(at, max(at, toM)).wh(correction)
-    }
-
-    private fun see(position: LatLon) {
-        if (seenPlace?.let { distanceM(it, position) <= SAME_PLACE_M } == true) return
-        val gap = if (seenPlace == null) 0.0 else time - seenTime
-        if (gap >= gapS || along > gapM + 1_000) {
-            gapS = gap
-            gapM = along
-        }
-        seenPlace = position
-        seenTime = time
-    }
-
-    /**
-     * Who drives past a charger beside the road has not used the energy of the way there and back. That counts only when the car cannot have
-     * driven it in [seconds], the longest time in which nobody saw it. In doubt the energy is gone: too little only warns early.
-     */
-    private fun leaveOut(toM: Double, seconds: Double) {
-        var found = false
-        while (true) {
-            val (fork, back) = detour(along, toM) ?: break
-            if (seconds > road.between(fork, back).seconds / speed / FASTEST) break
-            along = max(along, fork)
-            advance()
-            along = back
-            markM = back
-            found = true
-        }
-        if (found) markTime = time - road.between(along, toM).seconds / speed
-    }
-
-    /** The part of the road from a fork to the next charge stop and back to the same fork, when it is between here and [toM]. */
-    private fun detour(fromM: Double, toM: Double): Pair<Double, Double>? {
-        val stop = stopM.indices.firstOrNull { stopM[it] > fromM && stopM[it] < toM && plan.stops[it].chargeMinutes > 0 } ?: return null
-        val end = lineEnd(stop)
-        val last = min(indexAt(road.lineAt(toM)) + 1, line.lastIndex)
-        var at = fromM
-        while (at < stopM[stop]) {
-            val back = line.nearest(placeAt(at), end, last)
-            if (back.distanceM <= ON_LINE_M) return at to metresAt(back).coerceIn(stopM[stop], toM)
-            at += FORK_STEP_M
-        }
-        return null
-    }
-
-    private fun placeAt(distanceM: Double): LatLon {
-        val at = road.lineAt(distanceM)
-        val i = indexAt(at).coerceAtMost(line.lastIndex - 1)
-        val part = ((at - lineM[i]) / max(lineM[i + 1] - lineM[i], 1e-9)).coerceIn(0.0, 1.0)
-        return LatLon(line[i].lat + (line[i + 1].lat - line[i].lat) * part, line[i].lon + (line[i + 1].lon - line[i].lon) * part)
-    }
 
     /**
      * Where a new plan begins for the car, or null while it is not there yet. The road can pass the same place again near its end,
@@ -672,7 +737,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         }
         fresh = false
         val first = (0 until reach).first { line.nearest(position, it, it + 1).distanceM <= start.distanceM + 50 }
-        return min(START_M, road.distanceAt(at(line.nearest(position, first, min(indexAt(lineM[first] + 200) + 1, reach)))))
+        return road.distanceAt(at(line.nearest(position, first, min(indexAt(lineM[first] + 200) + 1, reach))))
     }
 
     private fun indexAt(line: Double) = lineM.binarySearch(line).let { if (it >= 0) it else max(-it - 2, 0) }
@@ -682,8 +747,8 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
 
     /** The driver typed what the dashboard shows. It is right, and there are few of them, so each one teaches, also at a stop. */
     private fun typed(value: Double) {
-        val far = abs(value - percent(estimateWh())) > max(TYPED_POINTS, 4 * doubtNow(road.between(markM, along).drivingWh(speed)))
-        val unknownRoad = relevel && (soc != null || startedOnTheWay) || stoodSilent || fixTime?.let { time - it > FRESH_FIX_S } == true || time - seenTime > FRESH_FIX_S && tellsDrive
+        val far = abs(value - percent(estimateWh())) > max(TYPED_POINTS, 4 * doubtNow(road.between(way.markM, way.placeM).drivingWh(speed)))
+        val unknownRoad = relevel && (soc != null || startedOnTheWay) || stoodSilent || fixTime?.let { time - it > FRESH_FIX_S } == true || time - way.seenTime > FRESH_FIX_S && tellsDrive
         // The first value before the car drives off. The battery of the plan has nothing against it.
         val atStart = soc == null && along < BACK_M
         soc = value
@@ -691,9 +756,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         roadSoc = roadSoc ?: value
         odd.clear()
         if (off || aboard || far || unknownRoad || atStart) return level()
-        val part = road.between(markM, along)
-        book.type(value, along - markM, part.drivingWh(speed), part.hillWh, part.heatWh / speed, time)
-        advance()
+        val part = road.between(way.markM, way.placeM)
+        book.type(value, way.placeM - way.markM, part.drivingWh(speed), part.hillWh, part.heatWh / speed, time)
+        way.mark()
         val before = battery
         correct(battery, TYPED_NOISE)
         relevel = false
@@ -705,6 +770,11 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     private fun believe(value: Double, charges: Boolean): Boolean {
         // Before its first value there is only the plan, and what the car says while it charges is better.
         if (guessed || charges && soc == null) {
+            // Only a charge lifts the battery, and one value alone can be nonsense.
+            if (soc != null && !stops.mayHaveCharged && value > percent(estimateWh()) + JUMP_POINTS && odd.lastOrNull()?.let { abs(it - value) <= JUMP_POINTS } != true) {
+                odd += value
+                return false
+            }
             odd.clear()
             soc = value
             if (roadSoc == null) roadSoc = value
@@ -713,7 +783,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         }
         // While it stands or left the road, the model says nothing about the battery.
         val expected = if (standing || off || aboard) soc ?: percent(battery) else percent(estimateWh())
-        val doubt = doubtNow(if (standing || off || aboard) 0.0 else road.between(markM, along).drivingWh(speed))
+        val doubt = doubtNow(if (standing || off || aboard) 0.0 else road.between(way.markM, way.placeM).drivingWh(speed))
         if (abs(value - expected) > max(JUMP_POINTS, 4 * doubt)) {
             odd += value
             val rises = charges && odd.takeLast(SURE_AT_CHARGER).let { it.size == SURE_AT_CHARGER && it.all { value -> value > expected } }
@@ -737,8 +807,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         battery = shownNow()
         batteryVar = wh(BATTERY_NOISE).pow(2)
         bothVar = 0.0
-        markM = along
-        markTime = time
+        way.told()
         gapSinceMark = false
         relevel = false
         guessed = false
@@ -751,22 +820,12 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     private fun pause() {
         // Who stops to type the battery has driven until here. A charger or a long stop could have changed the battery.
         if (standing && !stops.isVisiting && !carTells && time - stops.standsSince < LONG_STOP_S) {
-            road.between(markM, along).let { book.drive(along - markM, it.drivingWh(speed), it.hillWh, it.heatWh / speed) }
+            road.between(way.markM, way.placeM).let { book.drive(way.placeM - way.markM, it.drivingWh(speed), it.hillWh, it.heatWh / speed) }
         } else book.close()
         // Who only types stops for that, but the values of a car are missing for another reason.
         if (standing && time - stops.standsSince >= if (carTells) GAP_S else LONG_STOP_S) stoodSilent = true
-        advance()
+        way.mark()
         guessed = true
-    }
-
-    /** Moves the last comparison to here, by the model alone. */
-    private fun advance() {
-        val part = road.between(markM, along)
-        val now = rolling()
-        predict(part.drivingWh(speed), part.hillWh, along - markM)
-        battery = now
-        markM = along
-        markTime = time
     }
 
     /** How the errors grow on a part of the road. */
@@ -800,15 +859,15 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     }
 
     private fun learn() {
-        val part = road.between(markM, along)
-        val seconds = max(time - markTime, 1.0)
-        val metres = along - markM
+        val part = road.between(way.markM, way.placeM)
+        val seconds = max(time - way.markTime, 1.0)
+        val metres = way.placeM - way.markM
         val realSpeed = (part.seconds / seconds).coerceIn(0.3, 2.0)
         val driven = part.drivingWh(realSpeed)
         val heating = part.heatWh * seconds / max(part.seconds, 1.0)
         val expected = battery - driving * driven - part.hillWh - heating
         // On a ferry nothing moves the car, and in a full battery regeneration is lost.
-        val kept = after(battery, markM, along) { driving * it.drivingWh(realSpeed) + it.hillWh + it.heatWh * seconds / max(part.seconds, 1.0) }
+        val kept = after(battery, way.markM, way.placeM) { driving * it.drivingWh(realSpeed) + it.hillWh + it.heatWh * seconds / max(part.seconds, 1.0) }
         if (driven <= 0 || kept < expected - 1) return level()
 
         val before = battery
@@ -825,8 +884,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
             speedPrior *= keep
             speed = (speedSum / speedWeight).coerceIn(MIN_SPEED, MAX_SPEED)
         }
-        markM = along
-        markTime = time
+        way.told()
         gapSinceMark = false
         levelShown = false
         step(
@@ -863,11 +921,11 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     }
 
     private fun rolling(): Double {
-        val part = road.between(markM, along)
+        val part = road.between(way.markM, way.placeM)
         // Much longer than the drive takes means that the car stood somewhere, switched off.
-        val running = min(time - markTime, part.seconds * 1.5 + GAP_S)
+        val running = min(time - way.markTime, part.seconds * 1.5 + GAP_S)
         val heating = if (part.seconds > 0) running / part.seconds else 0.0
-        return after(battery, markM, along) { driving * it.drivingWh(speed) + it.hillWh + it.heatWh * heating }
+        return after(battery, way.markM, way.placeM) { driving * it.drivingWh(speed) + it.hillWh + it.heatWh * heating }
     }
 
     /** The battery is at its [lowest] at the place [lowestM]. The careful values count [CLIMB_CARE] too. They decide about warnings, and the driver sees the others. */
@@ -876,7 +934,7 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     /** How far the arrival at the next stop may be off, in points: two out of three times it is less. */
     private fun doubt(arrival: Arrival): Double {
         val part = road.between(along, stopM[arrival.index])
-        val drive = part.drivingWh(speed) + if (standing || relevel) 0.0 else road.between(markM, along).drivingWh(speed)
+        val drive = part.drivingWh(speed) + if (standing || relevel) 0.0 else road.between(way.markM, way.placeM).drivingWh(speed)
         val battery = batteryVar - 2 * drive * bothVar + drive * drive * drivingVar
         val fast = 2 * driving * part.airWh * SPEED_SPREAD * speedPrior / speedWeight
         return max(0.0, battery + fast * fast).let(::sqrt) / fullWh * 100

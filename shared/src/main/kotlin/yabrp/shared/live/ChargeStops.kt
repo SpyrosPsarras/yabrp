@@ -210,6 +210,9 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     /** Found at the open charge stop after a time without positions, and since when. It takes [STAND_S] to see whether it stands there. */
     private var found: Pair<Double, LatLon>? = null
 
+    /** The car stands at a charger, or stood at one and has told no battery since. Then more battery is no surprise. */
+    val mayHaveCharged get() = isVisiting || question != null
+
     /** A new low battery warning waits: the car charges, or it has just come to the charger. */
     val isQuiet get() = isCharging || found?.let { (since) -> time - since <= STAND_S + FRESH_FIX_S / 2 } == true || isVisiting && visit?.run {
         val since = quietSince[stop] ?: time

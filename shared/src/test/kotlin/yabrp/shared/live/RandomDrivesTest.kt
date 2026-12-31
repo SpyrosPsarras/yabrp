@@ -23,6 +23,7 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import yabrp.shared.live.old091.TripTracker as OldTracker
 
 private const val WH_PER_KM = 150.0
 private const val MINIMUM = 10.0
@@ -168,6 +169,12 @@ class RandomDrivesTest {
         private val hilly: Boolean = false,
     ) {
         private val land = Random(seed + 7_000_000)
+
+        /** The dongle is not silent for ever, but often and long. */
+        private val returns = silent && seed % 3 == 0
+
+        /** Seconds without a new position: a tunnel, a garage, or a phone that sleeps. */
+        private fun anyGap() = listOf(land.nextDouble(10.0, 90.0), land.nextDouble(60.0, 600.0), land.nextDouble(600.0, 5_000.0)).random(land)
         private val slopes = List(3) { Triple(land.nextDouble(1.0, 35.0), land.nextDouble(3.0, 8.0), land.nextDouble(-700.0, 700.0)) }
         private fun heightM(at: Spot2) = if (!hilly) 0.0 else 1_500 + slopes.sumOf { (from, km, climb) -> ((at.north - from) / km).coerceIn(0.0, 1.0) * climb }
 
@@ -184,7 +191,31 @@ class RandomDrivesTest {
         private val planned = listOf(30.0, 60.0, 90.0).random(Random(seed + 5_000_000))
         private val noise = Random(seed + 1_000_000)
         private var plan = plan(shape.road, shape.chargers, random.nextDouble(20.0, 45.0).let { if (hilly) it + 40 else max(it, 22.0) }, shape.ferry, stays, planned, ::heightM)
-        private var tracker = TripTracker(plan)
+        private var tracker = TripTracker(plan).also(::follow)
+        private var old = OldTracker(plan)
+
+        /** Where the last part of the way ended for the tracker. */
+        private var wayM = 0.0
+        private var lost: String? = null
+
+        /** Each part of the road is taken once, or has a name. So each one begins where the last one ended. */
+        private fun follow(new: TripTracker) {
+            wayM = 0.0
+            new.onWay = { what, from, to, wh ->
+                if (trace) println("RANDOM WAY %s from %.0f to %.0f takes %.0f Wh, car %.2f km %.1f%%".format(what, from, to, wh, kmDriven, percent))
+                if (abs(from - wayM) > 0.01) lost = "$what from $from, and the last part ended at $wayM"
+                // A gentle descent can give back all that the road takes.
+                val free = what in listOf(TripTracker.Taken.SAME_PLACE, TripTracker.Taken.TOLD) || hilly && what == TripTracker.Taken.ROAD
+                if (!free && wh == 0.0 && abs(to - from) > 1 && shape.ferry == null) lost = "$what from $from to $to takes $wh Wh"
+                wayM = to
+            }
+        }
+
+        /** Of all that the driver types and answers. */
+        private fun tell(sample: LiveSample) {
+            tracker.add(sample)
+            old.add(sample)
+        }
         private val factor = if (random.nextInt(3) == 0) 1.0 else random.nextDouble(0.7, 1.3)
 
         /** Sometimes the car has less than the plan thinks. */
@@ -204,7 +235,7 @@ class RandomDrivesTest {
         private var noValuesUntil = 0.0
             set(value) {
                 // Once it is silent, it stays silent.
-                field = max(field, if (silent && value > 0) Double.MAX_VALUE else value)
+                field = max(field, if (silent && !returns && value > 0) Double.MAX_VALUE else value)
             }
         private var speedTold = random.nextBoolean()
 
@@ -239,6 +270,9 @@ class RandomDrivesTest {
         private var stoodLong = false
         private val cameNear = mutableSetOf<Int>()
         private var restarted = false
+
+        /** It stood at the charger itself, and not in a queue beside the next one. */
+        private val stoodThere = mutableSetOf<Int>()
         private var speedKnownNow = false
         private var goesBack = false
         private val net = Random(seed + 4_000_000)
@@ -361,7 +395,7 @@ class RandomDrivesTest {
             val car = LiveSample(utc, shown.takeIf { value }, isCharging = flag(lies && lie % 2 == 0 || charging == true), isParked = flag(parked || lies))
             if (kmh > 0) saysChargesUtc = -1e9
             fun send(sample: LiveSample) {
-                tracker.add(sample)
+                tell(sample)
                 unsent += sample
                 // A warning that moves on to another stop is a new one.
                 val low = tracker.status().notices.firstOrNull { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY }?.stopIndex
@@ -453,6 +487,7 @@ class RandomDrivesTest {
         private fun check(seen: Boolean, value: Boolean, kmh: Double) {
             val status = tracker.status()
             if (!seen) newsAt = utc
+            lost?.let { fail("WAY: $it") }
             if (status.offRoute && utc - newsAt > GRACE_S) fail("OFF: the car is on the road of its plan")
             // No charge without a charge, and one charge is one stop.
             for ((n, stop) in stopOf) {
@@ -474,11 +509,15 @@ class RandomDrivesTest {
             expected = status.expectedPercent
             along = status.distanceM
             // The battery is what the car really drove, and not what the plan has between two places. Off by the consumption that nobody knows.
-            if (silent && seen && valueKnown && placeKnown && charged.isEmpty() && mixedUp.isEmpty() && utc - newsAt > GRACE_S) {
+            // One wrong value can be taken: near the right one, or at a charger after a silence, where a charge explains it. Three right ones repair it.
+            if (silent && seen && valueKnown && placeKnown && rightInRow >= 3 && charged.isEmpty() && mixedUp.isEmpty() && utc - newsAt > GRACE_S) {
                 // What the forecasts and warnings count with. The screen shows a typed value for two minutes as it is.
                 val off = max(0.0, tracker.percentAt(status.distanceM)) - percent
                 val unknown = 2.5 + kmWithoutValue * WH_PER_KM / 320 * (abs(factor - 1) + 0.1) + heatedUnseen
                 // Too much strands people. Too little is right when nobody saw where the car was, because it can have driven the detour.
+                // The tracker of version 0.9.1 with the same samples. Where the new one has more, the car must have it too.
+                val more = tracker.percentAt(status.distanceM) - old.percentAt(old.distanceM)
+                if (more > 1 && off > unknown - (if (hilly) 0.0 else 1.0) + kmBackHidden * 0.94 * if (hilly) 3 else 1) fail("OLD: %.1f points more than 0.9.1 had, and %.1f more than the car".format(more, off))
                 if (off > unknown + kmBackHidden * WH_PER_KM / 320 * factor * if (hilly) 3 else 1) fail("ENERGY: the tracker has %.1f points more than the car".format(off))
                 if (-off > unknown + kmBackUnseen * 0.94 + (if (hilly) 9.0 else 0.0) + if (kmHidden > 0 || stoodLong) 16.0 else 0.0) fail("ENERGY: the tracker has %.1f points less than the car".format(-off))
             }
@@ -488,7 +527,7 @@ class RandomDrivesTest {
                 if (left && n !in cameNear && n !in beyond) fail("LEFT: the car was not at stop $stop")
                 // A wrong speed comes alone, so it takes two.
                 if (left && kmh == 0.0 && min(stoodSeen, stoodFor) >= 135 && speedKnownNow && here.to(charger(n)) < 0.01) fail("LEFT: the car stands at stop $stop")
-                if (!left && n in seenThere && n in beyond && !restarted && seen && here.to(charger(n)) in 0.25..5.0 && kmh > 10) fail("LEFT: the car has left stop $stop, and the tracker does not know it")
+                if (!left && n in stoodThere && n in beyond && !restarted && seen && here.to(charger(n)) in 0.25..5.0 && kmh > 10) fail("LEFT: the car has left stop $stop, and the tracker does not know it")
             }
             // Its truth is a flat road.
             if (!hilly) low(tracker.status(), seen, value, kmh)
@@ -579,13 +618,15 @@ class RandomDrivesTest {
             if (real == null) {
                 event("answer no")
                 tracker.answer(charged = false)
+                old.answer(charged = false)
             } else {
                 event("answer yes")
                 val now = tracker.afterCharge(leftWith.getValue(n))
                 val used = (kmDriven - leftAt.getValue(n)) * 0.47 * abs(factor - 1) + inQueues + heatedUnseen
                 if (abs(now - percent) > 2.5 + used + kmWithoutValue * 0.47 * 0.4 + kmWithoutPlace * 0.7) fail("ASKS: after the answer it has $now")
                 tracker.answer(charged = true)
-                tracker.add(LiveSample(utc, now, source = "manual"))
+                old.answer(charged = true)
+                tell(LiveSample(utc, now, source = "manual"))
                 valueKnown = true
             }
             if (tracker.unseenCharge != null) fail("ASKS: it still asks after the answer")
@@ -637,8 +678,9 @@ class RandomDrivesTest {
         private fun restart(knows: Boolean) {
             event("restart knows=$knows")
             restarted = true
-            val old = tracker
-            tracker = TripTracker(plan, if (knows) old.correction else plan.correction, if (knows) old.status().visits else null)
+            val before = tracker
+            tracker = TripTracker(plan, if (knows) before.correction else plan.correction, if (knows) before.status().visits else null).also(::follow)
+            old = OldTracker(plan, if (knows) old.correction else plan.correction, if (knows) old.status().visits else null)
             // Without the states it cannot know about the charges so far.
             if (!knows) {
                 hidden += charged.keys
@@ -649,7 +691,8 @@ class RandomDrivesTest {
                 // The phone comes back and tells the server what it knows.
                 if (noise.nextInt(3) == 0) {
                     event("take")
-                    tracker.take(old.status().visits)
+                    tracker.take(before.status().visits)
+                    old.take(before.status().visits)
                 }
             }
             // It has only the guess of the plan until the car tells its battery.
@@ -672,7 +715,8 @@ class RandomDrivesTest {
             missingS = 0
             seenThere.clear()
             plan = plan(listOf(here) + rest, chargers.values.map { it + 1 }, percent, null, stays, planned, ::heightM)
-            tracker = TripTracker(plan, tracker.correction)
+            tracker = TripTracker(plan, tracker.correction).also(::follow)
+            old = OldTracker(plan, tracker.correction)
             stopOf = chargers.keys.withIndex().associate { (i, charger) -> charger to i + 1 }
             asks = false
             answered.clear()
@@ -686,6 +730,10 @@ class RandomDrivesTest {
         }
 
         private fun something() {
+            if (silent && land.nextInt(6) == 0) anyGap().let {
+                if (land.nextBoolean()) { frozen = here; frozenUntil = utc + it; event("frozen for ${it.roundToInt()} s") } else { noGpsUntil = utc + it; event("noGps for ${it.roundToInt()} s") }
+            }
+            if (returns && land.nextInt(5) == 0) noValues(land.nextDouble(60.0, 3_000.0))
             // Where the road runs beside itself, nobody can tell the two sides after a time without a position.
             when (random.nextInt(18).let { if (hilly && land.nextInt(4) == 0) 5 else it }.let { if (shape.name == "way back" && next <= 3 && it in listOf(0, 3, 5)) 17 else it }) {
                 0 -> random.nextDouble(20.0, 900.0).let { noGpsUntil = utc + it; event("noGps ${it.roundToInt()} s") }
@@ -695,7 +743,7 @@ class RandomDrivesTest {
                 4 -> { event("speedTold"); speedTold = !speedTold }
                 5 -> { frozen = here; frozenUntil = utc + random.nextInt(60, 400); event("frozen GPS ${(frozenUntil - utc).toInt()} s") }
                 6 -> { event("lying flags"); lie = random.nextInt(3, 60) }
-                7 -> if (utc < noValuesUntil) { event("typed"); tracker.add(LiveSample(utc, percent.roundToInt().toDouble(), source = "manual")); kmWithoutValue = 0.0; valueKnown = true }
+                7 -> if (utc < noValuesUntil) { event("typed"); tell(LiveSample(utc, percent.roundToInt().toDouble(), source = "manual")); kmWithoutValue = 0.0; valueKnown = true }
             }
         }
 
@@ -740,6 +788,7 @@ class RandomDrivesTest {
                 if (shopper.nextInt(3) == 0) noValues(shopper.nextDouble(100.0, 9_000.0))
                 stand(shopper.nextInt(1_200, 7_200))
             }
+            if (min(stoodSeen, stoodFor) >= 130) stoodThere += n
             // It can ask again after each visit.
             answered -= n
             // Everybody saw that it was there, so from now on it wants to the next place.
@@ -759,7 +808,7 @@ class RandomDrivesTest {
             if (utc < noValuesUntil && typing.nextInt(3) == 0 && n in seenThere && !mixedUp.contains(n)) {
                 event("typed at the charger")
                 val shown = tracker.status().batteryPercent
-                tracker.add(LiveSample(utc, percent.roundToInt().toDouble(), source = "manual"))
+                tell(LiveSample(utc, percent.roundToInt().toDouble(), source = "manual"))
                 kmWithoutValue = 0.0
                 heatedUnseen = 0.0
                 valueKnown = true
@@ -809,8 +858,8 @@ class RandomDrivesTest {
 
         fun run() {
             if (silent) {
-                noValues(1.0)
-                tracker.add(here.latLon().let { LiveSample(utc, percent.roundToInt().toDouble(), lat = it.lat, lon = it.lon, source = "manual") }.also { unsent += it })
+                noValues(if (returns) land.nextDouble(60.0, 2_000.0) else 1.0)
+                tell(here.latLon().let { LiveSample(utc, percent.roundToInt().toDouble(), lat = it.lat, lon = it.lon, source = "manual") }.also { unsent += it })
             }
             sample(0.0)
             if (lead > 0) drive(shape.road.first(), 85.0)

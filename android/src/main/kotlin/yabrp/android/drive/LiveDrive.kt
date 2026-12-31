@@ -431,6 +431,8 @@ class LiveDrive(
             mutable.update { it.copy(noRoad = 0) }
         }
         if (status.pastChargeStop && chargerAt(status.chargeStop)?.let(passed::tell) == true) passedNews = true
+        // After a charge it is behind him, and later in the trip it is a charger like all others.
+        for ((stop, visit) in status.visits) if (visit == StopVisit.CHARGED) chargerAt(stop)?.let(passed::want)
         // Who drives past the charger looks for it, so the road back comes by itself.
         if (status.offRoute || status.pastChargeStop) return reroute(if (status.offRoute) PlanWhy.OFF_ROAD else PlanWhy.PAST_CHARGER)
         if (now.guess) reroute(PlanWhy.GUESS)
@@ -596,7 +598,7 @@ class LiveDrive(
         if (time < tookRoadAt + NEXT_ROAD_S && !turned && now.status.let { it.offRoute || now.guess || it.distanceM < FOLLOWED_M }) return
         // He did not take the way back either, so it goes on without that charger.
         val next = chargerAt(now.status.chargeStop)
-        if (next != null && !passed.leadsTo(next, now.status.chargeStopM ?: 0.0)) {
+        if (next != null && !passed.leadsTo(next, now.status.chargeStopM ?: 0.0, now.status.pastChargeStop)) {
             tracker?.goOn()
             tracker?.let { gone -> mutable.update { it.copy(status = gone.status()) } }
         }
@@ -738,9 +740,9 @@ class LiveDrive(
         val status = old.status ?: return
         val here = old.position ?: return
         keepLesson()
-        // A new road to the same charger changes nothing of what he knows.
+        // What he knows belongs to the plan that he took, and ends with it.
+        took.clear()
         if (chosen) {
-            took.clear()
             for (stop in response.plan.stops.drop(1)) stop.arrivalPercent?.takeIf { it >= ALWAYS_WARN_PERCENT && it < (stop.minimumPercent ?: response.plan.profile?.floorPercent ?: 0.0) }?.let { took[stop.place] = it }
         }
         follow(response)

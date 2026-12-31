@@ -66,7 +66,7 @@ class PassedChargersTest {
             if (passed.tell(NAME)) told++
             if (utc < tookAt + 30) continue
             tookAt = utc
-            if (!passed.leadsTo(NAME, status.chargeStopM!!)) {
+            if (!passed.leadsTo(NAME, status.chargeStopM!!, status.pastChargeStop)) {
                 tracker.goOn()
                 continue
             }

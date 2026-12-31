@@ -64,6 +64,58 @@ class ChargeStopRulesTest {
         }
     }
 
+    /** The first position of a new plan comes late. Nobody saw the car before it, so it can have been at the charger beside the road. */
+    @Test
+    fun `a new plan whose first position is behind the charger has cost the way to it`() {
+        val line = List(6) { at(it.toDouble()) } + (1..7).map { at(5.0, eastKm = it.toDouble()) } + (6 downTo 0).map { at(5.0, eastKm = it.toDouble()) } + (6..40).map { at(it.toDouble()) }
+        val straight = plan(chargerKm = 12, endKm = 54, start = 60.0)
+        val charger = at(5.0, eastKm = 7.0)
+        val p = straight.copy(
+            polyline = encodePolyline(line),
+            stops = straight.stops.mapIndexed { i, stop -> if (i == 0) stop else (if (i == 1) charger else at(40.0)).let { stop.copy(lat = it.lat, lon = it.lon) } },
+        )
+        val t = TripTracker(p)
+        for (i in 0..5) t.feed(1_000.0 + i * 4, 6 + i * 0.1, null, 90.0)
+        near(60 - 20.5 * 150 / BATTERY_WH * 100, t.percentAt(t.distanceM), 1.5, "battery")
+    }
+
+    /** The points of a straight road are far apart. */
+    @Test
+    fun `a new plan whose first position is on a long straight road begins there`() {
+        val p = plan(chargerKm = 40, endKm = 90, start = 60.0).copy(polyline = encodePolyline(listOf(at(0.0), at(40.0), at(90.0))))
+        val t = TripTracker(p)
+        repeat(3) { t.feed(1_000.0 + it * 5, 8.0, null, 0.0) }
+        near(8_000.0, t.distanceM, 100.0, "along")
+        near(60 - 8 * 150 / BATTERY_WH * 100, t.percentAt(t.distanceM), 0.5, "battery")
+    }
+
+    @Test
+    fun `a phone that repeats the port over the crossing and some of the road after it is not off the route`() {
+        val t = TripTracker(ferryPlan(fromKm = 40, toKm = 60))
+        var utc = 1_000.0
+        fun go(km: Double) = t.feed(utc, km, null, 90.0).also { utc += 5 }
+        for (i in 0..320) go(i * 0.125)
+        repeat(900) { go(40.0) }
+        repeat(3) { go(75.0 + it * 0.125) }
+        assertFalse(t.isOffRoute)
+        near(75_250.0, t.distanceM, 100.0, "along")
+    }
+
+    /** The charger is on a road that the car takes back, so after some minutes without a position it can be on either side of it. */
+    @Test
+    fun `a gap on a road that comes back teaches nothing about the car`() {
+        val line = List(15) { at(it.toDouble()) } + (13 downTo 0).map { at(it.toDouble()) }
+        val straight = plan(chargerKm = 14, endKm = 28, start = 40.0)
+        val p = straight.copy(
+            polyline = encodePolyline(line),
+            stops = straight.stops.mapIndexed { i, stop -> if (i < 2) stop else at(0.0).let { stop.copy(lat = it.lat, lon = it.lon) } },
+        )
+        val t = TripTracker(p)
+        val used = 150 / BATTERY_WH * 100
+        for (i in 0..138) t.feed(1_000.0 + i * 4, (i * 0.1).takeIf { i !in 60..117 }, 40 - i * 0.1 * used, 90.0)
+        near(1.0, t.status().correction.driving, 0.05, "driving")
+    }
+
     /** In a tunnel a phone repeats its last position. Then it is suddenly far ahead, and the car has driven all of that. */
     @Test
     fun `the way behind a repeated position has cost its energy, also over a climb`() {

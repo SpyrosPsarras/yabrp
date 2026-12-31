@@ -393,16 +393,16 @@ class Plans(
         val planned = old.response.plan.stops.zip(along).withIndex().filter { (_, there) -> there.first.kind == StopKind.STOP }
         return stops.subList(1, stops.lastIndex).zip(planned).filter { (_, there) ->
             val (visit, at) = there.value
-            // Never again as a stop that the trip must have.
-            if (isSkipped(there.index)) return@filter false
+            // Never again as a stop that the trip must have. A place of the user near which it charged stays, without the charge.
+            if (isSkipped(there.index) && visit.walkM == null) return@filter false
             // At a charger it may still have to charge. Who drives on is done there, also when nobody knows the battery.
-            val charges = visit.charger != null && !hasLeft(there.index) && request.batteryPercent < (visit.departurePercent ?: 0.0) - 5
+            val charges = visit.charger != null && !isSkipped(there.index) && !hasLeft(there.index) && request.batteryPercent < (visit.departurePercent ?: 0.0) - 5
             // Without the charger near a place, the place stays.
             if (visit.charger?.id in request.without && visit.walkM == null) return@filter false
             at > drivenM + if (charges) -AT_STOP_M else AT_STOP_M
         }.map { (stop, there) ->
             val (visit, at) = there.value
-            val charger = visit.charger?.takeIf { visit.walkM != null && it.id !in request.without }
+            val charger = visit.charger?.takeIf { visit.walkM != null && it.id !in request.without && !isSkipped(there.index) }
             val rest = if (at > drivenM + AT_STOP_M) stop else stop.copy(stayMinutes = stop.stayMinutes?.let { (it - minutesAt(there.index)).coerceAtLeast(0.0) })
             if (charger == null) rest else rest.copy(chargeNear = ChargeNear(charger.id, charger.plug))
         }

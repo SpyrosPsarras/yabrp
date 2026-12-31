@@ -142,6 +142,23 @@ class ReplanStopsTest {
         }
     }
 
+    /** From a review: the place of the user has a charger near it, and the driver goes on without that charge. */
+    @Test
+    fun `a place stays when only its charger is left out`() {
+        val made = make(stop(0.0, "Home"), lunch, stop(170.0, "End"))
+        val got = mutableListOf<String>()
+        for (km in listOf(40.0, 47.0)) {
+            val here = at(km)
+            val asked = runBlocking {
+                plans.live(made.id, LiveRequest(listOf(LiveSample(now.seconds(), 60.0, lat = here.lat, lon = here.lon, speed = 90.0)), visits = mapOf(1 to StopVisit.SKIPPED)))
+                stops(again(made, km, 60.0)).map { it.label }
+            }
+            println("REVIEW S-a ${made.plan.stops[1].name} charger ${made.plan.stops[1].charger?.id} walk ${made.plan.stops[1].walkM}, at $km km the next plan has $asked")
+            got += asked.toString()
+        }
+        assertEquals(List(2) { "[Your position, Lunch, End]" }, got)
+    }
+
     /** From a review: five minutes within a kilometre of the charger looked like having been there. */
     @Test
     fun `a queue before the charge stop does not take it out of the trip`() {
