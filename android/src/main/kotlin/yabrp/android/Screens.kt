@@ -131,6 +131,12 @@ fun YabrpApp(model: Model) {
     val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme(); Look.HOUR -> nightNow(state) }
     val activity = LocalActivity.current as ComponentActivity
     val pages = rememberSaveable(saver = PAGES) { PageStack() }
+    // The chargers of a place were for Excluded chargers, so that page comes back.
+    LaunchedEffect(state.backToExcluded) {
+        if (!state.backToExcluded) return@LaunchedEffect
+        listOf(Page.SETTINGS, Page.CHARGING, Page.EXCLUDED).forEach(pages::open)
+        model.backedToExcluded()
+    }
     var held by remember { mutableStateOf(false) }
     LaunchedEffect(locked, asked.screen, pages.open) {
         // Only a tap needs an answer. A page that was open when the car began to move just goes.
@@ -217,7 +223,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, state.road, if (drives) listOf(live.sceneKey(), roads, turning, overview, camera) else null) {
         when {
             drives -> driveScene(live, roads = roads, next = turn, whole = overview, camera = camera)
-            state.screen == Screen.CHARGERS -> Scene(finderPins(state), state.finder?.line?.takeIf { it.size > 1 }.orEmpty())
+            state.screen == Screen.CHARGERS -> Scene(finderPins(state, listsDriving(state, live)), state.finder?.line?.takeIf { it.size > 1 }.orEmpty())
             state.screen == Screen.SPOT -> Scene(listOfNotNull(state.spot?.let { Pin(it.lat!!, it.lon!!, R.drawable.ic_map_pin, "", it.label, chosen = true) }))
             planned -> scene(state.plan?.plan, state.alternative, state.chosenStop.takeIf { state.screen == Screen.STOP }, others = state.screen != Screen.STOP)
             state.screen == Screen.HOME -> Scene()
@@ -234,7 +240,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
         if (moved && scene.pins.isNotEmpty() && (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++; moved = state.map == MapKind.GOOGLE }
     }) { covered, column ->
         if (state.screen == Screen.NAVIGATION && drive.running) NavigationMap(state.plan?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
-        else TripMap(scene, state.mapKey, if (drives && column == null) android.graphics.Rect(covered.left, covered.top + cardPx, covered.right, covered.bottom) else covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { drives || planned && live.follows(state) }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else if (drives) { i -> scene.pins.getOrNull(i)?.other?.let { live.others().getOrNull(it)?.asStop() ?: roads.getOrNull(it - OTHER_ROADS)?.asStop() }?.let(app.driving.live::goTo) } else if (state.screen == Screen.FORM && road != null) { i -> scene.pins.getOrNull(i)?.other?.let(road.others::getOrNull)?.let(model::takeRoad) } else null, driveMap(state, drives), follow, long = { lat, lon -> if (!drives) model.openSpot(lat, lon) }, move = { moved = true }, drag = when {
+        else TripMap(scene, state.mapKey, if (drives && column == null) android.graphics.Rect(covered.left, covered.top + cardPx, covered.right, covered.bottom) else covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { drives || planned && live.follows(state) }, if (planned) { i -> scene.pins.getOrNull(i)?.let { pin -> if (pin.other != null) model.showPlan(pin.other) else model.openStop(i) } } else if (state.screen == Screen.CHARGERS) { i -> scene.pins.getOrNull(i)?.list?.let { state.finder?.shown?.getOrNull(it) }?.let { model.chooseFound(it.charger.id) } } else if (drives) { i -> scene.pins.getOrNull(i)?.other?.let { live.others().getOrNull(it)?.asStop() ?: roads.getOrNull(it - OTHER_ROADS)?.asStop() }?.let(app.driving.live::goTo) } else if (state.screen == Screen.FORM && road != null) { i -> scene.pins.getOrNull(i)?.other?.let(road.others::getOrNull)?.let(model::takeRoad) } else null, driveMap(state, drives), follow, long = { lat, lon -> if (!drives) model.openSpot(lat, lon) }, move = { moved = true }, drag = when {
             drives || live.follows(state) -> null
             state.screen == Screen.FORM && road != null -> { from, to -> model.dragRoad(road.line, from, to) }
             state.screen == Screen.PLAN && state.alternative == null && scene.road.size > 1 -> { from, to -> model.dragRoad(scene.road, from, to) }
@@ -333,9 +339,23 @@ private fun AboveButtons(modifier: Modifier, above: @Composable () -> Unit, sign
     }
 
 /** The chargers of a list. More than these hide each other. */
-private fun finderPins(state: AppState): List<Pin> {
+/** A list of chargers that the drive opened. Its map stays as it was: no pins to tap while the car moves. */
+private fun listsDriving(state: AppState, live: DriveState) = live.running && state.finderFrom == Screen.NAVIGATION
+
+/**
+ * Every charger of the list is a pin with its kW, red when it is excluded and in the accent colour when its card is chosen. A tap chooses
+ * its card. The map shows the strongest of those close together, and the others as dots.
+ */
+internal fun finderPins(state: AppState, driving: Boolean): List<Pin> {
     val finder = state.finder ?: return emptyList()
-    val middle = finder.line.singleOrNull()?.let { (lat, lon) -> listOf(Pin(lat, lon, R.drawable.ic_map_pin, "", "Here", chosen = true)) }.orEmpty()
+    // Not in the colour of the chosen charger. Without a chosen one the map shows all of them.
+    val middle = finder.line.singleOrNull()?.let { (lat, lon) -> listOf(Pin(lat, lon, R.drawable.ic_map_pin, "", "Here", chosen = driving)) }.orEmpty()
+    if (!driving) return middle + finder.shown.orEmpty().take(MOST_ROWS).mapIndexed { i, it ->
+        Pin(
+            it.lat, it.lon, R.drawable.ic_zap, if (it.charger.powerKnown) "${it.charger.powerKw.roundToInt()}" else "?", it.charger.name, charge = true,
+            failed = it.charger.id in state.excluded, chosen = it.charger.id == finder.chosen, list = i, rank = it.charger.powerKw.roundToInt(),
+        )
+    }
     // Along a road the strongest one of each stretch, or all pins would stand in the cities.
     return middle + finder.shown.orEmpty().let { all -> if (finder.line.size == 1) all.take(25) else all.groupBy { (it.alongM * 12 / all.maxOf { last -> last.alongM + 1 }).toInt() }.values.map { some -> some.maxBy { it.charger.powerKw } } }
         .map { Pin(it.lat, it.lon, R.drawable.ic_zap, "${it.charger.powerKw.roundToInt()}", it.charger.name, charge = true) }

@@ -15,9 +15,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -239,7 +243,7 @@ fun NearHint(count: Int, tap: () -> Unit) = SignChip(R.drawable.ic_zap, "$count"
 
 // ---- Chargers in a list
 
-private const val MOST_ROWS = 80
+internal const val MOST_ROWS = 80
 
 fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): SheetPage {
     val finder = state.finder!!
@@ -261,7 +265,9 @@ fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): S
                 found == null -> if (state.error == null) Note("Looking for chargers")
                 found.isEmpty() -> Note(if (finder.found.isNullOrEmpty()) "None within ${kilometres(finder.withinM)}" else "0 of ${finder.found.size} pass the filters")
                 else -> found.take(MOST_ROWS).forEach {
-                    ChargerCard(it, finder.line.size == 1, if (finder.replaces != null) "Use ${it.charger.name} instead" else "Add ${it.charger.name}", it.charger.id in state.excluded, { model.toggleExclude(it.charger) }) { take(it) }
+                    val label = if (finder.replaces != null) "Use ${it.charger.name} instead" else "Add ${it.charger.name}"
+                    val chosen = it.charger.id == finder.chosen
+                    ChargerCard(it, finder.line.size == 1, label.takeUnless { _ -> finder.excluding }, it.charger.id in state.excluded, { model.toggleExclude(it.charger) }, chosen, { model.chooseFound(it.charger.id.takeUnless { _ -> chosen }) }) { take(it) }
                 }
             }
             if ((found?.size ?: 0) > MOST_ROWS) Note("$MOST_ROWS of ${found?.size}", "More power shows fewer.")
@@ -274,7 +280,15 @@ fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): S
 }
 
 @Composable
-private fun ChargerCard(found: FoundCharger, near: Boolean, label: String, out: Boolean, never: () -> Unit, take: () -> Unit) = CardBox {
+private fun ChargerCard(found: FoundCharger, near: Boolean, label: String?, out: Boolean, never: () -> Unit, chosen: Boolean, choose: () -> Unit, take: () -> Unit) {
+    // A tap on its pin chooses it, and the list goes to it.
+    val view = remember { BringIntoViewRequester() }
+    LaunchedEffect(chosen) { if (chosen) view.bringIntoView() }
+    ChargerCardBox(found, near, label, out, never, chosen, choose, Modifier.bringIntoViewRequester(view), take)
+}
+
+@Composable
+private fun ChargerCardBox(found: FoundCharger, near: Boolean, label: String?, out: Boolean, never: () -> Unit, chosen: Boolean, choose: () -> Unit, modifier: Modifier, take: () -> Unit) = CardBox(modifier, if (chosen) LocalColours.current.accentSoft else LocalColours.current.card, tap = choose) {
     val c = LocalColours.current
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
@@ -282,7 +296,7 @@ private fun ChargerCard(found: FoundCharger, near: Boolean, label: String, out: 
             if (found.charger.network != null && found.charger.network != found.charger.name) Text(found.charger.name, color = c.muted, style = Type.small)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Sign(R.drawable.ic_zap, c.charge, 16.dp)
-                Text("${found.charger.powerKw.roundToInt()} kW", color = c.charge, style = Type.small)
+                Text(if (found.charger.powerKnown) "${found.charger.powerKw.roundToInt()} kW" else "? kW", color = c.charge, style = Type.small)
                 Text(listOfNotNull(plugs(found.charger.plugs), if (near) "${kilometres(found.besideM)} away" else "after ${kilometres(found.alongM)}").joinToString(" · "), Modifier.padding(start = 6.dp), c.muted, style = Type.small)
             }
             NearFacts(found.charger)
@@ -290,7 +304,7 @@ private fun ChargerCard(found: FoundCharger, near: Boolean, label: String, out: 
         }
         // A second tap takes it back.
         RoundButton(R.drawable.ic_ban, if (out) "Use ${found.charger.name} again" else "Never use ${found.charger.name}", color = if (out) c.badSoft else c.control, tap = never)
-        if (!out) RoundButton(R.drawable.ic_add, label, tap = take)
+        if (!out && label != null) RoundButton(R.drawable.ic_add, label, tap = take)
     }
 }
 

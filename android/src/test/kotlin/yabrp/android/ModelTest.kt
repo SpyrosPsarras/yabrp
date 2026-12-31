@@ -425,24 +425,36 @@ class ModelTest {
     }
 
     @Test
-    fun `a charger is excluded from a search of a place, nearest first, and a second tap takes it back`() {
+    fun `a charger is excluded from the chargers of a searched place, nearest first, and a second tap takes it back`() {
         val model = connected()
         model.findToExclude("trondheim")
         val places = model.waitFor { it.excludeFind?.places != null }.excludeFind!!.places!!
         assertEquals("Trondheim, Norway", places.single().label)
-        model.chargersAt(places.single())
-        val found = model.waitFor { it.excludeFind?.chargers != null }.excludeFind!!.chargers!!
+        model.openNear(Place(places.single().label, places.single().lat, places.single().lon), excluding = true)
+        val finder = model.waitFor { it.finder?.found != null }.finder!!
+        assertEquals("Chargers near Trondheim", finder.title)
+        assertTrue(finder.excluding)
         val asked = Json.decodeFromString<ChargerSearch>(server.asked.last { "/chargers" in it.line }.body)
         assertEquals(0.0, asked.minKw, 0.0)
         assertTrue(asked.unknownPower)
+        val found = finder.found!!
         assertEquals(found.sortedBy { it.besideM }, found)
+        model.chooseFound(found[1].charger.id)
+        assertEquals(found[1].charger.id, model.state.value.finder!!.chosen)
         model.toggleExclude(found[1].charger)
         assertEquals(setOf("c90"), model.state.value.excluded.keys)
         assertEquals(setOf("c90"), model.state.value.preferences.excludedChargers)
         assertEquals(setOf("c90"), model().state.value.excluded.keys)
         model.toggleExclude(found[1].charger)
         assertTrue(model.state.value.excluded.isEmpty())
-        assertTrue(model.state.value.preferences.excludedChargers.isEmpty())
+        // Closing the list leads back to Excluded chargers, and only from there.
+        model.back()
+        assertTrue(model.state.value.backToExcluded)
+        model.backedToExcluded()
+        model.openNear(Place("Trondheim", 63.43, 10.4))
+        model.waitFor()
+        model.back()
+        assertFalse(model.state.value.backToExcluded)
     }
 
     @Test

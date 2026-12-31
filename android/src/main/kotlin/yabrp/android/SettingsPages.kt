@@ -31,7 +31,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -191,7 +190,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Heading("Chargers")
             ListBox(listOf(
                 { Item(null, "Charging networks", value = networks(state)) { pages.open(Page.NETWORKS) } },
-                { Item(null, "Excluded chargers", value = if (state.excluded.isEmpty()) "None" else "${state.excluded.size}") { pages.open(Page.EXCLUDED) } },
+                { Item(null, "Excluded chargers", value = if (state.excluded.isEmpty()) "None" else "${state.excluded.size}") { model.closeExcludeFind(); pages.open(Page.EXCLUDED) } },
             ))
             CardBox {
                 SlideRow("Plugs at a station", wishes.minPlugs, 1..12, text = { if (it == 1) "Any number" else "$it or more" }) { model.prefer { copy(minPlugs = it) } }
@@ -249,18 +248,18 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         }
 
         Page.EXCLUDED -> {
-            DisposableEffect(Unit) { onDispose(model::closeExcludeFind) }
             if (state.excluded.isEmpty()) Note("No plan leaves out a charger yet.", EXCLUDED)
             else ListBox(state.excluded.map { (id, name) -> { Item(R.drawable.ic_ban, name, end = R.drawable.ic_close) { model.allow(id) } } })
             Heading("Add charger")
-            var text by rememberSaveable { mutableStateOf("") }
+            // Back from the chargers of a place, its search is still there.
+            var text by rememberSaveable { mutableStateOf(state.excludeFind?.text.orEmpty()) }
             val find = { model.findToExclude(text) }
             OutlinedTextField(
                 text, { text = it.take(200) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Place or charger") }, placeholder = { Text("Gardermoen, Mer Hamar") },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions { find() },
             )
             WideButton("Search", icon = R.drawable.ic_search, enabled = text.isNotBlank(), tap = find)
-            ExcludeResults(state, model)
+            ExcludeResults(state, model, pages)
         }
 
         Page.SAVED -> {
@@ -381,36 +380,17 @@ private fun PlanATrip(state: AppState, model: Model, pages: PageStack) = WideBut
 
 private const val EXCLUDED = "No plan uses an excluded charger, also not in a replan. Search a place or the name of a charger, or tap Never use this charger on a charger of a plan or of a list. A second tap takes it back."
 
-/** The places of the search, then the chargers at the chosen one, the nearest first. One tap leaves a charger out, the next one takes it back. */
+/** The places of the search. A tap lists the chargers of one over the map, the nearest first, where one tap leaves a charger out. */
 @Composable
-private fun ExcludeResults(state: AppState, model: Model) {
+private fun ExcludeResults(state: AppState, model: Model, pages: PageStack) {
     val find = state.excludeFind ?: return
     find.problem?.let { Message(it, bad = true) }
-    val place = find.place
-    if (place == null) {
-        val places = find.places
-        when {
-            places == null -> if (find.problem == null) Note("Searching")
-            places.isEmpty() -> Note("No place found for \"${find.text}\"")
-            else -> ListBox(places.map { found -> { Item(R.drawable.ic_map_pin, found.label.substringBefore(','), second = found.label.substringAfter(", ", "").ifEmpty { null }) { model.chargersAt(found) } } })
-        }
-        return
-    }
-    Heading("Chargers near ${place.label.substringBefore(',')}")
-    val chargers = find.chargers
+    val places = find.places
     when {
-        chargers == null -> if (find.problem == null) Note("Looking for chargers")
-        chargers.isEmpty() -> Note("None within ${kilometres(10_000.0)}")
-        else -> ListBox(chargers.take(40).map { found ->
-            {
-                val out = found.charger.id in state.excluded
-                // A number keeps its unit on its line.
-                val power = if (found.charger.powerKnown) "${found.charger.powerKw.roundToInt()}\u00A0kW" else "?\u00A0kW"
-                Item(
-                    if (out) R.drawable.ic_ban else R.drawable.ic_zap, found.charger.name, value = if (out) "Excluded" else "",
-                    second = listOfNotNull(found.charger.network?.takeIf { it != found.charger.name }, power, "${(found.besideM / 10).roundToInt() * 10}\u00A0m").joinToString(" · "), end = null,
-                ) { model.toggleExclude(found.charger) }
-            }
+        places == null -> if (find.problem == null) Note("Searching")
+        places.isEmpty() -> Note("No place found for \"${find.text}\"")
+        else -> ListBox(places.map { found ->
+            { Item(R.drawable.ic_map_pin, found.label.substringBefore(','), second = found.label.substringAfter(", ", "").ifEmpty { null }) { pages.close(); model.openNear(Place(found.label, found.lat, found.lon), excluding = true) } }
         })
     }
 }

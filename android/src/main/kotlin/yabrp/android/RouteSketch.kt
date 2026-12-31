@@ -36,7 +36,35 @@ data class Pin(
     val big: Boolean = false,
     /** The car stands there, so the symbol is beside it. */
     val beside: Boolean = false,
+    /** Its place in a list of chargers, whose card a tap chooses. Of two such pins close together the one with the higher [rank] wins, the other one is a dot. */
+    val list: Int? = null,
+    val rank: Int = 0,
+    /** Only a dot: a charger of a list close to a stronger one. */
+    val dot: Boolean = false,
 )
+
+/** What the picture of a pin shows, and so the name of its image: not where it is, its name or its place in a list. */
+val Pin.look get() = copy(lat = 0.0, lon = 0.0, name = "", list = null, rank = 0)
+
+/** A tenth of the size of the list, and never less than so many metres. */
+private const val CLOSE_PART = 12
+private const val CLOSE_LEAST_M = 300.0
+
+/**
+ * For a map that cannot hide a pin that covers another one: a charger of a list close to a stronger one is a dot. The chosen one is always
+ * a pin. "Close" is a twelfth of the size of the list.
+ */
+fun Scene.flat(): List<Pin> {
+    val listed = pins.filter { it.list != null }
+    if (listed.size < 2) return pins
+    val points = listed.map { LatLon(it.lat, it.lon) }
+    val close = maxOf(points.maxOf { a -> points.maxOf { b -> distanceM(a, b) } } / CLOSE_PART, CLOSE_LEAST_M)
+    val winners = mutableListOf<Pin>()
+    for (pin in listed.sortedWith(compareByDescending<Pin> { it.chosen }.thenByDescending { it.rank })) {
+        if (pin.chosen || winners.none { distanceM(LatLon(it.lat, it.lon), LatLon(pin.lat, pin.lon)) < close }) winners += pin
+    }
+    return pins.map { if (it.list != null && it !in winners) it.copy(dot = true) else it }
+}
 
 /** A ferry, from port to port. */
 data class Crossing(val from: Pair<Double, Double>, val to: Pair<Double, Double>, val name: String, /** The way over the sea, as the road has it. */ val line: List<Pair<Double, Double>> = listOf(from, to)) {
@@ -181,6 +209,14 @@ private fun failedParts(road: List<Pair<Double, Double>>, stops: List<PlanStop>)
 /** Draws a [Pin] with its point at [x], [y], and gives back its box. */
 fun drawPin(canvas: Canvas, context: Context, x: Float, y: Float, density: Float, pin: Pin, c: Colours): RectF {
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 15 * density; typeface = Typeface.DEFAULT_BOLD }
+    if (pin.dot) {
+        val middle = y - DOT * density
+        paint.color = c.panel.toArgb()
+        canvas.drawCircle(x, middle, DOT * density, paint)
+        paint.color = (if (pin.failed) c.bad else c.charge).toArgb()
+        canvas.drawCircle(x, middle, (DOT - 2) * density, paint)
+        return RectF(x - DOT * density, middle - DOT * density, x + DOT * density, middle + DOT * density)
+    }
     val icon = 16 * density
     val wide = icon + if (pin.text.isEmpty()) 20 * density else paint.measureText(pin.text) + 24 * density
     val box = RectF(x - wide / 2, y - 34 * density, x + wide / 2, y - 6 * density)
@@ -212,6 +248,9 @@ fun drawPin(canvas: Canvas, context: Context, x: Float, y: Float, density: Float
     canvas.drawText(pin.text, box.left + 14 * density + icon, box.centerY() - (paint.ascent() + paint.descent()) / 2, paint)
     return box
 }
+
+/** The radius of a dot. */
+const val DOT = 6f
 
 /** So much larger is the charger to stop at now. */
 private const val BIG_PIN = 1.6f
@@ -310,8 +349,8 @@ class RouteSketch(context: Context) : View(context) {
         scene.crossings.forEach { sea -> drawPin(this, context, flat.x(sea.middle.second) + area.left, flat.y(sea.middle.first) + area.top, density * text, sea.pin, c) }
 
         // Start and end last, so a charger next to them does not hide them. The open stop is on top of all.
-        val last = scene.pins.indexOfLast { it.other == null }
-        boxes = scene.pins.withIndex().sortedBy { (i, pin) -> if (pin.other != null) -1 else if (pin.chosen) 2 else if (i == 0 || i == last) 1 else 0 }
+        val last = scene.pins.indexOfLast { it.other == null && it.list == null }
+        boxes = scene.flat().withIndex().sortedBy { (i, pin) -> if (pin.dot) -2 else if (pin.other != null) -1 else if (pin.chosen) 2 else if (i == 0 || i == last) 1 else 0 }
             .map { (i, pin) -> i to drawPin(this, context, flat.x(pin.lon) + area.left, flat.y(pin.lat) + area.top, density * text * (if (pin.big) BIG_PIN else 1f), pin, c) }
         car?.let { (lat, lon) ->
             lines.style = Paint.Style.FILL

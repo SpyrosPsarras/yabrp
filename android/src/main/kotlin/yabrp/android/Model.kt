@@ -120,6 +120,10 @@ data class Finder(
     val minPlugs: Int = 1,
     /** Only chargers with something to eat a short walk away. */
     val food: Boolean = false,
+    /** The charger whose card and pin are chosen, by its ID. */
+    val chosen: String? = null,
+    /** From Excluded chargers: the list is for leaving chargers out, not for adding them to the trip. */
+    val excluding: Boolean = false,
 ) {
     /** The chargers that pass the filters. One with an unknown number of plugs counts as 1. */
     val shown get() = found?.filter { (networks.isEmpty() || it.charger.network in networks) && (it.charger.plugs ?: 1) >= minPlugs && (!food || it.charger.near.any { near -> near.kind == "food" }) }
@@ -151,8 +155,8 @@ val LOADS = listOf(Load("Roof box", 15), Load("Trailer", 50, 80))
 /** So many cars stay at the top of the list. */
 private const val MOST_USED = 4
 
-/** Places for [text], then the chargers at one [place] of them, the nearest first. Null while the server looks. */
-data class ExcludeFind(val text: String, val places: List<SearchResult>? = null, val place: SearchResult? = null, val chargers: List<FoundCharger>? = null, val problem: String? = null)
+/** Places for [text]. Null while the server looks. A tap on one lists its chargers over the map. */
+data class ExcludeFind(val text: String, val places: List<SearchResult>? = null, val problem: String? = null)
 
 /** A maximum speed for the way to [goal] only. With another destination it does not count any more. */
 data class TripSpeed(val goal: Place?, val kmh: Int)
@@ -242,6 +246,8 @@ data class AppState(
     val tripArrival: Pair<Place?, Long>? = null,
     /** The search for chargers to leave out, on the page Excluded chargers. */
     val excludeFind: ExcludeFind? = null,
+    /** The list of chargers of that search is closed, so the page Excluded chargers opens again. */
+    val backToExcluded: Boolean = false,
     /** Saved places and trips that the server refused, by savedKey, with the reason. They are on this phone only. */
     val onlyHere: Map<String, String> = emptyMap(),
     val loads: List<Load> = LOADS,
@@ -920,26 +926,20 @@ class Model(
         }
     }
 
-    /** The chargers within [EXCLUDE_M] of [place], the nearest first, also those whose power nobody knows. */
-    fun chargersAt(place: SearchResult) {
-        val vehicle = state.value.vehicle ?: return
-        set { copy(excludeFind = excludeFind?.copy(place = place, chargers = null, problem = null)) }
-        scope.launch {
-            val search = ChargerSearch(vehicle.id, encodePolyline(listOf(LatLon(place.lat, place.lon))), EXCLUDE_M, 0.0, unknownPower = true)
-            val found = try { client().chargers(search) } catch (e: ServerException) { return@launch set { copy(excludeFind = excludeFind?.copy(problem = e.message)) } }
-            set { copy(excludeFind = excludeFind?.takeIf { it.place == place }?.copy(chargers = found.sortedBy { it.besideM }) ?: excludeFind) }
-        }
-    }
-
     fun closeExcludeFind() = set { copy(excludeFind = null) }
 
     // ---- Chargers in a list
 
     fun openAlong(of: PlanResponse? = null) = find(Finder("Chargers along the road", of?.let { decodePolyline(it.plan.polyline) } ?: road(), ALONG_M))
 
-    fun openNear(place: Place) {
-        find(Finder("Chargers nearby", listOf((place.lat ?: return) to (place.lon ?: return)), NEAR_M, minKw = 0))
+    fun openNear(place: Place, excluding: Boolean = false) {
+        find(Finder(if (excluding) "Chargers near ${place.label.substringBefore(',')}" else "Chargers nearby", listOf((place.lat ?: return) to (place.lon ?: return)), NEAR_M, minKw = 0, excluding = excluding))
     }
+
+    /** A tap on a card or on its pin. */
+    fun chooseFound(id: String?) = set { copy(finder = finder?.copy(chosen = id)) }
+
+    fun backedToExcluded() = set { copy(backToExcluded = false) }
 
     fun openReplace(index: Int) {
         val stop = state.value.shownStops.getOrNull(index) ?: return
@@ -964,7 +964,7 @@ class Model(
         set { copy(finder = finder.copy(found = null)) }
         val now = finder.replaces?.let { state.value.shownStops.getOrNull(it)?.charger?.id }
         work("Looking for chargers") {
-            val found = client().chargers(ChargerSearch(vehicle.id, encodePolyline(spaced(finder.line, 200.0).map { LatLon(it.first, it.second) }), finder.withinM, finder.minKw.toDouble())).filter { it.charger.id != now }
+            val found = client().chargers(ChargerSearch(vehicle.id, encodePolyline(spaced(finder.line, 200.0).map { LatLon(it.first, it.second) }), finder.withinM, finder.minKw.toDouble(), unknownPower = finder.excluding)).filter { it.charger.id != now }
             set { if (this.finder?.title == finder.title) copy(finder = this.finder.copy(found = if (finder.line.size == 1) found.sortedBy { it.besideM } else found)) else this }
         }
     }
@@ -1231,7 +1231,7 @@ class Model(
         }
         // A stop that was added but never chosen goes away again.
         val stops = now.stops.filterIndexed { i, place -> place != null || i == 0 || i == now.stops.lastIndex }
-        set { copy(screen = to, stops = stops, error = null, notice = null) }
+        set { copy(screen = to, stops = stops, error = null, notice = null, backToExcluded = now.screen == Screen.CHARGERS && now.finder?.excluding == true) }
         return true
     }
 
@@ -1295,7 +1295,6 @@ class Model(
         const val FAST_KW = 50.0
         const val KEEP_MS = 29 * 86_400_000L
         const val JOIN = "saved join"
-        const val EXCLUDE_M = 10_000.0
         const val ALONG_M = 3_000.0
         const val MOST_DRIVES = 150
         const val LOWEST = 3.0

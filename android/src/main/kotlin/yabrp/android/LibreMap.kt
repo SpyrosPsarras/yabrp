@@ -205,7 +205,9 @@ class LibreMap(private val context: Context, private val density: Float, private
             ready.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) moved() }
             ready.addOnMapClickListener { place ->
                 val at = ready.projection.toScreenLocation(place)
-                val hit = ready.queryRenderedFeatures(PointF(at.x, at.y), "pins").firstOrNull()?.getNumberProperty("i")
+                val box = 12 * density
+                val hit = (ready.queryRenderedFeatures(PointF(at.x, at.y), "pins", "chargers").firstOrNull() ?: ready.queryRenderedFeatures(RectF(at.x - box, at.y - box, at.x + box, at.y + box), "dots").firstOrNull())
+                    ?.getNumberProperty("i")
                 hit?.let { onTap?.invoke(it.toInt()) }
                 hit != null
             }
@@ -274,7 +276,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             // The mark of the car moves at once. What belongs to it must not come later, or the line hangs behind the car.
             val withCar = setOf("near", "ahead", "turn", "turn-head", "car")
             // Not simplified: with less data the map takes tiles of a lower level, and our lines must still lie on the road.
-            for (name in listOf("others", "walk", "end", "rest", "road", "near", "ahead", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in withCar).withTolerance(0f)))
+            for (name in listOf("others", "walk", "end", "rest", "road", "near", "ahead", "next", "failed", "sea", "turn", "turn-head", "held", "car", "dots", "chargers", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in withCar).withTolerance(0f)))
             // Below the first label, so that the line never cuts a road sign.
             val labels = style.layers.firstOrNull { it is SymbolLayer }?.id
             fun add(layer: Layer) = if (labels != null) style.addLayerBelow(layer, labels) else style.addLayer(layer)
@@ -303,6 +305,13 @@ class LibreMap(private val context: Context, private val density: Float, private
             add(SymbolLayer("turn-head", "turn-head").withProperties(iconImage("turn-head"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
             style.addLayer(CircleLayer("held", "held").withProperties(circleRadius(12f), circleColor(c.accent.toArgb()), circleStrokeColor(c.routeEdge.toArgb()), circleStrokeWidth(3f)))
             style.addLayer(SymbolLayer("car", "car").withProperties(iconImage("own-car"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
+            // Every charger of a list is a dot. Its pin shows where it covers no stronger one, so zooming in shows more of them.
+            style.addLayer(CircleLayer("dots", "dots").withProperties(circleRadius(DOT - 1), circleColor(Expression.toColor(Expression.get("color"))), circleStrokeColor(c.panel.toArgb()), circleStrokeWidth(2f)))
+            style.addLayer(
+                SymbolLayer("chargers", "chargers").withProperties(
+                    iconImage("{image}"), iconAnchor(Property.ICON_ANCHOR_BOTTOM), iconAllowOverlap(false), iconIgnorePlacement(false), symbolSortKey(Expression.get("rank")),
+                ),
+            )
             style.addLayer(
                 SymbolLayer("pins", "pins").withProperties(
                     iconImage("{image}"), iconOffset(Expression.get("offset")), iconAnchor(Property.ICON_ANCHOR_BOTTOM), iconAllowOverlap(true), iconIgnorePlacement(true), symbolSortKey(Expression.get("i")),
@@ -342,11 +351,21 @@ class LibreMap(private val context: Context, private val density: Float, private
         source("end")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(scene.end?.let { Feature.fromGeometry(point(it)) })))
         source("failed")?.setGeoJson(lines(scene.failed))
         source("sea")?.setGeoJson(lines(scene.crossings.map { it.line } + listOf(scene.road.takeIf { scene.estimate }.orEmpty())))
-        val names = images.show(scene.pins, dark == true, { name, pin -> style.addImage(name, pinBitmap(context, density, pin, colours(dark == true)).apply { density = (160 * this@LibreMap.density).toInt() }) }, style::removeImage)
-        val pins = scene.pins.mapIndexed { i, pin ->
-            Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addStringProperty("image", names[i]); addNumberProperty("i", i); addProperty("offset", JsonArray().apply { add(if (pin.beside) 46 else 0); add(if (pin.beside) 22 else 0) }) }
+        val c = colours(dark == true)
+        val names = images.show(scene.pins, dark == true, { name, pin -> style.addImage(name, pinBitmap(context, density, pin, c).apply { density = (160 * this@LibreMap.density).toInt() }) }, style::removeImage)
+        // A charger of a list that is not chosen gives way to a stronger one. The others always show.
+        fun listed(pin: Pin) = pin.list != null && !pin.chosen
+        val features = scene.pins.mapIndexed { i, pin ->
+            Feature.fromGeometry(point(pin.lat to pin.lon)).apply {
+                addStringProperty("image", names[i]); addNumberProperty("i", i); addNumberProperty("rank", -pin.rank)
+                addProperty("offset", JsonArray().apply { add(if (pin.beside) 46 else 0); add(if (pin.beside) 22 else 0) })
+            }
         }
-        source("pins")?.setGeoJson(FeatureCollection.fromFeatures(pins))
+        source("pins")?.setGeoJson(FeatureCollection.fromFeatures(features.filterIndexed { i, _ -> !listed(scene.pins[i]) }))
+        source("chargers")?.setGeoJson(FeatureCollection.fromFeatures(features.filterIndexed { i, _ -> listed(scene.pins[i]) }))
+        source("dots")?.setGeoJson(FeatureCollection.fromFeatures(scene.pins.mapIndexedNotNull { i, pin ->
+            if (!listed(pin)) null else Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addNumberProperty("i", i); addStringProperty("color", "#%06x".format((if (pin.failed) c.bad else c.charge).toArgb() and 0xffffff)) }
+        }))
         drawCar()
     }
 
@@ -658,7 +677,7 @@ internal class PinImages(private val most: Int = 60) {
 
     /** The name for each of the [pins]. A new image is added once. Old ones stay for a while, because the map can still draw the scene before. */
     fun show(pins: List<Pin>, dark: Boolean, add: (String, Pin) -> Unit, remove: (String) -> Unit): List<String> {
-        val used = pins.map { "$dark ${it.copy(lat = 0.0, lon = 0.0)}" }
+        val used = pins.map { "$dark ${it.look}" }
         for ((name, pin) in used.zip(pins)) {
             if (!names.remove(name)) add(name, pin)
             names += name

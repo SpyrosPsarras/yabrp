@@ -120,7 +120,9 @@ private val EAT = GOOD.copy(stops = NORTH.mapIndexed { i, it -> if (i == 1) it.c
 /** Made-up chargers around Hamar, the nearest first as the server would not sort them. */
 private val NEAR_HAMAR = listOf(2 to 900.0, 1 to 120.0, 3 to 2400.0).map { (n, m) ->
     val name = listOf("Hamar Torg", "Hamar Lund", "Hamar Nord")[n - 1]
-    yabrp.shared.api.FoundCharger(PlanCharger("near:$n", name, "Testnett".takeIf { n != 3 }, VehiclePlug.CCS2, 50.0 * n, "Made up", plugs = 2 * n), 60.79, 11.07, 0.0, m)
+    // Torg stands beside Lund, so it is a dot.
+    val north = listOf(0.0079, 0.0081, 0.0216)[n - 1]
+    yabrp.shared.api.FoundCharger(PlanCharger("near:$n", name, "Testnett".takeIf { n != 3 }, VehiclePlug.CCS2, 50.0 * n, "Made up", plugs = 2 * n), 60.79 + north, 11.07, 0.0, m)
 }
 
 private val EATEN = GOOD.copy(stops = NORTH.mapIndexed { i, it -> if (i == 1) it.copy(kind = StopKind.STOP, name = "Exampletown Kafé", walkM = 120, stayMinutes = 45.0, waitMinutes = 24.0) else it })
@@ -565,19 +567,26 @@ class ScreensTest {
         tap("Search")
         assertTrue(comes { model.state.value.excludeFind?.places != null })
         tap("Hamar")
-        assertTrue(comes { model.state.value.excludeFind?.chargers != null })
+        // The chargers of the place over the map, each a pin or a dot.
+        assertTrue(comes { model.state.value.finder?.found != null })
+        assertEquals("Chargers near Hamar", model.state.value.finder!!.title)
         picture("85-excluded-chargers")
-        tap("Hamar Torg")
+        button("Never use Hamar Torg").performClick()
         assertEquals(setOf("near:1"), model.state.value.excluded.keys)
-        text("Excluded").assertIsDisplayed()
+        tap("Hamar Lund")
+        assertEquals("near:2", model.state.value.finder!!.chosen)
         picture("86-excluded-one")
+        button("Close the list").performClick()
+        // Back at Excluded chargers.
+        assertTrue(comes { app.onAllNodesWithText("Testnett, Hamar Torg").fetchSemanticsNodes().isNotEmpty() })
+        picture("87-excluded-back")
         button("Close").performClick()
         open()
         tap("Chargers on the way")
         assertTrue(comes { model.state.value.finder?.found != null })
         button("Never use Hamar Lund").performClick()
         assertEquals(setOf("near:1", "near:2"), model.state.value.excluded.keys)
-        picture("87-chargers-never")
+        picture("88-chargers-never")
         button("Use Hamar Lund again").performClick()
         assertEquals(setOf("near:1"), model.state.value.excluded.keys)
     }
