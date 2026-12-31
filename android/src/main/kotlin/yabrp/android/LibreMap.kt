@@ -508,7 +508,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         val zoomBy = if (following && goal == null) ease(closeness, zoomGoal(), (now - zoomAt).toDouble()) - closeness else 0.0
         val settled = (track?.still ?: glide.still) && abs(zoomBy) < 0.001
         val frameMs = if (MapThrift.calmFrames && calm(pace?.second, turned)) CALM_FRAME_MS else FRAME_MS
-        if (drawsFrame(now - frameAt, shiftPx(from, place, closeness, turned, zoomBy, density, corner), settled, frameMs)) {
+        if (drawsFrame(now - frameAt, shiftPx(from, place, closeness, turned, zoomBy, density, corner), settled, frameMs, stands = track == null && glide.stands)) {
             drawn = place
             drawnHeading = heading
             drawCar((now - zoomAt).toDouble())
@@ -783,7 +783,15 @@ internal fun shiftPx(a: Pair<Double, Double>, b: Pair<Double, Double>, zoom: Dou
 }
 
 /** A frame when the picture has moved by a pixel, at most one in [FRAME_MS], and the last one of a movement when it moves at all. */
-internal fun drawsFrame(sinceMs: Long, shiftPx: Double, last: Boolean, frameMs: Long = FRAME_MS) = if (last) shiftPx > 0 else sinceMs >= frameMs && shiftPx >= MIN_SHIFT_PX
+internal fun drawsFrame(sinceMs: Long, shiftPx: Double, last: Boolean, frameMs: Long = FRAME_MS, stands: Boolean = false) =
+    if (last) shiftPx >= (if (stands) LAST_SHIFT_PX else 0.0) && shiftPx > 0 else sinceMs >= frameMs && shiftPx >= MIN_SHIFT_PX
+
+/**
+ * While the car stands, the last frame of a movement only for a shift that the eye can see. A car that stands more than 12 m beside the
+ * road, at a charger for one, gets a position each second, and the arrow turns and moves by a fraction of a pixel each time: each such
+ * frame cost MapLibre some frames more, 8 a second in the walk "maps".
+ */
+internal const val LAST_SHIFT_PX = 0.5
 
 /** At most one frame in this time on a straight road without a turn near, when [MapThrift.calmFrames] is on: 20 frames a second. */
 internal const val CALM_FRAME_MS = 50L
