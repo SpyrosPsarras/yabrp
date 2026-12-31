@@ -95,18 +95,18 @@ private val BIG = Type.title.copy(fontSize = 36.sp, lineHeight = 42.sp)
 
 /** The sheet of a drive: on the way, a question, or at the charger. In the order of docs/ui.md. */
 fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): SheetPage = when {
-    !live.running -> SheetPage("drive", first = Stand.LOW, head = { Text(turns.message ?: "", color = LocalColours.current.text, style = Type.title) })
+    !live.running -> SheetPage("drive", first = Stand.LOW, byItself = true, head = { Text(turns.message ?: "", color = LocalColours.current.text, style = Type.title) })
     live.asks -> questionPage(live)
     live.atCharger && live.aboard == null -> chargingPage(live, sound, model)
     // On a ferry, at the end and before the first position there is no next stop to count down to.
     live.status == null || live.aboard != null || live.arrived || live.ahead.isEmpty() -> SheetPage(
-        "drive", first = Stand.LOW,
+        "drive", first = Stand.LOW, byItself = true,
         head = { Between { Text(driveTitle(live), color = LocalColours.current.text, style = Type.title); if (live.demo) DemoBadge() } },
         summary = { if (roomForMaps(live)) MapsButton(live); Trouble(live); DriveFacts(live) },
         body = { if (!roomForMaps(live)) MapsButton(live); Rest(live, sound, model) },
     )
     else -> SheetPage(
-        "drive", first = Stand.LOW,
+        "drive", first = Stand.LOW, byItself = true,
         head = { OnTheWay(live) },
         summary = {
             // First, because near the charger these two have to be in sight, also when there is something to say.
@@ -325,7 +325,7 @@ private fun questionPage(live: DriveState): SheetPage {
     // With large letters the chargers of a new stop would leave no room for the map, and the lines above count them.
     @Composable fun below() = offer?.stop != null && LocalDensity.current.fontScale > 1.3f
     return SheetPage(
-        "question", first = Stand.LOW,
+        "question", first = Stand.LOW, byItself = true,
         head = {
             val c = LocalColours.current
             Row(Modifier.semantics { heading(); liveRegion = LiveRegionMode.Assertive }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -415,7 +415,7 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
     val status = live.status!!
     val target = stop.departurePercent ?: 0.0
     return SheetPage(
-        "charging", first = Stand.LOW,
+        "charging", first = Stand.LOW, byItself = true,
         head = {
             val c = LocalColours.current
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {

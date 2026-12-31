@@ -40,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -49,8 +50,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -82,7 +83,27 @@ class SheetPage(
     val body: @Composable ColumnScope.() -> Unit = {},
     /** Stays at the bottom, for the one main button. */
     val foot: (@Composable ColumnScope.() -> Unit)? = null,
+    /** It opens without a tap, so a finger can be on its way to what was there before. Its first half second takes no tap. */
+    val byItself: Boolean = false,
 )
+
+private const val SETTLE_MS = 500L
+
+/** Takes every touch before the page sees it. */
+private val NO_TAPS = Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } } }
+
+/** Whether the page takes taps yet. Under a key of the page, so each new page starts again. */
+@Composable
+private fun takesTaps(page: SheetPage): Boolean {
+    var ready by remember { mutableStateOf(!page.byItself) }
+    // By the frames, so a test moves it with its clock.
+    if (!ready) LaunchedEffect(Unit) {
+        val start = withFrameMillis { it }
+        do { val now = withFrameMillis { it } } while (now - start < SETTLE_MS)
+        ready = true
+    }
+    return ready
+}
 
 private val EDGE = 16.dp
 
@@ -250,6 +271,7 @@ private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, sett
     val drag = rememberDraggableState { move(it) }
     // Compose says "UserInput" too when it only brings something into view, and then the sheet would take that way for itself.
     val finger = remember { booleanArrayOf(false) }
+    val ready = takesTaps(page)
     // A finger on the list first opens the sheet, and at the top of the list it closes it again.
     val nested = remember {
         object : NestedScrollConnection {
@@ -278,7 +300,7 @@ private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, sett
         Modifier.align(Alignment.BottomStart).then(modifier).alpha(if (placed) 1f else 0f).height(with(density) { minOf(height.value, room.toFloat()).toDp() }).shadow(16.dp, shape).clip(shape)
             .background(LocalColours.current.panel).then(if (page.full) Modifier else Modifier.nestedScroll(nested).pointerInput(Unit) {
                 awaitPointerEventScope { while (true) finger[0] = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed } }
-            }),
+            }).then(if (ready) Modifier else NO_TAPS),
     ) {
         Column(
             Modifier.onSizeChanged { head = it.height }.then(
