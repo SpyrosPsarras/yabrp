@@ -2541,12 +2541,20 @@ def job_maps(w):
                 asked.append(q)
                 continue
             if screen.has("New stops") and screen.find("Send", exact=True):
-                tap("Send", True, screen)
-                sent = True
+                node = screen.find("Send", exact=True)
+                tap_xy(*node.centre)
+                trace("send-tapped", screen)
+                got = maps.got(10)
+                if got:
+                    sent = True
+                    break
+                # The tap did nothing: keep what the screen showed, and look again as a person would.
+                after = dump()
+                trace("send-did-nothing", after)
+                asked.append(f"Send at {node.bounds} gave no link, then the screen had: {', '.join(t[:30] for t in after.all_words()[:12])}")
             time.sleep(2)
         if not sent:
-            raise Failed("no card New stops with Send after Skip" + (f"; answered Ignore to: {'; '.join(asked)}" if asked else ""))
-        got = maps.got()
+            raise Failed("no link after Send" + (f"; {'; '.join(asked)}" if asked else ""))
         w.shot("maps-got-the-new-way")
         if not got or not got[-1].startswith("view "):
             raise Failed(f"Send gave Google Maps no link: {got}")
@@ -2556,7 +2564,8 @@ def job_maps(w):
         w.check(navigates, "the link does not navigate")
         w.check(len(stops) == len(left) and all(metres(a, (b["lat"], b["lon"])) < 50 for a, b in zip(stops, left)), f"the new link has {stops}, the stops left without the charger are {[(s['lat'], s['lon']) for s in left]}")
         back_to_yabrp()
-        return "Skip, then New stops, Send: " + ", ".join(s["name"] for s in left) + (f"; answered Ignore to: {'; '.join(asked)}" if asked else "")
+        w.check(not any("gave no link" in a for a in asked), "a tap on Send did nothing: " + "; ".join(a for a in asked if "gave no link" in a))
+        return "Skip, then New stops, Send: " + ", ".join(s["name"] for s in left) + (f"; on the way: {'; '.join(asked)}" if asked else "")
 
     def killed():
         player.wait("on")
