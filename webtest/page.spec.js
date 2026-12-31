@@ -824,7 +824,8 @@ test('arrive by: the plan says when to leave, Leave at ends it, and too late say
   // The time of the browser's zone.
   expect([body.departure, body.arriveBy]).toEqual([null, await page.evaluate(text => new Date(text).toISOString(), by)])
   const leave = page.locator('#body .leave')
-  await expect(leave).toHaveText(/^Leave \d\d:\d\d$/, { timeout: 45_000 })
+  // With the day when that is after midnight, as in every run in the evening.
+  await expect(leave).toHaveText(/^Leave ([A-Z][a-z]{2} )?\d\d:\d\d$/, { timeout: 45_000 })
   // It arrives at the time or a few minutes before.
   const arrival = (await page.locator('.stops .card.stop').last().locator('.row > .muted').first().innerText()).match(/(\d\d):(\d\d)$/)
   const early = ((+by.slice(11, 13) * 60 + +by.slice(14, 16)) - (+arrival[1] * 60 + +arrival[2]) + 1440) % 1440
