@@ -22,6 +22,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
@@ -39,6 +41,7 @@ import yabrp.android.MainActivity
 import yabrp.android.RouteSketch
 import yabrp.android.percent
 import yabrp.shared.api.LiveSample
+import yabrp.shared.api.NoticeKind
 import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.Turn
 import yabrp.shared.plan.TurnLane
@@ -271,6 +274,13 @@ class LayoutPicturesTest {
             // The sheet of the question needs some frames in this test.
             repeat(3) { page() }
             picture("8-warning")
+            // After Ignore an answer that comes waits behind a button.
+            driving.live.ignore()
+            val offer = Offer(plan, plan.plan.stops.filter { it.charger != null }, emptyList(), 0.0, Double.MAX_VALUE, 5_000.0, 0.0, NoticeKind.LOW_ARRIVAL)
+            (driving.live.state as MutableStateFlow<DriveState>).update { it.copy(later = offer) }
+            repeat(3) { page() }
+            picture("8b-new-plan")
+            inSight("New plan")
             driving.end()
             wait(1.0)
         }

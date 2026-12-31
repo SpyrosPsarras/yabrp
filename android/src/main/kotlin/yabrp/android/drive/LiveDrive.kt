@@ -62,6 +62,9 @@ private const val END_AFTER_ARRIVAL_S = 1_800
 /** After Dismiss, a warning comes back when the arrival gets this much worse. */
 private const val WORSE_POINTS = 5.0
 
+/** After Ignore, a low battery comes back for the same stop when the arrival there gets this much worse. */
+private const val LOW_WORSE_POINTS = 2.0
+
 /** A plan that saves less time is not worth a question. */
 private const val WORTH_MINUTES = 3.0
 
@@ -180,6 +183,8 @@ data class DriveState(
     val urgency: Urgency? = null,
     /** Why the warning has no offer. Null when nothing is known. */
     val noOffer: NoOffer? = null,
+    /** The answer for a low battery that came after Ignore. It waits behind a button, because a sheet that opens by itself catches the next tap. */
+    val later: Offer? = null,
     /** The next charge stop is one that the driver passed and left. The plan has it only because the car needs it. */
     val leftBefore: Boolean = false,
     /** The stop that the driver has just added. For a while one tap takes it out again. */
@@ -239,6 +244,16 @@ class LiveDrive(
 
     /** The dismissed warnings, with the arrival at that moment. */
     private val ignored = mutableMapOf<Triple<NoticeKind, Int?, Double>, Double>()
+
+    /**
+     * The dismissed low battery: the place of its stop, and the arrival there at that moment. Not by the warning, because the warning gets
+     * another number or start with a new road or a kind that changes, and then the same question came back.
+     */
+    private var ignoredLow: Pair<String, Double>? = null
+
+    private fun LiveStatus.dismissed(notice: Notice) =
+        notice.kind in LOW && ignoredLow?.let { (place, at) -> place == chargerAt(notice.stopIndex) && arrival(notice) >= at - LOW_WORSE_POINTS } == true ||
+            ignored[notice.key].let { it != null && arrival(notice) >= it - WORSE_POINTS }
 
     /** Over all plans of this drive. */
     private var passed = PassedChargers()
@@ -315,6 +330,7 @@ class LiveDrive(
         passed = PassedChargers(kept?.passedChargers.orEmpty())
         skippedChargers = kept?.skippedChargers.orEmpty()
         passedNews = false
+        ignoredLow = null
         refused = 0
         wake()
         // In a demo the clock of the car runs faster than that of the server.
@@ -396,9 +412,15 @@ class LiveDrive(
             tracker?.forgetPassed()
             status = tracker?.status() ?: return
         }
-        val open = status.notices.filter { notice -> notice.kind != NoticeKind.OFF_ROUTE && ignored[notice.key].let { it == null || status.arrival(notice) < it - WORSE_POINTS } }
+        val open = status.notices.filter { notice -> notice.kind != NoticeKind.OFF_ROUTE && !status.dismissed(notice) }
         // It got worse, so the old answer does not count.
-        open.forEach { if (ignored.remove(it.key) != null) asked -= it.key }
+        open.forEach {
+            if (ignored.remove(it.key) != null) asked -= it.key
+            if (it.kind in LOW && ignoredLow?.first == chargerAt(it.stopIndex)) {
+                ignoredLow = null
+                asked -= it.key
+            }
+        }
         if (state.value.copy(status = status).justCharged) open.filter { it.kind == NoticeKind.SURPLUS }.mapTo(known) { it.key }
         val last = status.stops.singleOrNull()
         if (last != null && last.distanceM < ARRIVED_M && arrivedAt == null) arrivedAt = status.utc
@@ -428,6 +450,8 @@ class LiveDrive(
                 mutable.update { state -> state.copy(offer = null) }
             }
         }
+        // The battery is good again, or the exit is behind the car.
+        now.later?.let { if (now.low == null || status.distanceM > it.fromM + OLD_OFFER_M || status.distanceM > it.untilM) mutable.update { state -> state.copy(later = null) } }
         state.value.offer?.takeIf(::takes)?.let { return take(it) }
         // Back on a road of the plan, so the next time it is off is a new one. A guess has no road to be back on.
         if (!now.guess && !status.offRoute && status.distanceM > refusedAtM + 1_000) roadPauses.wake()
@@ -495,11 +519,23 @@ class LiveDrive(
 
     private val Notice.key get() = Triple(kind, stopIndex, sinceUtc)
 
-    /** The driver does not want it. The warning comes back when the arrival gets clearly worse, or after it ended and started again. */
+    /** The driver does not want it. A low battery comes back when the arrival at its stop gets clearly worse, other news also after it ended and started again. */
     fun ignore() {
         val now = state.value
-        now.notice?.let { ignored[it.key] = now.status?.arrival(it) ?: 0.0 }
-        mutable.update { it.copy(offer = null) }
+        now.notice?.let { notice ->
+            val arrival = now.status?.arrival(notice) ?: 0.0
+            val place = chargerAt(notice.stopIndex).takeIf { notice.kind in LOW }
+            if (place != null) ignoredLow = place to arrival else ignored[notice.key] = arrival
+        }
+        mutable.update { it.copy(offer = null, later = null) }
+        refresh()
+    }
+
+    /** The driver opens the answer that came after Ignore, and with it the warning. */
+    fun showLater() {
+        val offer = state.value.later ?: return
+        ignoredLow = null
+        mutable.update { it.copy(offer = offer, later = null) }
         refresh()
     }
 
@@ -537,6 +573,8 @@ class LiveDrive(
             return if (offer.kind == null) seek(null, PlanWhy.LATE, adds = offer.stop, near = offer.near, wish = offer.wish) else refresh()
         }
         val undo = offer.stop?.let { tracker?.let { tracker -> Before(old, tracker, profile, profileVersion, forecast, lesson, state.value.passed, now() + UNDO_S) } }
+        // The driver chose this plan, so a low battery in it is news again.
+        ignoredLow = null
         adopt(offer.response)
         before = undo
         // Only what the driver does not know yet.
@@ -627,7 +665,14 @@ class LiveDrive(
                 return@launch take(offer)
             }
             if (kind == NoticeKind.SURPLUS) nothingNew = if (good) null else time to old.status.more
-            mutable.update { it.copy(seeking = false, offer = if (good) offer else it.offer, message = message ?: it.message, noOffer = if (kind == null) it.noOffer else none) }
+            // The driver tapped Ignore while it was on its way.
+            val late = kind != null && state.value.notice == null
+            mutable.update {
+                it.copy(
+                    seeking = false, offer = if (good && !late) offer else it.offer, later = if (good && late && kind in LOW) offer else it.later,
+                    message = message ?: it.message, noOffer = if (kind == null) it.noOffer else none,
+                )
+            }
             // More battery than planned is no question when nothing gets faster.
             if (kind == NoticeKind.SURPLUS && offer != null && !good) ignore() else refresh()
         }
@@ -865,6 +910,7 @@ class LiveDrive(
                     response == null -> TOO_LATE
                     problem != null -> "${problem.second} The old plan stays."
                     else -> {
+                        ignoredLow = null
                         adopt(response)
                         "New plan. " + nextStop(response.plan) + response.plan.note?.takeIf { it != plan.plan.note }?.let { " $it." }.orEmpty()
                     }
@@ -966,7 +1012,9 @@ class LiveDrive(
         // Without an answer the battery and the road are as they were, so an ignored warning stays ignored.
         val worse = (new?.level ?: 0) > (now.urgency?.level ?: 0) && !(lookFailed && now.urgency?.looks == true)
         mutable.update { it.copy(urgency = new) }
-        return worse && ignored.remove(low.key) != null
+        if (!worse || ignoredLow?.first != chargerAt(low.stopIndex)) return false
+        ignoredLow = null
+        return true
     }
 
     private fun look(status: LiveStatus, ahead: Double) {

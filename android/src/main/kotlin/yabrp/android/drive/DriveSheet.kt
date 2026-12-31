@@ -228,6 +228,8 @@ private fun Trouble(live: DriveState) {
         }
     }
     UrgencyLine(live)
+    // An answer that came after Ignore opens only with a tap.
+    live.later?.let { WideButton("New plan", Modifier.heightIn(56.dp).semantics { contentDescription = "A new plan for the battery is ready. Show it" }, icon = R.drawable.ic_route) { driving.live.showLater() } }
     if (live.demo) DemoPause()
     if (!live.demo && driving.dongle.chosen != null && unplugs(dongle, whileCharging, readsCharge(dongle, sample), live.stand)) Message("$UNPLUG_SHORT\n$UNPLUG")
     if (live.noGps) Message("No GPS\nThe numbers wait for the next position.")

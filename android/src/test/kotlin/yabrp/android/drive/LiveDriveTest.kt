@@ -367,6 +367,72 @@ class LiveDriveTest {
         waitFor { it.offer != null }
     }
 
+    /** The driver types what the dashboard shows after Ignore: [less] points below the battery now. */
+    private fun ignoredThenLess(less: Double) {
+        demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        waitFor { it.offer != null }
+        drive.ignore()
+        val now = state.status!!
+        drive.add(at(60.5).let { LiveSample(now.utc + 5, now.batteryPercent - less, lat = it.lat, lon = it.lon, source = "manual") })
+    }
+
+    @Test
+    fun `after Ignore 2 points worse at the same stop is a warning again`() {
+        ignoredThenLess(3.0)
+        assertEquals(NoticeKind.LOW_ARRIVAL, state.notice?.kind)
+    }
+
+    @Test
+    fun `after Ignore 1 point worse is still quiet`() {
+        ignoredThenLess(1.0)
+        assertFalse("${state.copy(plan = null)}", state.asks)
+    }
+
+    @Test
+    fun `Ignore holds for the same stop in a new road of yabrp, whose warning has another number and start`() {
+        var works = false
+        replan = { from ->
+            if (!works) 503 to """{"code":"SOURCE_UNAVAILABLE","message":"x"}"""
+            // The same charger and end, from where the car is, as the car uses it.
+            else kmOf(from.lat).let { km -> 200 to json.encodeToString(roadPlan(chargerKm = (140 - km).toInt(), endKm = (200 - km).toInt(), start = from.batteryPercent, fromKm = km).run { copy(id = "p2", plan = plan.copy(correction = from.correction!!)) }) }
+        }
+        val plan = roadPlan(chargerKm = 140, endKm = 200).run { copy(plan = plan.copy(estimated = true)) }
+        val car = demo(plan, DemoKind.MORE_USE, 60.0)
+        waitFor { !it.seeking }
+        val before = state.notice!!
+        val arrival = state.status!!.stops.first().arrivalPercent
+        drive.ignore()
+        assertFalse(state.asks)
+        // Its new road for the guess comes through now.
+        works = true
+        car.driveTo(64.0) { assertFalse("$arrival ${state.plan?.id} ${state.status?.stops?.first()?.arrivalPercent}", state.asks) }
+        assertEquals("p2", state.plan!!.id)
+        val low = state.low!!
+        assertTrue("another warning for the tracker: $before $low", low.stopIndex != before.stopIndex || low.sinceUtc != before.sinceUtc)
+    }
+
+    @Test
+    fun `an answer that comes after Ignore waits behind a button and opens no sheet`() {
+        // Above 3% at the charger, or "no charger in reach" is news of its own.
+        val plan = roadPlan(chargerKm = 140, endKm = 200)
+        drive.start(plan, demo = true)
+        val car = DemoDrive(plan.plan, DemoKind.MORE_USE, 1_000.0)
+        // The question is on its way when the driver taps Ignore.
+        while (!state.seeking) { drive.add(car.next()!!); if (!state.seeking) main.idle() }
+        drive.ignore()
+        main.idle()
+        assertFalse("${state.copy(plan = null)}", state.asks)
+        assertNull(state.offer)
+        val later = state.later!!
+        // Before the car is past its first new turn.
+        car.driveTo(state.status!!.distanceM / 1000 + 0.5) { assertFalse(state.asks) }
+        assertEquals(later, state.later)
+        drive.showLater()
+        assertTrue(state.asks)
+        assertEquals(later.response.id, state.offer?.response?.id)
+        assertEquals(NoticeKind.LOW_ARRIVAL, state.notice?.kind)
+    }
+
     @Test
     fun `without a server the question comes anyway, and it asks the server again later`() {
         url = "http://127.0.0.1:1"
