@@ -698,6 +698,12 @@ class ScreensTest {
         assertEquals("middle", handle().config[SemanticsProperties.StateDescription])
         mapInSight()
         picture("90-many-chargers-pin")
+        // Each fact on one line, also with the largest letters.
+        for (fact in listOf("2 plugs", "after 75")) {
+            val node = app.onAllNodesWithText(fact, substring = true, useUnmergedTree = true).fetchSemanticsNodes().first()
+            val layout = mutableListOf<androidx.compose.ui.text.TextLayoutResult>().apply { node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!(this) }.single()
+            assertEquals("\"$fact\" on one line", 1, layout.lineCount)
+        }
         // A pull takes it up, and lower than half at low.
         button("Height of the panel").performClick()
         assertEquals("high", handle().config[SemanticsProperties.StateDescription])

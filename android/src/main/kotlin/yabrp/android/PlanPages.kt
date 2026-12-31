@@ -390,18 +390,21 @@ private fun ChargerCardBox(found: FoundCharger, near: Boolean, label: String?, o
         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
             Text(found.charger.network ?: found.charger.name, color = c.text, style = Type.strong)
             if (found.charger.network != null && found.charger.network != found.charger.name) Text(found.charger.name, color = c.muted, style = Type.small)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Sign(R.drawable.ic_zap, c.charge, 16.dp)
-                Text(if (found.charger.powerKnown) "${found.charger.powerKw.roundToInt()} kW" else "? kW", color = c.charge, style = Type.small)
-                Text(listOfNotNull(plugs(found.charger.plugs), if (near) "${kilometres(found.besideM)} away" else "after ${kilometres(found.alongM)}").joinToString(" · "), Modifier.padding(start = 6.dp), c.muted, style = Type.small)
-            }
-            NearFacts(found.charger)
-            if (out) Text("Excluded", color = c.bad, style = Type.small)
         }
         // A second tap takes it back.
         RoundButton(R.drawable.ic_ban, if (out) "Use ${found.charger.name} again" else "Never use ${found.charger.name}", color = if (out) c.badSoft else c.control, tap = never)
         if (!out && label != null) RoundButton(R.drawable.ic_add, label, tap = take)
     }
+    // Below the buttons over the whole width, each fact whole, so large letters break between them and not in them.
+    FlowRow(Modifier.padding(top = 4.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(2.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Sign(R.drawable.ic_zap, c.charge, 16.dp)
+            Text(if (found.charger.powerKnown) "${found.charger.powerKw.roundToInt()} kW" else "? kW", color = c.charge, style = Type.small)
+        }
+        listOfNotNull(plugs(found.charger.plugs), if (near) "${kilometres(found.besideM)} away" else "after ${kilometres(found.alongM)}").forEach { Text(it, color = c.muted, style = Type.small) }
+    }
+    NearFacts(found.charger)
+    if (out) Text("Excluded", color = c.bad, style = Type.small)
 }
 
 // ---- A place on the map
