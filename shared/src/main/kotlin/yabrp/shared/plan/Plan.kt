@@ -139,10 +139,19 @@ data class PlanStop(
     val stayMinutes: Double? = null,
     /** Chargers a short walk from a stop of the user that the car could use during a stay, the best first. */
     val chargersNear: List<NearbyCharger> = emptyList(),
+    /** What the user could change at this stop to charge less often on the road. Null when nothing helps. */
+    val stayHint: StayHint? = null,
     /** The user stops here to eat. Only the app knows it and marks its own plans, see `withMeals` there. The server never sends it. */
     @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
     val meal: Boolean = false,
 )
+
+/**
+ * With a charge to [chargeToPercent] near this stop of the user the plan has [stops] charge stops less and is [minutes] shorter. At a stop
+ * without a stay it takes [stayMinutes] there. Worked out with the roads of this plan, so the new plan can differ a bit.
+ */
+@Serializable
+data class StayHint(val chargeToPercent: Double, val stops: Int, val minutes: Double, val stayMinutes: Double? = null)
 
 /** A charger [metres] in a straight line from a stop of the user. */
 @Serializable

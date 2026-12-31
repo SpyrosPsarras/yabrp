@@ -58,7 +58,9 @@ internal class StayOption(val level: Double, val battery: Double, val left: Doub
  * more plugs, a slower charger. [forced] when the user chose one or always wants to charge: then the car charges there whenever it can.
  * With [always] a short stay gets as long as the charge.
  */
-internal class StayCharging(val shown: List<NearCharger>, private var usable: List<NearCharger>, val forced: Boolean, private val always: Boolean, private val batteryWh: Double) {
+internal class StayCharging(val shown: List<NearCharger>, private var usable: List<NearCharger>, forced: Boolean, private var always: Boolean, private val batteryWh: Double) {
+    var forced = forced
+        private set
     private val twins = HashMap<NearCharger, Node>()
 
     /** The stop at the charger, with the user's name and wishes. The stay grows by the walk both ways. */
@@ -69,6 +71,19 @@ internal class StayCharging(val shown: List<NearCharger>, private var usable: Li
             leaveSeconds = if (place.leaveSeconds > 0) place.leaveSeconds + near.walkSeconds else 0.0,
             stay = this, during = near,
         )
+    }
+
+    /** What [find] finds when the user always charges here. Null when he does already, or when he does not want to. */
+    suspend fun <T> ifAlways(find: suspend () -> T): T? {
+        if (forced || usable.isEmpty()) return null
+        forced = true
+        always = true
+        try {
+            return find()
+        } finally {
+            forced = false
+            always = false
+        }
     }
 
     /** Alternatives charge at the charger of the plan or not at all, so the stop does not jump. */

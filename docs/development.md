@@ -441,6 +441,8 @@ A replan keeps the time only as a wish (`Plan.arriveBy`) and plans the fastest w
 | Alternatives | charge at the charger of the plan or not at all |
 | Replan | keeps the charger that the plan chose (`stopsAhead` in `Plans.kt`), also while it charges. Without it (`without`), the place stays and another charger may come |
 
+**The hint.** `PlanStop.stayHint` says what the user could change at a stop to charge less often on the road: `chargeToPercent` 90 or 100 where the car charges up to the general maximum, or `stayMinutes` at a stop without a stay ("stay 35 minutes here and charge"). When the plan is done, the search runs once more for each such stop, only over the chargers whose detour is known by now. That takes about 10 ms and no request, also with 3,200 chargers. On a road that nobody has checked yet it keeps 2 points of battery in reserve. On 1,092 made-up trips with roads longer than the guess, 97% of the hints were true. In the others the new plan had as many stops and was, but for one, at most a minute slower. A stop with a "Charge to" of its own gets none, nor does a replan.
+
 The app and the page show the place with ⚡ power · walk, and on the stop the choice. A stop without a stay shows ⚡ and the number of chargers near it.
 
 ## Free plugs

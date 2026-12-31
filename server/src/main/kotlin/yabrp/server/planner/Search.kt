@@ -85,7 +85,7 @@ internal class Node(
     var detour: Detour = Detour.NONE,
     /** What the user wants at this stop. Seconds count from the start of the trip. */
     val minArrival: Double? = null,
-    val chargeTo: Double? = null,
+    var chargeTo: Double? = null,
     val staySeconds: Double = 0.0,
     val leaveSeconds: Double = 0.0,
     /** For a charger without a free plug, see [wait]. */
@@ -181,9 +181,9 @@ internal class Search(
 
     /**
      * With [careful] above 0, after that many plans that failed on the real road, it keeps more in the battery on legs that are only
-     * an estimate and prefers the checked ones. Else a long plan gets as many new surprises as the one before.
+     * an estimate and prefers the checked ones. Else a long plan gets as many new surprises as the one before. [reserve] is that much, in points.
      */
-    suspend fun best(careful: Int = 0, allowed: (Plugged) -> Boolean = { true }): Found {
+    suspend fun best(careful: Int = 0, reserve: Double = RESERVE_PERCENT[minOf(careful, RESERVE_PERCENT.lastIndex)], allowed: (Plugged) -> Boolean = { true }): Found {
         val states = Array(nodes.size) { arrayOfNulls<State>(101) }
         states[0][start.toInt()] = State(0, start, 0.0, 0.0, null, null, null)
         for (from in nodes.indices) {
@@ -201,7 +201,7 @@ internal class Search(
                 val isCharger = target.kind == StopKind.CHARGER
                 if (isCharger && !allowed(target.plugged!!)) continue
                 val leg = leg(node, target)
-                val spare = if (leg.measured) 0.0 else RESERVE_PERCENT[minOf(careful, RESERVE_PERCENT.lastIndex)]
+                val spare = if (leg.measured) 0.0 else reserve
                 val doubt = if (leg.measured) 0.0 else careful * DOUBT_SECONDS
                 for (departure in departures) {
                     val walk = leg.walk(departure.battery)

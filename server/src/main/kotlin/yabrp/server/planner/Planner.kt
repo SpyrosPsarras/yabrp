@@ -19,6 +19,7 @@ import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.PlanTotals
 import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.SpeedTip
+import yabrp.shared.plan.StayHint
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehicleProfile
 import java.time.Duration
@@ -57,6 +58,14 @@ private const val RETRIES_LONG_TRIP = 7
 /** The slower one of the ways with and without a ferry gets no better plan when it is this far behind. */
 private const val FAR_BEHIND = 1.1
 private const val MAX_DROP_PERCENT = 3.0
+/**
+ * What a hint keeps in the battery on a road that nobody has checked, in points. On 1,092 made-up trips 97% of the hints were true with it.
+ * With 1 point 95% were, and with 3 every fourth good one was missing.
+ */
+private const val HINT_RESERVE = 2.0
+
+/** The limits that a hint tries, the lower one first. */
+private val HINT_PERCENT = listOf(90.0, 100.0)
 private const val ALTERNATIVES = 3
 private const val WITHOUT_FERRY = "Without ferry"
 
@@ -479,10 +488,43 @@ class Planner(
                 ) { slow || !it.slow }
                 // On a long trip all guesses can look too good. Then the careful ones stay near the checked plan.
                 val others = if (like != null) emptyList() else others(careful = 0).ifEmpty { others(careful = 1) }
-                bestSoFar?.let { return result(PlanStatus.OK, null, it.visits, it.route, estimated = false, others, note, it.drive) }
+                bestSoFar?.let { return result(PlanStatus.OK, null, it.visits, it.route, estimated = false, others, note, it.drive, if (replan == null && like == null) hints(it.visits) else emptyMap()) }
                 val failing = real.indexOfFirst { !it.valid }
                 val from = real.take(failing).sumOf { it.distanceM }
                 return result(PlanStatus.INVALID, tooFar(from, from + real[failing].distanceM), real, route, estimated = false, others)
+            }
+        }
+
+        /**
+         * The stops of the user where a higher limit, or a charge at a stop without a stay, saves charge stops on the road. It is one more
+         * search for each, without any request: only over the chargers whose detour is known by now.
+         */
+        private suspend fun hints(plan: List<Visit>): Map<Node, StayHint> {
+            fun List<Visit>.onRoad() = count { it.node.kind == StopKind.CHARGER }
+            val known = plan.mapNotNull { it.node.plugged?.charger?.id }.toSet() + detours.keys.map { it.first }
+            suspend fun hint(stay: StayCharging, chargeTo: Double?): StayHint? {
+                val found = search.best(reserve = HINT_RESERVE) { !it.slow && it.charger.id in known }.takeIf { it.gap == null } ?: return null
+                val visits = drive(found.choice)
+                val stops = plan.onRoad() - visits.onRoad()
+                val minutes = totals(plan).totalMinutes - totals(visits).totalMinutes
+                if (visits.any { !it.valid } || stops <= 0 || minutes < 0) return null
+                val there = visits.first { it.node.during != null && it.node.stay === stay }
+                return StayHint(chargeTo ?: there.departure, stops, minutes, if (chargeTo == null) (there.chargeSeconds + there.waitSeconds) / 60 else null)
+            }
+            return buildMap {
+                for (visit in plan) {
+                    val stay = visit.node.stay ?: continue
+                    val place = nodes.first { it.stay === stay }
+                    val hint = if (visit.node.during == null) {
+                        if (visit.waitSeconds < STAY_MIN_S) stay.ifAlways { hint(stay, null) } else null
+                    } else if (place.chargeTo != null || visit.departure < preferences.maxChargePercent - EPSILON) null
+                    else try {
+                        HINT_PERCENT.filter { it > preferences.maxChargePercent }.firstNotNullOfOrNull { place.chargeTo = it; hint(stay, it) }
+                    } finally {
+                        place.chargeTo = null
+                    }
+                    if (hint != null) put(visit.node, hint)
+                }
             }
         }
 
@@ -872,12 +914,13 @@ class Planner(
             others: List<Choice> = emptyList(),
             note: String? = null,
             drive: Drive? = if (estimated) null else checked,
+            hints: Map<Node, StayHint> = emptyMap(),
         ): Planned {
             val alternatives = others.map(::drive)
             val plan = Plan(
                 status = status,
                 reason = reason,
-                stops = visits.map(::stop),
+                stops = visits.map { stop(it).copy(stayHint = hints[it.node]) },
                 totals = totals(visits),
                 estimated = estimated || roadsDown,
                 polyline = encodePolyline(route.points),
