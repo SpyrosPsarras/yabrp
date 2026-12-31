@@ -473,6 +473,51 @@ test('a charger chosen by hand that needs seconds or nothing says so', async ({ 
   await picture(page, 'charge-seconds')
 })
 
+test('an estimated way shows its stops and what is different, has no road, and Use works it out', async ({ page }) => {
+  let changed = true
+  await page.route('**/api/v1/plans', async route => {
+    const response = await route.fetch(), json = await response.json(), { plan } = json
+    if (!changed) return route.fulfill({ response, json })
+    changed = false
+    const stops = structuredClone(plan.stops), other = stops.find(stop => stop.charger)
+    // The next charger to the east, 0.3° further.
+    other.charger.id = `test-${Number(other.charger.id.slice(5)) + 1}`
+    other.charger.name = other.name = 'Charger elsewhere'
+    other.lon += .3
+    plan.alternatives = [{ stops, totals: { ...plan.totals, totalMinutes: plan.totals.totalMinutes + 12 }, estimated: true }]
+    await route.fulfill({ response, json })
+  })
+  await before(page, [places.oslo, places.trondheim])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('.plans .badge').first()).toHaveText('Best plan', { timeout: 45_000 })
+  const next = page.locator('[data-key="plan 1"], [data-key="Next plan"]').filter({ visible: true }).first(), use = page.locator('#foot [data-key="use"]')
+  await expect(use).toHaveCount(0)
+  // A click while the sheet still moves makes the browser scroll its content.
+  const still = () => page.locator('#panel').evaluate(panel => Promise.all(panel.getAnimations().map(one => one.finished)))
+  await still()
+  await next.click()
+  await expect(page.locator('.differences')).toContainText('Charger elsewhere')
+  await expect(page.locator('.differences .row')).toHaveCount(2)
+  await expect(page.locator('#map .pin.charge').first()).toHaveText(/^~/)
+  // The only road is the pale one of the best plan, and it can be tapped.
+  await expect(page.locator('#map path[stroke="#4a2fb5"]')).toHaveCount(0)
+  await expect(page.locator('#map path.other-road')).toHaveCount(1)
+  await still()
+  await expect(page.locator('.plans .card .title').filter({ visible: true }).last()).toBeInViewport()
+  await picture(page, 'estimated-way')
+  await page.locator('#map path.other-road').dispatchEvent('click')
+  await expect(page.locator('.differences')).toHaveCount(0)
+  await expect(page.locator('#map path[stroke="#4a2fb5"]').first()).toBeAttached()
+  await next.click()
+  const asked = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
+  await use.click()
+  expect((await asked).postDataJSON().stops.filter(stop => stop.chargeHere).length).toBeGreaterThan(0)
+  await expect(page.locator('.plans .badge').first()).toHaveText('Best plan', { timeout: 45_000 })
+  await expect(page.locator('#map path[stroke="#4a2fb5"]').first()).toBeAttached()
+})
+
 test('chargers on the way: places nearby, the filter Food nearby, and a charger of unknown power', async ({ page }) => {
   await before(page, [places.oslo, places.lillehammer])
   await page.goto('/')

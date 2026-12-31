@@ -1002,6 +1002,13 @@ function tag(one) {
   return one.name ?? (stops(one) < stops(best) ? 'Fewer stops' : one.totals.energyWh > 0 && one.totals.energyWh < best.totals.energyWh * .97 ? 'Saves energy'
     : one.totals.chargeMinutes < best.totals.chargeMinutes - 5 ? 'Less charging' : one.totals.distanceM < best.totals.distanceM * .98 ? 'Shorter' : null)
 }
+/** The chargers that only one of the two plans has. Most of them are often the same. */
+function differences(best, stops) {
+  const only = (of, without) => of.filter(stop => stop.charger && !without.some(other => other.charger?.id === stop.charger.id))
+  const lines = (name, label, all) => all.slice(0, all.length > 2 ? 1 : 2).map(stop => h('div', { class: 'row small' }, icon(name), h('span', { class: 'hidden' }, label),
+    h('span', { class: 'grow' }, `${[stop.charger.network, shortName(stop.charger.name)].filter(Boolean).join(', ')}${all.length > 2 ? ` and ${all.length - 1} more` : ''}`)))
+  return h('div', { class: 'differences' }, lines('plus', 'Other charger ', only(stops, best)), lines('minus', 'Not on this way ', only(best, stops)))
+}
 const plugsOf = charger => freeOf(charger.now) ?? (charger.plugs ? count(charger.plugs, 'plug') : null)
 /** "2 of 4 free, 3 min ago". Null when nobody knows, or when it is too old to help. */
 function freeOf(now) {
@@ -1302,7 +1309,8 @@ const views = {
       i > 0 && drive(stop, times[i - 1].leave),
       stopCard(stop, i, times[i], stops.length)]))
     return {
-      low: plans.length > 1 ? 276 : 206,
+      // The bar with Use comes on top of it, or it would cover the arrows.
+      low: (plans.length > 1 ? 276 : 206) + (guessed(plans[picked], picked) && !changed() ? 74 : 0),
       title: 'Plan', head: [round('arrow-left', 'Back to the trip', back), heading(shortName(stops.at(-1).name)), optionsButton()],
       body: [
         leaveLine(),
@@ -1316,6 +1324,7 @@ const views = {
           round('chevron-left', 'Previous plan', () => select((picked + plans.length - 1) % plans.length), 'round'),
           h('div', { class: 'dots', 'aria-hidden': 'true' }, plans.map((_, i) => h('i', { class: i === picked ? 'on' : '' }))),
           round('chevron-right', 'Next plan', () => select((picked + 1) % plans.length), 'round')),
+        picked > 0 && differences(plan.stops, stops),
         !changed() && !picked && plan.slower && h('div', { class: 'list', style: 'margin-top: 12px' }, button('item', 'slower', () => { tripSpeed = { goal: goal(), kmh: plan.slower.maxSpeedKmh }; planAgain() }, icon('turtle'),
           h('span', { class: 'grow' }, `Max ${plan.slower.maxSpeedKmh} km/h, ${minutes(plan.slower.savedMinutes)} faster`, h('span', { class: 'muted small', style: 'display: block' }, `${minutes(plan.slower.totalMinutes)} · ${count(plan.slower.chargeStops, 'charge stop')}`)), icon('chevron-right'))),
         !changed() && tripKmh() && h('div', { class: 'list', style: 'margin-top: 12px' }, button('item', 'no limit', () => { tripSpeed = null; planAgain() }, icon('turtle'),
@@ -1325,12 +1334,12 @@ const views = {
         notSaved && message(notSaved),
         plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
         note && message({ info: true, text: note + '.' }),
-        picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: '~ Estimate\nThe dotted line is the road of the best plan.' })
+        picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: '~ Estimate\nIts road is not known yet. Use works it out.' })
           : estimated && message({ info: true, text: '~ Estimate\nThe road to the chargers was not checked.' }),
         list, phone.matches && h('div', {}, h('h2', {}, 'Battery along the way'), chart(), h('h2', {}, 'All numbers'), table()),
         credits(plan.sources),
       ],
-      foot: changed() ? [button('primary', 'plan', planAgain, 'Plan again')] : [],
+      foot: changed() ? [button('primary', 'plan', planAgain, 'Plan again')] : guessed(plans[picked], picked) ? [button('primary', 'use', useShown, 'Use')] : [],
     }
   },
 
@@ -1684,14 +1693,19 @@ function otherPlans(stops, line, pin) {
   const colour = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
   result.plans.forEach((one, i) => {
     if (i === picked) return
-    const road = i ? one.polyline && decode(one.polyline) : result.plans[picked].polyline !== result.plan.polyline && picked && result.plans[picked].polyline ? decode(result.plan.polyline) : null
-    if (road) line(road, colour, { opacity: .4 }).bringToBack()
+    const road = one.polyline && one.polyline !== result.plans[picked].polyline ? decode(one.polyline) : null
+    const choose = () => { picked = i; render(true); drawMap() }
+    if (road) {
+      line(road, colour, { opacity: .4 }).bringToBack()
+      // Wide enough for a finger, and nobody sees it.
+      line(road, colour, { opacity: 0, weight: 22, interactive: true, className: 'other-road' }).on('click', event => { L.DomEvent.stop(event); choose() })
+    }
     const spots = [...one.stops.filter(stop => stop.charger).map(({ lat, lon }) => [lat, lon]), ...(road ? [1, 2, 3].map(n => road[Math.floor(road.length * n / 4)]) : [])]
     const place = spots.find(spot => taken.every(other => { const [up, side] = away(spot, other); return up >= whole / 9 || side >= whole / 4 }))
     if (!place) return
     taken.push(place)
     const more = Math.round(one.totals.totalMinutes - now)
-    pin({ lat: place[0], lon: place[1], name: 'Another plan' }, 'split', more ? `${more > 0 ? '+' : '-'}${minutes(Math.abs(more))}` : 'Same time', 'other', i, () => { picked = i; render(true); drawMap() })
+    pin({ lat: place[0], lon: place[1], name: 'Another plan' }, 'split', more ? `${more > 0 ? '+' : '-'}${minutes(Math.abs(more))}` : 'Same time', 'other', i, choose)
   })
 }
 
@@ -1711,9 +1725,10 @@ function drawMap() {
     const legs = stops.length > 2 && (own || !picked) && !(result.plan.estimated && !picked) ? cuts(points, stops, picked ? [] : result.plan.turns ?? []).map((to, i, all) => part(points, i ? all[i - 1] : 0, to)).slice(1) : []
     // Every part has a light edge, below all of them, so that it stands out from the roads and the part beside it.
     if (legs.length) for (const fill of [false, true]) for (const odd of [1, 0]) legs.forEach((leg, i) => i % 2 === odd && line(leg, fill ? colour(odd ? '--route-next' : '--route') : colour('--route-edge'), { weight: (odd ? 8 : 4) + (fill ? 0 : 4) }))
-    else {
+    // Nobody worked out the road of an estimate, so it has none here.
+    else if (own || !picked) {
       line(points, colour('--panel'), { weight: 10, opacity: .8 })
-      line(points, colour('--accent'), picked && !own ? { opacity: .55, dashArray: '2 10' } : result.plan.estimated && !picked ? { dashArray: '1 9' } : {})
+      line(points, colour('--accent'), result.plan.estimated && !picked ? { dashArray: '1 9' } : {})
     }
     let passed = 0
     stops.forEach((stop, i) => {
@@ -1726,7 +1741,7 @@ function drawMap() {
       if (!stop.validStep && !picked) line(part(points, passed, passed + stop.distanceM), colour('--bad'))
       passed += stop.distanceM
       const kind = `${stop.charger ? 'charge' : ''} ${stop.validStep ? '' : 'fails'} ${view === 'stop' && chosenStop === i ? 'chosen' : ''}`
-      pin(stop, stop.charger ? 'zap' : i === 0 ? 'navigation' : i === stops.length - 1 ? 'flag' : 'map-pin', stop.charger ? chargeTime(stop) : percent(stop.arrivalPercent ?? stop.departurePercent), kind, i, () => { const replace = view === 'stop'; chosenStop = i; go('stop', null, replace) })
+      pin(stop, stop.charger ? 'zap' : i === 0 ? 'navigation' : i === stops.length - 1 ? 'flag' : 'map-pin', stop.charger ? (guessed(result.plans[picked], picked) && !unknown(stop) ? '~' : '') + chargeTime(stop) : percent(stop.arrivalPercent ?? stop.departurePercent), kind, i, () => { const replace = view === 'stop'; chosenStop = i; go('stop', null, replace) })
     })
     if (view === 'plan') otherPlans(stops, line, pin)
     if (view === 'plan' && (own || !picked)) grip(points)
@@ -1789,6 +1804,12 @@ addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout
 
 // ---- Planning
 
+/** Plans again with the chargers of the shown way fixed, so that its road and numbers are worked out like those of any plan. */
+function useShown() {
+  kept.trip = shownStops().map((stop, i) => kept.trip[placeOf(i)] ?? asPlace(stop))
+  keep()
+  planAgain()
+}
 function planAgain() {
   view = 'edit'
   history.pushState({ view, target, chosenStop }, '')

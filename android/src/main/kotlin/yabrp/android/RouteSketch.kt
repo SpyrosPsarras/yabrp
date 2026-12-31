@@ -91,19 +91,25 @@ data class Scene(
     val goal: Pair<Double, Double>? = null,
     /** The roads of other plans. */
     val others: List<List<Pair<Double, Double>>> = emptyList(),
+    /** The number of the plan of each of [others]. A tap on number i of them counts as a tap on pin number i after the last pin. */
+    val otherIds: List<Int> = emptyList(),
 ) {
+    /** The plan that a tap on [i] chooses, a label or a road. */
+    fun planAt(i: Int): Int? = pins.getOrNull(i).let { if (it != null) it.other else otherIds.getOrNull(i - pins.size) }
     val points get() = road + rest + pins.map { it.lat to it.lon }
 }
 
 /** With [others], the other plans have a pale label that chooses them. [numbers] puts the number of the stop in front, because the list in a car has the same ones. */
-fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numbers: Boolean = false, others: Boolean = false): Scene {
+fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numbers: Boolean = false, others: Boolean = false, compares: Boolean = false): Scene {
     val stops = other?.stops ?: plan?.stops.orEmpty()
     if (plan == null || stops.isEmpty()) return Scene()
     // An alternative with only other chargers has no road of its own.
+    // Where the ways are compared, a road that nobody has worked out must not look like one. Its stops are there, and the best way is pale below them.
+    val guess = compares && other != null && other.polyline == null
     val road = decodePolyline(other?.polyline ?: plan.polyline).ifEmpty { stops.map { it.lat to it.lon } }
     val pins = stopLines(stops).zip(stops).mapIndexed { i, (line, stop) ->
         val text = if (stop.meal) duration(stop.stayMinutes ?: stop.waitMinutes) else if (stop.charger != null) duration(stop.chargeMinutes) else percent((stop.arrivalPercent ?: stop.departurePercent ?: 0.0).coerceAtLeast(0.0))
-        Pin(stop.lat, stop.lon, if (stop.charger != null && !stop.meal) R.drawable.ic_zap else stopIcon(stops, i), if (numbers) "${line.marker}  $text" else text, line.name, stop.charger != null, !stop.validStep, i == chosen)
+        Pin(stop.lat, stop.lon, if (stop.charger != null && !stop.meal) R.drawable.ic_zap else stopIcon(stops, i), if (numbers) "${line.marker}  $text" else if (guess && stop.charger != null) "~$text" else text, line.name, stop.charger != null, !stop.validStep, i == chosen)
     }
     val drawn = road.zipWithNext { a, b -> distanceM(LatLon(a.first, a.second), LatLon(b.first, b.second)) }.sum() / stops.sumOf { it.distanceM }.coerceAtLeast(1.0)
     var passed = 0.0
@@ -116,8 +122,9 @@ fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numb
             Crossing(ports[0], ports[1], it.name ?: "Ferry", sea.takeIf { line -> line.size > 1 } ?: ports)
         }
     }
-    val labels = if (!others) emptyList() else otherPlans(plan, other, pins)
-    return Scene(pins + labels.mapNotNull { it.first }, road, if (other != null || plan.estimated) emptyList() else failedParts(road, stops), if (other != null) other.polyline == null else plan.estimated, crossings, others = labels.mapNotNull { it.second }, parts = if (stops.size < 3 || plan.estimated || other != null && other.polyline == null) emptyList() else legs(road, stops, if (other == null) plan.turns else emptyList()))
+    val labels = if (!others) emptyList() else otherPlans(plan, other, pins, guess)
+    val pale = labels.filter { it.road != null }
+    return Scene(pins + labels.mapNotNull { it.pin }, if (guess) emptyList() else road, if (other != null || plan.estimated) emptyList() else failedParts(road, stops), if (other != null) other.polyline == null else plan.estimated, crossings, others = pale.map { it.road!! }, otherIds = pale.map { it.id }, parts = if (stops.size < 3 || plan.estimated || other != null && other.polyline == null) emptyList() else legs(road, stops, if (other == null) plan.turns else emptyList()))
 }
 
 /**
@@ -166,21 +173,23 @@ class Room(places: List<Pair<Double, Double>>) {
     }
 }
 
+private class OtherPlan(val id: Int, val pin: Pin?, val road: List<Pair<Double, Double>>?)
+
 /**
  * A label for each plan that is not on the screen, at a charger or on the road, where it covers no other pin. With its road, when a source has checked it.
  * Without such a place there is no label. The Alternatives page has every plan.
  */
-private fun otherPlans(plan: Plan, shown: PlanAlternative?, pins: List<Pin>): List<Pair<Pin?, List<Pair<Double, Double>>?>> {
+private fun otherPlans(plan: Plan, shown: PlanAlternative?, pins: List<Pin>, guess: Boolean): List<OtherPlan> {
     val now = (shown?.totals ?: plan.totals ?: return emptyList()).totalMinutes
     val room = Room(pins.map { it.lat to it.lon })
     return (listOf(null) + plan.alternatives).withIndex().filter { it.value !== shown }.mapNotNull { (i, other) ->
         val stops = other?.stops ?: plan.stops
         val totals = other?.totals ?: plan.totals!!
-        val own = if (other == null) plan.polyline.takeIf { shown?.polyline != null } else other.polyline
+        val own = if (other == null) plan.polyline.takeIf { shown?.polyline != null || guess } else other.polyline
         val road = own?.let(::decodePolyline)?.takeIf { it.size > 1 }
         val place = (stops.filter { it.charger != null }.map { it.lat to it.lon } + road.orEmpty().let { r -> (1..3).mapNotNull { r.getOrNull(r.size * it / 4) } }).firstOrNull(room::take)
         val pin = place?.let { Pin(it.first, it.second, R.drawable.ic_split, difference(totals.totalMinutes - now), "Another plan", other = i) }
-        if (pin == null && road == null) null else pin to road
+        if (pin == null && road == null) null else OtherPlan(i, pin, road)
     }
 }
 

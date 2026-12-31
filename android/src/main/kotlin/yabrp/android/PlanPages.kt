@@ -21,18 +21,29 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.NearbyCharger
+import yabrp.shared.plan.Plan
+import yabrp.shared.plan.PlanAlternative
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
@@ -117,42 +128,84 @@ private fun calendar(context: Context, state: AppState) {
 
 // ---- Other plans
 
-/** Every plan with all its stops, to compare them without swiping. */
+/** Every plan as a short card. A tap shows it on the map, and Use takes it. */
 fun alternativesPage(state: AppState, model: Model): SheetPage {
     val plan = state.plan!!.plan
     return SheetPage(
         "alternatives",
         head = { TopRow("Alternatives", { RoundButton(R.drawable.ic_back, "Back to the plan") { model.back() } }, null) },
-        summary = {
-            val c = LocalColours.current
-            (listOf(null) + plan.alternatives).forEachIndexed { i, other ->
-                val stops = other?.stops ?: plan.stops
-                val totals = other?.totals ?: plan.totals ?: return@forEachIndexed
-                val times = schedule(stops, totals, state.planStart)
-                CardBox(if (i == state.shown) Modifier.border(2.dp, c.accent, CARD) else Modifier, tap = { model.showPlan(i); model.back() }) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text((if (other?.estimated == true) "~" else "") + duration(totals.totalMinutes), color = c.text, style = Type.large)
-                        Box(Modifier.weight(1f), Alignment.CenterEnd) {
-                            (if (other == null) (if (plan.status == PlanStatus.OK) "Best plan" else "Does not work") else tag(plan, other))?.let { Badge(it, bad = other == null && plan.status != PlanStatus.OK) }
-                        }
-                    }
-                    TotalFacts(stops, totals)
-                    Column(Modifier.padding(top = 10.dp), Arrangement.spacedBy(6.dp)) {
-                        stops.forEachIndexed { n, stop ->
-                            if (n == 0) return@forEachIndexed
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Sign(stopIcon(stops, n), if (stop.charger != null) c.charge else c.text, 16.dp)
-                                Text(fullName(stop), Modifier.weight(1f), c.text, style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (stop.charger == null) Text(percent((stop.arrivalPercent ?: 0.0).coerceAtLeast(0.0)), color = c.text, style = Type.small)
-                                Text(clock(times[n].first, state.planStart), color = c.muted, style = Type.small)
-                            }
-                        }
-                    }
-                }
-            }
-            if (plan.alternatives.any { it.estimated }) Note("~ Estimate", "~ is an estimate. yabrp checks the road when you use that plan.")
+        body = {
+            Messages(state, model)
+            (listOf(null) + plan.alternatives).forEachIndexed { i, other -> Alternative(state, model, plan, other, i) }
+            if (plan.alternatives.any { it.estimated }) Note("~ Estimate", "~ is an estimate, and its road is not known yet. yabrp works it out when you use that way.")
         },
+        foot = if (state.busy == null) null else { { Waiting(state, model) } },
     )
+}
+
+@Composable
+private fun Alternative(state: AppState, model: Model, plan: Plan, other: PlanAlternative?, i: Int) {
+    val c = LocalColours.current
+    val stops = other?.stops ?: plan.stops
+    val totals = other?.totals ?: plan.totals ?: return
+    val shown = i == state.shown
+    var all by rememberSaveable(plan.stops.size, i) { mutableStateOf(false) }
+    // A tap on the map can choose a card that is not in sight.
+    val inSight = remember { BringIntoViewRequester() }
+    LaunchedEffect(shown, all) {
+        withFrameNanos {} // The buttons of the shown card have their place only after this.
+        if (shown) inSight.bringIntoView()
+        // A card higher than the sheet, with large text, begins with its first line.
+        if (shown) inSight.bringIntoView(Rect(0f, 0f, 1f, 1f))
+    }
+    CardBox(
+        Modifier.bringIntoViewRequester(inSight).then(if (shown) Modifier.border(2.dp, c.accent, CARD) else Modifier).semantics { selected = shown; stateDescription = if (shown) "Shown" else "Tap to show it on the map" },
+        tap = { model.showPlan(i) },
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text((if (other?.estimated == true) "~" else "") + duration(totals.totalMinutes), color = c.text, style = Type.large)
+            Box(Modifier.weight(1f), Alignment.CenterEnd) {
+                (if (other == null) (if (plan.status == PlanStatus.OK) "Best plan" else "Does not work") else tag(plan, other))?.let { Badge(it, bad = other == null && plan.status != PlanStatus.OK) }
+            }
+        }
+        TotalFacts(stops, totals)
+        if (shown && all) AllStops(stops, totals, state.planStart) else if (other != null) Differences(plan.stops, stops)
+        if (shown) Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+            WideButton("Use", Modifier.weight(1f).semantics { contentDescription = "Use this way" }, main = true, enabled = state.busy == null, tap = model::useShown)
+            WideButton(if (all) "Fewer" else "All stops", Modifier.weight(1f), oneLine = true) { all = !all }
+        }
+    }
+}
+
+/** The chargers that only one of the two plans has. Most of them are often the same. */
+@Composable
+private fun Differences(best: List<PlanStop>, stops: List<PlanStop>) {
+    val c = LocalColours.current
+    fun chargers(of: List<PlanStop>, without: List<PlanStop>) = of.filter { stop -> stop.charger != null && without.none { it.charger?.id == stop.charger!!.id } }
+    @Composable
+    fun line(all: List<PlanStop>, icon: Int, colour: Color, sign: String) = all.take(if (all.size > 2) 1 else 2).forEach { stop ->
+        Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Sign(icon, colour, 18.dp, sign)
+            Text(fullName(stop) + if (all.size > 2) " and ${all.size - 1} more" else "", Modifier.weight(1f), c.text, style = Type.small, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    line(chargers(stops, best), R.drawable.ic_circle_plus, c.charge, "Other charger")
+    line(chargers(best, stops), R.drawable.ic_circle_minus, c.muted, "Not on this way")
+}
+
+@Composable
+private fun AllStops(stops: List<PlanStop>, totals: PlanTotals, start: Long) = Column(Modifier.padding(top = 10.dp), Arrangement.spacedBy(6.dp)) {
+    val c = LocalColours.current
+    val times = schedule(stops, totals, start)
+    stops.forEachIndexed { n, stop ->
+        if (n == 0) return@forEachIndexed
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Sign(stopIcon(stops, n), if (stop.charger != null) c.charge else c.text, 16.dp)
+            Text(fullName(stop), Modifier.weight(1f), c.text, style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (stop.charger == null) Text(percent((stop.arrivalPercent ?: 0.0).coerceAtLeast(0.0)), color = c.text, style = Type.small)
+            Text(clock(times[n].first, start), color = c.muted, style = Type.small)
+        }
+    }
 }
 
 // ---- Wishes for one stop

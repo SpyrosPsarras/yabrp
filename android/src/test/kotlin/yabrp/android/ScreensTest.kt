@@ -52,6 +52,7 @@ import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.NearbyCharger
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanAlternative
+import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
@@ -126,6 +127,21 @@ private val NEAR_HAMAR = listOf(2 to 900.0, 1 to 120.0, 3 to 2400.0).map { (n, m
 }
 
 private val EATEN = GOOD.copy(stops = NORTH.mapIndexed { i, it -> if (i == 1) it.copy(kind = StopKind.STOP, name = "Exampletown Kafé", walkM = 120, stayMinutes = 45.0, waitMinutes = 24.0) else it })
+
+/** The best way takes a made-up ferry. One goes around the fjord, and one has another charger in place of one of its three. */
+private val WAYS = GOOD.copy(
+    stops = NORTH.mapIndexed { i, it -> if (i == 2) it.copy(ferries = listOf(PlanFerry("Northport–Southport", 25.0, 15.0, 9_000.0, 60_000.0, 50.0, 60.0, 61.0, 11.35, 61.1, 11.1))) else it },
+    alternatives = listOf(
+        PlanAlternative(
+            NORTH.map { it.copy(ferries = emptyList()) }.mapIndexed { i, it -> if (i == 2) it.copy(name = "Eastvale", lat = 61.55, lon = 12.6, charger = charger("Eastvale", "Exampletown Energy", 200.0)) else it },
+            PlanTotals(540_000.0, 425.0, 80.0, 520.0), "Without ferry", estimated = false,
+            polyline = encode(road(NORTH.mapIndexed { i, it -> if (i == 2) it.copy(lat = 61.55, lon = 12.6) else it })),
+        ),
+        PlanAlternative(
+            NORTH.mapIndexed { i, it -> if (i == 3) it.copy(name = "Lakeside", lat = 62.3, lon = 9.6, charger = charger("Lakeside", "Exampletown Energy", 100.0)) else it }, PlanTotals(495_000.0, 392.0, 85.0, 502.0),
+        ),
+    ),
+)
 
 private val BAD = GOOD.copy(status = PlanStatus.INVALID, reason = "No charger within range between km 244 and 489", alternatives = emptyList(),
     stops = NORTH.take(3) + NORTH.last().copy(distanceM = 245_000.0, driveMinutes = 205.0, arrivalPercent = -20.0, validStep = false))
@@ -611,6 +627,55 @@ class ScreensTest {
         tap("Avoid")
         assertTrue(model.state.value.wishes.avoidSinglePlug)
     }
+
+    /** A tap on a card shows its way and the page stays. Back leaves the plan as it was, and Use takes the way. */
+    private fun ways() {
+        plan = WAYS
+        toPlan(if (name.contains("light")) Look.LIGHT else Look.DARK)
+        open()
+        // In landscape the row of buttons is below the edge, and a test cannot scroll both ways.
+        if (name.startsWith("land")) app.runOnUiThread { model.openAlternatives() } else tap("Alternatives")
+        fun card(text: String) = app.onNode(androidx.compose.ui.test.hasText(text, substring = true) and androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
+        picture("85-ways")
+        card("Best plan").assertIsSelected()
+        card("Without ferry").performScrollTo().performClick()
+        app.waitForIdle()
+        assertEquals("the page stays", Screen.ALTERNATIVES, model.state.value.screen)
+        card("Without ferry").assertIsSelected()
+        picture("86-way-around")
+        assertTrue("what is different, and not the two chargers that are the same", app.onAllNodesWithText("Eastvale", substring = true).fetchSemanticsNodes().isNotEmpty() && app.onAllNodesWithText("Stange", substring = true).fetchSemanticsNodes().isEmpty())
+        tap("All stops")
+        assertTrue(app.onAllNodesWithText("Stange", substring = true).fetchSemanticsNodes().isNotEmpty())
+        picture("87-all-stops")
+        // The map can choose a card too.
+        app.runOnUiThread { model.showPlan(2) }
+        app.waitForIdle()
+        card("~8 h 22 min").assertIsSelected().assertIsDisplayed()
+        // With the largest text the card is higher than half a sheet.
+        if (name.contains("largest")) app.onNodeWithContentDescription("Use this way").performScrollTo()
+        val use = app.onNodeWithContentDescription("Use this way").fetchSemanticsNode()
+        assertEquals("all of its button is in sight", use.size.height.toFloat(), use.boundsInRoot.height, 1f)
+        picture("88-estimate")
+        app.runOnUiThread { model.back() }
+        app.waitForIdle()
+        assertEquals("Back leaves the plan as it was", Screen.PLAN to 0, model.state.value.run { screen to shown })
+        app.runOnUiThread { model.openAlternatives(); model.showPlan(1) }
+        app.waitForIdle()
+        plan = WAYS.copy(stops = WAYS.alternatives[0].stops, totals = WAYS.alternatives[0].totals, alternatives = emptyList())
+        tap("Use")
+        text("Start drive")
+        assertEquals(Screen.PLAN to "Eastvale", model.state.value.run { screen to shownStops[2].name })
+    }
+
+    @Test fun `the other ways, dark`() { name = "390-dark"; ways() }
+
+    @Test fun `the other ways, by day`() { name = "390-light"; ways() }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `the other ways with the largest text`() { name = "360-largest"; ways() }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi")
+    fun `the other ways in landscape`() { name = "land-800x360"; ways() }
 
     /** Eat here, the weather of a month, the speed cameras and the stations with one plug. */
     private fun newest(look: Look) {

@@ -211,6 +211,8 @@ data class AppState(
     val planned: Trip? = null,
     /** 0 is the plan itself, the others are its alternatives. */
     val shown: Int = 0,
+    /** The one from before the page with all of them was opened. Back shows it again. */
+    val shownBefore: Int = 0,
     /** The stop whose details are open. */
     val chosenStop: Int = 0,
     /** Where Back goes from a stop. */
@@ -872,7 +874,10 @@ class Model(
     /** [of] is the plan of the running drive, when the stop is one of it. */
     fun openStop(index: Int, of: PlanResponse? = null) = set { copy(screen = Screen.STOP, chosenStop = index.coerceIn(0, ((of?.plan?.stops ?: shownStops).size - 1).coerceAtLeast(0)), stopFrom = if (screen == Screen.STOP) stopFrom else screen) }
 
-    fun openAlternatives() = set { copy(screen = Screen.ALTERNATIVES) }
+    fun openAlternatives() = set { copy(screen = Screen.ALTERNATIVES, shownBefore = shown, error = null) }
+
+    /** The driver takes the way that is shown. Another one than the best is worked out in full first. */
+    fun useShown() = state.value.shown.let { if (it == 0) openPlan() else useAlternative(it - 1) }
 
     // ---- One stop
 
@@ -1231,7 +1236,7 @@ class Model(
         }
         // A stop that was added but never chosen goes away again.
         val stops = now.stops.filterIndexed { i, place -> place != null || i == 0 || i == now.stops.lastIndex }
-        set { copy(screen = to, stops = stops, error = null, notice = null, backToExcluded = now.screen == Screen.CHARGERS && now.finder?.excluding == true) }
+        set { copy(screen = to, stops = stops, shown = if (now.screen == Screen.ALTERNATIVES) shownBefore else shown, error = null, notice = null, backToExcluded = now.screen == Screen.CHARGERS && now.finder?.excluding == true) }
         return true
     }
 

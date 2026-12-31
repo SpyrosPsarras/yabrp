@@ -208,8 +208,10 @@ class LibreMap(private val context: Context, private val density: Float, private
                 val box = 12 * density
                 val hit = (ready.queryRenderedFeatures(PointF(at.x, at.y), "pins", "chargers").firstOrNull() ?: ready.queryRenderedFeatures(RectF(at.x - box, at.y - box, at.x + box, at.y + box), "dots").firstOrNull())
                     ?.getNumberProperty("i")
-                hit?.let { onTap?.invoke(it.toInt()) }
-                hit != null
+                // A finger is wider than the pale road of another plan.
+                val road = if (hit != null) null else (14 * density).let { ready.queryRenderedFeatures(RectF(at.x - it, at.y - it, at.x + it, at.y + it), "others") }.firstOrNull()?.takeIf { it.hasProperty("i") }?.getNumberProperty("i")
+                (hit ?: road)?.let { onTap?.invoke(it.toInt()) }
+                hit != null || road != null
             }
             ready.addOnMapLongClickListener { place ->
                 val at = ready.projection.toScreenLocation(place)
@@ -327,7 +329,7 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     private fun fill() {
         val style = map?.style?.takeIf { it.isFullyLoaded } ?: return
-        source("others")?.setGeoJson(lines(scene.others))
+        source("others")?.setGeoJson(FeatureCollection.fromFeatures(scene.others.withIndex().filter { it.value.size > 1 }.map { (i, road) -> Feature.fromGeometry(LineString.fromLngLats(road.map(::point))).apply { if (i in scene.otherIds.indices) addNumberProperty("i", scene.pins.size + i) } }))
         source("rest")?.setGeoJson(lines(listOf(scene.rest)))
         // An estimate is no road, so it is dashed like a crossing.
         scene.road.splitAt(NEAR_ROAD_M).let { (first, rest) -> near = first; far = rest }

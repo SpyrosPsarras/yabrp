@@ -43,6 +43,22 @@ val FERRY = Plan(
 
 class PlanTextTest {
     @Test
+    fun `where the ways are compared, a way without a road shows only its stops, and a tap on a pale road chooses its plan`() {
+        val checked = FERRY.alternatives.single()
+        val guess = checked.copy(estimated = true, polyline = null, name = null, stops = listOf(checked.stops[0], TRIP[1].copy(lat = 59.6, lon = 10.5), checked.stops[1]))
+        val plan = FERRY.copy(alternatives = listOf(checked, guess))
+        val shown = scene(plan, guess, others = true, compares = true)
+        assertTrue("no road that nobody worked out", shown.road.isEmpty() && shown.parts.isEmpty())
+        assertEquals("~28 min", shown.pins[1].text)
+        assertEquals("the best way and the checked one are pale", listOf(0, 1), shown.otherIds)
+        assertEquals(1, shown.planAt(shown.pins.size + 1))
+        assertEquals(null, shown.planAt(0))
+        assertEquals(null, shown.planAt(99))
+        val around = scene(plan, checked, others = true, compares = true)
+        assertTrue(around.road.size > 2 && around.pins.none { it.text.startsWith("~") } && 0 in around.otherIds)
+    }
+
+    @Test
     fun `a plan says which weather it tries, and a plan with the forecast says nothing`() {
         fun state(tries: Boolean, wishes: yabrp.shared.plan.Preferences?) = AppState(
             plan = yabrp.shared.api.PlanResponse("p", yabrp.shared.plan.Plan(yabrp.shared.plan.PlanStatus.OK, weatherToTry = tries)), planned = wishes?.let { Trip(emptyList(), 80, null, it, null) },

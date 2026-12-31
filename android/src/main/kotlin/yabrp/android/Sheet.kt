@@ -49,6 +49,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -246,18 +248,20 @@ private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, sett
     }
 
     val drag = rememberDraggableState { move(it) }
+    // Compose says "UserInput" too when it only brings something into view, and then the sheet would take that way for itself.
+    val finger = remember { booleanArrayOf(false) }
     // A finger on the list first opens the sheet, and at the top of the list it closes it again.
     val nested = remember {
         object : NestedScrollConnection {
             private var moved = false
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput || available.y >= 0 || height.value >= now.getValue(Stand.HIGH) - 1) return Offset.Zero
+                if (!finger[0] || source != NestedScrollSource.UserInput || available.y >= 0 || height.value >= now.getValue(Stand.HIGH) - 1) return Offset.Zero
                 moved = true
                 return Offset(0f, move(available.y))
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput || available.y <= 0) return Offset.Zero
+                if (!finger[0] || source != NestedScrollSource.UserInput || available.y <= 0) return Offset.Zero
                 moved = true
                 return Offset(0f, move(available.y))
             }
@@ -272,7 +276,9 @@ private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, sett
     }
     Column(
         Modifier.align(Alignment.BottomStart).then(modifier).alpha(if (placed) 1f else 0f).height(with(density) { minOf(height.value, room.toFloat()).toDp() }).shadow(16.dp, shape).clip(shape)
-            .background(LocalColours.current.panel).then(if (page.full) Modifier else Modifier.nestedScroll(nested)),
+            .background(LocalColours.current.panel).then(if (page.full) Modifier else Modifier.nestedScroll(nested).pointerInput(Unit) {
+                awaitPointerEventScope { while (true) finger[0] = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed } }
+            }),
     ) {
         Column(
             Modifier.onSizeChanged { head = it.height }.then(
