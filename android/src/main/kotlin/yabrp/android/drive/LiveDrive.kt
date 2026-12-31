@@ -13,6 +13,7 @@ import yabrp.android.ServerException
 import yabrp.android.YabrpClient
 import yabrp.android.asStop
 import yabrp.android.chargesNear
+import yabrp.android.clock
 import yabrp.android.meals
 import yabrp.android.problem
 import yabrp.android.withMeals
@@ -262,6 +263,10 @@ class LiveDrive(
     /** What the plans before the last replan taught. */
     private var lesson = Lesson()
 
+    /** The time to arrive by, from the plans of this drive, and whether yabrp said that it is late. A replan does not plan slower for it. */
+    private var arriveBy: Long? = null
+    private var toldLate = false
+
     /** Only from a real car on a checked road with a forecast. Otherwise nobody knows whether it was the car or the wind. */
     private fun keepLesson() {
         val now = state.value
@@ -306,6 +311,8 @@ class LiveDrive(
         // In a demo the clock of the car runs faster than that of the server.
         answerS = FIRST_ANSWER_S * if (demo) DEMO_ANSWER_TIMES else 1
         fixTime = now()
+        arriveBy = null
+        toldLate = false
         follow(response, kept)
         mutable.value = DriveState(response, demo, toRoad = true, passed = kept?.passed ?: 0)
         // It counts as it is, as a typed one does. The tracker would not believe one value of the car that is far from the plan.
@@ -318,6 +325,7 @@ class LiveDrive(
         tracker = TripTracker(response.plan, kept?.correction ?: response.plan.correction, if (kept == null) emptyMap() else null).also { kept?.visits?.let(it::take) }
         profile = response.plan.profile
         profileVersion = 0
+        response.plan.arriveBy?.let { arriveBy = it.toEpochMilliseconds() }
         forecast = forecastChange(null, null)
         ignored.clear()
         known.clear()
@@ -398,6 +406,7 @@ class LiveDrive(
             )
         }
         leave(status)
+        late(status)
         if (hurry(status)) return refresh()
         val now = state.value
         val notice = now.notice
@@ -438,6 +447,20 @@ class LiveDrive(
         }
         if (notice.kind == NoticeKind.SURPLUS && nothingNew?.let { (since, more) -> time - since < SURPLUS_AGAIN_S && abs(status.more - more) < SURPLUS_POINTS } == true) return
         if (time >= max(asked[notice.key] ?: 0.0, warningPauses.nextAt(notice.kind, situation()))) seek(notice.kind, if (notice.kind == NoticeKind.SURPLUS) PlanWhy.SURPLUS else PlanWhy.LOW, notice.key)
+    }
+
+    /** Says once when the car arrives more than [LATE_MS] after the time to arrive by. A demo has a clock of its own. */
+    private fun late(status: LiveStatus) {
+        val now = state.value
+        val by = arriveBy ?: return
+        val plan = now.plan?.plan ?: return
+        if (toldLate || now.demo || status.offRoute) return
+        val arrival = ((status.utc + minutesLeft(plan, status) * 60) * 1000).toLong()
+        if (arrival <= by + LATE_MS) return
+        toldLate = true
+        val text = "Arrive ${clock(arrival, by)}, ${(arrival - by) / 60_000} min late."
+        mutable.update { it.copy(message = listOfNotNull(text, it.message).joinToString(" ")) }
+        onTaken(text)
     }
 
     /** The arrival at the stop of the warning. Below zero it is what is missing. */
@@ -973,6 +996,7 @@ class LiveDrive(
     }
 }
 
+private const val LATE_MS = 10 * 60_000L
 private const val NEXT_ROAD_S = 30.0
 private const val FAILED_S = 10.0
 private const val MOST_FAILED_S = 60.0

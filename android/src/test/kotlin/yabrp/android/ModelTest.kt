@@ -379,6 +379,40 @@ class ModelTest {
     }
 
     @Test
+    fun `arrive by goes to the server, ends leave at, and the plan starts when it says`() {
+        status = """{"version":"11","sources":"dev","chargers":10,"api":11}"""
+        val model = ready()
+        model.setLeaveAt(clock + 3_600_000)
+        model.setArriveBy(clock + 7_200_000)
+        assertNull(model.state.value.leaveAt)
+        val leave = clock + 1_800_000
+        plan = plan.copy(arriveBy = kotlin.time.Instant.fromEpochMilliseconds(clock + 7_200_000), leaveAt = kotlin.time.Instant.fromEpochMilliseconds(leave))
+        model.plan()
+        model.waitFor()
+        assertEquals(clock + 7_200_000, request().arriveBy!!.toEpochMilliseconds())
+        assertNull(request().departure)
+        assertEquals(leave, model.state.value.planStart)
+        // Leave at ends it again.
+        model.setLeaveAt(clock + 3_600_000)
+        assertNull(model.state.value.arriveBy)
+        // It belongs to this trip: another destination does not have it.
+        model.setArriveBy(clock + 7_200_000)
+        model.openSearch(1)
+        model.pick(Place("Bergen", 60.39, 5.32))
+        assertNull(model.state.value.arriveBy)
+    }
+
+    @Test
+    fun `a server before version 11 gets no arrival time`() {
+        status = """{"version":"10","sources":"dev","chargers":10,"api":10}"""
+        val model = ready()
+        model.setArriveBy(clock + 7_200_000)
+        model.plan()
+        model.waitFor()
+        assertFalse("arriveBy" in server.asked.last { "/plans" in it.line }.body)
+    }
+
+    @Test
     fun `own weather from a server of 9_1 is still for trying`() {
         // It takes own weather, but its answer does not say that it is to try.
         val model = ready()

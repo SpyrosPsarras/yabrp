@@ -411,14 +411,22 @@ private fun ColumnScope.PlaceMenu(pages: PageStack, state: AppState, model: Mode
         Heading("Departure")
         val context = LocalContext.current
         val choose = { chooseTime(context, c.dark, state.leaveAt, model::setLeaveAt) }
-        Segments("Departure", listOf(false to "Leave now", true to "Leave at"), state.leaveAt != null) { if (it) choose() else model.setLeaveAt(null) }
-        state.leaveAt?.let { time ->
-            val text = DateTimeFormatter.ofPattern("EEEE d MMMM, HH:mm", Locale.ENGLISH).format(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()))
-            WideButton(text, icon = R.drawable.ic_history, tap = choose)
-        }
+        // With Arrive by neither: the plan says when to leave.
+        Segments("Departure", listOf(0 to "Leave now", 1 to "Leave at"), if (state.leaveAt != null) 1 else if (state.arriveBy == null) 0 else -1) { if (it == 1) choose() else model.setLeaveAt(null) }
+        state.leaveAt?.let { WideButton(dayAndTime(it), icon = R.drawable.ic_history, tap = choose) }
+        state.arriveBy?.let { Note("Arrive by ${dayAndTime(it)}", "Set at the destination. The plan says when to leave. Leave at ends it.") }
     }
     if (i in 1 until last && place != null) StopWishes(place.wish, place.charger != null, null) { change -> model.wishAt(i, change) }
     if (i == last) CardBox { ArriveWith(state, model, "Arrive at destination with") }
+    // A server before version 11 does not know it.
+    if (i == last && state.status?.takes("arriveBy") != false) {
+        Heading("Arrival", ARRIVAL)
+        val context = LocalContext.current
+        val choose = { chooseTime(context, c.dark, state.arriveBy, model::setArriveBy) }
+        Segments("Arrival", listOf(false to "Any time", true to "Arrive by"), state.arriveBy != null) { if (it) choose() else model.setArriveBy(null) }
+        state.arriveBy?.let { WideButton(dayAndTime(it), icon = R.drawable.ic_flag, tap = choose) }
+        state.leaveAt?.let { Note("Leave at ${dayAndTime(it)}", "Set at the start. Arrive by ends it.") }
+    }
     ListBox(listOfNotNull(
         { Item(R.drawable.ic_search, "Change this place") { pages.close(); model.openSearch(i) } },
         if (i > 0) ({ Item(R.drawable.ic_arrow_up, "Move earlier") { model.moveStop(i, i - 1); pages.close() } }) else null,
@@ -426,6 +434,12 @@ private fun ColumnScope.PlaceMenu(pages: PageStack, state: AppState, model: Mode
         if (last > 1) ({ Item(R.drawable.ic_trash_2, "Remove") { model.removeStop(i); pages.close() } }) else null,
     ))
 }
+
+private const val ARRIVAL = "yabrp plans backwards and says when to leave: with charging, stays, ferries and the weather of those hours. " +
+    "It arrives at the time or a few minutes before. Too late already: it leaves now and says by how much. During the drive it says once when you arrive more than 10 minutes later. " +
+    "This trip only. Leave at on the start ends it."
+
+private fun dayAndTime(ms: Long): String = DateTimeFormatter.ofPattern("EEEE d MMMM, HH:mm", Locale.ENGLISH).format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
 
 /** The date and then the time, with Android's own dialogs. */
 fun chooseTime(context: Context, dark: Boolean, now: Long?, chosen: (Long) -> Unit) {

@@ -643,6 +643,13 @@ private fun Summary(state: AppState, model: Model) {
     val c = LocalColours.current
     val plan = state.plan!!.plan
     val all = listOf(plan.totals ?: return) + plan.alternatives.map { it.totals }
+    // When to leave, at the very top: the answer to Arrive by.
+    leaveText(plan, all[state.shown.coerceIn(all.indices)].totalMinutes, System.currentTimeMillis(), own = state.shown == 0)?.let { (text, late) ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Sign(R.drawable.ic_navigate, if (late) c.bad else c.accent, 24.dp, "When to leave")
+            Text(text, color = if (late) c.bad else c.text, style = Type.large)
+        }
+    }
     val pager = rememberPagerState(state.shown) { all.size }
     LaunchedEffect(state.shown) { if (pager.currentPage != state.shown) pager.animateScrollToPage(state.shown) }
     LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { if (it != model.state.value.shown) model.showPlan(it) } }

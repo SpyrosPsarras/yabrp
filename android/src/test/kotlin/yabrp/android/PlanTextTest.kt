@@ -82,6 +82,21 @@ class PlanTextTest {
     }
 
     @Test
+    fun `a plan that arrives by a time says when to leave, or how late it is`() {
+        val now = java.time.LocalDateTime.of(2026, 12, 31, 9, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        fun at(minutes: Int) = kotlin.time.Instant.fromEpochMilliseconds(now + minutes * 60_000L)
+        val plan = FERRY.copy(arriveBy = at(300))
+        assertEquals("Leave 14:20" to false, leaveText(plan.copy(leaveAt = at(320)), plan.totals!!.totalMinutes, now, own = true))
+        assertEquals("Leave now · 25 min late" to true, leaveText(plan.copy(leaveAt = at(0), lateMinutes = 25.0), plan.totals!!.totalMinutes, now, own = true))
+        // An alternative of 4 hours: leave 4 hours before the time.
+        assertEquals("Leave 10:00" to false, leaveText(plan.copy(leaveAt = at(320)), 240.0, now, own = false))
+        assertEquals("Leave now · 60 min late" to true, leaveText(plan.copy(leaveAt = at(320)), 360.0, now, own = false))
+        // A plan of the drive keeps the time as a wish, and has nothing to say before.
+        assertEquals(null, leaveText(plan, plan.totals!!.totalMinutes, now, own = true))
+        assertEquals(null, leaveText(FERRY, 100.0, now, own = true))
+    }
+
+    @Test
     fun `times and distances are short`() {
         assertEquals("0 min", duration(0.2))
         assertEquals("28 min", duration(27.6))

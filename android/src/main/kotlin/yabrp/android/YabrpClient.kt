@@ -58,7 +58,7 @@ private const val MIN_GZIP_BYTES = 1_000
 val json = Json { ignoreUnknownKeys = true }
 
 /** The fields of a plan request that came after version 9, with the [Status.api] that takes them first. */
-private val SINCE = mapOf("avoidSinglePlug" to 10, "month" to 10)
+private val SINCE = mapOf("avoidSinglePlug" to 10, "month" to 10, "arriveBy" to 11)
 
 /** An older server refuses a field that it does not know. Without it, it plans as it always did. */
 fun Status.takes(field: String) = (SINCE[field] ?: 0) <= api
@@ -153,7 +153,8 @@ class YabrpClient(
 
     /** A plan can need several slow sources. */
     suspend fun plan(request: PlanRequest, why: PlanWhy = PlanWhy.START): PlanResponse {
-        val sent = request.copy(preferences = request.preferences.forServer(known()))
+        val status = known()
+        val sent = request.copy(preferences = request.preferences.forServer(status), arriveBy = request.arriveBy.takeIf { status?.takes("arriveBy") != false })
         val response: PlanResponse = call("plans?why=${why.name.lowercase()}", json.encodeToString(sent), timeoutMs = 180_000)
         // A server of 9.1 takes own weather and does not say that it is to try. The phone knows what it asked for.
         val tried = sent.preferences.weather != null || sent.preferences.month != null

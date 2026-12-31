@@ -120,6 +120,33 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `a drive says once when it arrives more than 10 minutes after the time`() {
+        val taken = mutableListOf<String>()
+        val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add, onTaken = taken::add) { 5_000.0 }
+        // It has to be there 5 minutes after the arrival of the plan.
+        val road = roadPlan()
+        this.drive.start(road)
+        this.drive.add(DemoDrive(road.plan, DemoKind.NORMAL, 1_000.0).next()!!)
+        val planned = this.drive.state.value.status!!.let { it.utc + minutesLeft(road.plan, it) * 60 }
+        this.drive.stop()
+        val plan = road.copy(plan = road.plan.copy(arriveBy = kotlin.time.Instant.fromEpochSeconds((planned + 5 * 60).toLong())))
+        drive.start(plan)
+        var utc = 1_000.0
+        val car = DemoDrive(plan.plan, DemoKind.NORMAL, utc)
+        while ((drive.state.value.status?.distanceM ?: 0.0) < 30_000) drive.add(car.next()!!.also { utc = it.utc!! })
+        assertEquals(emptyList<String>(), taken)
+        // 20 minutes in a queue.
+        val here = drive.state.value.position!!
+        for (s in 60..1_200 step 60) drive.add(LiveSample(utc + s, lat = here.lat, lon = here.lon, speed = 0.0))
+        assertEquals(1, taken.size)
+        assertTrue(taken.single(), taken.single().endsWith("min late."))
+        assertEquals(taken.single(), drive.state.value.message)
+        // Later still: it said so already.
+        for (s in 1_260..2_400 step 60) drive.add(LiveSample(utc + s, lat = here.lat, lon = here.lon, speed = 0.0))
+        assertEquals(1, taken.size)
+    }
+
+    @Test
     fun `a plan with weather to try starts no drive, and a demo still drives it`() {
         val plan = roadPlan().let { it.copy(plan = it.plan.copy(weatherToTry = true)) }
         drive.start(plan)

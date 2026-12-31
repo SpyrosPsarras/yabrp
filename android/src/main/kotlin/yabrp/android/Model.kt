@@ -158,7 +158,7 @@ data class TripSpeed(val goal: Place?, val kmh: Int)
 data class TripWeather(val goal: Place?, val fixed: FixedWeather? = null, val month: Int? = null)
 
 /** What a plan was made from. */
-data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?, val car: CarValues = CarValues())
+data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?, val car: CarValues = CarValues(), val arriveBy: Long? = null)
 
 data class AppState(
     val look: Look = Look.DARK,
@@ -235,6 +235,8 @@ data class AppState(
     val early: Early? = null,
     val tripSpeed: TripSpeed? = null,
     val tripWeather: TripWeather? = null,
+    /** Arrive at [Place] by then, on this trip only. It ends Leave at, and Leave at ends it. */
+    val tripArrival: Pair<Place?, Long>? = null,
     /** Saved places and trips that the server refused, by savedKey, with the reason. They are on this phone only. */
     val onlyHere: Map<String, String> = emptyMap(),
     val loads: List<Load> = LOADS,
@@ -246,7 +248,10 @@ data class AppState(
     val known: List<Network> = emptyList(),
 ) {
     val canPlan get() = vehicle != null && stops.none { it == null || it.lost }
-    val trip get() = Trip(stops, battery, vehicle, wishes, leaveAt, carValues)
+    val trip get() = Trip(stops, battery, vehicle, wishes, leaveAt, carValues, arriveBy)
+
+    /** The time to arrive by, while the destination is that of the wish. */
+    val arriveBy get() = tripArrival?.takeIf { it.first == stops.lastOrNull() }?.second
     val load get() = loads.find { it.name == loaded }
 
     /** The numbers of the car with what it carries. The drives go on teaching those of the bare car. */
@@ -681,7 +686,9 @@ class Model(
 
     fun reverse() = set { copy(stops = stops.reversed()) }
 
-    fun setLeaveAt(time: Long?) = set { copy(leaveAt = time) }
+    fun setLeaveAt(time: Long?) = set { copy(leaveAt = time, tripArrival = tripArrival.takeIf { time == null }) }
+
+    fun setArriveBy(time: Long?) = set { copy(tripArrival = time?.let { stops.lastOrNull() to it }, leaveAt = leaveAt.takeIf { time == null }) }
 
     fun prefer(change: Preferences.() -> Preferences) {
         set { copy(preferences = preferences.change()) }
@@ -740,7 +747,7 @@ class Model(
         stops.firstOrNull { it?.lost == true }?.let { lost ->
             return set { copy(stops = stops, screen = Screen.FORM, error = "yabrp had to forget the position of ${lost.label}, because one from Google may stay for 29 days only. Search for it again.") }
         }
-        set { copy(stops = stops, leaveAt = null, shown = 0, screen = Screen.FORM) }
+        set { copy(stops = stops, leaveAt = null, tripArrival = null, shown = 0, screen = Screen.FORM) }
         plan(early)
     }
 
@@ -761,7 +768,7 @@ class Model(
                     wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(), wish.chargeNear,
                 )
             }
-            val request = PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues)
+            val request = PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues, now.arriveBy?.let(Instant::fromEpochMilliseconds))
             coroutineScope {
                 // A road costs money with Google.
                 val ahead = if (early && now.status?.sources.let { it != null && it != "google" }) launch { lookAhead(request, vehicle) } else null
@@ -841,7 +848,7 @@ class Model(
         // The places between start and destination without a charger are the stops of the plan, in their order.
         val mine = asked.stops.drop(1).dropLast(1).filterNotNull().filter { it.charger == null }
         val response = answer.withMeals(keys(mine.map { it.label }).filterIndexed { i, _ -> mine[i].meal }.toSet())
-        val start = departure(asked)?.toEpochMilliseconds() ?: now()
+        val start = response.plan.leaveAt?.toEpochMilliseconds() ?: departure(asked)?.toEpochMilliseconds() ?: now()
         if (response.plan.status == PlanStatus.OK) write("plan", SavedPlan(now(), response, start, asked.stops))
         remember((listOf(response.plan.stops) + response.plan.alternatives.map { it.stops }).flatten().mapNotNull { it.charger?.network })
         set { copy(screen = Screen.PLAN, plan = response, planStart = start, planned = asked.trip, shown = 0) }

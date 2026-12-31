@@ -166,6 +166,18 @@ fun triedWeather(state: AppState): String? = if (state.plan?.plan?.weatherToTry 
     weather?.let { "${it.temperatureC.roundToInt()} °C" } ?: month?.let { "${Month.of(it).getDisplayName(TextStyle.FULL, Locale.ENGLISH)} weather" }
 } ?: "Not the forecast"
 
+/**
+ * "Leave 14:20" for a plan that arrives by a time, or "Leave now · 25 min late", and whether it is late. [own] is the plan itself with its
+ * time to leave, else an alternative of [totalMinutes]. Null without the time, and on a plan of the drive.
+ */
+fun leaveText(plan: Plan, totalMinutes: Double, nowMs: Long, own: Boolean): Pair<String, Boolean>? {
+    val by = plan.arriveBy?.toEpochMilliseconds() ?: return null
+    val leaveAt = plan.leaveAt?.toEpochMilliseconds() ?: return null
+    val leave = if (own) leaveAt else by - (totalMinutes * 60_000).toLong()
+    val late = if (own) plan.lateMinutes ?: 0.0 else (nowMs - leave) / 60_000.0
+    return if (late >= 1) "Leave now · ${late.roundToInt()} min late" to true else "Leave ${clock(leave, nowMs)}" to false
+}
+
 /** Headline and reason when the plan cannot be driven. */
 fun problem(plan: Plan): Pair<String, String>? = when (plan.status) {
     PlanStatus.OK -> null

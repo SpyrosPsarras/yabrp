@@ -142,7 +142,7 @@ class ScreensTest {
     private val server = TinyServer { asked ->
         when {
             code != 200 -> code to """{"code":"UNAUTHORIZED","message":"x"}"""
-            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000,"api":10$cameras}"""
+            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000,"api":11$cameras}"""
             "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
             "/search" in asked.line && "hamar" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
             "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
@@ -599,6 +599,30 @@ class ScreensTest {
         picture("79-month-plan")
         open()
         picture("80-month-plan-high")
+
+        // Arrive by: the menu of the destination, the plan with the time to leave, and too late.
+        button("Back to the trip").performClick()
+        model.tripWeather(null, null)
+        val by = System.currentTimeMillis() + 5 * 3_600_000L
+        model.setArriveBy(by)
+        button("More for the destination").performClick()
+        text("Arrive by").assertIsDisplayed()
+        picture("81-arrive-by")
+        button("Close").performClick()
+        val total = (EATEN.totals!!.totalMinutes * 60_000).toLong()
+        plan = EATEN.copy(arriveBy = kotlin.time.Instant.fromEpochMilliseconds(by), leaveAt = kotlin.time.Instant.fromEpochMilliseconds(by - total))
+        tap("Plan")
+        assertTrue(comes { model.state.value.plan?.plan?.leaveAt != null })
+        assertEquals(by - total, model.state.value.planStart)
+        assertTrue(app.onAllNodesWithText("Leave ", substring = true).fetchSemanticsNodes().isNotEmpty())
+        picture("82-arrive-plan")
+        button("Back to the trip").performClick()
+        model.setArriveBy(System.currentTimeMillis() + 10 * 60_000L)
+        plan = EATEN.copy(arriveBy = kotlin.time.Instant.fromEpochMilliseconds(System.currentTimeMillis() + 10 * 60_000L), leaveAt = kotlin.time.Instant.fromEpochMilliseconds(System.currentTimeMillis()), lateMinutes = 25.0)
+        tap("Plan")
+        assertTrue(comes { model.state.value.plan?.plan?.lateMinutes != null })
+        text("Leave now · 25 min late").assertIsDisplayed()
+        picture("83-arrive-late")
     }
 
     /** Pulls the sheet all the way up. In landscape there is a panel, which is open. */
