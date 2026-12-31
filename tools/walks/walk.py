@@ -2198,6 +2198,106 @@ def job_climb(w):
     end_drive_step(w)
 
 
+def job_climb_past(w):
+    """No dongle. The car passes its charger without charging, and 1 km later the phone has no new position for 9 km of road (a tunnel,
+    a dead GPS), on the stretch where the plan uses most. When the position comes back, the battery on the screen may be at most
+    2 points above what the plan's road needs from the charger on, without the charge. Run by hand with the input jobs."""
+    w.parked.point = LONG_START
+    w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
+    state = {}
+    w.step("plan to Lillehammer with a charge stop", plan_step(w, state, shops=False, battery=20, to="Lillehammer"))
+    plan = state["plan"]
+    charger = next(s for s in plan["stops"] if s["kind"] == "charger")
+    line = decode(plan["polyline"])
+    battery = plan["battery"]
+    along = [0.0]
+    for a, b in zip(line, line[1:]):
+        along.append(along[-1] + metres(a, b))
+    mark = min(range(len(line)), key=lambda j: metres(line[j], (charger["lat"], charger["lon"])))
+    charge = (charger.get("departurePercent") or 0) - (charger.get("arrivalPercent") or 0)
+
+    def planned(m):
+        """The plan's battery after [m] metres of road, without the charge at the charger."""
+        after = next((i for i, b in enumerate(battery) if b["distanceM"] >= m), len(battery) - 1)
+        a, b = battery[max(0, after - 1)], battery[after]
+        part = 0 if b["distanceM"] == a["distanceM"] else (m - a["distanceM"]) / (b["distanceM"] - a["distanceM"])
+        value = a["percent"] + (b["percent"] - a["percent"]) * min(1, max(0, part))
+        return value - charge if m > along[mark] + 1 else value
+
+    kmh, span = 90, 9_000
+    # Where the 9 km begin: 1 to 6 km after the charger, the stretch where the plan uses most.
+    starts = [i for i in range(mark, len(line)) if along[mark] + 1_000 <= along[i] <= along[mark] + 6_000 and along[i] + span <= along[-1] - 500]
+    if not starts:
+        raise Failed("the road after the charger is too short for 9 km without a position")
+    first = max(starts, key=lambda i: planned(along[i]) - planned(along[i] + span))
+    last = next(i for i in range(first, len(line)) if along[i] >= along[first] + span)
+    end = next((i for i in range(last, len(line)) if along[i] >= along[last] + 1_500), len(line) - 1)
+    d = Drive(seed=41)
+    d.put(line[0], 0.0, "start")
+    d.stand(4)
+    d.along(line[:mark + 1], kmh, tag="road")
+    d.rows[-1] = d.rows[-1][:4] + ("charger",)
+    d.along(line[mark:first + 1], kmh)
+    began = len(d.rows)
+    d.along(line[first:last + 1], kmh, tag="lost")
+    lost = range(began, len(d.rows))
+    d.along(line[last:end + 1], kmh, tag="found")
+    d.stand(20, "end")
+    d.save(os.path.join(w.out, "positions.csv"))
+    # Without a position the phone sends nothing at all; the walk then gives the old place again only now and then, as Android does.
+    held = d.rows[began][1:3]
+    rows = [r[:1] + held + r[3:] if i in lost else r for i, r in enumerate(d.rows) if i not in lost or (i - began) % 10 == 0]
+    use = planned(along[first]) - planned(along[last])
+
+    def start():
+        need_tap("Start drive", 20, exact=True)
+        time.sleep(2)
+        if dump().has("Your trip starts where you are"):
+            tap("Continue", True)
+        w.parked.stopped = True
+        state["player"] = Player(rows)
+        state["player"].start()
+        wait_driving(30)
+        return f"{charger['name']} at {along[mark] / 1000:.1f} km, no position from {along[first] / 1000:.1f} to {along[last] / 1000:.1f} km, where the plan uses {use:.1f} points"
+
+    w.step("start the drive", start)
+    player = state["player"]
+
+    def passed():
+        player.wait("lost")
+        asked = []
+        while "found" not in player.passed:
+            q = question(dump())
+            if q:
+                asked.append(q)
+            time.sleep(5)
+        return "passed the charger without charging, and drove 9 km without a position" + (f"; answered Ignore to: {'; '.join(asked)}" if asked else "")
+
+    w.step("past the charger, then 9 km without a position", passed, stop_on_fail=False)
+
+    def found():
+        time.sleep(30)
+        with player.lock:
+            here = player.where
+        at = min(range(len(line)), key=lambda j: metres(line[j], here))
+        model = planned(along[at])
+        worst, shown = None, []
+        for _ in range(6):
+            screen = dump()
+            question(screen)
+            now = w.battery_now(screen)
+            shown.append(now)
+            if now is not None:
+                worst = now if worst is None else max(worst, now)
+            time.sleep(5)
+        w.check(worst is not None and worst <= model + 2, f"the screen shows {worst}% after 9 km without a position, the plan's road without the charge needs it down to {model:.1f}%")
+        return f"shown {shown}, the plan without the charge expects {model:.1f}% at {along[at] / 1000:.1f} km"
+
+    w.step("the battery when the position comes back", found, stop_on_fail=False)
+    player.stopped = True
+    end_drive_step(w)
+
+
 def wait_quietly(text, seconds):
     try:
         wait_for(text, seconds)
@@ -2229,7 +2329,7 @@ def question(screen):
     return title
 
 
-JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "dongle": job_dongle, "dongle-far": job_dongle_far, "charge-tap": job_charge_tap, "leave": job_leave, "climb": job_climb, "long": job_long}
+JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "dongle": job_dongle, "dongle-far": job_dongle_far, "charge-tap": job_charge_tap, "leave": job_leave, "climb": job_climb, "climb-past": job_climb_past, "long": job_long}
 
 
 def main(job, out):

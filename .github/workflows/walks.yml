@@ -8,6 +8,10 @@ on:
         description: Also the long walk of 40 minutes
         type: boolean
         default: false
+      jobs:
+        description: Only these walks, a JSON list such as ["climb-past"], in place of the usual ones
+        type: string
+        default: ""
       from:
         description: The tag or commit that the update walk starts from, when not the last version tag before this commit
         type: string
@@ -88,7 +92,7 @@ jobs:
       fail-fast: false
       matrix:
         # A small real phone: 720x1600 at density 320 is 360 x 800 dp.
-        job: ${{ fromJSON(inputs.long && '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "leave", "climb", "long"]' || '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "leave", "climb"]') }}
+        job: ${{ fromJSON(inputs.jobs || inputs.long && '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "leave", "climb", "long"]' || '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "leave", "climb"]') }}
         size: [720x1600]
         density: [320]
         include:
