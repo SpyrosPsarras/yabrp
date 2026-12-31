@@ -204,15 +204,17 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
 
     private suspend fun runCompare() {
         val all = drive() ?: return run { status.value = "This build has no standard drive." }
-        // Each round has every setting once, in an order that is new for each round.
-        // A first minute as now that does not count: the start loads the map and the plan, whatever the setting.
-        val order = listOf(COMPARE.first()) + (1..COMPARE_ROUNDS).flatMap { COMPARE.shuffled() }
+        // A first minute as now that does not count: the start loads the map and the plan, whatever the setting. Then each round has every
+        // setting once, and each setting has each place of a round once, because each minute of the road costs a little differently.
+        val base = COMPARE.shuffled()
+        val order = listOf(COMPARE.first()) + (0 until COMPARE_ROUNDS).flatMap { round -> base.indices.map { base[(it + round) % base.size] } }
         // The replay counts the seconds from its own start.
         val seconds = all.filter { it.t in COMPARE_FROM until COMPARE_FROM + order.size * COMPARE_S }.map { it.copy(t = it.t - COMPARE_FROM) }
         val before = MapThrift.lessData to MapThrift.calmFrames
         tell("The comparison runs for about ${order.size * COMPARE_S / 60 + 1} minutes. Keep yabrp on the screen and leave the phone lying still.")
         status.value = "Planning the standard drive."
-        val response = plan()
+        // No warning and no new plan on the way: they would cost more than any setting, at a minute of their own.
+        val response = plan(seconds.first())
         planId = response.id
         var part: Part? = null
         var slice = -1
@@ -309,14 +311,16 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
         parts += part
     }
 
-    private suspend fun plan() = app.model.state.value.let { state ->
+    /** The trip of the standard drive, or with [from] a trip from there to its destination with a full enough battery, without a stop. */
+    private suspend fun plan(from: DriveSecond? = null) = app.model.state.value.let { state ->
         val trip = trip()
-        val stops = trip["stops"]!!.jsonArray.mapIndexed { i, it ->
+        val all = trip["stops"]!!.jsonArray.mapIndexed { i, it ->
             val stop = it.jsonObject
             Stop(stop["lat"]!!.jsonPrimitive.double, stop["lon"]!!.jsonPrimitive.double, stop["label"]!!.jsonPrimitive.content, chargeHere = "charger" in stop, chargeToPercent = stop["chargeTo"]?.jsonPrimitive?.int?.toDouble())
         }
+        val stops = if (from == null) all else listOf(Stop(from.lat, from.lon, "Start"), all.last())
         val vehicle = state.vehicle?.id ?: throw ServerException("NO_CAR", "Choose a car first.")
-        app.model.client().plan(PlanRequest(stops, trip["battery"]!!.jsonPrimitive.double, vehicle, preferences = state.wishes, car = state.carValues))
+        app.model.client().plan(PlanRequest(stops, if (from == null) trip["battery"]!!.jsonPrimitive.double else COMPARE_BATTERY, vehicle, preferences = state.wishes, car = state.carValues))
     }
 
     /** The drive of the test is no drive of the user. The server keeps it under the ID of its first plan. */
@@ -431,8 +435,9 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
     }
 
     private companion object {
-        /** The E6 after the charger of the standard drive, 84 to 113 km/h. */
-        const val COMPARE_FROM = 2_460
+        /** The E6 after the charger of the standard drive, 98 to 113 km/h and no turn for 17 minutes. */
+        const val COMPARE_FROM = 2_740
+        const val COMPARE_BATTERY = 80.0
         const val COMPARE_S = 60
         const val COMPARE_ROUNDS = 4
         val COMPARE = listOf(Triple("as now", false, false), Triple("less data", true, false), Triple("less data, 20 frames on straight roads", true, true), Triple("as now again", false, false))

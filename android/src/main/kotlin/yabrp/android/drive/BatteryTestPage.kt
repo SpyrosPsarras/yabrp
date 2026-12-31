@@ -46,10 +46,13 @@ fun BatteryTestPage() {
     val result by test.result.collectAsState()
     if (!remember { test.drive() != null }) return Message("This build has no standard drive.")
     Note("Measures what yabrp costs the battery, with Android's own counter. Unplug the phone, switch off automatic brightness, and leave it lying still near you: it tells you when to switch the screen off and on. It plays the standard drive on your server and takes about 1 h 40 min. Your server keeps no drive of it.")
+    // Both drive, so they ask first for the location and the notifications, as Start drive does.
+    val startTest = askThenDrive { test.start(zeroMinutes = 10, backgroundMinutes = 10) }
+    val compare = askThenDrive(test::compare)
     if (status == null || !test.running) {
-        WideButton("Start the test", main = true) { test.start(zeroMinutes = 10, backgroundMinutes = 10) }
+        WideButton("Start the test", main = true, tap = startTest)
         Note("Or compare the map settings: 17 minutes on the screen. Every minute it changes between as now, less map data, less data with 20 frames a second on straight roads, and as now again, which shows how large the noise is.")
-        WideButton("Compare the map settings", tap = test::compare)
+        WideButton("Compare the map settings", tap = compare)
     } else WideButton("Stop the test", danger = true, tap = test::stop)
     status?.let { Note(it) }
     result?.let { text ->
