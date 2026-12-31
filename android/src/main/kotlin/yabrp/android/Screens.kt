@@ -119,6 +119,7 @@ import yabrp.shared.geo.distanceM
 import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.StayCharge
 import yabrp.shared.plan.Stop
 import yabrp.shared.plan.StopKind
 import kotlin.math.roundToInt
@@ -640,7 +641,7 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
             if (other?.estimated == true) Message("~ Estimate\nThe dotted line is the road of the best plan.")
             val totals = other?.totals ?: plan.totals
             val times = totals?.let { schedule(state.shownStops, it, state.planStart) }
-            StopList(state.shownStops, times, state.planStart, { i -> state.placeOf(i)?.let { state.stops[it]?.wish?.empty == false } == true }, model::openStop)
+            StopList(state.shownStops, times, state.planStart, { i -> state.placeOf(i)?.let { state.stops[it]?.wish?.empty == false } == true }, state, model)
             Heading("Battery along the way")
             BatteryChart(state)
             if (times != null) { Heading("All numbers"); Numbers(state.shownStops, times, state.planStart) }
@@ -715,8 +716,9 @@ private fun Summary(state: AppState, model: Model) {
 }
 
 @Composable
-private fun StopList(stops: List<PlanStop>, times: List<Pair<Long, Long>>?, start: Long, edited: (Int) -> Boolean, open: (Int) -> Unit) = Column {
+private fun StopList(stops: List<PlanStop>, times: List<Pair<Long, Long>>?, start: Long, edited: (Int) -> Boolean, state: AppState, model: Model) = Column {
     val c = LocalColours.current
+    val open = { i: Int -> model.openStop(i) }
     stops.forEachIndexed { i, stop ->
         if (i > 0) Way(stop, times?.get(i - 1)?.second, start)
         val time = times?.get(i)?.let { clock(if (i == 0) it.second else it.first, start) }.orEmpty()
@@ -731,15 +733,32 @@ private fun StopList(stops: List<PlanStop>, times: List<Pair<Long, Long>>?, star
                 }
                 // With large text the stay goes below the battery, whole.
                 FlowRow(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.align(Alignment.CenterVertically), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                        Sign(if (charger == null) R.drawable.ic_battery_medium else R.drawable.ic_battery_charging)
-                        Text(if (charger == null) level(stop.arrivalPercent ?: stop.departurePercent) else "${level(stop.arrivalPercent)} to ${level(stop.departurePercent)}", color = c.text, style = Type.strong)
+                    if (charger == null) Row(Modifier.align(Alignment.CenterVertically), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                        Sign(R.drawable.ic_battery_medium)
+                        Text(level(stop.arrivalPercent ?: stop.departurePercent), color = c.text, style = Type.strong)
                     }
                     val stay = stop.stayMinutes ?: stop.waitMinutes
-                    if (stay >= 1) Text("stay ${duration(stay)}", Modifier.align(Alignment.CenterVertically), c.muted, style = Type.text)
-                    else if (stop.chargersNear.isNotEmpty() && i in 1 until stops.lastIndex) NearHint(stop.chargersNear.size) { open(i) }
+                    if (stay >= 1) Row(Modifier.align(Alignment.CenterVertically), Arrangement.spacedBy(if (charger == null) 6.dp else 10.dp), Alignment.CenterVertically) {
+                        Sign(R.drawable.ic_clock, c.muted, if (charger == null) 18.dp else 24.dp)
+                        Text("stay ${duration(stay)}", color = c.muted, style = Type.text)
+                    }
+                    val place = state.placeOf(i)
+                    val how = (place?.let { state.stops[it]?.wish } ?: StopWish()).staying(state.staying.usual)
+                    if (charger == null && i in 1 until stops.lastIndex && how != StayCharge.NEVER) {
+                        if (stop.chargersNear.isNotEmpty()) NearHint(stop.chargersNear.size, stay >= 1) { open(i) }
+                        else if (stay >= LEAST_STAY || how == StayCharge.ALWAYS) SignChip(R.drawable.ic_zap, "No charger near") { model.openNear(Place(stop.name, stop.lat, stop.lon), after = place) }
+                    }
                 }
-                if (charger != null) Box(Modifier.padding(top = 6.dp)) { NearCharge(charger, stop.walkM ?: 0) }
+                // Light on the card, because a charge in the middle of a stay is easy to miss.
+                if (charger != null) FlowRow(Modifier.padding(top = 8.dp).fillMaxWidth().background(c.control, RoundedCornerShape(12.dp)).padding(10.dp, 8.dp), Arrangement.spacedBy(14.dp), Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Sign(R.drawable.ic_battery_charging, c.charge)
+                        Text("${level(stop.arrivalPercent)} to ${level(stop.departurePercent)}", color = c.text, style = Type.strong)
+                    }
+                    stop.endedBy(state.placeOf(i)?.let { state.stops[it]?.wish } ?: StopWish(), state.staying.most)?.let { Text(it, Modifier.align(Alignment.CenterVertically), c.text, style = Type.text) }
+                    NearCharge(charger, stop.walkM ?: 0, walk = c.text)
+                }
+                stop.stayHint?.takeIf { i in 1 until stops.lastIndex }?.let { hint -> Box(Modifier.padding(top = 8.dp)) { SignChip(R.drawable.ic_zap, hint.words) { model.takeHint(i, hint) } } }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Sign(R.drawable.ic_zap, c.charge)
@@ -851,6 +870,9 @@ private fun NavigateButton(state: AppState, live: DriveState, model: Model) {
 
 // ---- One stop
 
+/** Minutes. The server charges near a stop only for a stay this long, unless the user says always. */
+private const val LEAST_STAY = 20
+
 /** A meal, as a stay that the user can change on the new stop. */
 private const val EAT_MINUTES = 45
 
@@ -913,14 +935,15 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                 })
                 // The car stands, or a passenger has the phone. Only the next stop, because every later one can still change.
                 if (live.ahead.firstOrNull()?.index == i && i < stops.lastIndex) {
-                    var wish by remember(stop.name) { mutableStateOf(StopWish()) }
-                    StopWishes(wish, own != null, stop, time?.second) { change -> wish = wish.change() }
-                    if (!wish.empty) WideButton("Plan the rest with this", main = true, icon = R.drawable.ic_route) {
+                    val now = StopWish(chargeNear = charger?.takeIf { own == null }?.let { ChargeNear(it.id, it.plug) })
+                    var wish by remember(stop.name) { mutableStateOf(now) }
+                    StopWishes(wish, own != null, stop, time?.second, state.staying) { change -> wish = wish.change() }
+                    if (wish != now) WideButton("Plan the rest with this", main = true, icon = R.drawable.ic_route) {
                         driving.live.via(
                             Stop(
                                 stop.lat, stop.lon, stop.name, chargeHere = own != null, minArrivalPercent = wish.arrive?.toDouble(), chargeToPercent = wish.chargeTo?.toDouble(),
                                 leaveAt = wish.leaveAt?.let(kotlin.time.Instant::fromEpochMilliseconds), stayMinutes = wish.stay?.toDouble(),
-                                chargeNear = charger?.takeIf { own == null }?.let { ChargeNear(it.id, it.plug) },
+                                chargeNear = wish.chargeNear, stayCharge = wish.stayCharge,
                             ),
                         )
                         model.openNavigation()
@@ -931,8 +954,8 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
             if (i in 1 until stops.lastIndex) {
                 val at = state.placeOf(i)
                 val wish = at?.let { state.stops[it]?.wish } ?: StopWish()
-                StopWishes(wish, own != null, stop, time?.second) { change -> model.wish(i, change) }
-                if (own == null) ChargeNearChoice(stop, wish) { change -> model.wish(i, change) }
+                stop.stayHint?.let { hint -> ListBox(listOf { Item(R.drawable.ic_zap, hint.words, second = "About ${duration(hint.minutes)} faster") { model.back(); model.takeHint(i, hint) } }) }
+                StopWishes(wish, own != null, stop, time?.second, state.staying, { model.openNear(Place(stop.name, stop.lat, stop.lon), after = at) }) { change -> model.wish(i, change) }
                 if (own != null) ListBox(listOfNotNull(
                     { Item(R.drawable.ic_replace, "Use another charger here") { model.openReplace(i) } },
                     { Item(R.drawable.ic_ban, NEVER, end = null) { model.exclude(own) } },

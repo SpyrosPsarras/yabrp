@@ -36,6 +36,14 @@ class TripLinkTest {
     }
 
     @Test
+    fun `always goes with the link, and a word that nobody knows is no wish`() {
+        val always = trip.copy(stops = trip.stops.mapIndexed { i, it -> if (i == 1) it.copy(charger = null, stayCharge = "always") else it })
+        fun of(link: String) = readTrip(link)!!.stops[1].place(inside = true).wish.stayCharge
+        assertEquals(yabrp.shared.plan.StayCharge.ALWAYS, of(always.address("http://server")))
+        assertNull(of(always.copy(stops = always.stops.map { it.copy(stayCharge = "sometimes") }).address("http://server")))
+    }
+
+    @Test
     fun `a link of the page with fields that this app does not know`() {
         val read = readTrip(code("""{"v":2,"stops":[{"label":"A","lat":60,"lon":10,"new":1},{"label":"B","lat":61,"lon":10}],"battery":80}"""))!!
         assertEquals(listOf("A", "B"), read.stops.map { it.label })

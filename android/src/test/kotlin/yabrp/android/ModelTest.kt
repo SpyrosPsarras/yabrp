@@ -17,6 +17,9 @@ import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.decodePolyline
+import yabrp.shared.plan.StayCharge
+import yabrp.shared.plan.StayHint
+import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.Amenity
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.Preferences
@@ -376,6 +379,60 @@ class ModelTest {
         model.waitFor()
         assertEquals(12, request().preferences.month)
         assertFalse(request().preferences.avoidSinglePlug)
+    }
+
+    @Test
+    fun `charging during a stay goes to the server that knows it, and an older one still gets a no`() {
+        val model = ready()
+        model.planTrip(model.state.value.stops.let { listOf(it[0], Place("Hotel", 60.5, 10.5), Place("Museum", 60.6, 10.6), it[1]) })
+        model.waitFor()
+        model.wishAt(1) { staying(StayCharge.ALWAYS, StayCharge.HELPS).copy(chargeTo = 100) }
+        model.wishAt(2) { staying(StayCharge.NEVER, StayCharge.HELPS) }
+        assertFalse(model.state.value.staying.known)
+        model.plan()
+        model.waitFor()
+        assertFalse("stayCharge" in server.asked.last { "/plans" in it.line }.body)
+        assertEquals(listOf(null, ChargeNear()), request().stops.subList(1, 3).map { it.chargeNear })
+
+        status = """{"version":"11","sources":"dev","chargers":10,"api":12}"""
+        model.refresh()
+        model.waitFor()
+        model.prefer { copy(stayCharge = StayCharge.NEVER) }
+        model.plan()
+        model.waitFor()
+        assertEquals(listOf(StayCharge.ALWAYS to 100.0, null to null), request().stops.subList(1, 3).map { it.stayCharge to it.chargeToPercent })
+        assertEquals(StayCharge.NEVER, request().preferences.stayCharge)
+    }
+
+    @Test
+    fun `a hint is one tap for its stop only, more charge or a charge without a time`() {
+        status = """{"version":"11","sources":"dev","chargers":10,"api":12}"""
+        val model = ready()
+        model.planTrip(model.state.value.stops.let { listOf(it[0], Place("Lillehammer", 61.11, 10.46), it[1]) })
+        model.waitFor()
+        val at = model.state.value.shownStops.indexOfFirst { it.name == "Lillehammer" }
+        model.takeHint(at, StayHint(100.0, 1, 14.0))
+        model.waitFor()
+        assertEquals(StopWish(chargeTo = 100), model.state.value.stops[1]!!.wish)
+        assertEquals(100.0, request().stops[1].chargeToPercent)
+        model.wishAt(1) { StopWish() }
+        model.takeHint(at, StayHint(63.0, 1, 9.0, stayMinutes = 32.0))
+        model.waitFor()
+        assertEquals("no time, and no limit of 63%", StopWish(stayCharge = StayCharge.ALWAYS), model.state.value.stops[1]!!.wish)
+        assertEquals(StayCharge.ALWAYS to null, request().stops[1].run { stayCharge to stayMinutes })
+        assertEquals("Stay 32 min to save a stop", StayHint(63.0, 1, 9.0, stayMinutes = 32.0).words)
+    }
+
+    @Test
+    fun `the usual choice is no wish, and a charger chosen by hand is none of the three`() {
+        for (usual in StayCharge.entries) for (how in StayCharge.entries) {
+            val wish = StopWish(stay = 600).staying(how, usual)
+            assertEquals("$how with $usual", how, wish.staying(usual))
+            assertEquals("$how with $usual", how == usual, wish == StopWish(stay = 600))
+        }
+        val chosen = StopWish(chargeNear = ChargeNear("a"))
+        assertNull(chosen.staying(StayCharge.HELPS))
+        assertNull(chosen.staying(StayCharge.ALWAYS, StayCharge.HELPS).chargeNear)
     }
 
     @Test

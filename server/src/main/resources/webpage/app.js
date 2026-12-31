@@ -4,7 +4,7 @@ const phone = matchMedia('(max-width: 800px)'), deviceDark = matchMedia('(prefer
 // What the browser remembers. The numbers are the defaults of PlanRequest.
 const usual = {
   minArrivalChargerPercent: 10, minArrivalDestinationPercent: 10, maxChargePercent: 100, chargeStops: 'optimal', minChargerKw: 0,
-  favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, avoidSinglePlug: true, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
+  favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, avoidSinglePlug: true, stayCharge: 'helps', stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
 }
 const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], usedCars: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
@@ -298,8 +298,8 @@ function request() {
       label, lat, lon, placeId,
       // The start and the destination have their own numbers.
       ...(i > 0 && i < length - 1 && {
-        chargeHere: !!charger, minArrivalPercent: wish?.arrive, chargeToPercent: charger ? wish?.chargeTo : undefined,
-        leaveAt: wish?.leaveAt ? new Date(wish.leaveAt).toISOString() : undefined, stayMinutes: wish?.stay, chargeNear: wish?.chargeNear,
+        chargeHere: !!charger, minArrivalPercent: wish?.arrive, chargeToPercent: wish?.chargeTo,
+        leaveAt: wish?.leaveAt ? new Date(wish.leaveAt).toISOString() : undefined, stayMinutes: wish?.stay, chargeNear: wish?.chargeNear, stayCharge: wish?.stayCharge,
       }),
     })),
     startBatteryPercent: kept.battery, vehicleId: kept.car,
@@ -571,6 +571,7 @@ const chargingPage = () => ({
       slider('Extra time per stop', kept.settings.stopOverheadMinutes, { max: 30, unit: ' min' }, set('stopOverheadMinutes'))),
     subhead('Stations with one plug', 'One plug can be taken or broken, so yabrp counts 3 to 6 minutes more when it chooses. That is a guess, and not in the times of the plan.'),
     segments('Stations with one plug', [[true, 'Avoid'], [false, 'Allow']], kept.settings.avoidSinglePlug, set('avoidSinglePlug')),
+    subhead('Charge at my stops', NEAR_INFO), segments('Charge at my stops', STAYING, kept.settings.stayCharge, set('stayCharge')),
     h('h2', {}, 'Lowest battery on arrival'),
     card(slider('At a charger', kept.settings.minArrivalChargerPercent, { max: 50 }, set('minArrivalChargerPercent')),
       slider('At the destination', kept.settings.minArrivalDestinationPercent, { max: 80 }, set('minArrivalDestinationPercent'))),
@@ -778,22 +779,27 @@ const placePage = i => () => {
 // ---- Wishes for one stop, and chargers to choose
 
 /** Battery on arrival, charging and time at one stop. [redraw] shows the controls that a choice opens. */
-function wishControls(wish, charges, planned, change, redraw) {
+function wishControls(wish, charges, planned, change, redraw, find) {
   const put = (part, again) => { change(old => ({ ...old, ...part })); if (again) setTimeout(redraw) }
   const usualArrival = Math.round(planned?.minimumPercent ?? kept.settings.minArrivalChargerPercent)
   const when = h('input', { class: 'box', type: 'datetime-local', 'aria-label': 'Leave this stop at', value: wish.leaveAt ?? '', style: 'margin-top: 10px', onchange: event => put({ leaveAt: event.target.value || undefined }) })
+  const time = title => [
+    h('h2', {}, title),
+    segments(title, [['plan', 'As planned'], ['at', 'Leave at'], ['stay', 'Stay for']], wish.leaveAt ? 'at' : wish.stay != null ? 'stay' : 'plan',
+      how => put({ leaveAt: how === 'at' ? local(planned?.leave ?? Date.now() + 3600000) : undefined, stay: how === 'stay' ? 45 : undefined }, true)),
+    wish.leaveAt && when,
+    wish.stay != null && h('div', { style: 'margin-top: 12px' }, card(slider('Stay for', wish.stay, { min: 5, max: 600, step: 5, text: minutes }, stay => put({ stay })), charges && h('p', { class: 'note' }, 'Charging is in this time.'))),
+  ]
   return [
+    !charges && time('How long?'),
+    !charges && stayControls(wish, planned, put, change, redraw, find),
     h('h2', {}, 'Battery on arrival'),
     card(slider('Arrive with at least', wish.arrive ?? usualArrival, { max: 90 }, arrive => put({ arrive })), wish.arrive != null && button('secondary', 'arrival as planned', () => put({ arrive: undefined }, true), 'As planned')),
     charges && h('h2', {}, 'Charging'),
     charges && segments('Charging', [[false, 'As planned'], [true, 'Own target']], wish.chargeTo != null, own => put({ chargeTo: own ? Math.round(planned?.departurePercent ?? 80) : undefined }, true)),
     charges && wish.chargeTo != null && h('div', { style: 'margin-top: 12px' }, card(slider('Charge to', wish.chargeTo, { min: 10 }, chargeTo => put({ chargeTo })))),
-    h('h2', {}, 'Leave'),
-    segments('Leave', [['plan', 'As planned'], ['at', 'Leave at'], ['stay', 'Stay for']], wish.leaveAt ? 'at' : wish.stay != null ? 'stay' : 'plan',
-      how => put({ leaveAt: how === 'at' ? local(planned?.leave ?? Date.now() + 3600000) : undefined, stay: how === 'stay' ? 45 : undefined }, true)),
-    wish.leaveAt && when,
-    wish.stay != null && h('div', { style: 'margin-top: 12px' }, card(slider('Stay for', wish.stay, { min: 5, max: 600, step: 5, text: minutes }, stay => put({ stay })), charges && h('p', { class: 'note' }, 'Charging is in this time.'))),
-  ]
+    charges && time('Leave'),
+  ].flat(Infinity)
 }
 const local = time => new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 const dayAndTime = text => new Date(text).toLocaleString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
@@ -811,23 +817,44 @@ function leaveLine() {
 
 /** The car charges a short walk from a place of the user. Then the stop is that place, with its charger. */
 const near = stop => stop.walkM != null
-const NEAR_INFO = 'While you stay 20 minutes or more, yabrp can charge the car at a charger up to 600 m away, when that makes the trip faster. The walk both ways counts in the time. Only chargers with a known power that fit your filters.'
+const NEAR_INFO = 'yabrp can charge the car at a charger up to 600 m away while you stay. When it helps: only when that makes the trip faster, and for a stay of 20 minutes or more. Always: whenever a charger is near, as full as the time allows. Without a time you wait for the charge. The walk both ways counts in the time. Only chargers with a known power that fit your filters.'
+const STAYING = [['helps', 'When it helps'], ['always', 'Always'], ['never', 'No']]
+/** Whether the car charges during the stay. Null when the user chose the charger himself. */
+const staying = wish => wish.chargeNear?.chargerId ? null : wish.chargeNear ? 'never' : wish.stayCharge ?? kept.settings.stayCharge
+/** Whether the car charges near the stop, up to how much, and the chargers there. The usual choice and limit are kept as no wish, so a later change in the settings reaches the stop. */
+function stayControls(wish, planned, put, change, redraw, find) {
+  const how = staying(wish), most = kept.settings.maxChargePercent, target = wish.chargeTo ?? most, usual = kept.settings.stayCharge
+  const stays = wish.stay != null || wish.leaveAt || how !== 'helps' || planned && near(planned), to = value => ({ chargeTo: value === most ? undefined : value })
+  return [
+    subhead('Charge while you stay', NEAR_INFO),
+    segments('Charge while you stay', STAYING, how, now => put({ chargeNear: now === 'never' && usual !== now ? {} : undefined, stayCharge: now === usual || now === 'never' ? undefined : now }, true)),
+    how !== 'never' && (stays || wish.chargeTo != null) && h('div', { style: 'margin-top: 12px' }, card(slider('Charge to', target, { min: 10 }, value => put(to(value))),
+      h('div', { class: 'chips', style: 'margin: 0 -3px -3px' }, [80, 90, 100].map(value => pressed(button('chip', `charge to ${value}`, () => put(to(value), true), `${value}%`), target === value))))),
+    how !== 'never' && planned && (planned.chargersNear?.length ? nearChoice(planned, wish, change, redraw)
+      : stays && find && h('div', { class: 'list', style: 'margin-top: 12px' }, item('zap', 'No charger near', 'Look further away', find))),
+  ]
+}
+/** The charge near a stop ended at the limit of the user, or at the end of the stay. */
+function endedBy(stop, wish) {
+  const target = wish.chargeTo ?? kept.settings.maxChargePercent
+  return stop.departurePercent >= target - .5 ? target < 100 && 'your limit' : wish.chargeTo != null && 'all the time allows'
+}
+const hintWords = hint => `${hint.stayMinutes ? `Stay ${minutes(hint.stayMinutes)} to save` : `${percent(hint.chargeToPercent)} here saves`} ${hint.stops === 1 ? 'a stop' : `${hint.stops} stops`}`
+/** One tap on "100% here saves a stop", for this stop only, and the trip is planned with it. */
+function takeHint(i, hint) {
+  wishFor(i, old => ({ ...old, ...(hint.stayMinutes ? { chargeNear: undefined, stayCharge: 'always' } : { chargeTo: Math.round(hint.chargeToPercent) }) }))
+  planAgain()
+}
 /** Power and walk, as icons with numbers. */
 const nearCharge = (charger, metres) => h('div', { class: 'row battery' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'muted' }, '·'), h('span', { class: 'muted row', style: 'gap: 4px' }, icon('footprints'), h('span', { class: 'hidden' }, 'Walk '), `${metres} m`))
-/** As planned, no charge, or one of the chargers near the stop. A charger needs a stay, so it gets one. */
+/** The chargers near a stop, to choose one. It needs a stay, so it gets one. */
 function nearChoice(stop, wish, change, redraw) {
-  if (!stop.chargersNear?.length) return null
   const put = chargeNear => { change(old => ({ ...old, chargeNear, ...(chargeNear?.chargerId && old.stay == null && !old.leaveAt && { stay: 45 }) })); setTimeout(redraw) }
   const used = one => wish.chargeNear ? wish.chargeNear.chargerId === one.charger.id && [undefined, null, one.charger.plug].includes(wish.chargeNear.plug)
     : near(stop) && stop.charger.id === one.charger.id && stop.charger.plug === one.charger.plug
-  return [
-    subhead('Charge nearby', NEAR_INFO),
-    h('div', { class: 'chips' }, pressed(button('chip', 'near as planned', () => put(undefined), 'As planned'), !wish.chargeNear),
-      pressed(button('chip row', 'no charge', () => put({}), icon('ban'), 'No charge'), !!wish.chargeNear && !wish.chargeNear.chargerId)),
-    h('div', { class: 'list' }, stop.chargersNear.map((one, n) => pressed(button('item', `near ${n}`, () => put({ chargerId: one.charger.id, plug: one.charger.plug }),
+  return h('div', { class: 'list', style: 'margin-top: 12px' }, stop.chargersNear.map((one, n) => pressed(button('item', `near ${n}`, () => put({ chargerId: one.charger.id, plug: one.charger.plug }),
       h('span', { class: 'grow' }, nearCharge(one.charger, one.metres), h('span', { class: 'muted small', style: 'display: block' }, [one.charger.network, one.charger.name].filter(Boolean).join(', '))),
-      used(one) && icon('check')), used(one)))),
-  ]
+      used(one) && icon('check')), used(one))))
 }
 
 const shownStops = () => result.plans[picked].stops
@@ -1031,7 +1058,7 @@ setInterval(askPlugs, 5 * 60000)
 
 function tripAddress() {
   const trip = {
-    stops: kept.trip.map(({ label, lat, lon, charger, wish, googleMs }) => ({ label, lat, lon, googleMs, charger: charger?.id, arrive: wish?.arrive, chargeTo: wish?.chargeTo, stay: wish?.stay, leaveAt: wish?.leaveAt ? Date.parse(wish.leaveAt) : undefined, chargeNear: wish?.chargeNear })),
+    stops: kept.trip.map(({ label, lat, lon, charger, wish, googleMs }) => ({ label, lat, lon, googleMs, charger: charger?.id, arrive: wish?.arrive, chargeTo: wish?.chargeTo, stay: wish?.stay, leaveAt: wish?.leaveAt ? Date.parse(wish.leaveAt) : undefined, chargeNear: wish?.chargeNear, stayCharge: wish?.stayCharge })),
     battery: kept.battery, leaveAt: leaveAt ? Date.parse(leaveAt) : undefined,
   }
   const bytes = new TextEncoder().encode(JSON.stringify(trip))
@@ -1047,7 +1074,7 @@ function readTrip(hash) {
       if (!(Math.abs(stop.lat) <= 90 && Math.abs(stop.lon) <= 180)) throw new Error()
       const inside = i > 0 && i < length - 1, time = number(stop.leaveAt, 0, 4e12)
       const chargeNear = stop.chargeNear && typeof stop.chargeNear === 'object' ? (stop.chargeNear.chargerId ? { chargerId: String(stop.chargeNear.chargerId).slice(0, 200), plug: PLUGS.some(([plug]) => plug === stop.chargeNear.plug) ? stop.chargeNear.plug : undefined } : {}) : undefined
-      const wish = Object.fromEntries(Object.entries({ arrive: number(stop.arrive, 0, 100), chargeTo: number(stop.chargeTo, 0, 100), stay: number(stop.stay, 0, 20160), leaveAt: time && local(time), chargeNear }).filter(([, value]) => value != null))
+      const wish = Object.fromEntries(Object.entries({ arrive: number(stop.arrive, 0, 100), chargeTo: number(stop.chargeTo, 0, 100), stay: number(stop.stay, 0, 20160), leaveAt: time && local(time), chargeNear, stayCharge: STAYING.some(([how]) => how === stop.stayCharge) ? stop.stayCharge : undefined }).filter(([, value]) => value != null))
       return { label: String(stop.label || 'Place').slice(0, 200), lat: +stop.lat, lon: +stop.lon, googleMs: number(stop.googleMs, 0, Date.now()), ...(inside && { wish, ...(stop.charger && { charger: { id: String(stop.charger).slice(0, 200) }, chosen: true }) }) }
     })
     return stops.length > 1 && stops.length <= 27 ? { stops, battery: number(trip.battery, 0, 100), leaveAt: number(trip.leaveAt, 0, 4e12) } : null
@@ -1307,7 +1334,8 @@ const views = {
     cards.addEventListener('scroll', () => { clearTimeout(settle); settle = setTimeout(() => { if (phone.matches && cards.clientWidth) select(Math.min(plans.length - 1, Math.round(cards.scrollLeft / (cards.clientWidth + 12)))) }, 120) })
     const list = h('div', { class: 'stops' }, stops.flatMap((stop, i) => [
       i > 0 && drive(stop, times[i - 1].leave),
-      stopCard(stop, i, times[i], stops.length)]))
+      stopCard(stop, i, times[i], stops.length),
+      stop.stayHint && i < stops.length - 1 && button('chip row hint-chip', `hint ${i}`, () => takeHint(i, stop.stayHint), icon('zap'), hintWords(stop.stayHint))]).filter(Boolean))
     return {
       // The bar with Use comes on top of it, or it would cover the arrows.
       low: (plans.length > 1 ? 276 : 206) + (guessed(plans[picked], picked) && !changed() ? 74 : 0),
@@ -1362,8 +1390,9 @@ const views = {
           line('Leave', stop.departurePercent != null ? `${percent(stop.departurePercent)}, ${day(time.leave)}` : null),
           line('Charging', charger ? chargeTime(stop) : null),
           line('From the start', km(stops.slice(0, chosenStop + 1).reduce((sum, one) => sum + one.distanceM, 0)))),
-        inner && wishControls(kept.trip[at]?.wish ?? {}, !!own, { ...stop, leave: time.leave }, change => wishFor(chosenStop, change), () => render(true)),
-        inner && !own && nearChoice(stop, kept.trip[at]?.wish ?? {}, change => wishFor(chosenStop, change), () => render(true)),
+        inner && stop.stayHint && h('div', { class: 'list', style: 'margin-top: 16px' }, item('zap', hintWords(stop.stayHint), `About ${minutes(stop.stayHint.minutes)} faster`, () => takeHint(chosenStop, stop.stayHint))),
+        inner && wishControls(kept.trip[at]?.wish ?? {}, !!own, { ...stop, leave: time.leave }, change => wishFor(chosenStop, change), () => render(true),
+          () => openChargers('Chargers nearby', encode([[stop.lat, stop.lon]]), 10000, one => { kept.trip.splice((at < 0 ? slot(chosenStop) : at) + 1, 0, asPlace(one)); keep(); back() }, 0)),
         inner && own && h('div', { class: 'list', style: 'margin-top: 16px' },
           item('replace', 'Use another charger here', '', () => openReplace(chosenStop)),
           item('ban', 'Never use this charger', '', () => exclude(own)),
@@ -1398,14 +1427,16 @@ function drive(stop, left) {
 function stopCard(stop, i, time, length) {
   const { charger } = stop, open = () => { chosenStop = i; go('stop') }
   if (!charger || near(stop)) {
-    const stay = stop.stayMinutes ?? stop.waitMinutes ?? 0, hint = !charger && stay < 1 && i > 0 && i < length - 1 && stop.chargersNear?.length
+    const stay = stop.stayMinutes ?? stop.waitMinutes ?? 0, wish = kept.trip[placeOf(i)]?.wish ?? {}, how = staying(wish)
+    const free = !charger && i > 0 && i < length - 1 && how !== 'never', hint = free && stop.chargersNear?.length, ended = charger && endedBy(stop, wish)
     return button(stop.validStep ? 'card stop' : 'card stop fails', `stop ${i}`, open,
       h('div', { class: 'row' }, icon(i === 0 ? 'navigation' : i === length - 1 ? 'flag' : 'map-pin'), h('span', { class: 'grow name', style: 'margin: 0' }, shortName(stop.name)), h('span', { class: 'muted' }, day(i ? time.arrive : time.leave))),
-      h('div', { class: 'row battery' }, icon(charger ? 'battery-charging' : 'battery-medium'),
-        h('b', {}, charger ? charged(stop) : percent(stop.arrivalPercent ?? stop.departurePercent)),
-        stay >= 1 && h('span', { class: 'muted' }, `stay ${minutes(stay)}`),
-        hint && h('span', { class: 'hint' }, icon('zap'), hint, h('span', { class: 'hidden' }, ' chargers near. Choose a stay'))),
-      charger && nearCharge(charger, stop.walkM))
+      (!charger || stay >= 1) && h('div', { class: 'row battery' }, !charger && icon('battery-medium'), !charger && h('b', {}, percent(stop.arrivalPercent ?? stop.departurePercent)),
+        stay >= 1 && h('span', { class: 'muted row', style: 'gap: 6px' }, icon('clock'), `stay ${minutes(stay)}`),
+        hint ? h('span', { class: 'hint' }, icon('zap'), hint, h('span', { class: 'hidden' }, ` chargers near. ${stay >= 1 ? 'The car does not charge' : 'Choose a stay'}`))
+          : free && (stay >= 20 || how === 'always') && h('span', { class: 'hint' }, icon('zap'), 'No charger near')),
+      // Light on the card, because a charge in the middle of a stay is easy to miss.
+      charger && h('div', { class: 'charges' }, h('div', { class: 'row' }, icon('battery-charging'), h('b', {}, charged(stop)), ended && h('span', {}, ended)), nearCharge(charger, stop.walkM)))
   }
   return button(stop.validStep ? 'card stop' : 'card stop fails', `stop ${i}`, open,
     h('div', { class: 'row' }, h('span', { class: 'power row', style: 'gap: 4px' }, icon('zap'), kilowatts(charger)), h('span', { class: 'grow muted small' }, plugsOf(charger)), h('span', { class: 'muted' }, day(time.arrive))),
@@ -1741,7 +1772,7 @@ function drawMap() {
       if (!stop.validStep && !picked) line(part(points, passed, passed + stop.distanceM), colour('--bad'))
       passed += stop.distanceM
       const kind = `${stop.charger ? 'charge' : ''} ${stop.validStep ? '' : 'fails'} ${view === 'stop' && chosenStop === i ? 'chosen' : ''}`
-      pin(stop, stop.charger ? 'zap' : i === 0 ? 'navigation' : i === stops.length - 1 ? 'flag' : 'map-pin', stop.charger ? (guessed(result.plans[picked], picked) && !unknown(stop) ? '~' : '') + chargeTime(stop) : percent(stop.arrivalPercent ?? stop.departurePercent), kind, i, () => { const replace = view === 'stop'; chosenStop = i; go('stop', null, replace) })
+      pin(stop, stop.charger ? 'zap' : i === 0 ? 'navigation' : i === stops.length - 1 ? 'flag' : 'map-pin', near(stop) ? charged(stop) : stop.charger ? (guessed(result.plans[picked], picked) && !unknown(stop) ? '~' : '') + chargeTime(stop) : percent(stop.arrivalPercent ?? stop.departurePercent), kind, i, () => { const replace = view === 'stop'; chosenStop = i; go('stop', null, replace) })
     })
     if (view === 'plan') otherPlans(stops, line, pin)
     if (view === 'plan' && (own || !picked)) grip(points)

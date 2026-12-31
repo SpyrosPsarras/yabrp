@@ -37,9 +37,11 @@ import yabrp.shared.car.Lesson
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.StayHint
 import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.Stop
 import yabrp.shared.plan.StopKind
+import yabrp.shared.plan.StayCharge
 import yabrp.shared.share.ShareKind
 import yabrp.shared.share.ShareParser
 import yabrp.shared.share.Shared
@@ -91,13 +93,29 @@ data class StopWish(
     val stay: Int? = null,
     /** Charging a short walk away during the stay. */
     val chargeNear: ChargeNear? = null,
+    /** Null is the choice for all stops in Settings. */
+    val stayCharge: StayCharge? = null,
 ) {
     val empty get() = this == NONE
+
+    /** Whether the car charges during the stay, where [usual] is the choice for all stops. Null when the user chose the charger himself. */
+    fun staying(usual: StayCharge) = when {
+        chargeNear?.chargerId != null -> null
+        chargeNear != null -> StayCharge.NEVER
+        else -> stayCharge ?: usual
+    }
+
+    /** "No" is an empty [chargeNear], which every server knows. The usual choice is kept as none, so a later change in Settings reaches this stop. */
+    fun staying(how: StayCharge, usual: StayCharge) =
+        copy(chargeNear = if (how == StayCharge.NEVER && usual != how) ChargeNear() else null, stayCharge = how.takeIf { it != usual && it != StayCharge.NEVER })
 
     companion object {
         private val NONE = StopWish()
     }
 }
+
+/** Charging during a stay, for all stops: the [usual] choice and the [most] battery %. A server before version 12 is not [known] to take "Always", or a "Charge to" near a stop. */
+data class Staying(val usual: StayCharge = StayCharge.HELPS, val most: Int = 80, val known: Boolean = true)
 
 /** The plain road between the places of the trip, before there is a plan. */
 data class Road(val asked: RoadRequest, val line: List<Pair<Double, Double>>, val metres: Double, val minutes: Double, val others: List<OtherRoad> = emptyList())
@@ -124,6 +142,8 @@ data class Finder(
     val chosen: String? = null,
     /** From Excluded chargers: the list is for leaving chargers out, not for adding them to the trip. */
     val excluding: Boolean = false,
+    /** The stop of the trip that the list is around. A charger of it comes right after that one. */
+    val after: Int? = null,
 ) {
     /** The chargers that pass the filters. One with an unknown number of plugs counts as 1. */
     val shown get() = found?.filter { (networks.isEmpty() || it.charger.network in networks) && (it.charger.plugs ?: 1) >= minPlugs && (!food || it.charger.near.any { near -> near.kind == "food" }) }
@@ -295,6 +315,10 @@ data class AppState(
         // The car tells a little less every few minutes. That alone is no other trip.
         val sameBattery = !batteryTyped && kotlin.math.abs(before.battery - battery) < CAR_BATTERY_MOVES
         return before != if (sameBattery) trip.copy(battery = before.battery) else trip
+    }
+    val staying: Staying get() {
+        val known = status?.takes("stayCharge") != false
+        return Staying(if (known) wishes.stayCharge else StayCharge.HELPS, wishes.maxChargePercent.roundToInt(), known)
     }
     /** The alternative on the screen, or null for the plan itself. */
     val alternative get() = plan?.plan?.alternatives?.getOrNull(shown - 1)
@@ -800,7 +824,7 @@ class Model(
                 val wish = it.wish.takeIf { _ -> i in 1 until last } ?: StopWish()
                 Stop(
                     it.lat ?: here!!.first, it.lon ?: here!!.second, it.label, it.placeId, chargeHere = it.charger != null && i in 1 until last,
-                    wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(), wish.chargeNear,
+                    wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(), wish.chargeNear, wish.stayCharge,
                 )
             }
             val request = PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues, now.arriveBy?.let(Instant::fromEpochMilliseconds))
@@ -853,7 +877,7 @@ class Model(
                         place?.lat?.takeIf { near != null } ?: it.lat, place?.lon?.takeIf { near != null } ?: it.lon, it.name, chargeHere = it.charger != null && near == null,
                         minArrivalPercent = wish.arrive?.toDouble(), chargeToPercent = wish.chargeTo?.toDouble(),
                         leaveAt = wish.leaveAt?.let(Instant::fromEpochMilliseconds), stayMinutes = wish.stay?.toDouble(),
-                        chargeNear = near?.let { c -> ChargeNear(c.id, c.plug) } ?: wish.chargeNear,
+                        chargeNear = near?.let { c -> ChargeNear(c.id, c.plug) } ?: wish.chargeNear, stayCharge = wish.stayCharge,
                     )
                 },
                 stops.first().departurePercent ?: now.battery.toDouble(),
@@ -916,6 +940,13 @@ class Model(
         }
     }
 
+    /** One tap on "100% here saves a stop", for this stop only, and the trip is planned with it. */
+    fun takeHint(index: Int, hint: StayHint) {
+        // Without a stay the charge is the stay, and the server says how long.
+        wish(index) { if (hint.stayMinutes == null) copy(chargeTo = hint.chargeToPercent.roundToInt()) else staying(StayCharge.ALWAYS, state.value.staying.usual) }
+        plan()
+    }
+
     /** A stop of its own at the place to eat beside the charger of stop [index], for [minutes]. The car charges at that charger meanwhile. */
     fun eatNear(index: Int, food: Amenity, minutes: Int) = set {
         val charger = shownStops.getOrNull(index)?.charger ?: return@set this
@@ -959,8 +990,8 @@ class Model(
 
     fun openAlong(of: PlanResponse? = null) = find(Finder("Chargers along the road", of?.let { decodePolyline(it.plan.polyline) } ?: road(), ALONG_M))
 
-    fun openNear(place: Place, excluding: Boolean = false) {
-        find(Finder(if (excluding) "Chargers near ${place.label.substringBefore(',')}" else "Chargers nearby", listOf((place.lat ?: return) to (place.lon ?: return)), NEAR_M, minKw = 0, excluding = excluding))
+    fun openNear(place: Place, excluding: Boolean = false, after: Int? = null) {
+        find(Finder(if (excluding) "Chargers near ${place.label.substringBefore(',')}" else "Chargers nearby", listOf((place.lat ?: return) to (place.lon ?: return)), NEAR_M, minKw = 0, excluding = excluding, after = after))
     }
 
     /** A tap on a card or on its pin. */
@@ -1012,6 +1043,7 @@ class Model(
     private fun along(state: AppState, found: FoundCharger): Int {
         var passed = 0.0
         val later = state.shownStops.indexOfFirst { passed += it.distanceM; passed > found.alongM }
+        state.finder?.after?.let { return it + 1 }
         return if (later < 1 || state.finder?.line?.size == 1) state.stops.lastIndex else state.slot(later)
     }
 

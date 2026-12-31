@@ -114,6 +114,13 @@ private val STAY_STOPS = listOf(
     NORTH.last().copy(distanceM = 364_000.0, driveMinutes = 290.0, arrivalPercent = 14.0),
 )
 private val STAY = GOOD.copy(stops = STAY_STOPS, totals = PlanTotals(489_000.0, 370.0, 21.0, 446.4), polyline = encode(road(STAY_STOPS)), battery = battery(STAY_STOPS), alternatives = emptyList())
+/** A made-up hotel for the night with a slow charger, up to the 80% of the settings. */
+private val LIMIT = STAY.copy(stops = STAY_STOPS.mapIndexed { i, it ->
+    if (i == 1) it.copy(
+        arrivalPercent = 13.0, departurePercent = 80.0, chargeMinutes = 186.0, waitMinutes = 418.0, stayMinutes = 600.0, walkM = 139,
+        charger = NEAR_SLOW.copy(powerKw = 7.2), chargersNear = listOf(NearbyCharger(NEAR_SLOW.copy(powerKw = 7.2), 139)), stayHint = yabrp.shared.plan.StayHint(100.0, 1, 14.0),
+    ) else it
+})
 private val HINT = STAY.copy(stops = STAY_STOPS.mapIndexed { i, it -> if (i == 1) it.copy(charger = null, walkM = null, stayMinutes = null, chargeMinutes = 0.0, waitMinutes = 0.0, departurePercent = 28.0) else it })
 
 /** A place to eat beside the first charger, and the trip after a tap on it. */
@@ -167,7 +174,7 @@ class ScreensTest {
     private val server = TinyServer { asked ->
         when {
             code != 200 -> code to """{"code":"UNAUTHORIZED","message":"x"}"""
-            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000,"api":11$cameras}"""
+            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000,"api":12$cameras}"""
             "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
             "/search" in asked.line && "hama" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
             "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
@@ -446,29 +453,83 @@ class ScreensTest {
         text("Start drive")
         while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
         text("350 m").performScrollTo().assertIsDisplayed()
-        for (each in listOf("135 kW", "350 m", "28% to 100%", "stay 1 h 5 min")) oneLine(each)
+        for (each in listOf("135 kW", "350 m", "28% to 100%", "stay 1 h 5 min", "28% to 100%")) oneLine(each)
         button("Walk").assertIsDisplayed()
         picture("40-stay-card")
         tap("Hamar")
-        text("Charge nearby").performScrollTo()
+        text("Charge while you stay").performScrollTo()
+        picture("41-stay-choice")
         text("Mall parking").performScrollTo()
         oneLine("270 m")
-        picture("41-stay-choice")
-        tap("No charge")
+        picture("41b-stay-chargers")
+        tap("No")
         assertEquals(ChargeNear(), model.state.value.stops[1]!!.wish.chargeNear)
         plan = HINT
         tap("Plan again")
         assertTrue(comes { server.asked.count { "/plans" in it.line } == 3 })
         assertEquals(ChargeNear(), Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body).stops[1].chargeNear)
+        // Who said no is not asked again, and can still change it on the page of the stop.
+        assertTrue(app.onAllNodesWithContentDescription("3 chargers near. Choose a stay").fetchSemanticsNodes().isEmpty())
+        tap("Hamar")
+        tap("When it helps")
+        assertEquals(StopWish(), model.state.value.stops[1]!!.wish)
+        app.runOnUiThread { model.back() }
         button("3 chargers near. Choose a stay").performScrollTo().assertIsDisplayed()
         picture("42-stay-hint")
         button("3 chargers near. Choose a stay").performClick()
-        text("Charge nearby").performScrollTo()
         tap("Mall parking")
         assertEquals(StopWish(stay = 45, chargeNear = ChargeNear(NEAR_SLOW.id, VehiclePlug.TYPE2)), model.state.value.stops[1]!!.wish)
         text("Mall parking").performScrollTo()
         picture("43-stay-chosen")
     }
+
+    /** A long stay whose charge ends at the limit, more charge that saves a stop, and a stop with no charger near. */
+    private fun limit() {
+        toPlan(if (name.contains("light")) Look.LIGHT else Look.DARK)
+        model.prefer { copy(maxChargePercent = 80.0) }
+        button("Back to the trip").performClick()
+        tap("Add stop")
+        search("hamar", "Innlandet, Norway · 100 km")
+        tap("Hamar")
+        plan = LIMIT
+        tap("Plan")
+        text("Start drive")
+        open()
+        while (button("Height of the panel").fetchSemanticsNode().config[SemanticsProperties.StateDescription] != "high") button("Height of the panel").performClick()
+        text("100% here saves a stop").performScrollTo()
+        for (each in listOf("13% to 80%", "your limit", "7 kW", "139 m", "stay 10 h")) oneLine(each)
+        picture("90-limit")
+        tap("Hamar")
+        text("Charge to").performScrollTo()
+        picture("91-charge-to")
+        plan = LIMIT.copy(stops = LIMIT.stops.mapIndexed { i, it -> if (i == 1) it.copy(charger = null, walkM = null, chargersNear = emptyList(), stayHint = null) else it })
+        tap("100% here saves a stop")
+        assertTrue(comes { server.asked.count { "/plans" in it.line } == 3 })
+        val asked = Json.decodeFromString<PlanRequest>(server.asked.last { "/plans" in it.line }.body).stops[1]
+        assertEquals("for this stop, and not for all", 100.0 to null, asked.chargeToPercent to asked.stayCharge)
+        assertEquals(80.0, model.state.value.wishes.maxChargePercent, 0.0)
+        text("No charger near").performScrollTo()
+        picture("92-none-near")
+        tap("No charger near")
+        app.waitForIdle()
+        app.runOnUiThread { model.back(); model.back() }
+        app.waitForIdle()
+        // The menu of a stop before the plan has the same choices.
+        button("More for stop 1").performClick()
+        tap("Always")
+        text("How long?").performScrollTo()
+        picture("93-menu")
+        assertEquals(yabrp.shared.plan.StayCharge.ALWAYS, model.state.value.stops[1]!!.wish.stayCharge)
+        app.runOnUiThread { model.openNear(Place("Hamar", 60.79, 11.08), after = 1) }
+        assertEquals("a charger of the list comes after the stop", Screen.CHARGERS to 1, model.state.value.run { screen to finder?.after })
+    }
+
+    @Test fun `a charge up to the limit during a long stay, dark`() { name = "390-dark"; limit() }
+
+    @Test fun `a charge up to the limit during a long stay, by day`() { name = "390-light"; limit() }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `a charge up to the limit during a long stay, with the largest text`() { name = "360-largest"; limit() }
 
     @Test fun `a stay with chargers near, light`() { name = "390-light"; stay(Look.LIGHT) }
 

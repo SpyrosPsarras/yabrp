@@ -203,6 +203,10 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
                 Heading("Stations with one plug", "One plug can be taken or broken, so yabrp counts 3 to 6 minutes more when it chooses. That is a guess, and not in the times of the plan.")
                 Segments("Stations with one plug", listOf(true to "Avoid", false to "Allow"), wishes.avoidSinglePlug) { model.prefer { copy(avoidSinglePlug = it) } }
             }
+            if (state.staying.known) {
+                Heading("Charge at my stops", NEAR_INFO)
+                StayChoice(wishes.stayCharge) { model.prefer { copy(stayCharge = it) } }
+            }
             Heading("Lowest battery on arrival")
             CardBox {
                 SlideRow("At a charger", wishes.minArrivalChargerPercent.roundToInt(), 0..50) { model.prefer { copy(minArrivalChargerPercent = it.toDouble()) } }
@@ -453,7 +457,7 @@ private fun ColumnScope.PlaceMenu(pages: PageStack, state: AppState, model: Mode
         state.leaveAt?.let { WideButton(dayAndTime(it), icon = R.drawable.ic_history, tap = choose) }
         state.arriveBy?.let { Note("Arrive by ${dayAndTime(it)}", "Set at the destination. The plan says when to leave. Leave at ends it.") }
     }
-    if (i in 1 until last && place != null) StopWishes(place.wish, place.charger != null, null) { change -> model.wishAt(i, change) }
+    if (i in 1 until last && place != null) StopWishes(place.wish, place.charger != null, null, staying = state.staying) { change -> model.wishAt(i, change) }
     if (i == last) CardBox { ArriveWith(state, model, "Arrive at destination with") }
     // A server before version 11 does not know it.
     if (i == last && state.status?.takes("arriveBy") != false) {
