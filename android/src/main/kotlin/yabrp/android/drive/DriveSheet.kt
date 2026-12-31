@@ -58,6 +58,7 @@ import yabrp.android.LocalColours
 import yabrp.android.BUTTONS
 import yabrp.android.CAMERA_EDGE
 import yabrp.android.LocalColumnRoom
+import yabrp.android.MapsButton
 import yabrp.android.ONE_ROW
 import yabrp.android.TWO_ROWS
 import yabrp.android.Message
@@ -99,8 +100,8 @@ fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): Sheet
     live.status == null || live.aboard != null || live.arrived || live.ahead.isEmpty() -> SheetPage(
         "drive", first = Stand.LOW,
         head = { Between { Text(driveTitle(live), color = LocalColours.current.text, style = Type.title); if (live.demo) DemoBadge() } },
-        summary = { Trouble(live); DriveFacts(live) },
-        body = { Rest(live, sound, model) },
+        summary = { if (roomForMaps(live)) MapsButton(live); Trouble(live); DriveFacts(live) },
+        body = { if (!roomForMaps(live)) MapsButton(live); Rest(live, sound, model) },
     )
     else -> SheetPage(
         "drive", first = Stand.LOW,
@@ -108,10 +109,25 @@ fun drivePage(live: DriveState, turns: Drive, sound: Sound, model: Model): Sheet
         summary = {
             // First, because near the charger these two have to be in sight, also when there is something to say.
             live.goal()?.let { NotHere(it.stop, live) }
+            if (roomForMaps(live)) MapsButton(live)
             Trouble(live)
         },
-        body = { Rest(live, sound, model) },
+        body = { if (!roomForMaps(live)) MapsButton(live); Rest(live, sound, model) },
     )
+}
+
+/** The low sheet has room for the button of Google Maps and leaves the map more than half. Without it the button is the first thing when the sheet goes up. */
+@Composable
+private fun roomForMaps(live: DriveState): Boolean {
+    // At a desk nobody needs it, and there is Pause already.
+    if (live.demo) return false
+    // While Google Maps leads the card at the top has Open or Send, and one of them is enough.
+    val handed by LocalContext.current.driving.handed.collectAsState()
+    if (handed != null && live.goal() == null && !live.atCharger) return false
+    val others = if (live.goal() != null) 64 else 0
+    // In the column Way back and Skip of a passed charger need the place.
+    LocalColumnRoom.current?.let { return it >= TWO_ROWS + (12 + others).dp && live.status?.passedChargeStop == null }
+    return LocalConfiguration.current.screenHeightDp >= 600 + 120 * LocalDensity.current.fontScale + others
 }
 
 /** What the driver looks at: when, how far, and with how much battery. */
@@ -325,6 +341,7 @@ private fun questionPage(live: DriveState): SheetPage {
             if (low) UrgencyLine(live)
             if (low) live.slowerText()?.let { Slower(if (offer != null || live.seeking) "Or: ${it.replaceFirstChar(Char::lowercase)}" else it) }
         },
+        body = { MapsButton(live) },
         foot = {
             val driving = LocalContext.current.driving
             // First, because at a charger it is the most likely answer. Accept and Ignore stay where they always are.
@@ -400,10 +417,12 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
             }
             ChargeBar(battery, target)
             Text(if (left < 0.5) "Ready to go" else "${duration(left)} to ${percent(target)}", color = c.text, style = Type.large)
+            if (roomForMaps(live)) MapsButton(live)
         },
         body = {
             val driving = LocalContext.current.driving
             val c = LocalColours.current
+            if (!roomForMaps(live)) MapsButton(live)
             CardBox {
                 Text(fullName(stop), color = c.text, style = Type.strong)
                 Text(listOfNotNull("${stop.charger?.powerKw?.roundToInt()} kW", yabrp.android.plugs(stop.charger?.plugs)).joinToString(", "), Modifier.padding(top = 4.dp, bottom = 10.dp), c.muted, style = Type.small)

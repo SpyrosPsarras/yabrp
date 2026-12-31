@@ -108,6 +108,20 @@ class ShareTest {
         assertNull(driving.handed.value)
     }
 
+    /** He starts in a garage, where there is no GPS. */
+    @Test
+    fun `before the first position the whole plan goes to Google`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+        app.model.setLocation(true)
+        driving.begin(roadPlan(), activity = null)
+        assertNull(state.status)
+        app.leadWithMaps()
+        assertEquals(2, driving.handed.value!!.size)
+        goTo(0.0)
+        goTo(1.0)
+        assertFalse("the first position is no change", state.leavesMaps(driving.handed.value!!))
+    }
+
     @Test
     fun `yabrp says when Google leads to other stops than its own`() {
         start()

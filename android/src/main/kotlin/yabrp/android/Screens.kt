@@ -582,8 +582,8 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
         head = {
             TopRow(plan.stops.last().name.substringBefore(','), back, {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // During a drive it is on the map.
-                    if (!here) RoundButton(R.drawable.ic_share_2, "Share", tap = askShare(state))
+                    // During a drive only what is left of it. Before the first position that is the plan.
+                    (if (here && live.status != null) askShareDrive(live) else askShare(state))?.let { RoundButton(R.drawable.ic_share_2, "Share", tap = it) }
                     OptionsButton(pages)
                 }
             })
