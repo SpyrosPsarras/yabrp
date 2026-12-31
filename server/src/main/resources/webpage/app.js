@@ -153,6 +153,10 @@ const loadedValues = () => {
 /** A maximum speed for the way to one destination only. */
 let tripSpeed = null // { goal, kmh }
 const goal = () => { const last = kept.trip.at(-1); return last && `${last.lat} ${last.lon}` }
+/** Arrive by, for the way to one destination only. It ends Leave at, and Leave at ends it. */
+let tripArrival = null // { goal, at }
+const arriveBy = () => tripArrival?.goal === goal() ? tripArrival.at : ''
+const ARRIVAL = 'yabrp plans backwards and says when to leave: with charging, stays, ferries and the weather of those hours. It arrives at the time or a few minutes before. Too late already: it leaves now and says by how much. This trip only. Leave at on the start ends it.'
 const tripKmh = () => tripSpeed && tripSpeed.goal === goal() ? tripSpeed.kmh : null
 /** A month or typed weather for the way to one destination only. A new trip has the forecast. */
 let tripWeather = null // { goal, weather, month }
@@ -299,6 +303,8 @@ function request() {
     })),
     startBatteryPercent: kept.battery, vehicleId: kept.car,
     departure: leaveAt ? new Date(leaveAt).toISOString() : null, preferences: loadedSettings(), car: loadedValues(),
+    // A server before version 11 refuses it.
+    ...(arriveBy() && (server?.api ?? 0) >= 11 && { arriveBy: new Date(arriveBy()).toISOString() }),
   }
 }
 const changed = () => result && kept.trip.every(Boolean) && JSON.stringify(request()) !== result.asked
@@ -688,9 +694,26 @@ const placePage = i => () => {
     content.push(
       card(batterySlider('Battery when you leave'), h('div', { class: 'chips', style: 'margin: 0 -3px -3px' }, [80, 90, 100].map(value => button('chip', `battery ${value}`, () => { kept.battery = value; keep(); drawDialog() }, value + '%')))),
       h('h2', {}, 'Departure'),
-      segments('Departure', [['now', 'Leave now'], ['at', 'Leave at']], leaveAt ? 'at' : 'now', how => { leaveAt = when.value = how === 'at' ? now() : ''; when.hidden = how !== 'at' }), when)
+      // With Arrive by neither: the plan says when to leave.
+      segments('Departure', [['now', 'Leave now'], ['at', 'Leave at']], leaveAt ? 'at' : arriveBy() ? '' : 'now', how => {
+        leaveAt = when.value = how === 'at' ? now() : ''
+        if (how === 'at') tripArrival = null
+        setTimeout(drawDialog)
+      }), when,
+      arriveBy() && note(`Arrive by ${dayAndTime(arriveBy())}`, 'Set at the destination. The plan says when to leave. Leave at ends it.'))
   }
   if (i === last) content.push(card(arriveWith()))
+  if (i === last && (server?.api ?? 0) >= 11) {
+    const when = h('input', { class: 'box', type: 'datetime-local', 'aria-label': 'Arrive by', value: arriveBy(), style: 'margin-top: 10px', oninput: event => { tripArrival = event.target.value ? { goal: goal(), at: event.target.value } : null } })
+    when.hidden = !arriveBy()
+    content.push(subhead('Arrival', ARRIVAL),
+      segments('Arrival', [['any', 'Any time'], ['by', 'Arrive by']], arriveBy() ? 'by' : 'any', how => {
+        tripArrival = how === 'by' ? { goal: goal(), at: local(Date.now() + 3 * 3600000) } : null
+        if (how === 'by') leaveAt = ''
+        setTimeout(drawDialog)
+      }), when,
+      leaveAt && note(`Leave at ${dayAndTime(leaveAt)}`, 'Set at the start. Arrive by ends it.'))
+  }
   if (i > 0 && i < last && place) content.push(...wishControls(place.wish ?? {}, !!place.charger, null, change => { place.wish = change(place.wish ?? {}); keep() }, drawDialog))
   content.push(h('div', { class: 'list', style: 'margin-top: 16px' },
     item('search', 'Change this place', '', search),
@@ -721,6 +744,16 @@ function wishControls(wish, charges, planned, change, redraw) {
   ]
 }
 const local = time => new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+const dayAndTime = text => new Date(text).toLocaleString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+/** "Leave 14:20" at the top of a plan that arrives by a time, or "Leave now · 25 min late". An alternative leaves as much earlier as it is longer. */
+function leaveLine() {
+  const plan = result.plan, one = result.plans[picked]
+  if (!plan.arriveBy || !plan.leaveAt) return null
+  const leave = picked ? Date.parse(plan.arriveBy) - one.totals.totalMinutes * 60000 : Date.parse(plan.leaveAt)
+  const late = picked ? (Date.now() - leave) / 60000 : plan.lateMinutes ?? 0
+  const text = late >= 1 ? `Leave now · ${Math.round(late)} min late` : `Leave ${new Date(leave).toDateString() === new Date().toDateString() ? clock(leave) : `${new Date(leave).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(leave)}`}`
+  return h('div', { class: late >= 1 ? 'row leave late' : 'row leave' }, icon('navigation'), text)
+}
 
 // ---- Charging near a stop of the user, during the stay
 
@@ -1133,7 +1166,7 @@ const views = {
   edit: () => {
     const last = kept.trip.length - 1
     const rows = kept.trip.map((place, i) => {
-      const special = i === 0 && (leaveAt || kept.battery !== 90) || Object.keys(place?.wish ?? {}).length > 0
+      const special = i === 0 && (leaveAt || kept.battery !== 90) || i === last && arriveBy() || Object.keys(place?.wish ?? {}).length > 0
       return h('div', { class: 'stop-row' },
         h('span', { class: 'grip', 'aria-hidden': 'true', onpointerdown: event => drag(event, i) }, icon('grip-horizontal')),
         button('item', `place ${i}`, () => go('search', i), icon(place?.charger ? 'zap' : i === 0 ? 'navigation' : i === last ? 'flag' : 'map-pin'),
@@ -1179,6 +1212,7 @@ const views = {
       low: plans.length > 1 ? 276 : 206,
       title: 'Plan', head: [round('arrow-left', 'Back to the trip', back), heading(shortName(stops.at(-1).name)), optionsButton()],
       body: [
+        leaveLine(),
         plans.length > 1 && h('div', { class: 'chips desk', role: 'group', 'aria-label': 'Plans' }, plans.map((one, i) => {
           const chip = button('chip', `plan ${i}`, () => select(i), i && tag(one) ? `${total(one, i)}, ${tag(one)[0].toLowerCase()}${tag(one).slice(1)}` : total(one, i))
           chip.setAttribute('aria-pressed', i === picked)
@@ -1703,7 +1737,7 @@ async function plan() {
     const { plan, id } = reply
     planning = null
     if (plan.stops.length) {
-      result = { id, plan, plans: [plan, ...plan.alternatives], asked: JSON.stringify(asked), start: asked.departure ? Date.parse(asked.departure) : Date.now() }
+      result = { id, plan, plans: [plan, ...plan.alternatives], asked: JSON.stringify(asked), start: Date.parse(plan.leaveAt ?? asked.departure ?? '') || Date.now() }
       for (const stop of result.plans.flatMap(one => one.stops)) if (stop.charger?.network && !kept.networks.includes(stop.charger.network)) kept.networks.push(stop.charger.network)
       kept.networks.sort((a, b) => a.localeCompare(b))
       keep()
@@ -1741,6 +1775,7 @@ connect().then(() => {
     kept.trip = linked.stops
     kept.battery = linked.battery ?? kept.battery
     leaveAt = linked.leaveAt > Date.now() ? local(linked.leaveAt) : ''
+    tripArrival = null
     keep()
   }
   go('edit')

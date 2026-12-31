@@ -121,6 +121,7 @@ input[type=range]::-moz-range-thumb { box-sizing: border-box; width: 28px; heigh
 .plans .card { flex: 0 0 100%; scroll-snap-align: center; margin: 0; }
 .badge { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 12px; background: var(--accent-soft); color: var(--on-accent-soft); }
 .badge.fails { background: var(--bad-soft); color: var(--bad); }
+.leave { gap: 8px; margin-bottom: 12px; font-size: 18px; font-weight: 650; } .leave .icon { color: var(--accent); } .leave.late, .leave.late .icon { color: var(--bad); }
 .tried { gap: 6px; margin-top: 8px; font-size: 16px; font-weight: 600; } .tried .icon { color: var(--accent); }
 .facts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; color: var(--muted); font-size: 15px; } .facts span { display: inline-flex; align-items: center; gap: 6px; } .facts .icon { width: 18px; height: 18px; }
 .dots { display: flex; justify-content: center; gap: 6px; padding: 10px 0 2px; } .dots i { width: 6px; height: 6px; border-radius: 3px; background: var(--control); } .dots .on { width: 18px; background: var(--accent); }

@@ -760,3 +760,49 @@ test('a trip between long names is saved with a short name, and a refusal shows 
   // The browser writes the refusal in the console. Here it is wanted.
   errors.splice(0, errors.length, ...errors.filter(error => !error.includes('/api/v1/saved/trips')))
 })
+
+test('arrive by: the plan says when to leave, Leave at ends it, and too late says by how much', async ({ page }) => {
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await page.getByRole('button', { name: 'More for the destination' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Destination' })
+  await dialog.getByRole('button', { name: 'Arrive by', exact: true }).click()
+  const by = await page.evaluate(() => local(Date.now() + 5 * 3600000))
+  await dialog.getByLabel('Arrive by').fill(by)
+  await expect(dialog.getByRole('button', { name: 'Arrive by', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await picture(page, 'arrive-by')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  const asked = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
+  await planButton(page).click()
+  const body = JSON.parse((await asked).postData())
+  // The time of the browser's zone.
+  expect([body.departure, body.arriveBy]).toEqual([null, await page.evaluate(text => new Date(text).toISOString(), by)])
+  const leave = page.locator('#body .leave')
+  await expect(leave).toHaveText(/^Leave \d\d:\d\d$/, { timeout: 45_000 })
+  // It arrives at the time or a few minutes before.
+  const arrival = (await page.locator('.stops .card.stop').last().locator('.row > .muted').first().innerText()).match(/(\d\d):(\d\d)$/)
+  const early = ((+by.slice(11, 13) * 60 + +by.slice(14, 16)) - (+arrival[1] * 60 + +arrival[2]) + 1440) % 1440
+  expect(early, `arrives ${arrival[0]} for ${by}`).toBeLessThanOrEqual(5)
+  await picture(page, 'arrive-by-plan')
+
+  // Leave at on the start ends it, and the destination says so.
+  await page.getByRole('button', { name: 'Back to the trip' }).click()
+  await page.getByRole('button', { name: 'More for the start' }).click()
+  const start = page.getByRole('dialog', { name: 'Start' })
+  await expect(start).toContainText('Arrive by')
+  await start.getByRole('button', { name: 'Leave at', exact: true }).click()
+  await expect(start).not.toContainText('Arrive by')
+  await start.getByRole('button', { name: 'Close' }).click()
+  await page.getByRole('button', { name: 'More for the destination' }).click()
+  await expect(dialog.getByRole('button', { name: 'Any time' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog).toContainText('Leave at')
+
+  // Too late: it leaves now.
+  await dialog.getByRole('button', { name: 'Arrive by', exact: true }).click()
+  await dialog.getByLabel('Arrive by').fill(await page.evaluate(() => local(Date.now() + 10 * 60000)))
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await planButton(page).click()
+  await expect(leave).toHaveText(/^Leave now · \d+ min late$/, { timeout: 45_000 })
+  await picture(page, 'arrive-late')
+})
