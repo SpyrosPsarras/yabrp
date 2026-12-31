@@ -1046,7 +1046,7 @@ class LiveDrive(
         val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
         // The samples that wait go first, or the server's trip, which is at the replan then, drops them from its history. A forecast in
         // the answer comes again with the next call.
-        withTimeoutOrNull(SAMPLES_FIRST_MS) { state.value.let { outbox.send(client(), profileVersion, now(), force = true, it.status?.visits.orEmpty(), it.plan?.id) } }
+        withTimeoutOrNull(SAMPLES_FIRST_MS) { outbox.send(client(), profileVersion, now(), force = true, ::visits) }
         try {
             // The old network took the first question with it. The new one gets it again at once, not after the pause of a failure. A drive that ended meanwhile asks nothing.
             return try { client().replan(old.id, asked, why) } catch (e: ServerException) { if (e.code == NETWORK_CHANGED && state.value.plan === old) client().replan(old.id, asked, why) else throw e }
@@ -1071,9 +1071,11 @@ class LiveDrive(
         }
     }
 
+    private fun visits(planId: String) = state.value.takeIf { it.plan?.id == planId }?.status?.visits.orEmpty()
+
     /** Sends what waits, or what the server wants now. Call it every 30 seconds, and when a trip ends. */
     suspend fun flush() {
-        val reply = state.value.let { outbox.send(client(), profileVersion, now(), force = !it.running, it.status?.visits.orEmpty(), it.plan?.id) } ?: return
+        val reply = outbox.send(client(), profileVersion, now(), force = !state.value.running, ::visits) ?: return
         // The samples came through, so the network is back.
         if (unreachable) {
             unreachable = false
