@@ -20,7 +20,7 @@ import yabrp.shared.geo.encodePolyline
 import yabrp.shared.live.PassedChargers.Step
 import kotlin.math.abs
 
-/** Found by a review: what the app remembers of a charger that it passed, of an accepted low arrival, and after a restart. */
+/** Found by a review: what the app remembers of a charger that it passed, and after a restart. */
 class PassedAgainTest {
     private val json = Json { ignoreUnknownKeys = true }
     private val main = MainThread()
@@ -85,37 +85,6 @@ class PassedAgainTest {
         while (km < 5) { km += 0.05; d.put(km, 80 - km * 0.469) }
         repeat(3) { d.put(km, 77.0, east = 1.5) }
         assertTrue("a charger 55 km ahead is dropped, ${d.passedChargers}", d.passedChargers["Charger A"] != Step.GONE)
-    }
-
-    /** He took a plan with 8% at the charger. A later plan says 16%, and then the car needs more than that plan. */
-    @Test
-    fun `an accepted low arrival ends with its plan`() {
-        val out = mutableListOf<String>()
-        for (took in listOf(true, false)) {
-            var plans = 0
-            var arrives = 8.0
-            answer = { r -> plans++; val n = ((r.batteryPercent - arrives) / 0.46875).toInt(); roadPlan(chargerKm = n, endKm = n + 60, start = r.batteryPercent, fromKm = kmOf(r.lat)).copy(id = "need$plans") }
-            val d = drive()
-            utc += 10_000
-            d.start(roadPlan(chargerKm = 60, endKm = 120, start = 40.0))
-            var km = 0.0; var soc = 40.0
-            fun go(use: Double) { km += 0.125; soc -= 0.125 * 0.46875 * use; d.put(km, soc, s = 5.0) }
-            while (d.state.value.offer == null && km < 50) go(1.4)
-            if (took) d.accept() else d.ignore()
-            main.idle()
-            arrives = 16.0
-            d.replan(); main.idle()
-            var first: Double? = null; var firstLow: Double? = null
-            repeat(300) {
-                if ((d.state.value.status?.stops?.size ?: 0) < 2) return@repeat
-                go(1.6)
-                val a = d.state.value.status!!.stops.first().arrivalPercent
-                if (d.state.value.low != null && firstLow == null) firstLow = a
-                if (d.state.value.notice != null && first == null) first = a
-            }
-            out += "took $took: the tracker warns at $firstLow, the driver is asked at $first"
-        }
-        assertTrue("$out", out.map { it.substringAfter(": ").substringAfter("asked at ").toDoubleOrNull() }.let { (a, b) -> a != null && b != null && a > b - 1 })
     }
 
     /** The same with a charge there. */

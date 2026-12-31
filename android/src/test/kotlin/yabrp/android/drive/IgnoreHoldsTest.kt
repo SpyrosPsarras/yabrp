@@ -69,7 +69,7 @@ class IgnoreHoldsTest {
         fix(5.125)
         main.idle()
         assertFalse("with the next position: ${state.copy(plan = null)}", state.asks)
-        assertTrue("the battery is still low", state.isLow)
+        assertTrue("the battery is still low", state.low != null)
     }
 
     @Test
