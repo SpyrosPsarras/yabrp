@@ -183,7 +183,15 @@ fun rounded(metres: Double) = (if (metres > 5_000) 1_000 else if (metres > 1_000
 /** What would change, in one line. */
 fun questionText(state: DriveState): String {
     // At the last charger nothing else counts.
-    state.urgency?.takeIf { it.level > 0 && state.offer == null }?.let { return it.text }
+    state.urgency?.takeIf { it.level > 0 && state.offer == null }?.let {
+        return when {
+            it.level < NO_CHARGER_AHEAD -> it.text
+            state.seeking -> "${it.text} It looks for one around you."
+            // The server has looked everywhere now.
+            state.noOffer == NoOffer.NO_CHARGER -> "${noOfferText(NoOffer.NO_CHARGER)} Drive slowly and look for one."
+            else -> it.text
+        }
+    }
     val offer = state.offer ?: return if (state.seeking) "Looking for a charger" else state.noOffer?.let(::noOfferText) ?: state.slowerText() ?: "No other plan found"
     fun names(all: List<yabrp.shared.plan.PlanStop>) = all.joinToString(", ") { it.name.substringBefore(',') }
     return listOfNotNull(

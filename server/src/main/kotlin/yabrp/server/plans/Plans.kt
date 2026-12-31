@@ -343,7 +343,9 @@ class Plans(
         val wishes = old.trace.request.preferences.let { it.copy(excludedChargers = it.excludedChargers - old.trace.passed.map(PassedPlace::chargerId).toSet()) }
         val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + request.without))
         fun leavingOut(ids: Set<String>) = plan.copy(preferences = plan.preferences.copy(excludedChargers = plan.preferences.excludedChargers + ids))
-        val without = create(leavingOut(passed.map { it.chargerId }.toSet()), old.vehicle, replan, id, why, passed)
+        // The one that the car has passed comes before one far away.
+        val first = if (passed.isEmpty()) replan else replan.run { Replan(correction, road, distanceM, aheadM, headingDeg, onShip, searchesAround = false) }
+        val without = create(leavingOut(passed.map { it.chargerId }.toSet()), old.vehicle, first, id, why, passed)
         // The charger behind the car can be the only one in reach. Then it is right to go back.
         val response = if (passed.isEmpty() || without.plan.works) without else create(plan, old.vehicle, replan, id, why, passed).takeIf { it.plan.status == PlanStatus.OK } ?: without
         trip.lock.withLock {
