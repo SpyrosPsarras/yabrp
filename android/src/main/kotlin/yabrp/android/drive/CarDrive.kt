@@ -127,7 +127,10 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val goal = state.goal()?.takeIf { state.running && !state.asks }
         val actions = ActionStrip.Builder()
         // First, so that it never comes to where Replan was a moment ago.
+        val passed = state.status?.passedChargeStop != null && !state.asks && !atStop && state.offer == null
         if (goal != null && !atStop) actions.addAction(button("Skip") { driving.goOn(goal.index) })
+        // The strip has room for four, and Charging can come below.
+        else if (passed && !state.mayCharge) actions.addAction(button("Skip") { driving.live.goOnWithout() })
         if (arrived) Unit
         else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn(state.ahead.firstOrNull()?.index) })
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })

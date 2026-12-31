@@ -195,7 +195,13 @@ private fun Trouble(live: DriveState) {
     }
     live.message?.let { text -> Message(text.replaceFirst(". ", ".\n")) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
     live.status?.passedChargeStop?.takeIf { !live.asks }?.let { index ->
-        Message("Passed ${chargerName(live.plan!!.plan.stops[index])}") { WideButton(if (live.seeking) "Looking" else "Way back", main = true, enabled = !live.seeking) { driving.live.backToCharger() } }
+        Message("Passed ${chargerName(live.plan!!.plan.stops[index])}") {
+            // On one line each, so that both stay equally large with large letters.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WideButton(if (live.seeking) "Looking" else "Way back", Modifier.weight(1f).heightIn(56.dp), main = true, enabled = !live.seeking, oneLine = true) { driving.live.backToCharger() }
+                WideButton("Skip", Modifier.weight(1f).heightIn(56.dp).semantics { contentDescription = "Skip this charger and go on without it" }) { driving.live.goOnWithout() }
+            }
+        }
     }
     UrgencyLine(live)
     if (live.demo) DemoPause()

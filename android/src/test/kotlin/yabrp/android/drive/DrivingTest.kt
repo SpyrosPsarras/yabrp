@@ -723,6 +723,62 @@ class DrivingTest {
         assertNull(state.status!!.passedChargeStop)
     }
 
+    /** [skips] says when the driver taps Skip: while the way back is on its way, or never. */
+    private fun wayBack(skips: Boolean) {
+        allow()
+        // Null until the driver asks: the roads that yabrp asks for by itself get no answer here.
+        var gate: java.util.concurrent.CountDownLatch? = null
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        yabrp.android.TinyServer { call ->
+            when {
+                "/replan" in call.line -> gate.let { held -> if (held == null) return@TinyServer 503 to """{"code":"SOURCE_UNAVAILABLE","message":"x"}"""; asked.incrementAndGet(); held.await(20, java.util.concurrent.TimeUnit.SECONDS); 200 to yabrp.android.json.encodeToString(roadPlan(chargerKm = 40, endKm = 80, fromKm = 103.0).copy(id = "back")) }
+                "/status" in call.line -> 200 to """{"version":"1","sources":"dev","chargers":10}"""
+                "/vehicles/catalogue" in call.line -> 200 to yabrp.android.json.encodeToString(listOf(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019")))
+                else -> 200 to call.body
+            }
+        }.use { server ->
+            app.model.connect(server.url, "x")
+            wait(1.0)
+            // Too little for the 77 km that are left, or nobody needs the way back.
+            driving.begin(roadPlan(start = 78.0), activity = null)
+            for (km in listOf(97.0, 98.0, 99.0, 99.5, 99.8, 100.1, 100.4, 100.8, 101.2, 101.6, 102.0, 102.5, 103.0)) goTo(km)
+            // It waits at a light, so no answer comes too late for the car.
+            goTo(103.0, mps = 0f)
+            assertEquals(1, state.status!!.passedChargeStop)
+            // The low battery is asked about first, and then the charger stands there.
+            assertTrue(state.asks)
+            driving.live.ignore()
+            val screen = car().second
+            fun strip() = (screen.onGetTemplate() as NavigationTemplate).actionStrip!!.actions
+            assertEquals(listOf("Skip", "Way back", "End"), strip().map { it.title.toString() })
+            gate = java.util.concurrent.CountDownLatch(1)
+            driving.live.backToCharger()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(state.seeking)
+            if (skips) {
+                strip().first { it.title.toString() == "Skip" }.onClickDelegate!!.sendClick(object : androidx.car.app.OnDoneCallback {})
+                assertFalse(state.seeking)
+                assertNull(state.status!!.passedChargeStop)
+            }
+            gate!!.countDown()
+            settle()
+            // From here on again as before.
+            gate = null
+            if (!skips) assertTrue("the server was asked", asked.get() > 0)
+            assertEquals("the way back is a question, and none after Skip: ${state.copy(plan = null)}", !skips, state.offer != null)
+            assertNull(state.message)
+            if (!skips) return@use
+            assertEquals(listOf("Replan", "End"), strip().map { it.title.toString() })
+            for (km in listOf(104.0, 105.0, 106.0)) goTo(km)
+            assertTrue("${state.copy(plan = null)}", state.status!!.passedChargeStop == null && !state.asks && !state.seeking)
+            assertEquals("End", state.ahead.single().name)
+        }
+    }
+
+    @Test fun `the way back to a passed charger comes as a question`() = wayBack(skips = false)
+
+    @Test fun `Skip after a passed charger ends it, also while the way back is on its way`() = wayBack(skips = true)
+
     /** A fix every second on this line of the plan. */
     private fun along(points: List<yabrp.shared.geo.LatLon>, kmh: Double = 50.0) = points.forEach {
         org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(driving, "add", org.robolectric.util.ReflectionHelpers.ClassParameter.from(yabrp.shared.api.LiveSample::class.java, yabrp.shared.api.LiveSample(++fixes, 40.0, speed = kmh, lat = it.lat, lon = it.lon)))

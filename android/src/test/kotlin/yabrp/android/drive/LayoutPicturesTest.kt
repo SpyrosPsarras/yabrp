@@ -384,6 +384,43 @@ class LayoutPicturesTest {
     @Test @Config(qualifiers = "w609dp-h274dp-land-420dpi", fontScale = 2.0f)
     fun `lower than any phone, with the largest letters`() { prefix = "land-609x274-largest-"; bars = true; walk(setOf("far", "lanes", "then")) }
 
+    /** The car has driven past its charger. The way back and the way on are equally large, in sight without a pull, and Skip ends it. */
+    private fun passed() {
+        open()
+        // Too little for the 37 km that are left, or nobody needs the way back.
+        driving.begin(roadPlan(chargerKm = CHARGER_KM.toInt(), endKm = 60, start = 23.0), activity = null)
+        for (km in listOf(17.0, 18.0, 19.0, 19.5, 19.8, 20.1, 20.4, 20.8, 21.2, 21.6, 22.0, 22.5, 23.0)) goTo(km)
+        assertTrue("${state.copy(plan = null)}", state.status?.passedChargeStop == 1 && state.asks)
+        // The low battery is asked about first, and then the charger stands there.
+        driving.live.ignore()
+        turn(far, 9_000.0, follow = "E 6")
+        repeat(3) { page() }
+        picture("12-passed")
+        inSight("Way back", "Skip")
+        fun nodes(label: String) = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }.filter { one -> one.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        val (back, skip) = listOf("Way back", "Skip").map { nodes(it).single().size }
+        assertTrue("equally large: $back and $skip", back.height == skip.height && kotlin.math.abs(back.width - skip.width) <= 1)
+        nodes("Skip").single().config.getOrNull(SemanticsActions.OnClick)!!.action!!()
+        repeat(3) { page() }
+        assertTrue("no way back, and no question", nodes("Way back").isEmpty() && !state.asks && state.offer == null && state.status!!.passedChargeStop == null)
+        for (km in listOf(24.0, 25.0, 26.0)) goTo(km)
+        assertTrue("${state.copy(plan = null)}", state.status!!.passedChargeStop == null && !state.asks && state.ahead.single().index == 2)
+        repeat(3) { page() }
+        picture("13-skipped")
+    }
+
+    @Test @Config(qualifiers = "w411dp-h914dp-xhdpi")
+    fun `a passed charger`() { prefix = "port-411x914-"; bars = true; passed() }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `a passed charger with the largest letters`() { prefix = "port-360x640-largest-"; bars = true; passed() }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `a passed charger in landscape`() { prefix = "land-640x360-"; passed() }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi", fontScale = 2.0f)
+    fun `a passed charger in landscape with the largest letters`() { prefix = "land-800x360-largest-"; passed() }
+
     /** A speed camera 400 m ahead, on a road without a turn and with one far away. */
     private fun camera(look: yabrp.android.Look = yabrp.android.Look.DARK) {
         val place = at(7.0)
