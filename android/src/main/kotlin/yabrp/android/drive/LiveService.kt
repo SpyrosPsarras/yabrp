@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.os.Binder
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
@@ -49,7 +50,11 @@ private const val NEWS = "news"
 class LiveService : Service() {
     private val scope = MainScope()
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    /** A car session binds it while the car shows yabrp, so that a drive may start it there (Android 14, while-in-use location). */
+    override fun onBind(intent: Intent?): IBinder = Binder()
+
+    /** Started, and not only bound. Then it stays when the car screen closes. */
+    private var started = false
 
     private val screen = MutableStateFlow(true)
     private val car = MutableStateFlow(false)
@@ -91,6 +96,7 @@ class LiveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        started = true
         when {
             intent?.action == STOP -> if (driving.live.state.value.running) driving.end() else driving.dongle.stop()
             // Android started it again after it ended the app. The drive came back from its file, or there is none and it stops.
@@ -123,11 +129,18 @@ class LiveService : Service() {
         fun run(context: Context, types: Int): Boolean {
             this.types = types
             if (types == 0) {
-                running?.stopSelf()
+                // The car may still hold it, so it leaves the foreground by itself.
+                running?.run { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE); started = false; stopSelf() }
                 return true
             }
             return try {
-                running?.show(types) ?: ContextCompat.startForegroundService(context, Intent(context, LiveService::class.java))
+                val bound = running
+                if (bound == null) ContextCompat.startForegroundService(context, Intent(context, LiveService::class.java))
+                else {
+                    // First the foreground, which Android allows because the car bound it while it showed yabrp. Then started, so it stays.
+                    bound.show(types)
+                    if (!bound.started) context.startService(Intent(context, LiveService::class.java))
+                }
                 true
             } catch (e: RuntimeException) { // ForegroundServiceStartNotAllowedException, SecurityException
                 Log.w(TAG, "The live service did not start: ${e.javaClass.simpleName}")

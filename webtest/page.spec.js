@@ -88,7 +88,7 @@ test('plans a trip', async ({ page }) => {
   // The first plan asks for the car.
   const dialog = page.getByRole('dialog', { name: 'Choose your car' })
   await dialog.getByLabel('Search a car').fill('e-Golf')
-  await dialog.getByRole('button', { name: 'Volkswagen e-Golf 2019' }).click()
+  await dialog.getByRole('button', { name: /^Volkswagen e-Golf/ }).click()
   await expect(page.locator('#head h1')).toHaveText('Trondheim (fake)', { timeout: 45_000 })
   await expect(page.locator('.plans .badge').first()).toHaveText('Best plan')
   await expect(page.locator('.stops .card.stop').filter({ hasText: 'Test network' }).first()).toBeVisible()
@@ -98,6 +98,22 @@ test('plans a trip', async ({ page }) => {
   await picture(page, 'plan')
   await page.locator('.stops .card.stop').filter({ hasText: 'Test network' }).first().click()
   await picture(page, 'plan-stop')
+})
+
+test('a station with one plug can be like any other', async ({ page }) => {
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Charging' }).click()
+  await dialog.getByRole('button', { name: /One plug can be taken/ }).click()
+  await expect(page.getByText('That is a guess').last()).toBeVisible()
+  await picture(page, 'one-plug')
+  await page.keyboard.press('Escape')
+  await dialog.getByText('Allow', { exact: true }).click()
+  expect(await page.evaluate(() => JSON.parse(localStorage.yabrp).changed)).toEqual({ avoidSinglePlug: false })
+  await dialog.getByText('Avoid', { exact: true }).click()
+  expect(await page.evaluate(() => JSON.parse(localStorage.yabrp).changed)).toEqual({})
 })
 
 test('edits a trip', async ({ page }) => {
@@ -252,6 +268,66 @@ async function driveAlong(request, from, to, end, hoursAgo) {
   }
   return plan
 }
+
+test('finds a car in steps and with the search', async ({ page }) => {
+  // The rows follow the catalogue of the server, which grows with each new car.
+  const catalogue = await (await page.request.get('/api/v1/vehicles/catalogue', { headers: { Authorization: `Bearer ${CODE}` } })).json()
+  const of = (make, model) => catalogue.filter(car => car.kind?.make === make && (!model || car.kind.model === model))
+  await before(page, [])
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Vehicle settings' }).click()
+  const dialog = page.getByRole('dialog'), title = dialog.getByRole('heading', { level: 1 })
+  await dialog.getByRole('button', { name: 'Volkswagen e-Golf 2019' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Your cars' })).toBeVisible()
+  // A few rows and not all 250 cars.
+  expect(await dialog.locator('.item').count()).toBeLessThan(60)
+  await picture(page, 'cars-makes')
+  await dialog.getByRole('button', { name: `Volkswagen, ${of('Volkswagen').length} cars` }).click()
+  await expect(title).toHaveText('Volkswagen')
+  await picture(page, 'cars-models')
+  const id3 = of('Volkswagen', 'ID.3')
+  await dialog.getByRole('button', { name: `ID.3, ${id3.length} cars` }).click()
+  await expect(title).toHaveText('Volkswagen ID.3')
+  // Each version once, and two of the same name tell apart by battery, power or years.
+  const rows = dialog.locator('.list .item')
+  await expect(rows).toHaveCount(id3.length)
+  const texts = (await rows.allInnerTexts()).map(text => text.replace(/\s+/g, ' ').trim())
+  expect(new Set(texts).size, texts.join(' | ')).toBe(texts.length)
+  for (const car of id3) await expect(dialog.locator(`[data-key="${car.id}"]`)).toContainText(String(car.kind.firstYear))
+  await picture(page, 'cars-versions')
+  await dialog.getByRole('button', { name: 'Back' }).click()
+  await expect(title).toHaveText('Volkswagen')
+  await dialog.getByRole('button', { name: 'Back' }).click()
+  const search = dialog.getByLabel('Search a car')
+  for (const text of ['id4', 'ID.4 vw', 'volkswagon id 4']) {
+    await search.fill(text)
+    await expect(dialog.locator('.item').first()).toContainText('Volkswagen ID.4')
+  }
+  await search.fill('model3')
+  await expect(dialog.locator('.item').first()).toContainText('Tesla Model 3')
+  await picture(page, 'cars-search')
+  await search.fill('zzqx')
+  await expect(dialog.getByText('No such car')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'New own car' })).toBeVisible()
+  await search.fill('')
+  // After Back the makes stand where they were.
+  const tesla = dialog.getByRole('button', { name: /^Tesla, \d+ cars/ })
+  await tesla.scrollIntoViewIfNeeded()
+  const was = (await tesla.boundingBox()).y
+  await tesla.click()
+  await dialog.getByRole('button', { name: 'Back' }).click()
+  expect((await tesla.boundingBox()).y).toBeCloseTo(was, 0)
+  await tesla.click()
+  const model3 = of('Tesla', 'Model 3')
+  const chosen = model3.filter(car => car.kind.version.startsWith('Performance')).sort((a, b) => b.kind.lastYear - a.kind.lastYear)[0]
+  await dialog.getByRole('button', { name: `Model 3, ${model3.length} cars` }).click()
+  await dialog.locator(`[data-key="${chosen.id}"]`).click()
+  // Back at the page of the car, however deep the choice was.
+  await expect(title).toHaveText('Vehicle')
+  await dialog.getByRole('button', { name: chosen.name }).click()
+  await expect(dialog.locator('.item').nth(0)).toContainText('Tesla Model 3 Performance')
+  await expect(dialog.locator('.item').nth(1)).toContainText('Volkswagen e-Golf')
+})
 
 test('makes, changes and deletes an own car', async ({ page, errors }) => {
   await before(page, [])
@@ -502,6 +578,17 @@ for (const look of ['dark', 'light']) {
     await look_('own-car')
     await dialog.getByRole('button', { name: 'Back' }).click()
     await dialog.getByRole('button', { name: 'Back' }).click()
+    await dialog.getByRole('button', { name: 'Routing' }).click()
+    await dialog.getByRole('button', { name: 'Month', exact: true }).click()
+    await look_('routing-month')
+    // The plan with it says which weather it has.
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.locator('#foot').getByRole('button', { name: 'Plan again' }).click()
+    await expect(page.locator('.plans .tried').first()).toContainText(' weather', { timeout: 45_000 })
+    await page.locator('#handle').click()
+    await expect(page.locator('.plans .tried').first()).toBeInViewport()
+    await look_('month-plan')
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
     await dialog.getByRole('button', { name: 'Your drives' }).click()
     await look_('drives')
     await dialog.getByRole('button', { name: /^Oslo \(fake\) to Lillehammer/ }).first().click()
@@ -538,4 +625,138 @@ test('charges during a long stay near a stop, and the user can say no', async ({
   await expect(page.locator('#head h1')).toHaveText('Trondheim (fake)', { timeout: 45_000 })
   await expect(card).toBeVisible()
   await expect(card).not.toContainText('300 m')
+})
+
+test('plans with the usual weather of a month, for this trip only', async ({ page }) => {
+  // Typed weather from before version 10 stays no more.
+  await before(page, [places.oslo, places.lillehammer], { changed: { weather: { temperatureC: 30, headWindMs: 0, rain: false } } })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Routing' }).click()
+  await dialog.getByRole('button', { name: 'Month', exact: true }).click()
+  const months = dialog.locator('.months button')
+  await expect(months).toHaveText(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'])
+  await expect(months.nth(new Date().getMonth())).toHaveAttribute('aria-pressed', 'true')
+  // Two rows of six, in a phone and beside the map.
+  const tops = await months.evaluateAll(all => all.map(one => Math.round(one.getBoundingClientRect().top)))
+  expect(new Set(tops).size).toBe(2)
+  await dialog.getByRole('button', { name: 'Jan', exact: true }).click()
+  await expect(months.first()).toHaveAttribute('aria-pressed', 'true')
+  // The explanation is behind the info button only.
+  await expect(dialog).not.toContainText('30 years')
+  await picture(page, 'weather-month')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await page.locator('[data-key="last trip"]').click()
+  const asked = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
+  await planButton(page).click()
+  const preferences = JSON.parse((await asked).postData()).preferences
+  expect([preferences.month, preferences.weather]).toEqual([1, null])
+  await expect(page.locator('.message.info').filter({ hasText: 'usual weather of January' })).toBeVisible({ timeout: 45_000 })
+  await expect(page.locator('.plans .tried').first()).toHaveText('WeatherJanuary weather')
+  await picture(page, 'month-plan')
+
+  // After a reload, or for another destination, it is the forecast again.
+  await page.reload()
+  await page.locator('[data-key="last trip"]').click()
+  const again = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
+  await planButton(page).click()
+  const later = JSON.parse((await again).postData()).preferences
+  expect([later.month, later.weather]).toEqual([null, null])
+  await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
+  await expect(page.locator('.plans .tried')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Routing' }).click()
+  await expect(dialog.getByRole('button', { name: 'Forecast', exact: true })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('keeps Home and a trip on the server, for every browser', async ({ page, browser, baseURL }) => {
+  await before(page, [places.oslo, places.lillehammer])
+  // The made-up world has no names for a place on the map.
+  await page.route('**/api/v1/places/at', async route => route.fulfill({ json: { label: 'Hill (fake), Norway', ...JSON.parse(route.request().postData()) } }))
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Where to?' })).toBeVisible()
+  const map = await page.locator('#map').boundingBox()
+  await page.locator('#map').click({ button: 'right', position: { x: map.width * 0.6, y: map.height * 0.3 } })
+  const spot = page.getByRole('dialog')
+  await spot.getByRole('button', { name: 'Home', exact: true }).click()
+  await expect(spot.getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await picture(page, 'save-home')
+  await spot.getByRole('button', { name: 'Close' }).click()
+  await expect(page.locator('[data-key="saved Home"]')).toBeVisible()
+
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveAttribute('aria-pressed', 'true')
+
+  // Another browser, with an empty trip, has them from the server.
+  const other = await browser.newPage({ baseURL })
+  await offline(other, baseURL)
+  await before(other, [null, null])
+  await other.goto('/')
+  await expect(other.locator('[data-key="saved Home"]')).toBeVisible()
+  await picture(other, 'saved-home')
+  await other.locator('[data-key="saved trips"]').click()
+  const saved = other.getByRole('dialog', { name: 'Saved' })
+  await expect(saved.locator('.saved-row')).toHaveText(['Oslo (fake) to Lillehammer (fake)', 'Home'])
+  await picture(other, 'saved')
+  await saved.getByRole('button', { name: 'Oslo (fake) to Lillehammer (fake)', exact: true }).click()
+  await expect(stopRows(other)).toHaveText(['Oslo (fake)', 'Lillehammer (fake)'])
+
+  // Forgotten in one browser, gone in the other.
+  await other.getByRole('button', { name: 'Settings', exact: true }).click()
+  await other.getByRole('dialog').getByRole('button', { name: /^Saved places and trips/ }).click()
+  await saved.getByRole('button', { name: 'Forget Oslo (fake) to Lillehammer (fake)' }).click()
+  await saved.getByRole('button', { name: 'Forget Home' }).click()
+  await expect(saved).toContainText('None yet')
+  await other.close()
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Where to?' })).toBeVisible()
+  await expect(page.locator('[data-key="saved Home"]')).toHaveCount(0)
+})
+
+test('a plan with own weather says the temperature on its card', async ({ page }) => {
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Routing' }).click()
+  await dialog.getByRole('button', { name: 'Own', exact: true }).click()
+  await dialog.getByRole('slider', { name: 'Temperature' }).fill('-5')
+  await picture(page, 'weather-own')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('.plans .tried').first()).toHaveText('Weather-5 °C', { timeout: 45_000 })
+  await picture(page, 'own-plan')
+})
+
+test('a trip between long names is saved with a short name, and a refusal shows on the plan', async ({ page, errors }) => {
+  const long = name => ({ ...places[name], label: `${places[name].label.replace(' (fake)', '')} lufthavn avgangshall og terminal (fake)` })
+  await before(page, [long('oslo'), long('lillehammer')])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('#head h1')).toHaveText(/Lillehammer/, { timeout: 45_000 })
+  const save = page.getByRole('button', { name: 'Save', exact: true })
+  await save.click()
+  await expect(save).toHaveAttribute('aria-pressed', 'true')
+  const name = (await (await page.request.get('/api/v1/saved', { headers: { Authorization: `Bearer ${CODE}` } })).json()).trips[0].name
+  expect(name.length).toBeLessThanOrEqual(60)
+  expect(name).toMatch(/^Oslo lufthavn.*… to Lillehammer lufthavn.*…$/)
+
+  // The server refuses, for example because 200 are saved already.
+  await save.click()
+  await expect(save).toHaveAttribute('aria-pressed', 'false')
+  await page.route('**/api/v1/saved/trips', route => route.fulfill({ status: 400, json: { code: 'BAD_REQUEST', message: 'There are 200 saved places and trips. Forget some first' } }))
+  await save.click()
+  const alert = page.getByRole('alert').filter({ hasText: 'Not saved' })
+  await expect(alert).toContainText('200 saved')
+  await expect(alert).toBeInViewport()
+  await expect(save).toHaveAttribute('aria-pressed', 'false')
+  await picture(page, 'not-saved')
+  // The browser writes the refusal in the console. Here it is wanted.
+  errors.splice(0, errors.length, ...errors.filter(error => !error.includes('/api/v1/saved/trips')))
 })

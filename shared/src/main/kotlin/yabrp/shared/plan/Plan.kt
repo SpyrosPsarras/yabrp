@@ -1,5 +1,7 @@
 package yabrp.shared.plan
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -20,6 +22,8 @@ data class Plan(
     /** The next best plans, best first. Their numbers are estimates. */
     val alternatives: List<PlanAlternative> = emptyList(),
     val weatherIncluded: Boolean = false,
+    /** Made with a month or typed weather, to try. Only a plan with the forecast is for a drive. */
+    val weatherToTry: Boolean = false,
     /** The roads, heights, weather and charger data to credit. */
     val sources: List<String> = emptyList(),
     /** For following the battery while driving. Null when there is no road through the stops. */
@@ -38,7 +42,13 @@ data class Plan(
     val turns: List<Turn> = emptyList(),
     /** The numbers of the roads, each from where it begins. */
     val roads: List<RoadNumber> = emptyList(),
+    /** Fixed speed cameras on the road that measure in its direction. Only with the server's setting, and where the law allows a warning. */
+    val cameras: List<SpeedCamera> = emptyList(),
 )
+
+/** A fixed speed camera at [lineM] metres along the drawn line of the plan. */
+@Serializable
+data class SpeedCamera(val lineM: Double, val lat: Double, val lon: Double)
 
 /** With [maxSpeedKmh] as the maximum speed of the preferences the whole trip is faster, because the car charges less. */
 @Serializable
@@ -122,6 +132,9 @@ data class PlanStop(
     val stayMinutes: Double? = null,
     /** Chargers a short walk from a stop of the user that the car could use during a stay, the best first. */
     val chargersNear: List<NearbyCharger> = emptyList(),
+    /** The user stops here to eat. Only the app knows it and marks its own plans, see `withMeals` there. The server never sends it. */
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val meal: Boolean = false,
 )
 
 /** A charger [metres] in a straight line from a stop of the user. */
@@ -169,10 +182,10 @@ data class PlanCharger(
 
 /**
  * The nearest place of one [kind] within a short walk, [metres] in a straight line. The kinds are "food", "toilets", "shop" and
- * "playground". A newer server can have more, so a text and not an enum.
+ * "playground". A newer server can have more, so a text and not an enum. An older one sends no position.
  */
 @Serializable
-data class Amenity(val kind: String, val metres: Int)
+data class Amenity(val kind: String, val metres: Int, val name: String? = null, val lat: Double? = null, val lon: Double? = null)
 
 /** What the source knew at [atMs] about [known] plugs. Those that are neither free nor broken are in use. */
 @Serializable

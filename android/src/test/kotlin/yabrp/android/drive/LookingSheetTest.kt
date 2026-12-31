@@ -81,7 +81,7 @@ class LookingSheetTest {
         goTo(20.0)
         // 300 m beside the road, where the turns stop: Driving then asks for a new road, as after a missed turn.
         goTo(20.2, eastKm = 0.3)
-        app.runOnUiThread { driving.live.reroute(PlanWhy.NO_TURNS) }
+        app.runOnUiThread { driving.live.reroute(PlanWhy.BESIDE_ROAD) }
         goTo(20.3, eastKm = 0.3, settled = false)
         app.waitForIdle()
         assertTrue("$state", state.looksForRoad)

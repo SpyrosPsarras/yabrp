@@ -3,15 +3,18 @@ package yabrp.server.chargers
 import yabrp.shared.geo.decodePolyline
 import yabrp.server.planner.LatLon
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
 
 /** Two points of the line in this many metres are enough to find every country that matters. */
 private const val EVERY_M = 2_000.0
 
 /**
- * Which country a place is in. The borders are from Natural Earth, public domain, right to about 2 km in Europe and 6 km elsewhere.
+ * Which country a place is in. The borders are from Natural Earth, public domain, mostly right to about 2 km in Europe and 6 km
+ * elsewhere. At Finland and Russia they are up to 5.5 km off (docs/speed-cameras.md).
  * borders.txt has a country code and an encoded polyline in hundredths of a degree on each line.
  */
 object Borders {
@@ -55,6 +58,14 @@ object Borders {
     }
 
     fun at(place: LatLon): String? = areas.find { place in it }?.country
+
+    /** The countries that are at most so many [metres] from the place, with its own. */
+    fun near(place: LatLon, metres: Double): Set<String> {
+        val lat = metres / METRES_PER_DEGREE
+        val lon = lat / cos(place.lat / 180 * PI).coerceAtLeast(0.01)
+        return areas.filter { place.lat in it.south - lat..it.north + lat && place.lon in it.west - lon..it.east + lon && (place in it || distance(place, it.points) <= metres) }
+            .mapTo(mutableSetOf()) { it.country }
+    }
 
     data class Box(val south: Double, val west: Double, val north: Double, val east: Double)
 

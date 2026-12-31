@@ -3,10 +3,27 @@ name: Walks
 # The app on emulated phones, driven from outside as a person would, against a server with the made-up world. See tools/walks/README.md.
 on:
   workflow_dispatch:
+    inputs:
+      long:
+        description: Also the long walk of 40 minutes
+        type: boolean
+        default: false
+      jobs:
+        description: Only these walks, a JSON list such as ["climb-past"], in place of the usual ones
+        type: string
+        default: ""
+      from:
+        description: The tag or commit that the update walk starts from, when not the last version tag before this commit
+        type: string
+        default: ""
   pull_request:
     types: [labeled, opened, reopened, synchronize]
-  # For image.yml, before a release
+  # For image.yml, before a release, with the long walk
   workflow_call:
+    inputs:
+      long:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +42,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # main and the tags, for the app that users have now
+          # The tags, for the app that users have now
           fetch-depth: 0
       - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -34,8 +51,10 @@ jobs:
           java-version: "21"
           cache: gradle
       - id: old
-        run: echo "commit=$(tools/walks/last-release)" >> "$GITHUB_OUTPUT"
-      # The app that users have now (main) and the debug key that signed it. An update needs the same key.
+        env:
+          FROM: ${{ inputs.from }}
+        run: echo "commit=$(if [ -n "$FROM" ]; then git rev-parse "$FROM^{commit}"; else tools/walks/last-release; fi)" >> "$GITHUB_OUTPUT"
+      # The app that users have now (the last version tag) and the debug key that signed it. An update needs the same key.
       - id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -68,12 +87,12 @@ jobs:
   walk:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.job == 'long' && 55 || (matrix.job == 'charge-tap' || startsWith(matrix.job, 'climb-past')) && 35 || 25 }}
     strategy:
       fail-fast: false
       matrix:
         # A small real phone: 720x1600 at density 320 is 360 x 800 dp.
-        job: [update, drive, big, slow, blind, demo, interrupt]
+        job: ${{ fromJSON(inputs.jobs || inputs.long && '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "leave", "climb", "long"]' || '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "leave", "climb"]') }}
         size: [720x1600]
         density: [320]
         include:
@@ -106,7 +125,7 @@ jobs:
           path: walk-build
       - run: |
           tar -xf walk-build/server.tar -C walk-build
-          python3 -m pip install --quiet --user --break-system-packages pillow==11.3.0 imageio-ffmpeg==0.7.0
+          for try in 1 2 3; do python3 -m pip install --quiet --user --break-system-packages pillow==11.3.0 imageio-ffmpeg==0.7.0 && break; sleep 10; done
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

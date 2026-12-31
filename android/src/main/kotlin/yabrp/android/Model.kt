@@ -1,6 +1,7 @@
 package yabrp.android
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +26,9 @@ import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.nearest
+import yabrp.shared.plan.Amenity
 import yabrp.shared.plan.ChargeNear
+import yabrp.shared.plan.FixedWeather
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.car.CarSettings
 import yabrp.shared.car.CarValues
@@ -69,6 +72,8 @@ data class Place(
     val googleMs: Long? = null,
     /** The short link that it came from, to look it up again. A long one holds the position itself, so it may not stay. */
     val link: String? = null,
+    /** To eat there. */
+    val meal: Boolean = false,
 ) {
     /** The position had to go, and there is no new one yet. This is not the position of the phone. */
     val lost get() = lat == null && googleMs != null
@@ -95,6 +100,9 @@ data class StopWish(
 
 /** The plain road between the places of the trip, before there is a plan. */
 data class Road(val asked: RoadRequest, val line: List<Pair<Double, Double>>, val metres: Double, val minutes: Double, val others: List<OtherRoad> = emptyList())
+
+/** What the car shows while a plan is on its way (Google's rule DR-3): the plain road, then where the first charge may be. */
+data class Early(val line: List<Pair<Double, Double>>, val metres: Double, val minutes: Double, /** An estimate. Null while unknown. */ val charger: FoundCharger? = null, val noCharge: Boolean = false)
 
 /** A list of chargers: along the road of the plan, or near a place. */
 data class Finder(
@@ -139,8 +147,14 @@ data class Load(val name: String, val extraPercent: Int, val maxKmh: Int? = null
 /** The first numbers are guesses for the user to change. 80 km/h is the limit with a trailer in Norway. */
 val LOADS = listOf(Load("Roof box", 15), Load("Trailer", 50, 80))
 
+/** So many cars stay at the top of the list. */
+private const val MOST_USED = 4
+
 /** A maximum speed for the way to [goal] only. With another destination it does not count any more. */
 data class TripSpeed(val goal: Place?, val kmh: Int)
+
+/** A month or typed weather, to try on the way to [goal] only. A new trip and a drive have the forecast. */
+data class TripWeather(val goal: Place?, val fixed: FixedWeather? = null, val month: Int? = null)
 
 /** What a plan was made from. */
 data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?, val car: CarValues = CarValues())
@@ -160,6 +174,8 @@ data class AppState(
     val mapKey: MapKey = MapKey.NONE,
     val vehicles: List<VehicleSummary> = emptyList(),
     val vehicle: VehicleSummary? = null,
+    /** The IDs of the cars that were chosen, the last one first. */
+    val usedCars: List<String> = emptyList(),
     /** The consumption and battery of [vehicle], as the user set them or the drives taught them. */
     val car: CarSettings = CarSettings(),
     /** From, stops, to. Null is not chosen yet. */
@@ -204,6 +220,8 @@ data class AppState(
     val northUp: Boolean = false,
     /** A drive replans without asking the driver. Off by default. */
     val autoReplan: Boolean = false,
+    /** A sign and a sound before a fixed speed camera. Off by default, and the server sends only those where the law allows it. */
+    val speedCameras: Boolean = false,
     /** The server does not take the access code any more. */
     val codeRefused: Boolean = false,
     /** Home, Work and bookmarks by their names. */
@@ -212,7 +230,12 @@ data class AppState(
     /** The names of the excluded chargers by their IDs. */
     val excluded: Map<String, String> = emptyMap(),
     val road: Road? = null,
+    /** Only while a plan for the car is on its way. */
+    val early: Early? = null,
     val tripSpeed: TripSpeed? = null,
+    val tripWeather: TripWeather? = null,
+    /** Saved places and trips that the server refused, by savedKey, with the reason. They are on this phone only. */
+    val onlyHere: Map<String, String> = emptyMap(),
     val loads: List<Load> = LOADS,
     /** The name of the load that is on now. */
     val loaded: String? = null,
@@ -240,7 +263,11 @@ data class AppState(
     val tripKmh get() = tripSpeed?.takeIf { it.goal == stops.lastOrNull() }?.kmh
 
     /** The settings, and no faster than the load and this trip allow. */
-    val wishes get() = listOfNotNull(load?.maxKmh, tripKmh).minOrNull()?.toDouble()?.let { most -> preferences.copy(maxSpeedKmh = minOf(preferences.maxSpeedKmh ?: most, most)) } ?: preferences
+    val wishes get() = (listOfNotNull(load?.maxKmh, tripKmh).minOrNull()?.toDouble()?.let { most -> preferences.copy(maxSpeedKmh = minOf(preferences.maxSpeedKmh ?: most, most)) } ?: preferences)
+        .copy(weather = weatherWish?.fixed, month = weatherWish?.month)
+
+    /** The weather to try on this trip. Null is the forecast. */
+    val weatherWish get() = tripWeather?.takeIf { it.goal == stops.lastOrNull() }
 
     /** The trip or a setting is not the one of the plan any more. */
     val changed: Boolean get() {
@@ -379,7 +406,7 @@ class Model(
 
     fun client() = store["token"].orEmpty().let { code ->
         // An answer to an old code says nothing about the new one.
-        YabrpClient(store["server"].orEmpty(), code) { refused -> if (code == store["token"].orEmpty()) set { if (codeRefused == refused) this else copy(codeRefused = refused) } }
+        YabrpClient(store["server"].orEmpty(), code, { refused -> if (code == store["token"].orEmpty()) set { if (codeRefused == refused) this else copy(codeRefused = refused) } }) { state.value.status }
     }
 
     /** What the user typed once is there again. */
@@ -404,10 +431,10 @@ class Model(
         if (saved != null && now() - saved.atMs > KEEP_MS) store["plan"] = null
         val plan = saved?.response?.takeIf { store["plan"] != null }
         val state = AppState(
-            screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle),
-            preferences = read<Preferences>("preferences") ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
-            places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
-            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, autoReplan = store["auto replan"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
+            screen = if (vehicle == null) Screen.CAR else Screen.HOME, server = server, connected = true, mapKey = useKey(store["key"]), vehicle = vehicle, car = savedCar(vehicle), usedCars = read<List<String>>("cars used") ?: listOfNotNull(vehicle?.id),
+            preferences = read<Preferences>("preferences")?.copy(weather = null, month = null) ?: Preferences(), networks = read<Set<String>>("networks").orEmpty(), recent = recent().map { it.place },
+            onlyHere = read<SavedJoin>(JOIN)?.refused.orEmpty(), places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
+            loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, autoReplan = store["auto replan"] != null, speedCameras = store["speed cameras"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
         return if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }
     }
@@ -463,7 +490,7 @@ class Model(
     /** One thing at a time: a new one replaces the one that runs. */
     private fun work(label: String, hint: String? = null, block: suspend () -> Unit) {
         job?.cancel()
-        set { copy(busy = label, waitHint = hint, error = null, notice = null) }
+        set { copy(busy = label, waitHint = hint, error = null, notice = null, early = null) }
         job = scope.launch {
             try {
                 block()
@@ -512,6 +539,7 @@ class Model(
                 val status = client().status()
                 store["key"] = status.androidKey
                 set { copy(status = status, mapKey = useKey(status.androidKey), error = null) }
+                joinSaved()
                 syncCar()
                 findLost()
             } catch (e: ServerException) {
@@ -542,6 +570,7 @@ class Model(
         store["key"] = status.androidKey
         if (vehicle == null) store["vehicle"] = null
         set { copy(screen = Screen.CAR, server = url, connected = true, codeRefused = false, status = status, mapKey = useKey(status.androidKey), vehicles = vehicles, vehicle = vehicle) }
+        joinSaved()
     }
 
     fun setLook(look: Look) {
@@ -570,8 +599,10 @@ class Model(
 
     fun chooseCar(vehicle: VehicleSummary) {
         store["vehicle"] = json.encodeToString(vehicle)
+        val used = (listOf(vehicle.id) + state.value.usedCars).distinct().take(MOST_USED)
+        store["cars used"] = json.encodeToString(used)
         // In the settings, the user stays where they are.
-        set { copy(screen = if (screen == Screen.CAR) Screen.HOME else screen, vehicle = vehicle, car = savedCar(vehicle), error = null) }
+        set { copy(screen = if (screen == Screen.CAR) Screen.HOME else screen, vehicle = vehicle, car = savedCar(vehicle), usedCars = used, error = null) }
         syncCar()
         waitingShare?.let { waitingShare = null; share(it) }
     }
@@ -692,17 +723,18 @@ class Model(
     }
 
     /** Goes there from here, with one tap in the car. */
-    fun planTo(place: Place) = planTrip(listOf(HERE, place))
+    fun planTo(place: Place, early: Boolean = false) = planTrip(listOf(HERE, place), early)
 
-    fun planTrip(stops: List<Place?>) {
+    /** [early]: for the car, which shows the road and a first charger before the plan is there. */
+    fun planTrip(stops: List<Place?>, early: Boolean = false) {
         stops.firstOrNull { it?.lost == true }?.let { lost ->
             return set { copy(stops = stops, screen = Screen.FORM, error = "yabrp had to forget the position of ${lost.label}, because one from Google may stay for 29 days only. Search for it again.") }
         }
         set { copy(stops = stops, leaveAt = null, shown = 0, screen = Screen.FORM) }
-        plan()
+        plan(early)
     }
 
-    fun plan() {
+    fun plan(early: Boolean = false) {
         val now = state.value
         val vehicle = now.vehicle ?: return
         if (!now.canPlan) return
@@ -719,8 +751,31 @@ class Model(
                     wish.arrive?.toDouble(), wish.chargeTo?.toDouble(), wish.leaveAt?.let(Instant::fromEpochMilliseconds), wish.stay?.toDouble(), wish.chargeNear,
                 )
             }
-            show(now, planned(PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues)))
+            val request = PlanRequest(stops, now.battery.toDouble(), vehicle.id, departure(now), now.wishes.run { if (now.stops.last()?.charger != null) lowest() else this }, now.carValues)
+            coroutineScope {
+                // A road costs money with Google.
+                val ahead = if (early && now.status?.sources.let { it != null && it != "google" }) launch { lookAhead(request, vehicle) } else null
+                show(now, planned(request))
+                ahead?.cancel()
+            }
         }
+    }
+
+    /** Quiet, as [loadRoad]: without it the car only has the seconds. The chargers are asked for only as far as the battery lasts. */
+    private suspend fun lookAhead(request: PlanRequest, vehicle: VehicleSummary) {
+        val wishes = request.preferences
+        val road = try {
+            client().road(RoadRequest(request.stops.map { Position(it.lat, it.lon) }, wishes.avoidTolls, wishes.avoidHighways, wishes.avoidFerries))
+        } catch (_: ServerException) { return }
+        val line = decodePolyline(road.polyline)
+        set { copy(early = Early(line, road.distanceM, road.minutes)) }
+        val reach = reachM(request.startBatteryPercent, wishes.minArrivalChargerPercent, request.car, vehicle.facts) ?: return
+        if ((reachM(request.startBatteryPercent, wishes.minArrivalDestinationPercent, request.car, vehicle.facts) ?: 0.0) >= road.distanceM) return set { copy(early = early?.copy(noCharge = true)) }
+        val found = try {
+            client().chargers(ChargerSearch(vehicle.id, encodePolyline(spaced(line.part(0.0, reach), 200.0).map { it.latLon }), minKw = maxOf(wishes.minChargerKw, FAST_KW)))
+        } catch (_: ServerException) { return }
+        val allowed = found.filter { it.charger.id !in wishes.excludedChargers && it.charger.network !in wishes.avoidedNetworks }
+        set { copy(early = early?.copy(charger = firstCharger(allowed, reach))) }
     }
 
     /** Who drives to a charger may have less left than the usual minimum. The road to it must not fail because of that. */
@@ -772,7 +827,10 @@ class Model(
     /** A time that has passed means now. */
     private fun departure(state: AppState) = state.leaveAt?.takeIf { it > now() }?.let(Instant::fromEpochMilliseconds)
 
-    private fun show(asked: AppState, response: PlanResponse) {
+    private fun show(asked: AppState, answer: PlanResponse) {
+        // The places between start and destination without a charger are the stops of the plan, in their order.
+        val mine = asked.stops.drop(1).dropLast(1).filterNotNull().filter { it.charger == null }
+        val response = answer.withMeals(keys(mine.map { it.label }).filterIndexed { i, _ -> mine[i].meal }.toSet())
         val start = departure(asked)?.toEpochMilliseconds() ?: now()
         if (response.plan.status == PlanStatus.OK) write("plan", SavedPlan(now(), response, start, asked.stops))
         remember((listOf(response.plan.stops) + response.plan.alternatives.map { it.stops }).flatten().mapNotNull { it.charger?.network })
@@ -801,6 +859,14 @@ class Model(
             new.wish.empty && stop.kind == StopKind.CHARGER -> copy(stops = stops.filterIndexed { i, _ -> i != at })
             else -> copy(stops = stops.mapIndexed { i, old -> if (i == at) new else old })
         }
+    }
+
+    /** A stop of its own at the place to eat beside the charger of stop [index], for [minutes]. The car charges at that charger meanwhile. */
+    fun eatNear(index: Int, food: Amenity, minutes: Int) = set {
+        val charger = shownStops.getOrNull(index)?.charger ?: return@set this
+        val place = Place(food.name ?: "Food", food.lat ?: return@set this, food.lon, wish = StopWish(stay = minutes, chargeNear = ChargeNear(charger.id, charger.plug)), meal = true)
+        val at = placeOf(index)
+        copy(stops = stops.toMutableList().apply { if (at != null) set(at, place) else add(slot(index), place) })
     }
 
     /** The same for the place [at] of the trip, before there is a plan. */
@@ -941,23 +1007,86 @@ class Model(
     fun savePlace(name: String, place: Place) {
         set { copy(places = places + (name to place.copy(wish = StopWish()))) }
         write("places", state.value.places)
+        changedSaved("places", name)
     }
 
     fun forgetPlace(name: String) {
         set { copy(places = places - name) }
         write("places", state.value.places)
+        changedSaved("places", name)
     }
 
     fun saveTrip() {
         val now = state.value
-        val name = "${now.stops.first()?.label?.substringBefore(',')} to ${now.stops.last()?.label?.substringBefore(',')}"
+        val name = "${cut(now.stops.first()?.label?.substringBefore(',').orEmpty(), 28)} to ${cut(now.stops.last()?.label?.substringBefore(',').orEmpty(), 28)}"
         set { copy(trips = listOf(SavedTrip(name, stops)) + trips.filter { it.name != name }) }
         write("trips", state.value.trips)
+        changedSaved("trips", name)
+    }
+
+    /** It waits for the next join with the server, which is now when the server can. */
+    private fun changedSaved(kind: String, name: String) {
+        val join = read<SavedJoin>(JOIN) ?: SavedJoin()
+        val key = savedKey(kind, name)
+        write(JOIN, join.copy(waiting = join.waiting + key, raw = join.raw - key, refused = join.refused - key))
+        set { copy(onlyHere = onlyHere - key) }
+        touched += key
+        joinSaved()
+    }
+
+    private var joining = false
+
+    /** Saved entries that changed during a join. They wait for the next one. */
+    private val touched = mutableSetOf<String>()
+
+    /**
+     * Brings the saved places and trips together with the server's, by the rules of SavedRules: only when one side changed, which the head
+     * of the status tells. An older server keeps none, and a call that fails leaves everything on the phone for the next time.
+     */
+    fun joinSaved() {
+        val head = state.value.status?.savedHead ?: return
+        if (joining) return
+        val old = read<SavedJoin>(JOIN) ?: SavedJoin()
+        if (old.head == head && old.waiting.isEmpty()) return
+        joining = true
+        scope.launch {
+            var ask = emptySet<String>()
+            // The second round sends what the server asks for, at most once.
+            for (round in 1..2) {
+                touched.clear()
+                val join = read<SavedJoin>(JOIN) ?: SavedJoin()
+                val sync = outgoing(state.value, join, ask)
+                val reply = try {
+                    client().syncSaved(sync)
+                } catch (_: ServerException) {
+                    break
+                }
+                val (merged, next) = taking(state.value, read<SavedJoin>(JOIN) ?: join, reply, sync, touched.toSet())
+                set { copy(places = merged.places, trips = merged.trips, onlyHere = next.refused, status = status?.copy(savedHead = reply.head)) }
+                write("places", state.value.places)
+                write("trips", state.value.trips)
+                write(JOIN, next)
+                ask = reply.ask.map { savedKey(it.kind, it.name) }.toSet()
+                if (ask.isEmpty()) break
+            }
+            joining = false
+            forgetOld()
+            if (touched.isNotEmpty()) joinSaved()
+        }
     }
 
     /** Plans this trip again with a maximum speed, or without one. The settings stay. */
     fun tripSpeed(kmh: Int?) {
         set { copy(tripSpeed = kmh?.let { TripSpeed(stops.lastOrNull(), it) }) }
+        plan()
+    }
+
+    /** Weather to try on this trip. Both null is the forecast. */
+    fun tripWeather(fixed: FixedWeather?, month: Int?) = set { copy(tripWeather = if (fixed == null && month == null) null else TripWeather(stops.lastOrNull(), fixed, month)) }
+
+    /** The plan on the screen is for trying. A drive needs it with the forecast. */
+    fun planWithForecast() {
+        tripWeather(null, null)
         plan()
     }
 
@@ -990,6 +1119,7 @@ class Model(
     fun forgetTrip(name: String) {
         set { copy(trips = trips.filter { it.name != name }) }
         write("trips", state.value.trips)
+        changedSaved("trips", name)
     }
 
     /** Lost positions are looked up when the server answers. Until then the trip has a gap, and Plan asks for the place. */
@@ -1002,6 +1132,11 @@ class Model(
     fun setAutoReplan(on: Boolean) {
         store["auto replan"] = "yes".takeIf { on }
         set { copy(autoReplan = on) }
+    }
+
+    fun setSpeedCameras(on: Boolean) {
+        store["speed cameras"] = "yes".takeIf { on }
+        set { copy(speedCameras = on) }
     }
 
     fun setNorthUp(on: Boolean) {
@@ -1109,7 +1244,9 @@ class Model(
     private companion object {
         const val TELL_MS = 3_000L
         const val SLOW = "A new long trip can take a minute or two."
+        const val FAST_KW = 50.0
         const val KEEP_MS = 29 * 86_400_000L
+        const val JOIN = "saved join"
         const val ALONG_M = 3_000.0
         const val MOST_DRIVES = 150
         const val LOWEST = 3.0

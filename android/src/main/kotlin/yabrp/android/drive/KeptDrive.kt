@@ -1,11 +1,13 @@
 package yabrp.android.drive
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import yabrp.android.json
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.Position
 import yabrp.shared.api.StopVisit
+import yabrp.shared.live.PassedChargers
 import yabrp.shared.plan.Correction
 import java.io.File
 import java.util.logging.Logger
@@ -25,11 +27,13 @@ data class KeptDrive(
     /** Only what was known. A stop that is missing becomes unsure, never charged. */
     val visits: Map<Int, StopVisit> = emptyMap(),
     val correction: Correction? = null,
-    /** The battery that the driver typed, while no value of the car came after it. */
-    val typed: LiveSample? = null,
+    /** The last battery value, of the car or typed, with its time and place. */
+    @SerialName("typed") val battery: LiveSample? = null,
     /** The stops that Google Maps leads to. */
     val handed: List<Position>? = null,
     val record: DriveRecord? = null,
+    /** The chargers that the car has driven past. */
+    val passedChargers: Map<String, PassedChargers.Step> = emptyMap(),
 )
 
 /** The running drive in two files beside the outbox, each written as [replaceWith] does. */

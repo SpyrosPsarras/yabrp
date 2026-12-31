@@ -1,0 +1,777 @@
+[
+ {
+  "make": "Volkswagen",
+  "model": "ID.3",
+  "version": "Pure",
+  "firstYear": 2021,
+  "lastYear": 2022,
+  "usableKwh": 45,
+  "grossKwh": 47.9,
+  "acKw": 7.2,
+  "dcKw": 50,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 110,
+  "massKg": 1781,
+  "wltpKm": 349,
+  "wltpWhPerKm": 150,
+  "rdw": "ID.3 PURE 110 KW, 449 cars",
+  "estimates": [
+   "grossKwh"
+  ],
+  "links": {
+   "usableKwh": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-id3-a-new-era-begins-5327/three-battery-sizes-at-series-production-launch-5334",
+   "dcKw": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-id3-a-new-era-begins-5327/three-battery-sizes-at-series-production-launch-5334",
+   "acKw": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-id3-a-new-era-begins-5327/three-battery-sizes-at-series-production-launch-5334",
+   "plugs": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-new-id3-6240/battery-and-charging-options-6247"
+  },
+  "note": "The maker names only the usable battery. 100 kW was an option."
+ },
+ {
+  "make": "Volkswagen",
+  "model": "ID.3",
+  "version": "Pro",
+  "firstYear": 2020,
+  "lastYear": 2022,
+  "usableKwh": 58,
+  "grossKwh": 61.7,
+  "acKw": 11,
+  "dcKw": 100,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 150,
+  "massKg": 1794,
+  "wltpKm": 420,
+  "wltpWhPerKm": 156,
+  "rdw": "ID.3 PRO 150 KW, 12435 cars",
+  "estimates": [
+   "grossKwh"
+  ],
+  "links": {
+   "usableKwh": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-id3-a-new-era-begins-5327/three-battery-sizes-at-series-production-launch-5334",
+   "dcKw": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/press-releases/long-range-and-rapid-charging-the-battery-system-is-at-the-heart-of-the-volkswagen-id3-id4-and-id4-gtx-7130",
+   "acKw": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/press-releases/long-range-and-rapid-charging-the-battery-system-is-at-the-heart-of-the-volkswagen-id3-id4-and-id4-gtx-7130",
+   "plugs": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-new-id3-6240/battery-and-charging-options-6247"
+  },
+  "note": "The maker names only the usable battery."
+ },
+ {
+  "make": "Volkswagen",
+  "model": "ID.3",
+  "version": "Pro S",
+  "firstYear": 2021,
+  "lastYear": 2022,
+  "usableKwh": 77,
+  "grossKwh": 81.9,
+  "acKw": 11,
+  "dcKw": 125,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 150,
+  "massKg": 1928,
+  "wltpKm": 551,
+  "wltpWhPerKm": 159,
+  "rdw": "ID.3 PRO S 150 KW, 480 cars",
+  "estimates": [
+   "grossKwh"
+  ],
+  "links": {
+   "usableKwh": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-id3-a-new-era-begins-5327/three-battery-sizes-at-series-production-launch-5334",
+   "dcKw": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-id3-a-new-era-begins-5327/three-battery-sizes-at-series-production-launch-5334",
+   "acKw": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-id3-a-new-era-begins-5327/three-battery-sizes-at-series-production-launch-5334",
+   "plugs": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-new-id3-6240/battery-and-charging-options-6247"
+  },
+  "note": "The maker names only the usable battery."
+ },
+ {
+  "make": "Volkswagen",
+  "model": "ID.4",
+  "version": "Pure",
+  "firstYear": 2021,
+  "lastYear": 2022,
+  "usableKwh": 52,
+  "grossKwh": 55.3,
+  "acKw": 7.2,
+  "dcKw": 50,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 109,
+  "massKg": 1968,
+  "wltpKm": 343,
+  "wltpWhPerKm": 169,
+  "rdw": "ID.4 PURE 109 KW, 691 cars",
+  "estimates": [
+   "acKw",
+   "grossKwh"
+  ],
+  "links": {
+   "usableKwh": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/press-releases/long-range-and-rapid-charging-the-battery-system-is-at-the-heart-of-the-volkswagen-id3-id4-and-id4-gtx-7130",
+   "dcKw": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/press-releases/long-range-and-rapid-charging-the-battery-system-is-at-the-heart-of-the-volkswagen-id3-id4-and-id4-gtx-7130",
+   "plugs": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-id4-from-volkswagen-15712/battery-and-charging-options-15721"
+  },
+  "note": "The maker names only the usable battery. 100 kW was an option. The maker says up to 11 kW at home, depending on the battery, so the power of the ID.3 with the small battery stands here."
+ },
+ {
+  "make": "Volkswagen",
+  "model": "ID.4",
+  "version": "Pro",
+  "firstYear": 2020,
+  "lastYear": 2022,
+  "usableKwh": 77,
+  "grossKwh": 81.9,
+  "acKw": 11,
+  "dcKw": 125,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 150,
+  "massKg": 2123,
+  "wltpKm": 501,
+  "wltpWhPerKm": 177,
+  "rdw": "ID.4 PRO 150 KW, 9132 cars",
+  "estimates": [
+   "grossKwh"
+  ],
+  "links": {
+   "usableKwh": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/press-releases/long-range-and-rapid-charging-the-battery-system-is-at-the-heart-of-the-volkswagen-id3-id4-and-id4-gtx-7130",
+   "dcKw": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/press-releases/long-range-and-rapid-charging-the-battery-system-is-at-the-heart-of-the-volkswagen-id3-id4-and-id4-gtx-7130",
+   "acKw": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/press-releases/long-range-and-rapid-charging-the-battery-system-is-at-the-heart-of-the-volkswagen-id3-id4-and-id4-gtx-7130",
+   "plugs": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-id4-from-volkswagen-15712/battery-and-charging-options-15721"
+  },
+  "note": "The maker names only the usable battery."
+ },
+ {
+  "make": "Volkswagen",
+  "model": "ID.4",
+  "version": "GTX",
+  "firstYear": 2021,
+  "lastYear": 2022,
+  "usableKwh": 77,
+  "grossKwh": 81.9,
+  "acKw": 11,
+  "dcKw": 125,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 220,
+  "massKg": 2224,
+  "wltpKm": 476,
+  "wltpWhPerKm": 185,
+  "rdw": "ID.4 GTX 220 KW, 288 cars",
+  "estimates": [
+   "grossKwh"
+  ],
+  "links": {
+   "usableKwh": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/press-releases/long-range-and-rapid-charging-the-battery-system-is-at-the-heart-of-the-volkswagen-id3-id4-and-id4-gtx-7130",
+   "dcKw": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/press-releases/long-range-and-rapid-charging-the-battery-system-is-at-the-heart-of-the-volkswagen-id3-id4-and-id4-gtx-7130",
+   "acKw": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/press-releases/long-range-and-rapid-charging-the-battery-system-is-at-the-heart-of-the-volkswagen-id3-id4-and-id4-gtx-7130",
+   "plugs": "https://web.archive.org/web/2022/https://www.volkswagen-newsroom.com/en/the-id4-from-volkswagen-15712/battery-and-charging-options-15721"
+  },
+  "note": "The maker names only the usable battery."
+ },
+ {
+  "make": "Škoda",
+  "model": "Enyaq iV",
+  "version": "60",
+  "firstYear": 2020,
+  "lastYear": 2022,
+  "usableKwh": 58,
+  "grossKwh": 62,
+  "acKw": 11,
+  "dcKw": 100,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 132,
+  "massKg": 1992,
+  "wltpKm": 407,
+  "wltpWhPerKm": 159,
+  "rdw": "ENYAQ 60, 5662 cars",
+  "estimates": [],
+  "links": {
+   "usableKwh": "https://cdn.skoda-storyboard.com/2020/09/02_Press_kit_SKODA_ENYAQ_iV_WP_electric_powertrain.pdf",
+   "grossKwh": "https://cdn.skoda-storyboard.com/2020/09/02_Press_kit_SKODA_ENYAQ_iV_WP_electric_powertrain.pdf",
+   "acKw": "https://cdn.skoda-storyboard.com/2021/03/SKODA_ENYAQ_iV_Charging.pdf",
+   "dcKw": "https://cdn.skoda-storyboard.com/2021/03/SKODA_ENYAQ_iV_Charging.pdf",
+   "plugs": "https://www.skoda-storyboard.com/en/press-releases/skoda-enyaq-iv-familys-range-and-comfort-enhanced-thanks-to-new-software/"
+  },
+  "note": "The table of the maker says that 50 and 100 kW are available, not which one is standard."
+ },
+ {
+  "make": "Škoda",
+  "model": "Enyaq iV",
+  "version": "80",
+  "firstYear": 2020,
+  "lastYear": 2022,
+  "usableKwh": 77,
+  "grossKwh": 82,
+  "acKw": 11,
+  "dcKw": 125,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 150,
+  "massKg": 2149,
+  "wltpKm": 525,
+  "wltpWhPerKm": 169,
+  "rdw": "ENYAQ 80, 6053 cars",
+  "estimates": [],
+  "links": {
+   "usableKwh": "https://cdn.skoda-storyboard.com/2020/09/02_Press_kit_SKODA_ENYAQ_iV_WP_electric_powertrain.pdf",
+   "grossKwh": "https://cdn.skoda-storyboard.com/2020/09/02_Press_kit_SKODA_ENYAQ_iV_WP_electric_powertrain.pdf",
+   "acKw": "https://cdn.skoda-storyboard.com/2021/03/SKODA_ENYAQ_iV_Charging.pdf",
+   "dcKw": "https://cdn.skoda-storyboard.com/2021/03/SKODA_ENYAQ_iV_Charging.pdf",
+   "plugs": "https://www.skoda-storyboard.com/en/press-releases/skoda-enyaq-iv-familys-range-and-comfort-enhanced-thanks-to-new-software/"
+  },
+  "note": "The table of the maker says that 50, 100 and 125 kW are available, not which one is standard."
+ },
+ {
+  "make": "Škoda",
+  "model": "Enyaq iV",
+  "version": "80x",
+  "firstYear": 2021,
+  "lastYear": 2022,
+  "usableKwh": 77,
+  "grossKwh": 82,
+  "acKw": 11,
+  "dcKw": 125,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 195,
+  "massKg": 2193,
+  "wltpKm": 490,
+  "wltpWhPerKm": 179,
+  "rdw": "ENYAQ 80X, 76 cars",
+  "estimates": [],
+  "links": {
+   "usableKwh": "https://cdn.skoda-storyboard.com/2020/09/02_Press_kit_SKODA_ENYAQ_iV_WP_electric_powertrain.pdf",
+   "grossKwh": "https://cdn.skoda-storyboard.com/2020/09/02_Press_kit_SKODA_ENYAQ_iV_WP_electric_powertrain.pdf",
+   "acKw": "https://cdn.skoda-storyboard.com/2021/03/SKODA_ENYAQ_iV_Charging.pdf",
+   "dcKw": "https://cdn.skoda-storyboard.com/2021/03/SKODA_ENYAQ_iV_Charging.pdf",
+   "plugs": "https://www.skoda-storyboard.com/en/press-releases/skoda-enyaq-iv-familys-range-and-comfort-enhanced-thanks-to-new-software/"
+  },
+  "note": "The table of the maker says that 50, 100 and 125 kW are available, not which one is standard."
+ },
+ {
+  "make": "Škoda",
+  "model": "Enyaq iV",
+  "version": "RS",
+  "firstYear": 2022,
+  "lastYear": 2022,
+  "usableKwh": 77,
+  "grossKwh": 82,
+  "acKw": 11,
+  "dcKw": 125,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 225,
+  "massKg": 2255,
+  "wltpKm": 507,
+  "wltpWhPerKm": 172,
+  "rdw": "ENYAQ RS, 143 cars",
+  "estimates": [],
+  "links": {
+   "usableKwh": "https://cdn.skoda-storyboard.com/2020/09/02_Press_kit_SKODA_ENYAQ_iV_WP_electric_powertrain.pdf",
+   "grossKwh": "https://cdn.skoda-storyboard.com/2020/09/02_Press_kit_SKODA_ENYAQ_iV_WP_electric_powertrain.pdf",
+   "acKw": "https://cdn.skoda-storyboard.com/2021/03/SKODA_ENYAQ_iV_Charging.pdf",
+   "dcKw": "https://cdn.skoda-storyboard.com/2021/03/SKODA_ENYAQ_iV_Charging.pdf",
+   "plugs": "https://www.skoda-storyboard.com/en/press-releases/skoda-enyaq-iv-familys-range-and-comfort-enhanced-thanks-to-new-software/"
+  },
+  "note": "The table of the maker says that 50, 100 and 125 kW are available, not which one is standard."
+ },
+ {
+  "make": "Volkswagen",
+  "model": "e-up!",
+  "version": "with CCS",
+  "firstYear": 2020,
+  "lastYear": 2023,
+  "usableKwh": 32.3,
+  "grossKwh": 36.8,
+  "acKw": 7.2,
+  "dcKw": 40,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 61,
+  "massKg": 1235,
+  "wltpKm": 257,
+  "wltpWhPerKm": 145,
+  "rdw": "UP!, 2205 cars",
+  "estimates": [],
+  "links": {
+   "usableKwh": "https://www.volkswagen-newsroom.com/en/the-e-up-taken-to-a-new-level-5583/the-battery-the-drive-system-and-the-charging-options-5587",
+   "grossKwh": "https://www.volkswagen-newsroom.com/en/the-e-up-taken-to-a-new-level-5583/the-battery-the-drive-system-and-the-charging-options-5587",
+   "acKw": "https://www.volkswagen-newsroom.com/en/the-e-up-taken-to-a-new-level-5583/the-battery-the-drive-system-and-the-charging-options-5587",
+   "dcKw": "https://www.volkswagen-newsroom.com/en/the-e-up-taken-to-a-new-level-5583/the-battery-the-drive-system-and-the-charging-options-5587",
+   "plugs": "https://www.volkswagen-newsroom.com/en/the-e-up-taken-to-a-new-level-5583/the-battery-the-drive-system-and-the-charging-options-5587"
+  },
+  "note": "CCS was an option. A car without it cannot charge fast.",
+  "id": "volkswagen-e-up-2020"
+ },
+ {
+  "make": "BMW",
+  "model": "i3",
+  "version": "120 Ah with CCS",
+  "firstYear": 2018,
+  "lastYear": 2022,
+  "usableKwh": 37.6,
+  "grossKwh": 42.2,
+  "acKw": 11,
+  "dcKw": 50,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 125,
+  "massKg": 1345,
+  "wltpKm": 296,
+  "wltpWhPerKm": 158,
+  "rdw": "I3, 3352 cars",
+  "estimates": [
+   "usableKwh"
+  ],
+  "links": {
+   "grossKwh": "https://www.press.bmwgroup.com/global/article/detail/T0284828EN/the-new-bmw-i3-120-ah-and-the-new-bmw-i3s-120-ah",
+   "acKw": "https://www.press.bmwgroup.com/global/article/detail/T0284828EN/the-new-bmw-i3-120-ah-and-the-new-bmw-i3s-120-ah",
+   "dcKw": "https://www.press.bmwgroup.com/global/article/detail/T0284828EN/the-new-bmw-i3-120-ah-and-the-new-bmw-i3s-120-ah",
+   "plugs": "https://www.press.bmwgroup.com/global/article/detail/T0143924EN/the-new-bmw-i3"
+  },
+  "note": "The maker names only the whole battery. The usable one is guessed as 89% of it, as the e-Golf has.",
+  "id": "bmw-i3-120-ah-2018"
+ },
+ {
+  "make": "BMW",
+  "model": "i3s",
+  "version": "120 Ah with CCS",
+  "firstYear": 2018,
+  "lastYear": 2022,
+  "usableKwh": 37.6,
+  "grossKwh": 42.2,
+  "acKw": 11,
+  "dcKw": 50,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 135,
+  "massKg": 1365,
+  "wltpKm": 280,
+  "wltpWhPerKm": 165,
+  "rdw": "I3S, 1459 cars",
+  "estimates": [
+   "usableKwh"
+  ],
+  "links": {
+   "grossKwh": "https://www.press.bmwgroup.com/global/article/detail/T0284828EN/the-new-bmw-i3-120-ah-and-the-new-bmw-i3s-120-ah",
+   "acKw": "https://www.press.bmwgroup.com/global/article/detail/T0284828EN/the-new-bmw-i3-120-ah-and-the-new-bmw-i3s-120-ah",
+   "dcKw": "https://www.press.bmwgroup.com/global/article/detail/T0284828EN/the-new-bmw-i3-120-ah-and-the-new-bmw-i3s-120-ah",
+   "plugs": "https://www.press.bmwgroup.com/global/article/detail/T0143924EN/the-new-bmw-i3"
+  },
+  "note": "The maker names only the whole battery. The usable one is guessed as 89% of it, as the e-Golf has.",
+  "id": "bmw-i3s-120-ah-2018"
+ },
+ {
+  "make": "Audi",
+  "model": "Q4 e-tron",
+  "version": "35",
+  "firstYear": 2021,
+  "lastYear": 2022,
+  "usableKwh": 51.5,
+  "grossKwh": 55,
+  "acKw": 7.2,
+  "dcKw": 100,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 125,
+  "massKg": 1965,
+  "wltpKm": 334,
+  "wltpWhPerKm": 175,
+  "rdw": "Q4 35 E-TRON, 1007 cars",
+  "estimates": [],
+  "links": {
+   "usableKwh": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "grossKwh": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "acKw": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "dcKw": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "plugs": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902"
+  }
+ },
+ {
+  "make": "Audi",
+  "model": "Q4 e-tron",
+  "version": "40",
+  "firstYear": 2021,
+  "lastYear": 2022,
+  "usableKwh": 76.6,
+  "grossKwh": 82,
+  "acKw": 11,
+  "dcKw": 125,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 150,
+  "massKg": 2125,
+  "wltpKm": 499,
+  "wltpWhPerKm": 178,
+  "rdw": "Q4 40 E-TRON, 3970 cars",
+  "estimates": [],
+  "links": {
+   "usableKwh": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "grossKwh": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "acKw": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "dcKw": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "plugs": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902"
+  }
+ },
+ {
+  "make": "Audi",
+  "model": "Q4 e-tron",
+  "version": "50 quattro",
+  "firstYear": 2021,
+  "lastYear": 2022,
+  "usableKwh": 76.6,
+  "grossKwh": 82,
+  "acKw": 11,
+  "dcKw": 125,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 220,
+  "massKg": 2210,
+  "wltpKm": 463,
+  "wltpWhPerKm": 190,
+  "rdw": "Q4 50 E-TRON, 257 cars",
+  "estimates": [],
+  "links": {
+   "usableKwh": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "grossKwh": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "acKw": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "dcKw": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "plugs": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902"
+  }
+ },
+ {
+  "make": "Audi",
+  "model": "e-tron",
+  "version": "55 quattro",
+  "firstYear": 2019,
+  "lastYear": 2022,
+  "usableKwh": 84.6,
+  "grossKwh": 95,
+  "acKw": 11,
+  "dcKw": 150,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 265,
+  "massKg": 2595,
+  "wltpKm": 398,
+  "wltpWhPerKm": 244,
+  "rdw": "E-TRON 55, 6540 cars",
+  "estimates": [
+   "usableKwh"
+  ],
+  "links": {
+   "grossKwh": "https://www.audi-technology-portal.de/en/download?file=2785",
+   "acKw": "https://www.audi-technology-portal.de/en/download?file=2785",
+   "dcKw": "https://www.audi-technology-portal.de/en/download?file=2785",
+   "plugs": "https://www.audi-technology-portal.de/en/download?file=2785"
+  },
+  "note": "The maker names only the whole battery. The usable one is guessed as 89% of it, as the e-Golf has."
+ },
+ {
+  "make": "Hyundai",
+  "model": "Kona Electric",
+  "version": "64 kWh",
+  "firstYear": 2018,
+  "lastYear": 2020,
+  "usableKwh": 64,
+  "grossKwh": 68.1,
+  "acKw": 7.2,
+  "dcKw": 57,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 150,
+  "massKg": 1760,
+  "wltpKm": 449,
+  "wltpWhPerKm": 154,
+  "rdw": "KONA, 3186 cars",
+  "estimates": [
+   "dcKw",
+   "grossKwh",
+   "usableKwh"
+  ],
+  "links": {
+   "acKw": "https://www.hyundai.news/newsroom/dam/uk/press-kits/20180828_kona_electric/Hyundai_Kona_Electric_-_Technical_data_and_specifications.pdf",
+   "plugs": "https://www.hyundai.news/newsroom/dam/uk/press-kits/20180828_kona_electric/Hyundai_Kona_Electric_-_Technical_data_and_specifications.pdf"
+  },
+  "note": "The maker gives one battery number and does not say whether it is the usable or the whole battery. It fits the usable one. The fast charging follows from the 54 minutes to 80% that the maker names, so it is a mean and the car can do more."
+ },
+ {
+  "make": "Hyundai",
+  "model": "IONIQ 5",
+  "version": "58 kWh",
+  "firstYear": 2021,
+  "lastYear": 2022,
+  "usableKwh": 58,
+  "grossKwh": 61.7,
+  "acKw": 10.5,
+  "dcKw": 135,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 125,
+  "massKg": 1905,
+  "wltpKm": 384,
+  "wltpWhPerKm": 167,
+  "rdw": "IONIQ5, 556 cars",
+  "estimates": [
+   "acKw",
+   "dcKw",
+   "grossKwh",
+   "usableKwh"
+  ],
+  "links": {
+   "plugs": "https://www.hyundai.news/eu/models/electrified/ioniq-5/press-kit/the-new-hyundai-ioniq-5.html"
+  },
+  "note": "The maker gives one battery number and does not say whether it is the usable or the whole battery. It fits the usable one. The charging power follows from the 18 minutes from 10 to 80% that the maker names, so it is a mean and the car can do more. The plug is the one of the Ionity stations that the maker names for it."
+ },
+ {
+  "make": "Hyundai",
+  "model": "IONIQ 5",
+  "version": "72.6 kWh",
+  "firstYear": 2021,
+  "lastYear": 2022,
+  "usableKwh": 72.6,
+  "grossKwh": 77.2,
+  "acKw": 10.5,
+  "dcKw": 169,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 160,
+  "massKg": 1985,
+  "wltpKm": 481,
+  "wltpWhPerKm": 168,
+  "rdw": "IONIQ5, 2360 cars",
+  "estimates": [
+   "acKw",
+   "dcKw",
+   "grossKwh",
+   "usableKwh"
+  ],
+  "links": {
+   "plugs": "https://www.hyundai.news/eu/models/electrified/ioniq-5/press-kit/the-new-hyundai-ioniq-5.html"
+  },
+  "note": "The maker gives one battery number and does not say whether it is the usable or the whole battery. It fits the usable one. The charging power follows from the 18 minutes from 10 to 80% that the maker names, so it is a mean and the car can do more. The plug is the one of the Ionity stations that the maker names for it."
+ },
+ {
+  "make": "Hyundai",
+  "model": "IONIQ 5",
+  "version": "AWD 72.6 kWh",
+  "firstYear": 2021,
+  "lastYear": 2022,
+  "usableKwh": 72.6,
+  "grossKwh": 77.2,
+  "acKw": 10.5,
+  "dcKw": 169,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 225,
+  "massKg": 2095,
+  "wltpKm": 430,
+  "wltpWhPerKm": 190,
+  "rdw": "IONIQ5, 532 cars",
+  "estimates": [
+   "acKw",
+   "dcKw",
+   "grossKwh",
+   "usableKwh"
+  ],
+  "links": {
+   "plugs": "https://www.hyundai.news/eu/models/electrified/ioniq-5/press-kit/the-new-hyundai-ioniq-5.html"
+  },
+  "note": "The maker gives one battery number and does not say whether it is the usable or the whole battery. It fits the usable one. The charging power follows from the 18 minutes from 10 to 80% that the maker names, so it is a mean and the car can do more. The plug is the one of the Ionity stations that the maker names for it."
+ },
+ {
+  "make": "Mercedes-Benz",
+  "model": "EQC",
+  "version": "400 4MATIC",
+  "firstYear": 2019,
+  "lastYear": 2023,
+  "usableKwh": 80,
+  "grossKwh": 85.1,
+  "acKw": 7.4,
+  "dcKw": 110,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 300,
+  "massKg": 2495,
+  "wltpKm": 403,
+  "wltpWhPerKm": 231,
+  "rdw": "EQC 400 4MATIC, 1855 cars",
+  "estimates": [
+   "grossKwh",
+   "usableKwh"
+  ],
+  "links": {
+   "acKw": "https://bluesky-cogcms.cdn.imgeng.in/media/18594/eqc-brochure.pdf",
+   "dcKw": "https://bluesky-cogcms.cdn.imgeng.in/media/18594/eqc-brochure.pdf",
+   "plugs": "https://bluesky-cogcms.cdn.imgeng.in/media/18594/eqc-brochure.pdf"
+  },
+  "note": "The maker gives one battery number and does not say whether it is the usable or the whole battery. It fits the usable one. Later cars charge faster at home."
+ },
+ {
+  "make": "MG Motor",
+  "model": "ZS EV",
+  "version": "51 kWh",
+  "firstYear": 2022,
+  "lastYear": 2023,
+  "usableKwh": 45.5,
+  "grossKwh": 51.1,
+  "acKw": 7,
+  "dcKw": 53,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 130,
+  "massKg": 1685,
+  "wltpKm": 320,
+  "wltpWhPerKm": 173,
+  "rdw": "MG ZS EV, 1177 cars",
+  "estimates": [
+   "acKw",
+   "dcKw",
+   "usableKwh"
+  ],
+  "links": {
+   "grossKwh": "https://motorlib.carsireland.ie/brand-dealers/mg/brochure/MG-ZS-EV-LR-Brochure.pdf",
+   "plugs": "https://motorlib.carsireland.ie/brand-dealers/mg/brochure/MG-ZS-EV-LR-Brochure.pdf"
+  },
+  "note": "The maker names only the whole battery. The usable one is guessed as 89% of it, as the e-Golf has. The fast charging follows from the time from 10 to 80% that the maker names, so it is a mean and the car can do more."
+ },
+ {
+  "make": "MG Motor",
+  "model": "ZS EV",
+  "version": "73 kWh",
+  "firstYear": 2021,
+  "lastYear": 2023,
+  "usableKwh": 64.6,
+  "grossKwh": 72.6,
+  "acKw": 7,
+  "dcKw": 65,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 115,
+  "massKg": 1695,
+  "wltpKm": 440,
+  "wltpWhPerKm": 178,
+  "rdw": "MG ZS EV, 1576 cars",
+  "estimates": [
+   "acKw",
+   "dcKw",
+   "usableKwh"
+  ],
+  "links": {
+   "grossKwh": "https://motorlib.carsireland.ie/brand-dealers/mg/brochure/MG-ZS-EV-LR-Brochure.pdf",
+   "plugs": "https://motorlib.carsireland.ie/brand-dealers/mg/brochure/MG-ZS-EV-LR-Brochure.pdf"
+  },
+  "note": "The maker names only the whole battery. The usable one is guessed as 89% of it, as the e-Golf has. The fast charging follows from the time from 10 to 80% that the maker names, so it is a mean and the car can do more."
+ },
+ {
+  "make": "Nissan",
+  "model": "Leaf",
+  "version": "40 kWh",
+  "firstYear": 2018,
+  "lastYear": 2022,
+  "usableKwh": 37.6,
+  "grossKwh": 40,
+  "acKw": 6.6,
+  "dcKw": 50,
+  "plugs": [
+   "CHADEMO"
+  ],
+  "motorKw": 110,
+  "massKg": 1580,
+  "wltpKm": 270,
+  "wltpWhPerKm": 171,
+  "rdw": "NISSAN LEAF 40KWH, 5776 cars",
+  "estimates": [
+   "usableKwh"
+  ],
+  "links": {
+   "grossKwh": "https://europe.nissannews.com/en-GB/releases/the-new-nissan-leaf-launched-for-europe-raising-the-bar-for-mass-market-electric-vehicles",
+   "acKw": "https://europe.nissannews.com/en-GB/releases/the-new-nissan-leaf-launched-for-europe-raising-the-bar-for-mass-market-electric-vehicles",
+   "dcKw": "https://europe.nissannews.com/en-GB/releases/the-new-nissan-leaf-launched-for-europe-raising-the-bar-for-mass-market-electric-vehicles",
+   "plugs": "https://europe.nissannews.com/en-GB/releases/the-new-nissan-leaf-launched-for-europe-raising-the-bar-for-mass-market-electric-vehicles"
+  },
+  "note": "The maker names one battery number, taken as the whole battery. The usable one is guessed as 94% of it, as for the Leaf from 2023 in the other file. The consumption is that of the cars from 2020 on with 166 to 171 Wh/km. The register has 206 for the older ones with the same battery and range, which does not fit."
+ },
+ {
+  "make": "Nissan",
+  "model": "Leaf",
+  "version": "62 kWh",
+  "firstYear": 2019,
+  "lastYear": 2022,
+  "usableKwh": 58.3,
+  "grossKwh": 62,
+  "acKw": 6.6,
+  "dcKw": 50,
+  "plugs": [
+   "CHADEMO"
+  ],
+  "motorKw": 160,
+  "massKg": 1756,
+  "wltpKm": 385,
+  "wltpWhPerKm": 185,
+  "rdw": "NISSAN LEAF 62KWH, 2467 cars",
+  "estimates": [
+   "acKw",
+   "usableKwh"
+  ],
+  "links": {
+   "grossKwh": "https://europe.nissannews.com/en-GB/releases/nissan-re-leaf-power-when-its-needed-where-its-needed",
+   "dcKw": "https://europe.nissannews.com/en-GB/releases/nissan-re-leaf-power-when-its-needed-where-its-needed",
+   "plugs": "https://europe.nissannews.com/en-GB/releases/nissan-re-leaf-power-when-its-needed-where-its-needed"
+  },
+  "note": "The maker names one battery number, taken as the whole battery. The usable one is guessed as 94% of it, as for the Leaf from 2023 in the other file. The maker's times are for 50 kW, and the car can do more."
+ },
+ {
+  "make": "Renault",
+  "model": "Zoe",
+  "version": "52 kWh with CCS",
+  "firstYear": 2019,
+  "lastYear": 2023,
+  "usableKwh": 52,
+  "grossKwh": 55.3,
+  "acKw": 22,
+  "dcKw": 50,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 100,
+  "massKg": 1577,
+  "wltpKm": 385,
+  "wltpWhPerKm": 177,
+  "rdw": "ZOE, 6876 cars",
+  "estimates": [
+   "grossKwh"
+  ],
+  "links": {
+   "usableKwh": "https://jjburkecarsales.com/site/uploads/Renault/Brochures/Renault%20ZOE%20Brochure%202022.pdf",
+   "acKw": "https://jjburkecarsales.com/site/uploads/Renault/Brochures/Renault%20ZOE%20Brochure%202022.pdf",
+   "dcKw": "https://jjburkecarsales.com/site/uploads/Renault/Brochures/Renault%20ZOE%20Brochure%202022.pdf",
+   "plugs": "https://jjburkecarsales.com/site/uploads/Renault/Brochures/Renault%20ZOE%20Brochure%202022.pdf"
+  },
+  "note": "The maker names only the usable battery. CCS was an option. A car without it charges with 22 kW at most."
+ }
+]

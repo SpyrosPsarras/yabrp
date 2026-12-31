@@ -175,7 +175,7 @@ internal class Search(
     }
 
     /** Where the user wants to charge there is no other choice. */
-    private val risk = DoubleArray(nodes.size) { i -> nodes[i].run { if (kind == StopKind.CHARGER) plugRisk(plugged!!.plugs) else 0.0 } }
+    private val risk = DoubleArray(nodes.size) { i -> nodes[i].run { if (kind == StopKind.CHARGER && preferences.avoidSinglePlug) plugRisk(plugged!!.plugs) else 0.0 } }
 
     private fun stopCost(node: Int, arrivalPercent: Double) = nodes[node].busySeconds + risk[node] * lowArrival(nodes[node].plugged?.plugs, arrivalPercent) + if (favorite[node]) maxOf(0.0, stopCost - FAVORITE_BONUS_S) else stopCost
 

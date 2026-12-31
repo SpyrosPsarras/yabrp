@@ -19,6 +19,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.concurrent.thread
 
+/** A dongle of a debug build that answers without a car. */
+class FakeDongleLink(val name: String, val link: DongleLink)
+
 /** A device that is paired in Android's settings. The address stays inside the app, so it is not in [toString]. */
 class PairedDongle(val name: String, internal val address: String) {
     override fun toString() = name
@@ -61,7 +64,7 @@ class Dongle private constructor(private val context: Context) {
     @Volatile var movement: () -> Boolean? = { null }
 
     private val reader = DongleReader(
-        link = recording.around(BluetoothSerialLink(::device)),
+        link = recording.around(fake?.link ?: BluetoothSerialLink(::device)),
         clock = AndroidClock,
         holdOff = object : HoldOff {
             override var sinceUtcMs: Long?
@@ -117,7 +120,7 @@ class Dongle private constructor(private val context: Context) {
     var blocked by reader::blocked
 
     /** The name of the dongle that the user chose. */
-    val chosen: String? get() = prefs.getString(NAME, null)
+    val chosen: String? get() = fake?.name ?: prefs.getString(NAME, null)
 
     fun choose(dongle: PairedDongle?) {
         stop()
@@ -160,6 +163,9 @@ class Dongle private constructor(private val context: Context) {
 
         @SuppressLint("StaticFieldLeak") // the application context
         private var instance: Dongle? = null
+
+        /** Debug builds only, set before the app starts: a dongle that is no real one (src/debug, FileDongle.kt). Release builds never set it. */
+        @Volatile var fake: FakeDongleLink? = null
 
         @MainThread
         fun of(context: Context): Dongle = instance ?: Dongle(context.applicationContext).also { instance = it }

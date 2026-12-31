@@ -85,16 +85,16 @@ fun MapButton(@DrawableRes icon: Int, label: String, tap: () -> Unit) =
     RoundButton(icon, label, Modifier.shadow(6.dp, CircleShape), LocalColours.current.card, tap = tap)
 
 @Composable
-fun WideButton(text: String, modifier: Modifier = Modifier, main: Boolean = false, danger: Boolean = false, enabled: Boolean = true, @DrawableRes icon: Int? = null, tap: () -> Unit) {
+fun WideButton(text: String, modifier: Modifier = Modifier, main: Boolean = false, danger: Boolean = false, enabled: Boolean = true, @DrawableRes icon: Int? = null, oneLine: Boolean = ' ' !in text, tap: () -> Unit) {
     val c = LocalColours.current
     val color = when { !enabled -> c.muted; danger -> c.panel; main -> c.onAccent; else -> c.text }
     Row(
-        modifier.fillMaxWidth().heightIn(48.dp).clip(PILL).background(if (danger) c.bad else if (main && enabled) c.accent else c.control).clickable(enabled, role = Role.Button, onClick = tap).padding(16.dp, 8.dp),
+        modifier.fillMaxWidth().heightIn(48.dp).clip(PILL).background(if (danger) c.bad else if (main && enabled) c.accent else c.control).clickable(enabled, role = Role.Button, onClick = tap).padding(if (oneLine && ' ' in text) 8.dp else 16.dp, 8.dp),
         Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
         icon?.let { Sign(it, color) }
         // One word never breaks in its middle, it gets smaller.
-        if (' ' in text) Text(text, color = color, style = Type.strong, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        if (!oneLine) Text(text, color = color, style = Type.strong, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         else Text(text, color = color, style = Type.strong, maxLines = 1, softWrap = false, autoSize = TextAutoSize.StepBased(10.sp, Type.strong.fontSize, 0.5.sp))
     }
 }
@@ -198,13 +198,21 @@ fun Message(text: String, bad: Boolean = false, title: String? = null, action: (
 @Composable
 fun <T> Segments(label: String, options: List<Pair<T, String>>, value: T, choose: (T) -> Unit) {
     val c = LocalColours.current
-    Row(Modifier.fillMaxWidth().background(c.control, PILL).padding(2.dp).selectableGroup().semantics { contentDescription = label }) {
-        options.forEach { (key, text) ->
-            val on = key == value
-            Box(
-                Modifier.weight(1f).heightIn(44.dp).clip(PILL).background(if (on) c.accent else Color.Transparent).selectable(on, role = Role.RadioButton) { choose(key) }.padding(horizontal = 6.dp),
-                Alignment.Center,
-            ) { Text(text, color = if (on) c.onAccent else c.text, style = if (on) Type.strong else Type.text, textAlign = TextAlign.Center) }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // A word never breaks in its middle. When the longest one has no room, all of them get smaller.
+        val room = constraints.maxWidth.toFloat() / options.size - with(density) { 14.dp.toPx() }
+        val share = minOf(1f, room / options.flatMap { it.second.split(' ') }.maxOf { measurer.measure(it, Type.strong).size.width })
+        fun fit(style: TextStyle) = if (share == 1f) style else style.copy(fontSize = with(density) { (style.fontSize.toPx() * share).toSp() }, lineHeight = with(density) { (style.lineHeight.toPx() * share).toSp() })
+        Row(Modifier.fillMaxWidth().background(c.control, PILL).padding(2.dp).selectableGroup().semantics { contentDescription = label }) {
+            options.forEach { (key, text) ->
+                val on = key == value
+                Box(
+                    Modifier.weight(1f).heightIn(44.dp).clip(PILL).background(if (on) c.accent else Color.Transparent).selectable(on, role = Role.RadioButton) { choose(key) }.padding(horizontal = 6.dp),
+                    Alignment.Center,
+                ) { Text(text, color = if (on) c.onAccent else c.text, style = fit(if (on) Type.strong else Type.text), textAlign = TextAlign.Center) }
+            }
         }
     }
 }

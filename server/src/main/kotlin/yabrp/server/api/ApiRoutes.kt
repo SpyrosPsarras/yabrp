@@ -45,6 +45,7 @@ import yabrp.server.google.PlaceSearch
 import yabrp.server.google.SOURCE_UNAVAILABLE
 import yabrp.server.google.withoutMessage
 import yabrp.server.places.Amenities
+import yabrp.server.places.SpeedCameras
 import yabrp.server.planner.ChargerSource
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.RouteOptions
@@ -57,6 +58,8 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.History
 import yabrp.server.plans.NoLiveTrip
 import yabrp.server.plans.Plans
+import yabrp.server.plans.SavedKind
+import yabrp.server.plans.SavedPlaces
 import yabrp.server.plans.Telemetry
 import yabrp.server.share.LinkStore
 import yabrp.server.share.nameOf
@@ -64,6 +67,7 @@ import yabrp.server.share.shared
 import yabrp.server.tag
 import yabrp.server.vehicles.CarProblem
 import yabrp.server.vehicles.OwnCars
+import yabrp.server.vehicles.carKinds
 import yabrp.server.vehicles.catalogue
 import yabrp.server.vehicles.details
 import yabrp.server.vehicles.numbers
@@ -78,6 +82,8 @@ import yabrp.shared.api.PlanWhy
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.api.RoadReply
 import yabrp.shared.api.RoadRequest
+import yabrp.shared.api.SavedItem
+import yabrp.shared.api.SavedSync
 import yabrp.shared.api.SearchRequest
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.ShareRequest
@@ -121,7 +127,7 @@ private fun badRequest(message: String) = RequestException(HttpStatusCode.BadReq
 
 private fun notFound(what: String) = RequestException(HttpStatusCode.NotFound, ApiError("NOT_FOUND", "$what does not exist"))
 
-private fun summary(car: VehicleProfile, own: Boolean) = VehicleSummary(car.id, car.name, car.facts, car.numbers(), own)
+private fun summary(car: VehicleProfile, own: Boolean) = VehicleSummary(car.id, car.name, car.facts, car.numbers(), own, carKinds[car.id])
 
 /** Every failed request answers with an [ApiError], and never with the inside of the server. */
 fun Application.installErrorReplies() {
@@ -145,7 +151,7 @@ fun Application.installErrorReplies() {
     }
 }
 
-fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetry: Telemetry, history: History, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant, amenities: Amenities? = null) {
+fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetry: Telemetry, history: History, places: PlaceSearch, chargers: ChargerStore, near: ChargerSource, roads: RouteSource, sourcesName: String, androidKey: String?, code: AccessCode?, behindProxy: Boolean, metrics: Metrics, timeLimit: Duration, links: LinkStore?, clock: () -> Instant, saved: SavedPlaces, amenities: Amenities? = null, speedCameras: SpeedCameras? = null) {
     suspend fun find(id: String?) = id?.let { withContext(Dispatchers.IO) { own.find(it) } }
     suspend fun RoutingContext.car() = find(call.parameters["id"]) ?: throw notFound("This car")
 
@@ -183,7 +189,8 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
         get("/status") {
             val (count, imported) = chargers.summary()
             val age = imported?.let { (Instant.now().epochSecond - it.epochSecond).coerceAtLeast(0) }
-            call.respond(Status(VERSION, sourcesName, count, age, androidKey, (near as? RoadChargers)?.loading().orEmpty()))
+            val head = withContext(Dispatchers.IO) { saved.head() }
+            call.respond(Status(VERSION, sourcesName, count, age, androidKey, (near as? RoadChargers)?.loading().orEmpty(), speedCameras?.any() == true, api = 10, savedHead = head))
         }
         // The own cars come first.
         get("/vehicles/catalogue") { tagged(withContext(Dispatchers.IO) { own.all() }.map { summary(it, true) } + catalogue.map { summary(it, false) }) }
@@ -318,6 +325,22 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
             withContext(Dispatchers.IO) { history.forgetAll() }
             call.respond(HttpStatusCode.NoContent)
         }
+        get("/saved") { call.respond(withContext(Dispatchers.IO) { saved.all() }) }
+        post("/saved/sync") {
+            val sync = read<SavedSync>()
+            call.respond(withContext(Dispatchers.IO) { saved.sync(sync) })
+        }
+        fun RoutingContext.kind() = SavedKind.entries.find { it.name.lowercase() == call.parameters["kind"] } ?: throw notFound("This kind")
+        put("/saved/{kind}") {
+            val item = read<SavedItem>()
+            withContext(Dispatchers.IO) { saved.put(kind(), item) }?.let { throw badRequest(it) }
+            call.respond(HttpStatusCode.NoContent)
+        }
+        delete("/saved/{kind}") {
+            val name = call.request.queryParameters["name"] ?: throw badRequest("The name is missing")
+            if (!withContext(Dispatchers.IO) { saved.forget(kind(), name) }) throw notFound("This saved place or trip")
+            call.respond(HttpStatusCode.NoContent)
+        }
     }
 }
 
@@ -343,7 +366,8 @@ private val sampleFields = LiveSample.serializer().descriptor.elementNames.toSet
 private fun unknownFields(samples: JsonElement?) = (samples as? JsonArray).orEmpty().sumOf { sample -> (sample as? JsonObject)?.keys.orEmpty().count { it !in sampleFields } }
 
 /** Anything else counts as not said, so that nothing foreign gets into the log. */
-private fun RoutingContext.why() = call.request.queryParameters["why"]?.let { said -> PlanWhy.entries.find { it.name.lowercase() == said } }
+/** Apps up to 9.1 say "no_turns", which is misleading: the car was beside the road, and the plan had its turns. */
+private fun RoutingContext.why() = call.request.queryParameters["why"]?.let { said -> if (said == "no_turns") PlanWhy.BESIDE_ROAD else PlanWhy.entries.find { it.name.lowercase() == said } }
 
 private suspend inline fun <reified T> RoutingContext.read(): T = decode(json(), Json)
 

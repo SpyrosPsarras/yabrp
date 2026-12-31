@@ -16,7 +16,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
 
-private const val METRES_PER_DEGREE = 6_371_008.8 * PI / 180
+internal const val METRES_PER_DEGREE = 6_371_008.8 * PI / 180
 
 /** The line is looked up in pieces of this length, so that the boxes around them stay small. */
 private const val PIECE_M = 10_000.0

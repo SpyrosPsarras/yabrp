@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import yabrp.shared.api.ErrorCode
+import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
 import yabrp.shared.plan.Plan
@@ -41,6 +42,45 @@ val FERRY = Plan(
 )
 
 class PlanTextTest {
+    @Test
+    fun `a plan says which weather it tries, and a plan with the forecast says nothing`() {
+        fun state(tries: Boolean, wishes: yabrp.shared.plan.Preferences?) = AppState(
+            plan = yabrp.shared.api.PlanResponse("p", yabrp.shared.plan.Plan(yabrp.shared.plan.PlanStatus.OK, weatherToTry = tries)), planned = wishes?.let { Trip(emptyList(), 80, null, it, null) },
+            // Another month is chosen, and the plan on the screen is still the old one.
+            tripWeather = TripWeather(null, month = 1),
+        )
+        assertEquals("July weather", triedWeather(state(true, yabrp.shared.plan.Preferences(month = 7))))
+        assertEquals("-5 °C", triedWeather(state(true, yabrp.shared.plan.Preferences(weather = yabrp.shared.plan.FixedWeather(-5.0)))))
+        assertEquals("Not the forecast", triedWeather(state(true, null)))
+        assertEquals(null, triedWeather(state(false, yabrp.shared.plan.Preferences())))
+    }
+
+    @Test
+    fun `a stop to eat keeps its mark, and old plans have none`() {
+        val old = """{"id":"p1","plan":{"status":"ok","stops":[{"kind":"origin","name":"A","lat":60.0,"lon":10.0,"distanceM":0.0,"driveMinutes":0.0},{"kind":"stop","name":"Kafé","lat":60.5,"lon":10.0,"distanceM":50000.0,"driveMinutes":40.0},{"kind":"destination","name":"Kafé","lat":61.0,"lon":10.0,"distanceM":50000.0,"driveMinutes":40.0}]}}"""
+        val plan = json.decodeFromString<yabrp.shared.api.PlanResponse>(old)
+        assertEquals(emptySet<StopKey>(), plan.plan.meals())
+        assertTrue("the server never writes it", "meal" !in kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(plan))
+        val marked = plan.withMeals(setOf("Kafé" to 1))
+        assertEquals("the destination has the same name", listOf(false, true, false), marked.plan.stops.map { it.meal })
+        assertEquals("it stays through a restart", marked, json.decodeFromString<yabrp.shared.api.PlanResponse>(json.encodeToString(marked)))
+        // The next plan of the drive comes from the server without it.
+        assertEquals(marked, plan.withMeals(marked.plan.meals()))
+        assertEquals(listOf(R.drawable.ic_navigate, R.drawable.ic_utensils, R.drawable.ic_flag), scene(marked.plan).pins.map { it.icon })
+    }
+
+    @Test
+    fun `of two stops with the same name only the meal gets the fork and knife`() {
+        val stops = TRIP.take(2) + listOf("Mall, Town", "Mall, Town").mapIndexed { i, name -> TRIP[2].copy(name = name, lat = 61.0 + i) } + TRIP.last()
+        val plan = PlanResponse("p", FERRY.copy(stops = stops))
+        val first = plan.withMeals(setOf("Mall, Town" to 1))
+        assertEquals(listOf(false, false, true, false, false), first.plan.stops.map { it.meal })
+        assertEquals(listOf(false, false, false, true, false), plan.withMeals(setOf("Mall, Town" to 2)).plan.stops.map { it.meal })
+        // After the first stop, the meal is the first of the stops of that name ahead.
+        assertEquals(emptySet<StopKey>(), first.plan.meals(from = 3))
+        assertEquals(setOf("Mall, Town" to 1), first.plan.meals(from = 2))
+    }
+
     @Test
     fun `times and distances are short`() {
         assertEquals("0 min", duration(0.2))

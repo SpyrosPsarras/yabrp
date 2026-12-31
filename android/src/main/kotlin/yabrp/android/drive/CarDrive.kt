@@ -64,6 +64,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         // Every position of GPS, so that the arrow moves at every frame.
         lifecycleScope.launch { driving.place.collect(map::car) }
         lifecycleScope.launch { driving.live.state.distinctUntilChanged { a, b -> a.sceneKey() == b.sceneKey() }.collect { map.drive(it.takeIf { state -> state.running }) } }
+        lifecycleScope.launch { driving.camera.map { it?.camera }.distinctUntilChanged().drop(1).collect { map.draw() } }
         lifecycleScope.launch { driving.live.state.map { state -> Triple(state.news?.run { Triple(kind, stopIndex, sinceUtc) }, state.offer?.response?.id, state.urgency?.level) }.distinctUntilChanged().collect { warn() } }
         lifecycleScope.launch { driving.live.state.map { it.message }.distinctUntilChanged().collect { it?.let(::tell) } }
         lifecycleScope.launch {
@@ -126,7 +127,10 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         val goal = state.goal()?.takeIf { state.running && !state.asks }
         val actions = ActionStrip.Builder()
         // First, so that it never comes to where Replan was a moment ago.
+        val passed = state.status?.passedChargeStop != null && !state.asks && !atStop && state.offer == null
         if (goal != null && !atStop) actions.addAction(button("Skip") { driving.goOn(goal.index) })
+        // The strip has room for four, and Charging can come below.
+        else if (passed && !state.mayCharge) actions.addAction(button("Skip") { driving.live.goOnWithout() })
         if (arrived) Unit
         else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn(state.ahead.firstOrNull()?.index) })
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
@@ -182,7 +186,15 @@ fun rounded(metres: Double) = (if (metres > 5_000) 1_000 else if (metres > 1_000
 /** What would change, in one line. */
 fun questionText(state: DriveState): String {
     // At the last charger nothing else counts.
-    state.urgency?.takeIf { it.level > 0 && state.offer == null }?.let { return it.text }
+    state.urgency?.takeIf { it.level > 0 && state.offer == null }?.let {
+        return when {
+            it.level < NO_CHARGER_AHEAD -> it.text
+            state.seeking -> "${it.text} It looks for one around you."
+            // The server has looked everywhere now.
+            state.noOffer == NoOffer.NO_CHARGER -> "${noOfferText(NoOffer.NO_CHARGER)} Drive slowly and look for one."
+            else -> it.text
+        }
+    }
     val offer = state.offer ?: return if (state.seeking) "Looking for a charger" else state.noOffer?.let(::noOfferText) ?: state.slowerText() ?: "No other plan found"
     fun names(all: List<yabrp.shared.plan.PlanStop>) = all.joinToString(", ") { it.name.substringBefore(',') }
     return listOfNotNull(

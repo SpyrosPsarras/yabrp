@@ -55,6 +55,8 @@ import yabrp.android.Heading
 import yabrp.android.Item
 import yabrp.android.ListBox
 import yabrp.android.LocalColours
+import yabrp.android.BUTTONS
+import yabrp.android.CAMERA_EDGE
 import yabrp.android.LocalColumnRoom
 import yabrp.android.ONE_ROW
 import yabrp.android.TWO_ROWS
@@ -125,12 +127,13 @@ private fun OnTheWay(live: DriveState) = SmallScreen { Column(Modifier.fillMaxWi
     val looking = live.looksForRoad
     if (looking) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 6.dp).semantics { contentDescription = "Looking for a new road" }, color = c.muted)
     // Near a charger its buttons come first. The card above has the charger and how far it is, so these rows give way when the room is small.
-    val room = LocalColumnRoom.current?.takeIf { live.goal() != null }
-    if (room != null && room < ONE_ROW) return@Column
+    val room = LocalColumnRoom.current
+    val near = live.goal() != null
+    if (room != null && room < if (near) ONE_ROW else ONE_ROW - BUTTONS) return@Column
     Column(Modifier.alpha(if (looking) 0.5f else 1f)) {
         val minutes = live.minutesToNext()
         val now = System.currentTimeMillis()
-        if (room == null || room >= TWO_ROWS) Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
+        if (room == null || room >= if (near) TWO_ROWS else TWO_ROWS - BUTTONS) Numbers(listOfNotNull(clock(now + (minutes * 60_000).toLong(), now), duration(minutes).takeIf { minutes >= 1 }, kilometres(facts.roadM)))
         Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Sign(facts.icon, if (stop.charger != null) c.charge else c.text, 28.dp)
             // The card has the name when the charger is near. Then its plugs are here.
@@ -192,7 +195,13 @@ private fun Trouble(live: DriveState) {
     }
     live.message?.let { text -> Message(text.replaceFirst(". ", ".\n")) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
     live.status?.passedChargeStop?.takeIf { !live.asks }?.let { index ->
-        Message("Passed ${chargerName(live.plan!!.plan.stops[index])}") { WideButton(if (live.seeking) "Looking" else "Way back", main = true, enabled = !live.seeking) { driving.live.backToCharger() } }
+        Message("Passed ${chargerName(live.plan!!.plan.stops[index])}") {
+            // On one line each, so that both stay equally large with large letters.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WideButton(if (live.seeking) "Looking" else "Way back", Modifier.weight(1f).heightIn(56.dp), main = true, enabled = !live.seeking, oneLine = true) { driving.live.backToCharger() }
+                WideButton("Skip", Modifier.weight(1f).heightIn(56.dp).semantics { contentDescription = "Skip this charger and go on without it" }) { driving.live.goOnWithout() }
+            }
+        }
     }
     UrgencyLine(live)
     if (live.demo) DemoPause()
@@ -247,7 +256,7 @@ private fun StopsAhead(live: DriveState, model: Model) {
         val arrive = clock(now + (at * 60_000).toLong(), now)
         at += times[i].second
         val battery = if (stop.charger != null) "${percent(ahead.arrivalPercent)} to ${percent(stop.departurePercent ?: 0.0)} · ${duration(stop.chargeMinutes)}" else percent(ahead.arrivalPercent)
-        val icon = if (stop.charger != null) R.drawable.ic_zap else if (ahead.index == plan.stops.lastIndex) R.drawable.ic_flag else R.drawable.ic_map_pin
+        val icon = if (stop.meal) R.drawable.ic_utensils else if (stop.charger != null) R.drawable.ic_zap else if (ahead.index == plan.stops.lastIndex) R.drawable.ic_flag else R.drawable.ic_map_pin
         val row: @Composable () -> Unit = { Item(icon, stop.name.substringBefore(','), value = arrive, second = battery) { model.openStop(ahead.index, live.plan) } }
         row
     })
@@ -475,6 +484,17 @@ fun OfflinePill(text: String = "Offline") {
     Pill(Modifier.semantics(mergeDescendants = true) { }) {
         Box(Modifier.size(10.dp).background(c.bad, CircleShape))
         Text(text, color = c.text, style = Type.strong)
+    }
+}
+
+/** A fixed speed camera ahead: a round sign like one beside the road, below the speed, and the metres in steps of 50. */
+@Composable
+fun CameraSign(ahead: CameraAhead, modifier: Modifier = Modifier) = CardText {
+    val c = LocalColours.current
+    val metres = ((ahead.metres / 50).roundToInt() * 50).coerceAtLeast(50)
+    Column(modifier.semantics(mergeDescendants = true) { contentDescription = "Speed camera in $metres m" }, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.shadow(6.dp, CircleShape).size(60.dp).background(CAMERA_EDGE, CircleShape).padding(6.dp).background(c.card, CircleShape), Alignment.Center) { Sign(R.drawable.ic_cctv, c.text, 32.dp) }
+        Text("$metres m", Modifier.padding(top = 2.dp).background(c.card, CircleShape).padding(horizontal = 8.dp), c.text, style = Type.title, maxLines = 1)
     }
 }
 

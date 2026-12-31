@@ -207,7 +207,7 @@ enum class PlanWhy(val byDriver: Boolean = false) {
     LOW, SURPLUS,
     OFF_ROAD, PAST_CHARGER,
     /** Beside the road of the plan for a few positions, too near to count as off the road. */
-    NO_TURNS,
+    BESIDE_ROAD,
     /** The road of the plan is a guess. */
     GUESS,
 }

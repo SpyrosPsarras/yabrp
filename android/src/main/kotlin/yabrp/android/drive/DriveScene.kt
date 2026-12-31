@@ -20,17 +20,18 @@ import yabrp.shared.api.OtherRoad
 import yabrp.shared.geo.distanceM
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.SpeedCamera
 import yabrp.shared.plan.Stop
 
 /** What the map shows during a drive. A question shows its change, and a charging car shows how far the battery reaches. */
-fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhead> = emptyList(), next: NextTurn? = null, whole: Boolean = false): Scene = plainScene(state, numbers, roads, whole).run {
+fun driveScene(state: DriveState, numbers: Boolean = false, roads: List<RoadAhead> = emptyList(), next: NextTurn? = null, whole: Boolean = false, camera: SpeedCamera? = null): Scene = plainScene(state, numbers, roads, whole, camera).run {
     val turn = next?.turn?.takeIf { next.metres < TURN_SHOWN_M && it.type != "arrive" && it.type != "depart" }
     if (road.isEmpty()) this else copy(driving = true, turn = turn?.let { decodePolyline(state.plan!!.plan.polyline).part(it.lineM - if (goal == null) 45 else 18, it.lineM + minOf(if (goal == null) 55.0 else 26.0, (next.toStopM?.minus(next.metres) ?: 1_000.0) * 0.3)) }.orEmpty())
 }
 
 private const val TURN_SHOWN_M = 1_500.0
 
-private fun plainScene(state: DriveState, numbers: Boolean, roads: List<RoadAhead>, all: Boolean): Scene {
+private fun plainScene(state: DriveState, numbers: Boolean, roads: List<RoadAhead>, all: Boolean, camera: SpeedCamera?): Scene {
     val plan = state.plan?.plan ?: return Scene()
     val status = state.status
     val whole = scene(plan, numbers = numbers)
@@ -55,7 +56,7 @@ private fun plainScene(state: DriveState, numbers: Boolean, roads: List<RoadAhea
         )
     }
     // Arrived: the charger and nothing else.
-    if (state.atCharger) return Scene(listOf(pins[next].copy(text = "", beside = true)), driving = true)
+    if (state.atCharger) return Scene(listOf(pins[next].copy(text = "", icon = R.drawable.ic_zap, beside = true)), driving = true)
     // In the car a label takes no tap, so there it would only be in the way.
     val room = Room(listOfNotNull(state.position?.let { it.lat to it.lon }) + ahead.map { it.lat to it.lon })
     val others = if (numbers) emptyList() else state.others().withIndex().filter { room.take(it.value.stop.lat to it.value.stop.lon) }
@@ -68,12 +69,12 @@ private fun plainScene(state: DriveState, numbers: Boolean, roads: List<RoadAhea
     val end = way.lastOrNull()
     val goal = state.goal()
     // How long it charges says the sheet. On the map the pin only marks the place, and nothing else stands near it.
-    val stop = ahead.firstOrNull()?.copy(text = "", big = goal != null)?.takeIf { it.charge } ?: ahead.firstOrNull()
+    val stop = ahead.firstOrNull()?.copy(text = "", icon = R.drawable.ic_zap, big = goal != null)?.takeIf { it.charge } ?: ahead.firstOrNull()
     val place = stop?.let { it.lat to it.lon }
     val later = ahead.drop(1).filter { pin -> place == null || distanceM(pin.lat to pin.lon, place) > 1_000 }
     val beside = if (end != null && place != null && stop.charge) distanceM(end, place) else 0.0
     return whole.copy(
-        pins = listOfNotNull(stop) + (if (goal == null) later + others + forks else emptyList()), parts = emptyList(), goal = goal?.let { place }, end = end,
+        pins = listOfNotNull(stop) + (if (goal == null) later + others + forks else emptyList()) + listOfNotNull(camera?.run { Pin(lat, lon, R.drawable.ic_cctv, "", "Speed camera") }), parts = emptyList(), goal = goal?.let { place }, end = end,
         walk = if (beside in 15.0..500.0) listOf(end!!, place!!) else emptyList(),
         others = if (goal == null) choices.map { decodePolyline(it.value.other.polyline) } else emptyList(), road = way, failed = if (low == null || state.guess) emptyList() else listOf(way),
     )

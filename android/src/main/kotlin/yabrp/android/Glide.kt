@@ -193,7 +193,7 @@ internal class Glide {
 
     /** The first sharp turn ahead of [along], where the car may still go straight on. A curve or a roundabout is no such turn. */
     private fun corner(along: Double): Double {
-        var i = roadAt.indexOfFirst { it > along }.takeIf { it > 0 } ?: return roadAt.last()
+        var i = after(along).takeIf { it in 1..roadAt.lastIndex } ?: return roadAt.last()
         // Further than a car drives without a position does not count.
         while (i < road.lastIndex && roadAt[i] < along + LOOK_M) {
             if (abs((direction(roadAt[i] + SHARP_M) - direction(roadAt[i] - 0.01) + 540).mod(360.0) - 180) > CORNER_DEG) return roadAt[i]
@@ -202,7 +202,17 @@ internal class Glide {
         return min(roadAt.last(), along + LOOK_M)
     }
 
-    private fun index(along: Double) = (roadAt.indexOfFirst { it > along } - 1).let { if (it < 0) road.lastIndex - 1 else it }.coerceIn(0, max(0, road.lastIndex - 1))
+    private fun index(along: Double) = (after(along).takeIf { it <= roadAt.lastIndex } ?: 0).minus(1).let { if (it < 0) road.lastIndex - 1 else it }.coerceIn(0, max(0, road.lastIndex - 1))
+
+    /** The first point further along than [along], or the size when there is none: a search in halves, because it runs at each frame. */
+    private fun after(along: Double): Int {
+        var (low, high) = 0 to roadAt.size
+        while (low < high) {
+            val middle = (low + high) ushr 1
+            if (roadAt[middle] > along) high = middle else low = middle + 1
+        }
+        return low
+    }
 
     private fun direction(along: Double) = index(along).let { bearing(road[it], road[it + 1]) }
 

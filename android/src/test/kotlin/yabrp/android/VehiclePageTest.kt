@@ -50,7 +50,7 @@ class VehiclePageTest {
     @get:Rule(order = 1) val app = createAndroidComposeRule<MainActivity>()
     private val golf = VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", CarFacts(190.0, 32.0, 35.8), CarNumbers("Volkswagen e-Golf 2019", 32.0, 35.8, 190.0, 1615.0, 7.2, 40.0, setOf(VehiclePlug.CCS2)))
     private val mine = golf.copy(id = "own-1", name = "Our Golf", own = true)
-    private var cars = listOf(golf) + (1..250).map { VehicleSummary("car-$it", "Test car $it", CarFacts(180.0, 60.0, 64.0)) }
+    private var cars = REAL_CARS
     private val server = TinyServer { asked ->
         200 to when {
             "/settings" in asked.line -> asked.body
@@ -121,11 +121,13 @@ class VehiclePageTest {
         open()
         app.onNodeWithText(golf.name).performClick()
         picture("61-cars")
-        app.onNodeWithText("Test car 30").performScrollTo().performClick()
+        app.onNodeWithText("Volvo").performScrollTo().performClick()
+        app.onNodeWithText("EX30").performClick()
+        app.onNodeWithText("Twin Motor").performClick()
         app.waitForIdle()
-        assertEquals("car-30", model.state.value.vehicle?.id)
+        assertEquals("volvo-ex30-twin-motor-2023", model.state.value.vehicle?.id)
         assertEquals(Page.VEHICLE, pages.top)
-        app.onNodeWithText("Test car 30").assertIsDisplayed()
+        app.onNodeWithText("Volvo EX30 Twin Motor 2023 to 2025").assertIsDisplayed()
         theSwitch().assertIsDisplayed()
     }
 
@@ -133,7 +135,7 @@ class VehiclePageTest {
     fun `a new own car is on the page of the car after Save`() {
         open()
         app.onNodeWithText(golf.name).performClick()
-        app.onNodeWithText("New own car").performClick()
+        app.onNodeWithText("New own car").performScrollTo().performClick()
         app.onNodeWithText("Save").performScrollTo().performClick()
         app.waitForIdle()
         assertEquals(Page.VEHICLE, pages.top)

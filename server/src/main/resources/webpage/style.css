@@ -92,7 +92,11 @@ button { cursor: pointer; border: 0; background: none; padding: 0; touch-action:
 .list > * + * { border-top: 1px solid var(--line); }
 .item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 8px 14px; text-align: left; }
 .item .grow { flex: 1; min-width: 0; overflow-wrap: break-word; } .item > .icon { color: var(--muted); }
+.car-facts { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 2px; } .car-facts .icon { width: 16px; height: 16px; }
+/* Only for a screen reader. */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .stop-row { display: flex; align-items: center; background: var(--card); } .stop-row .item { flex: 1; min-width: 0; padding-left: 4px; } .stop-row .round { background: none; }
+.saved-row { display: flex; align-items: center; } .saved-row .item { flex: 1; min-width: 0; } .saved-row .round { background: none; }
 .stop-row .grip { display: grid; place-items: center; width: 44px; height: 48px; color: var(--muted); cursor: grab; touch-action: none; }
 .stop-row.moving { background: var(--control); } .one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { position: relative; } .dot::after { content: ''; position: absolute; right: 12px; top: 11px; width: 8px; height: 8px; border-radius: 4px; background: var(--accent); }
@@ -106,6 +110,7 @@ input[type=range]::-webkit-slider-thumb { appearance: none; width: 28px; height:
 input[type=range]::-moz-range-thumb { box-sizing: border-box; width: 28px; height: 28px; border-radius: 14px; background: var(--panel); border: 4px solid var(--charge); }
 .segments { display: flex; flex-wrap: wrap; padding: 2px; border-radius: 24px; background: var(--control); }
 .segments button { flex: 1 0 0; min-width: max-content; min-height: 44px; padding: 0 6px; border-radius: 22px; font-size: 15px; font-weight: 500; }
+.segments.months { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(3.4em, 16%), 1fr)); font-size: 15px; } .segments.months button { font-size: inherit; min-width: 0; }
 .segments [aria-pressed=true], .chip[aria-pressed=true] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 3px; margin: -3px -3px 9px; }
 .chip { flex: none; min-height: 44px; padding: 0 14px; border-radius: 22px; background: var(--control); font-size: 15px; font-weight: 500; }
@@ -116,6 +121,7 @@ input[type=range]::-moz-range-thumb { box-sizing: border-box; width: 28px; heigh
 .plans .card { flex: 0 0 100%; scroll-snap-align: center; margin: 0; }
 .badge { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 12px; background: var(--accent-soft); color: var(--on-accent-soft); }
 .badge.fails { background: var(--bad-soft); color: var(--bad); }
+.tried { gap: 6px; margin-top: 8px; font-size: 16px; font-weight: 600; } .tried .icon { color: var(--accent); }
 .facts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; color: var(--muted); font-size: 15px; } .facts span { display: inline-flex; align-items: center; gap: 6px; } .facts .icon { width: 18px; height: 18px; }
 .dots { display: flex; justify-content: center; gap: 6px; padding: 10px 0 2px; } .dots i { width: 6px; height: 6px; border-radius: 3px; background: var(--control); } .dots .on { width: 18px; background: var(--accent); }
 .stops { margin-top: 12px; }

@@ -59,6 +59,11 @@ class ImportPlacesTest {
     private fun way(id: Long, corners: List<Long>, vararg tags: Pair<String, String>) = Out().field(3, Out().field(1, id)
         .field(2, packed(tags.map { word(it.first) })).field(3, packed(tags.map { word(it.second) })).field(8, packed(corners.steps(), true)).done()).done()
 
+    /** [members] are role, type (0 node, 1 way) and ID. */
+    private fun relation(id: Long, members: List<Triple<String, Long, Long>>, vararg tags: Pair<String, String>) = Out().field(4, Out().field(1, id)
+        .field(2, packed(tags.map { word(it.first) })).field(3, packed(tags.map { word(it.second) }))
+        .field(8, packed(members.map { word(it.first) })).field(9, packed(members.map { it.third }.steps(), true)).field(10, packed(members.map { it.second })).done()).done()
+
     private fun blob(type: String, content: ByteArray): ByteArray {
         val zlib = Deflater().run { setInput(content); finish(); ByteArray(content.size + 100).let { it.copyOf(deflate(it)) } }
         val blob = Out().field(2, content.size.toLong()).field(3, zlib).done()
@@ -75,13 +80,17 @@ class ImportPlacesTest {
             Node(10, 60.5, 10.25, "amenity" to "toilets"), Node(12, 60.6, 10.3), Node(13, -33.5, -70.25, "amenity" to "restaurant", "name" to "Kafé Å", "toilets" to "yes"),
             Node(20, 61.0, 10.0, "highway" to "speed_camera", "maxspeed" to "80", "direction" to "forward"), Node(21, 61.0, 10.0, "amenity" to "toilets", "access" to "private"),
             Node(30, 60.7, 10.4, "shop" to "supermarket", "name" to "Test Mat"), Node(31, 60.7, 10.4, "shop" to "car"),
+            Node(40, 60.999, 10.0), Node(41, 61.0001, 10.0),
         ),
         way(7, listOf(12, 10, 12), "tourism" to "hotel", "name" to "Test Hotel", "building" to "yes"), way(8, listOf(99, 10), "amenity" to "cafe"),
         way(9, listOf(12, 10, 12), "leisure" to "playground"),
+        // The camera measures the cars that drive north.
+        relation(50, listOf(Triple("device", 0L, 20L), Triple("from", 0L, 40L), Triple("", 1L, 9L), Triple("to", 0L, 41L)), "type" to "enforcement", "enforcement" to "maxspeed"),
+        relation(51, listOf(Triple("device", 0L, 13L), Triple("from", 0L, 41L), Triple("to", 0L, 40L)), "type" to "enforcement", "enforcement" to "maxspeed"),
     )
     private val places = listOf(
         OsmPlace(PlaceKind.TOILETS, 60.5, 10.25), OsmPlace(PlaceKind.RESTAURANT, -33.5, -70.25, "Kafé Å"), OsmPlace(PlaceKind.TOILETS, -33.5, -70.25, "Kafé Å"),
-        OsmPlace(PlaceKind.SPEED_CAMERA, 61.0, 10.0, null, "80", "forward"), OsmPlace(PlaceKind.SHOP, 60.7, 10.4, "Test Mat"), OsmPlace(PlaceKind.HOTEL, 60.6, 10.3, "Test Hotel"),
+        OsmPlace(PlaceKind.SPEED_CAMERA, 61.0, 10.0, null, "80", "forward", heading = 0), OsmPlace(PlaceKind.SHOP, 60.7, 10.4, "Test Mat"), OsmPlace(PlaceKind.HOTEL, 60.6, 10.3, "Test Hotel"),
         OsmPlace(PlaceKind.PLAYGROUND, 60.6, 10.3),
     )
     private val index = """{"features":[{"properties":{"id":"europe","urls":{"pbf":"https://maps.example/europe"}}},
@@ -153,6 +162,10 @@ class ImportPlacesTest {
         assertEquals(listOf(OsmPlace(PlaceKind.CAFE, 60.0, 10.0, "A B")), readPlaces(file(""""CAFE":["60 10 A B"],"SPA":["1 1"]"""), "NO"))
         for (bad in listOf(""""CAFE":["91 10"]""", """"CAFE":["x"]""", """"CAFE":["NaN 10"]""", "")) assertFailsWith<IllegalStateException>(bad) { readPlaces(file(bad), "NO") }
         assertFailsWith<IllegalStateException> { readPlaces(file(""""CAFE":["60 10"]"""), "SE") }
+        assertEquals(
+            listOf(OsmPlace(PlaceKind.SPEED_CAMERA, 61.0, 10.0, null, "80", "310", 130), OsmPlace(PlaceKind.SPEED_CAMERA, 61.0, 11.0)),
+            readPlaces(file(""""SPEED_CAMERA":["61 10 80 310 130","61 11 - -"]"""), "NO"),
+        )
     }
 
     @Test
@@ -160,5 +173,37 @@ class ImportPlacesTest {
         assertEquals("https://maps.example/norway", mapFile(index, "NO"))
         assertEquals("https://maps.example/both", mapFile(index, "SE"))
         assertNull(mapFile(index, "DK"))
+    }
+
+    /** What 9.1 wrote. */
+    private fun fromBefore(country: String) = ByteArrayOutputStream().apply {
+        GZIPOutputStream(this).use { it.write("""{"format":1,"country":"$country","licence":"","licenceUrl":"","credit":"","changes":"","places":{"SPEED_CAMERA":["60.40000 11.00000 80 -"]}}""".toByteArray()) }
+    }.toByteArray()
+
+    private val withCameras = mapOf("YABRP_AMENITIES" to "1", "YABRP_SPEED_CAMERAS" to "1", "YABRP_CHARGER_SOURCE" to "own")
+
+    @Test
+    fun `with speed cameras on, a file from before they had a direction comes again at once, and only once`() = runBlocking {
+        val mine = store()
+        for (country in listOf("NO", "DE")) mine.publish(PLACE_FILES, country, fromBefore(country))
+        assertEquals(emptyList(), amenityKeeper(withCameras - "YABRP_SPEED_CAMERAS", geofabrik, mine, dir)!!.due(setOf("NO", "DE")), "no new load without them")
+        val keeper = amenityKeeper(withCameras, geofabrik, mine, dir)!!
+        assertEquals(listOf("NO"), keeper.due(setOf("NO", "DE")), "yabrp never warns in Germany")
+        keeper.makeDue(setOf("NO"))
+        assertEquals(places.toSet(), readPlaces(mine.find("places", "NO")!!.bytes, "NO").toSet())
+        assertEquals(emptyList(), keeper.due(setOf("NO")))
+        assertEquals(emptyList(), amenityKeeper(withCameras, geofabrik, store(), dir)!!.due(setOf("NO")), "also after a restart")
+    }
+
+    @Test
+    fun `a data server that still has the old file is asked once a day, not every minute`() = testApplication {
+        val served = store("shared").apply { publish(PLACE_FILES, "NO", fromBefore("NO")) }
+        application { dataServer(served) }
+        val asked = mutableListOf<String>()
+        val http = HttpClient(MockEngine { request -> asked += request.url.encodedPath; respond(client.get(request.url.encodedPath).bodyAsBytes()) })
+        val mine = store().apply { publish(PLACE_FILES, "NO", fromBefore("NO"), Instant.now() - Duration.ofDays(2)) }
+        val keeper = amenityKeeper(withCameras - "YABRP_CHARGER_SOURCE" + ("YABRP_DATA_URL" to "http://data"), http, mine, dir)!!
+        repeat(3) { keeper.makeDue(setOf("NO")) }
+        assertEquals(listOf("/v1/files.json"), asked)
     }
 }

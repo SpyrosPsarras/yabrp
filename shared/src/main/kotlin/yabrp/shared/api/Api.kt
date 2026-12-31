@@ -100,7 +100,13 @@ data class VehicleSummary(
     val numbers: CarNumbers? = null,
     /** The user made it, and can change and delete it. */
     val own: Boolean = false,
+    /** Where the car stands in the catalogue. Null for an own car, and from an old server. */
+    val kind: CarKind? = null,
 )
+
+/** The [make] ("Alfa Romeo"), the [model] without it, and the [version], which is empty for the plain one. Sold from [firstYear] to [lastYear]. */
+@Serializable
+data class CarKind(val make: String, val model: String, val version: String = "", val firstYear: Int, val lastYear: Int)
 
 /** What the user gives for an own car. The rest comes from the car [from] of the catalogue, or is guessed. */
 @Serializable
@@ -165,4 +171,10 @@ data class Status(
     val androidKey: String? = null,
     /** The countries whose chargers are on their way for the first time. A plan that needs them waits. */
     val loading: List<LoadingCountry> = emptyList(),
+    /** The plans can have speed cameras: the server has some, and shows them. An older server has none and does not say so. */
+    val speedCameras: Boolean = false,
+    /** The version whose fields of a plan request this server takes. 10 has month and avoidSinglePlug. An older one refuses a field that it does not know, and says nothing, which is 9. */
+    val api: Int = 9,
+    /** The version of the last change of a saved place or trip. The app joins only when it differs from the last one it had. Null from a server without them. */
+    val savedHead: String? = null,
 )

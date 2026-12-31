@@ -4,6 +4,7 @@ import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -35,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -46,17 +48,22 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.Month
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.util.Locale
 import yabrp.android.drive.DongleSettings
 import yabrp.android.drive.BatteryTestPage
@@ -80,8 +87,11 @@ class PageStack(start: List<String> = emptyList()) {
     val top get() = names.lastOrNull()?.let { Page.valueOf(it.substringBefore(' ')) }
 
     /** The place of the trip that [Page.PLACE] is about. */
-    val place get() = names.lastOrNull()?.substringAfter(' ', "")?.toIntOrNull() ?: 0
-    fun open(page: Page, place: Int = 0) { names += "${page.name} $place" }
+    val place get() = names.lastOrNull()?.split(' ')?.getOrNull(1)?.toIntOrNull() ?: 0
+
+    /** The step of [Page.CARS], see [CarList]. */
+    val step get() = names.lastOrNull()?.split(' ', limit = 3)?.getOrNull(2).orEmpty()
+    fun open(page: Page, place: Int = 0, step: String = "") { names += "${page.name} $place $step".trimEnd(' ') }
     fun back() { names.removeAt(names.lastIndex) }
     fun close() = names.clear()
 }
@@ -99,24 +109,36 @@ val PAGES = listSaver<PageStack, String>({ it.names.toList() }, { PageStack(it) 
 @Composable
 fun Pages(pages: PageStack, state: AppState, model: Model) {
     val page = pages.top ?: return
-    BackHandler { pages.back() }
+    var search by rememberSaveable { mutableStateOf("") }
+    // Where each step of the cars stands, because people go in and out of the makes.
+    val spots = remember { mutableMapOf<String, ScrollState>() }
+    if (page != Page.CARS) spots.clear()
+    // Back leaves the search first, and then goes one step up.
+    val back = { if (search.isNotEmpty() && page == Page.CARS) search = "" else pages.back() }
+    BackHandler { back() }
     val low = page.low
     val last = state.stops.lastIndex
-    val title = if (page != Page.PLACE) page.title else when (pages.place) { 0 -> "Start"; last -> "Destination"; else -> "Stop ${pages.place}" }
+    val title = if (page == Page.CARS && pages.step.isNotEmpty()) stepTitle(pages.step) else if (page != Page.PLACE) page.title else when (pages.place) { 0 -> "Start"; last -> "Destination"; else -> "Stop ${pages.place}" }
     Box(Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { pages.close() } }) {
         val shape = if (low) RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp) else RoundedCornerShape(0.dp)
-        Column(
-            Modifier.align(if (low) Alignment.BottomCenter else Alignment.TopEnd).widthIn(max = PAGE_DP.dp).fillMaxWidth().then(if (low) Modifier else Modifier.fillMaxHeight())
+        val strip = page == Page.CARS && keyboardLeavesStrip()
+        SearchFrame(
+            strip, fills = !low,
+            modifier = Modifier.align(if (low) Alignment.BottomCenter else Alignment.TopEnd).widthIn(max = if (strip) Dp.Infinity else PAGE_DP.dp).fillMaxWidth().then(if (low) Modifier else Modifier.fillMaxHeight())
                 .clip(shape).background(LocalColours.current.panel).pointerInput(Unit) { detectTapGestures { } }.then(if (low) Modifier.navigationBarsPadding() else Modifier.safeDrawingPadding()).imePadding(),
-        ) {
-            Box(Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp)) {
-                TopRow(title, if (pages.names.size > 1) ({ RoundButton(R.drawable.ic_back, "Back") { pages.back() } }) else null, { RoundButton(R.drawable.ic_close, "Close") { pages.close() } })
-            }
+            title = { Box(Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp)) {
+                TopRow(title, if (pages.names.size > 1) ({ RoundButton(R.drawable.ic_back, "Back", tap = back) }) else null, { RoundButton(R.drawable.ic_close, "Close") { pages.close() } })
+            } },
+            search = { if (page == Page.CARS && state.vehicles.isNotEmpty()) Box(Modifier.padding(16.dp, if (strip) 4.dp else 0.dp, 16.dp, 8.dp)) { CarSearch(search) { search = it } } },
             // Each page starts at its top.
-            key(pages.names.size, page) {
-                Column(Modifier.weight(1f, !low).verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp)) { Content(page, pages, state, model) }
-            }
-        }
+            list = { key(pages.names.size, page, search.isEmpty()) {
+                val scroll = if (page == Page.CARS && search.isEmpty()) spots.getOrPut(pages.step) { ScrollState(0) } else rememberScrollState()
+                Column(Modifier.then(if (low) Modifier else Modifier.fillMaxHeight()).verticalScroll(scroll).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
+                    if (page == Page.CARS) CarList(state, model, pages.step, search, { search = ""; spots -= it; pages.open(Page.CARS, step = it) }, { search = ""; pages.open(Page.OWN_CAR, it.ordinal) }) { search = ""; while (pages.top == Page.CARS) pages.back() }
+                    else Content(page, pages, state, model)
+                }
+            } },
+        )
     }
 }
 
@@ -161,13 +183,8 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             }
         }
 
-        Page.CARS -> {
-            ListBox(listOfNotNull(
-                state.vehicle?.takeIf { it.own }?.let { own -> { Item(R.drawable.ic_settings, "Change ${own.name}") { pages.open(Page.OWN_CAR, OwnCarStart.CHANGE.ordinal) } } },
-                { Item(R.drawable.ic_add, "New own car") { pages.open(Page.OWN_CAR, OwnCarStart.CHOSEN.ordinal) } },
-            ))
-            Cars(state, model) { pages.back() }
-        }
+        // It has a search above it, see [Pages].
+        Page.CARS -> Unit
 
         Page.CHARGING -> {
             Heading("Chargers")
@@ -180,6 +197,11 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
                 SlideRow("Minimum charger power", wishes.minChargerKw.roundToInt(), 0..300, step = 10, text = { if (it == 0) "Any" else "$it kW" }) { model.prefer { copy(minChargerKw = it.toDouble()) } }
                 SlideRow("Charge to at most", wishes.maxChargePercent.roundToInt(), 50..100) { model.prefer { copy(maxChargePercent = it.toDouble()) } }
                 SlideRow("Extra time per stop", wishes.stopOverheadMinutes.roundToInt(), 0..30, text = { "$it min" }) { model.prefer { copy(stopOverheadMinutes = it.toDouble()) } }
+            }
+            // A server of 9.1 always avoids them a little, and refuses the choice.
+            if (state.status?.takes("avoidSinglePlug") != false) {
+                Heading("Stations with one plug", "One plug can be taken or broken, so yabrp counts 3 to 6 minutes more when it chooses. That is a guess, and not in the times of the plan.")
+                Segments("Stations with one plug", listOf(true to "Avoid", false to "Allow"), wishes.avoidSinglePlug) { model.prefer { copy(avoidSinglePlug = it) } }
             }
             Heading("Lowest battery on arrival")
             CardBox {
@@ -215,10 +237,14 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Heading("Ferries")
             Ferries(state, model)
             if (state.canAvoid) { Heading("Avoid on route"); Avoid(state, model) }
-            Heading("Weather")
+            Heading("Weather on this trip", WEATHER)
             Weather(state, model)
             Heading("Replan while driving", "When the next stop gets too low, yabrp asks before it plans again. By itself it takes the new plan and says so. After a charge that yabrp did not see, it still asks.")
             Segments("Replan while driving", listOf(false to "Ask me", true to "By itself"), state.autoReplan, model::setAutoReplan)
+            // A switch would promise what never comes. Before the server has answered nobody knows.
+            val none = state.status?.speedCameras == false
+            Heading("Speed cameras", if (none) CAMERAS_OFF + SPEED_CAMERAS else SPEED_CAMERAS)
+            if (none) Note("Off on your server") else Segments("Speed cameras", listOf(false to "Off", true to "On"), state.speedCameras, model::setSpeedCameras)
         }
 
         Page.EXCLUDED -> {
@@ -228,14 +254,16 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 
         Page.SAVED -> {
             if (state.places.isEmpty() && state.trips.isEmpty()) Note("None yet", "Press long on the map to save a place, or tap Save under a plan.")
+            // The server refused these, for example at 200 entries: the page does not have them.
+            if (state.onlyHere.isNotEmpty()) Note("${state.onlyHere.size} only on this phone", state.onlyHere.entries.joinToString("\n") { (key, why) -> "${key.substringAfter('/')}: $why" })
             if (state.trips.isNotEmpty()) {
                 Heading("Trips")
-                ListBox(state.trips.map { trip -> { Item(R.drawable.ic_route, trip.name, end = R.drawable.ic_trash_2, more = "Forget ${trip.name}" to { model.forgetTrip(trip.name) }) { pages.close(); model.openTrip(trip) } } })
+                ListBox(state.trips.map { trip -> { Item(R.drawable.ic_route, trip.name, second = ONLY_HERE.takeIf { _ -> savedKey("trips", trip.name) in state.onlyHere }, end = R.drawable.ic_trash_2, more = "Forget ${trip.name}" to { model.forgetTrip(trip.name) }) { pages.close(); model.openTrip(trip) } } })
             }
             if (state.places.isNotEmpty()) {
                 Heading("Places")
                 ListBox(state.places.map { (name, place) ->
-                    { Item(R.drawable.ic_bookmark, name, second = place.label.takeIf { it != name }, end = R.drawable.ic_trash_2, more = "Forget $name" to { model.forgetPlace(name) }) { pages.close(); model.openSearch(state.stops.lastIndex); model.pick(place) } }
+                    { Item(R.drawable.ic_bookmark, name, second = ONLY_HERE.takeIf { _ -> savedKey("places", name) in state.onlyHere } ?: place.label.takeIf { it != name }, end = R.drawable.ic_trash_2, more = "Forget $name" to { model.forgetPlace(name) }) { pages.close(); model.openSearch(state.stops.lastIndex); model.pick(place) } }
                 })
             }
         }
@@ -292,6 +320,11 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
 
 private const val NO_LIMIT = 160
 
+/** docs/speed-cameras.md has the law of each country. */
+const val SPEED_CAMERAS = "A sign and a short sound 500 m before a fixed speed camera. Only in Norway and Sweden: in Germany, France and Switzerland it is forbidden, and other countries are not checked. The cameras come from OpenStreetMap."
+
+private const val CAMERAS_OFF = "To switch them on, your server needs YABRP_SPEED_CAMERAS=1 and YABRP_AMENITIES=1, a restart, and time to load the map.\n\n"
+
 /** The test sources refuse to avoid tolls and motorways. */
 private val AppState.canAvoid get() = status?.sources == "google"
 
@@ -323,22 +356,37 @@ fun NetworkChoice(name: String, state: AppState, model: Model) {
     Segments(name, listOf(2 to "Favorite", 1 to "Prefer", 0 to "None", -1 to "Avoid"), now) { model.setNetwork(name, if (it == 0) null else it > 0, favorite = it == 2) }
 }
 
-/** The forecast, or weather to try out. On the road yabrp always uses the forecast. */
+private const val ONLY_HERE = "Only on this phone"
+
+private const val WEATHER = "Month is the usual temperature of that month along the road, from 30 years of weather, without wind and on dry roads. Own is weather to try out. Both are only for planning this trip: a drive and a new trip use the forecast."
+
+/** The forecast, the usual weather of a month, or weather to try out, for this trip. A drive and a new trip use the forecast. */
 @Composable
 private fun Weather(state: AppState, model: Model) {
-    val wish = state.preferences.weather
-    Segments("Weather", listOf(false to "Forecast", true to "Try my own"), wish != null) { model.prefer { copy(weather = if (it) FixedWeather(0.0) else null) } }
-    if (wish == null) return
-    CardBox {
-        SlideRow("Temperature", wish.temperatureC.roundToInt(), -30..40, text = { "$it °C" }) { model.prefer { copy(weather = wish.copy(temperatureC = it.toDouble())) } }
-        SlideRow("Wind", wish.headWindMs.roundToInt(), -20..20, text = { if (it == 0) "None" else if (it > 0) "$it m/s against you" else "${-it} m/s behind you" }) { model.prefer { copy(weather = wish.copy(headWindMs = it.toDouble())) } }
+    val wish = state.weatherWish
+    val fixed = wish?.fixed
+    val month = wish?.month
+    // A server of 9.1 knows no month.
+    val choices = listOfNotNull(0 to "Forecast", (1 to "Month").takeIf { state.status?.takes("month") != false }, 2 to "Own")
+    Segments("Weather", choices, if (fixed != null) 2 else if (month != null) 1 else 0) {
+        model.tripWeather(FixedWeather(0.0).takeIf { _ -> it == 2 }, LocalDate.now().monthValue.takeIf { _ -> it == 1 })
     }
-    Segments("Road", listOf(false to "Dry", true to "Rain"), wish.rain) { model.prefer { copy(weather = wish.copy(rain = it)) } }
-    Note("For planning only", "During a drive yabrp uses the forecast.")
+    if (month != null) {
+        // All in sight, one tap each. Large letters need more rows.
+        (1..12).chunked(if (LocalDensity.current.fontScale > 1.3f) 4 else 6).forEach { row ->
+            Segments("Month", row.map { it to Month.of(it).getDisplayName(TextStyle.SHORT, Locale.ENGLISH) }, month) { model.tripWeather(null, it) }
+        }
+    }
+    if (fixed == null) return
+    CardBox {
+        SlideRow("Temperature", fixed.temperatureC.roundToInt(), -30..40, text = { "$it °C" }) { model.tripWeather(fixed.copy(temperatureC = it.toDouble()), null) }
+        SlideRow("Wind", fixed.headWindMs.roundToInt(), -20..20, text = { if (it == 0) "None" else if (it > 0) "$it m/s against you" else "${-it} m/s behind you" }) { model.tripWeather(fixed.copy(headWindMs = it.toDouble()), null) }
+    }
+    Segments("Road", listOf(false to "Dry", true to "Rain"), fixed.rain) { model.tripWeather(fixed.copy(rain = it), null) }
 }
 
 /** A busy phone can tell only where a fast swipe came down and where it left. Compose takes that for a tap. */
-private fun Modifier.clearTaps() = pointerInput(Unit) {
+internal fun Modifier.clearTaps() = pointerInput(Unit) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, PointerEventPass.Initial)
         do {
@@ -346,17 +394,6 @@ private fun Modifier.clearTaps() = pointerInput(Unit) {
             changes.forEach { if (it.id == down.id && it.changedToUp() && (it.position - down.position).getDistance() > viewConfiguration.touchSlop) it.consume() }
         } while (changes.any { it.pressed })
     }
-}
-
-@Composable
-private fun Cars(state: AppState, model: Model, chosen: () -> Unit = {}) {
-    state.error?.let { Message(it, bad = true) }
-    if (state.vehicles.isEmpty()) {
-        Note(state.busy ?: "No cars. Check the server.")
-        if (state.busy == null) WideButton("Try again", tap = model::loadCars)
-    } else ListBox(state.vehicles.map { car ->
-        { Item(R.drawable.ic_car, car.name, Modifier.semantics { selected = car.id == state.vehicle?.id }, value = if (car.own) "Own" else "", end = R.drawable.ic_check.takeIf { car.id == state.vehicle?.id }) { model.chooseCar(car); chosen() } }
-    }, Modifier.clearTaps())
 }
 
 @Composable
@@ -403,10 +440,13 @@ fun chooseTime(context: Context, dark: Boolean, now: Long?, chosen: (Long) -> Un
 // ---- The first run. There is no trip yet, so there is no map either.
 
 @Composable
-private fun FirstPage(title: String, back: (() -> Unit)?, content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-    Box(Modifier.widthIn(max = 560.dp).padding(16.dp, 16.dp, 16.dp, 8.dp)) { TopRow(title, back?.let { { RoundButton(R.drawable.ic_back, "Back", tap = it) } }, null) }
-    Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp), content = content)
-}
+private fun FirstPage(title: String, back: (() -> Unit)?, above: (@Composable () -> Unit)? = null, step: Any = Unit, content: @Composable ColumnScope.() -> Unit) = SearchFrame(
+    above != null && keyboardLeavesStrip(), modifier = Modifier.fillMaxSize().safeDrawingPadding(), most = 560.dp,
+    title = { Box(Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp)) { TopRow(title, back?.let { { RoundButton(R.drawable.ic_back, "Back", tap = it) } }, null) } },
+    search = { Box(Modifier.padding(16.dp, 4.dp)) { above?.invoke() } },
+    // Each [step] starts at its top.
+    list = { key(step) { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp), content = content) } },
+)
 
 @Composable
 fun SetupScreen(state: AppState, model: Model) {
@@ -458,7 +498,19 @@ fun NewCode(state: AppState, model: Model) {
 }
 
 @Composable
-fun FirstCarScreen(state: AppState, model: Model) = FirstPage("Choose your car", { model.back() }) {
-    state.status?.let { status -> warnings(status).forEach { Message(it) } }
-    Cars(state, model)
+fun FirstCarScreen(state: AppState, model: Model) {
+    var step by rememberSaveable { mutableStateOf("") }
+    var search by rememberSaveable { mutableStateOf("") }
+    var own by rememberSaveable { mutableStateOf<OwnCarStart?>(null) }
+    val inside = own != null || search.isNotEmpty() || step.isNotEmpty()
+    val back = { if (own != null) own = null else if (search.isNotEmpty()) search = "" else step = step.substringBeforeLast('\n', "") }
+    BackHandler(inside) { back() }
+    val start = own
+    FirstPage(if (own != null) Page.OWN_CAR.title else stepTitle(step).ifEmpty { "Choose your car" }, { if (inside) back() else model.back() }, above = if (own == null && state.vehicles.isNotEmpty()) ({ CarSearch(search) { search = it } }) else null, step = listOf(step, search.isEmpty(), own)) {
+        if (start != null) OwnCar(state, model, start, { own = OwnCarStart.EMPTY }) { own = null }
+        else {
+            if (!inside) state.status?.let { status -> warnings(status).forEach { Message(it) } }
+            CarList(state, model, step, search, { search = ""; step = it }, { search = ""; own = it }) { }
+        }
+    }
 }

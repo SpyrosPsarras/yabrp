@@ -70,6 +70,14 @@ class DriveApp : App() {
         override fun get(name: String) = saved[name].also { MainOnly.look() }
         override fun set(name: String, value: String?) { saved[name] = value }
     }
+
+    /** No screen of yabrp shows, so Android refuses to start a foreground service (Android 12 and later). */
+    var background = false
+
+    override fun startForegroundService(service: Intent): android.content.ComponentName? {
+        if (background) throw android.app.ForegroundServiceStartNotAllowedException("yabrp is in the background")
+        return super.startForegroundService(service)
+    }
 }
 
 /** Lets every answer of the network arrive, without moving the clock of the test. */
@@ -112,6 +120,7 @@ class DrivingTest {
         driving.end()
         wait(1.0)
         services.forEach { it.destroy() }
+        app.background = false
         // The dongle is one for the whole app.
         driving.dongle.show(sample = null)
     }
@@ -216,6 +225,67 @@ class DrivingTest {
         other.goOnWithKept(true)
         assertTrue(other.live.state.value.running)
         assertNull(other.keptTo.value)
+    }
+
+    @Test
+    fun `another trip instead of an older drive is a No`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        (0..3).forEach { goTo(it.toDouble()) }
+        wait(11.0)
+        die()
+        age(3 * 3_600_000L)
+        val drives = app.model.state.value.drives.size
+        val other = again()
+        assertEquals("End", other.keptTo.value)
+        other.begin(roadPlan(chargerKm = 50, endKm = 90), activity = null)
+        assertNull("nothing left to answer", other.keptTo.value)
+        assertTrue(other.live.state.value.running)
+        assertEquals("what was driven is in the drives", drives + 1, app.model.state.value.drives.size)
+    }
+
+    @Test
+    fun `a drive that starts in the car with the phone locked keeps GPS on, also when the car shows another app`() {
+        allow()
+        app.background = true
+        val car = TestCarContext.createCarContext(app)
+        car.updateHandshakeInfo(HandshakeInfo("test", CarAppApiLevels.LEVEL_7))
+        val controller = SessionController(CarSession(), car, Intent()).moveToState(Lifecycle.State.STARTED)
+        val bound = shadowOf(app).nextStartedService
+        assertEquals("the car holds the service while it shows yabrp", LiveService::class.java.name, bound?.component?.className)
+        val service = Robolectric.buildService(LiveService::class.java, bound).create().also { services += it }
+        settle()
+        driving.begin(roadPlan(), activity = null)
+        wait(0.1)
+        assertTrue(state.running)
+        assertNull("nothing sends the driver to the phone", driving.trouble.value)
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION, service.get().foregroundServiceType)
+        assertEquals("started too, so it stays when the car screen closes", LiveService::class.java.name, shadowOf(app).nextStartedService?.component?.className)
+        controller.moveToState(Lifecycle.State.CREATED)
+        assertTrue(shadowOf(app).boundServiceConnections.isEmpty())
+        driving.end()
+        wait(1.0)
+        assertTrue("no foreground service after the drive", shadowOf(service.get()).isForegroundStopped)
+        controller.moveToState(Lifecycle.State.DESTROYED)
+    }
+
+    @Test
+    fun `a drive that Android ended goes on in the car, and keeps GPS on as soon as the car holds the service`() {
+        allow()
+        driving.begin(roadPlan(), activity = null)
+        goTo(0.0)
+        goTo(1.0)
+        wait(11.0)
+        die()
+        // The car started the app again, and no screen of yabrp shows yet.
+        app.background = true
+        val other = again()
+        settle()
+        assertTrue(other.live.state.value.running)
+        assertNotNull("Android refused the service", other.trouble.value)
+        services += Robolectric.buildService(LiveService::class.java).create()
+        other.tryAgain()
+        assertNull(other.trouble.value)
     }
 
     @Test
@@ -652,6 +722,62 @@ class DrivingTest {
         assertFalse(state.missed)
         assertNull(state.status!!.passedChargeStop)
     }
+
+    /** [skips] says when the driver taps Skip: while the way back is on its way, or never. */
+    private fun wayBack(skips: Boolean) {
+        allow()
+        // Null until the driver asks: the roads that yabrp asks for by itself get no answer here.
+        var gate: java.util.concurrent.CountDownLatch? = null
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        yabrp.android.TinyServer { call ->
+            when {
+                "/replan" in call.line -> gate.let { held -> if (held == null) return@TinyServer 503 to """{"code":"SOURCE_UNAVAILABLE","message":"x"}"""; asked.incrementAndGet(); held.await(20, java.util.concurrent.TimeUnit.SECONDS); 200 to yabrp.android.json.encodeToString(roadPlan(chargerKm = 40, endKm = 80, fromKm = 103.0).copy(id = "back")) }
+                "/status" in call.line -> 200 to """{"version":"1","sources":"dev","chargers":10}"""
+                "/vehicles/catalogue" in call.line -> 200 to yabrp.android.json.encodeToString(listOf(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019")))
+                else -> 200 to call.body
+            }
+        }.use { server ->
+            app.model.connect(server.url, "x")
+            wait(1.0)
+            // Too little for the 77 km that are left, or nobody needs the way back.
+            driving.begin(roadPlan(start = 78.0), activity = null)
+            for (km in listOf(97.0, 98.0, 99.0, 99.5, 99.8, 100.1, 100.4, 100.8, 101.2, 101.6, 102.0, 102.5, 103.0)) goTo(km)
+            // It waits at a light, so no answer comes too late for the car.
+            goTo(103.0, mps = 0f)
+            assertEquals(1, state.status!!.passedChargeStop)
+            // The low battery is asked about first, and then the charger stands there.
+            assertTrue(state.asks)
+            driving.live.ignore()
+            val screen = car().second
+            fun strip() = (screen.onGetTemplate() as NavigationTemplate).actionStrip!!.actions
+            assertEquals(listOf("Skip", "Way back", "End"), strip().map { it.title.toString() })
+            gate = java.util.concurrent.CountDownLatch(1)
+            driving.live.backToCharger()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(state.seeking)
+            if (skips) {
+                strip().first { it.title.toString() == "Skip" }.onClickDelegate!!.sendClick(object : androidx.car.app.OnDoneCallback {})
+                assertFalse(state.seeking)
+                assertNull(state.status!!.passedChargeStop)
+            }
+            gate!!.countDown()
+            settle()
+            // From here on again as before.
+            gate = null
+            if (!skips) assertTrue("the server was asked", asked.get() > 0)
+            assertEquals("the way back is a question, and none after Skip: ${state.copy(plan = null)}", !skips, state.offer != null)
+            assertNull(state.message)
+            if (!skips) return@use
+            assertEquals(listOf("Replan", "End"), strip().map { it.title.toString() })
+            for (km in listOf(104.0, 105.0, 106.0)) goTo(km)
+            assertTrue("${state.copy(plan = null)}", state.status!!.passedChargeStop == null && !state.asks && !state.seeking)
+            assertEquals("End", state.ahead.single().name)
+        }
+    }
+
+    @Test fun `the way back to a passed charger comes as a question`() = wayBack(skips = false)
+
+    @Test fun `Skip after a passed charger ends it, also while the way back is on its way`() = wayBack(skips = true)
 
     /** A fix every second on this line of the plan. */
     private fun along(points: List<yabrp.shared.geo.LatLon>, kmh: Double = 50.0) = points.forEach {

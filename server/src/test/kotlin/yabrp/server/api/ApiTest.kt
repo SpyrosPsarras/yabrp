@@ -39,11 +39,12 @@ import yabrp.server.planner.SourceException
 import yabrp.server.plans.PlanTrace
 import yabrp.server.files.FileStore
 import yabrp.server.places.Amenities
+import yabrp.server.places.SpeedCameras
+import yabrp.server.planner.headingDeg
 import yabrp.server.places.OsmPlace
 import yabrp.server.places.PLACE_FILES
 import yabrp.server.places.PlaceKind
 import yabrp.server.places.writePlaces
-import yabrp.shared.plan.Amenity
 import yabrp.shared.api.ApiError
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.Network
@@ -107,6 +108,17 @@ class ApiTest {
             "startBatteryPercent":$start,"vehicleId":"$vehicle"}"""
 
     @Test
+    fun `the status tells that the plans have no speed cameras`() = server {
+        assertTrue(""""speedCameras":false""" in client.get("/api/v1/status").bodyAsText())
+    }
+
+    /** An app sends month and avoidSinglePlug only to a server that says that it takes them. */
+    @Test
+    fun `the status tells which fields of a plan request the server takes`() = server {
+        assertEquals(10, client.get("/api/v1/status").read<Status>().api)
+    }
+
+    @Test
     fun `a plan comes back under its ID, with a trace`() = server {
         val reply = post("/plans", trip())
         val created = reply.read<PlanResponse>()
@@ -140,18 +152,37 @@ class ApiTest {
     }
 
     @Test
-    fun `chargers in a search and in a plan say what is near them`() = testApplication {
+    fun `chargers in a search and in a plan say what is near them, and a plan has its speed cameras`() = testApplication {
         val halfWay = FakeRoutes.route(listOf(LatLon(59.9111, 10.7528), LatLon(61.1151, 10.4663))).points.let { it[it.size / 2] }
         ChargerStore(database).replace("NO", listOf(Charger("test:1", "Half way", halfWay, null, listOf(Connector(Plug.CCS2, 50.0, 2)), "test", "Test chargers", null)))
         val files = FileStore(dir.resolve("files"), listOf(PLACE_FILES))
-        files.publish(PLACE_FILES, "NO", writePlaces("NO", listOf(OsmPlace(PlaceKind.CAFE, halfWay.lat + 0.001, halfWay.lon))))
-        application { module(database, fake, externalSources(database, fake), 1.minutes, amenities = Amenities(files)) }
+        // A camera on the road to the charger, for the cars that drive there.
+        val road = FakeRoutes.route(listOf(LatLon(59.9111, 10.7528), halfWay)).points.let { it.subList(it.size / 3, it.size / 3 + 2) }
+        val camera = OsmPlace(PlaceKind.SPEED_CAMERA, road[0].lat, road[0].lon, heading = headingDeg(road[0], road[1]).mod(360.0).toInt())
+        files.publish(PLACE_FILES, "NO", writePlaces("NO", listOf(OsmPlace(PlaceKind.CAFE, halfWay.lat + 0.001, halfWay.lon), camera)))
+        application { module(database, fake, externalSources(database, fake), 1.minutes, amenities = Amenities(files), cameras = SpeedCameras(files)) }
+        assertTrue(client.get("/api/v1/status").read<Status>().speedCameras)
+        // The setting without a camera of a known direction is a server that shows none.
+        val none = FileStore(dir.resolve("none"), listOf(PLACE_FILES))
+        suspend fun told(): Boolean {
+            var told = false
+            testApplication {
+                application { module(database, fake, externalSources(database, fake), cameras = SpeedCameras(none)) }
+                told = client.get("/api/v1/status").read<Status>().speedCameras
+            }
+            return told
+        }
+        assertEquals(false, told(), "no place file")
+        none.publish(PLACE_FILES, "NO", writePlaces("NO", listOf(camera.copy(heading = null))))
+        assertEquals(false, told(), "only a camera whose direction nobody knows")
         val line = yabrp.shared.geo.encodePolyline(listOf(halfWay))
         val found = post("/chargers", """{"vehicleId":"vw-e-golf-2019","line":${Json.encodeToString(line)}}""").read<List<FoundCharger>>().single()
-        assertEquals(listOf(Amenity("food", 110)), found.charger.near)
+        assertEquals(listOf("food" to 110), found.charger.near.map { it.kind to it.metres })
         val plan = post("/plans", trip(start = 65)).read<PlanResponse>().plan
-        assertEquals(listOf(Amenity("food", 110)), plan.stops.single { it.charger != null }.charger!!.near)
+        assertEquals(listOf("food" to 110), plan.stops.single { it.charger != null }.charger!!.near.map { it.kind to it.metres })
         assertContains(plan.sources, Amenities.CREDIT)
+        assertEquals(road[0].lat, plan.cameras.single().lat, 1e-5)
+        assertContains(plan.sources, SpeedCameras.CREDIT)
     }
 
     private fun chargerSearch(line: String) = """{"vehicleId":"vw-e-golf-2019","line":${Json.encodeToString(line)},"withinM":50000}"""
@@ -446,7 +477,7 @@ class ApiTest {
         assertEquals(1, status.chargers)
         assertTrue(status.chargerAgeS!! in 0..60)
         val cars = client.get("/api/v1/vehicles/catalogue").read<List<VehicleSummary>>()
-        assertEquals(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", CarFacts(190.0, 32.0, 35.8)), cars.first().copy(numbers = null))
+        assertEquals(VehicleSummary("vw-e-golf-2019", "Volkswagen e-Golf 2019", CarFacts(190.0, 32.0, 35.8)), cars.first().copy(numbers = null, kind = null))
         val details = client.get("/api/v1/vehicles/${cars[1].id}").read<yabrp.shared.api.VehicleDetails>()
         assertEquals(cars[1].name, details.name)
         assertTrue(details.values.any { it.origin == yabrp.shared.plan.ValueOrigin.ESTIMATE })

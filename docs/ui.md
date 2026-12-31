@@ -20,7 +20,7 @@ The sheet of the page has two heights, and the one of the app three. Low shows t
 
 ## Main flow
 
-1. **Home.** Search field, Plan options, and the car with its battery slider. The last trip is one tap away.
+1. **Home.** Search field, Plan options, and the car with its battery slider. Home, Work, bookmarks and saved trips are chips, and the last trip is one tap away. A long press on the map saves a place, Save under a plan saves the trip. The page keeps them on the server.
 2. **Search.** The panel grows to full height. Recent places first, then results. One tap chooses.
 3. **Your trip.** One row per place: grip to move it, name, menu. Below: Add stop, Reverse, the car, and the wide Plan button. The map already shows the plain road, pale, with its time and distance without charging. Pull it, and the trip gets a stop there. With Google as the source there is no road before the plan, because each one costs. The menu of the start has the battery when you leave and the departure time.
 4. **Plan.** See below. When a setting changes, Plan again appears at the bottom. ABRP's app does the same: Drive stays at the bottom, also when the list scrolls, and turns into Replan when the plan is old or changed.
@@ -34,7 +34,7 @@ Back, the back gesture and Escape go one step back.
 ## Reading a plan
 
 - **Alternatives.** Wide: a row of chips with the total time. Phone: swipe the summary card, with dots below it. **D**: Previous and Next buttons beside the dots, because a swipe does not work for everybody.
-- **Summary card.** Total time large, a badge at the right, then driving, charging, distance and number of charge stops and kWh as icons with numbers.
+- **Summary card.** Total time large, a badge at the right, then driving, charging, distance and number of charge stops and kWh as icons with numbers. A plan with a month or own weather adds a brighter line, "December weather" or "-5 °C". In the app its main button is Use the forecast.
 - **Tags and labels.** A plan that is not the best one says why somebody could want it: Fewer stops, Saves energy, Less charging, Shorter. On the map it has a pale label with the difference, "+4 min", and a tap chooses it. A label never covers another pin. Without a free place there is none, and the Alternatives page still has the plan.
 - **D**: alternatives with other chargers are estimates. They show `~` and the badge Estimate, and the map keeps the road of the first plan as a dotted line. The way with or without a ferry is worked out in full, with its own name and road.
 - **Stops.** One card per stop. Charger: power and time of arrival, network, name, then battery "34% to 75%" and minutes. Between the cards: driving time and distance to the next stop.
@@ -58,9 +58,9 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 
 | Page | Holds |
 |---|---|
-| Vehicle | The chosen car (a tap opens the list of all cars and New own car), the dongle with its switch, what is on the car now (roof box, trailer or own), consumption and usable battery, speed compared with the limit, maximum speed |
+| Vehicle | The chosen car (a tap opens the choice: a search that forgives order, dots, spaces and small mistakes, your cars, then make, model and version in steps with usable kWh, fastest charging and years, and New own car at the end. A step with one car is that car. The first start and the page have the same), the dongle with its switch, what is on the car now (roof box, trailer or own), consumption and usable battery, speed compared with the limit, maximum speed |
 | Charging | Networks (Favorite, Prefer, None, Avoid), excluded chargers, minimum charger power, plugs at a station, charge limit, extra time per stop, lowest battery at a charger and at the destination |
-| Routing | Charge stops, weather: the forecast or own numbers to try |
+| Routing | Charge stops, weather: the forecast, or for this trip only the usual weather of a month or own numbers to try, replan while driving, speed cameras |
 | Appearance | Dark, Light, Device. In the app also Day and night, and the map |
 | About and data | Version, sources, credits, forget everything |
 
@@ -76,6 +76,7 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 - **Map.** OpenStreetMap by default, without a key. The night look is ours (`map-night.json`): nearly black ground, grey roads that get brighter with their size, green road numbers, and nothing brighter than the route. The credit line shows for five seconds and then folds into the (i), as the rules of OpenStreetMap allow.
 - **Map buttons** lie under the sheet, so it covers them when it is high. "Show the whole trip" appears only after the user moved the map.
 - **D: route sketch.** When no map can load, the sketch takes its place: the real shape of the route, the same labels, a grid of latitude and longitude, and a scale. A small note says what it is. It has no roads or place names.
+- **Eat here** is on the page of a charger with a place to eat nearby. That place becomes a stop of its own with a stay of 45 minutes, and the car charges at the charger meanwhile.
 - **An alternative** has a button to use it. The server then works it out in full. The way without a ferry is asked for with ferries avoided, or the server takes the ferry again.
 - **A running drive** is on every other page as a strip at the very top: "Driving to Oslo" and End. A tap goes back to the drive. The plan page of another trip shows nothing of the drive. Its main button is then "End the drive to Oslo and start this one", with Demo below it in test builds. A replan of the drive never touches the other trip.
 - **Your drives**, in Settings: the sum, then one row for each drive, with battery and consumption. A drive has its chart, its charge stops and a table to share. Demo drives are not in it, and it stays on the phone.
@@ -91,6 +92,8 @@ This is what ABRP's app does, and yabrp follows it. What is still missing is in 
 2. Battery now in a pill at the left. Speed limit with own speed at the right.
 3. Round buttons at the lower right: compass when the map does not follow, whole way or follow, sound (off, warnings only, on).
 4. Low sheet with three lines: minutes to the **next stop**, then clock and distance, then the stop with free plugs and the battery on arrival. Without a stop ahead the same for the destination.
+
+**Speed camera**, only when the driver and the server turned it on, and only in Norway and Sweden ([speed-cameras.md](speed-cameras.md)): 500 m before it a pill with the camera and the metres below the turn card, a pin on the map, and one short tone. Never while a turn, a stop or a warning is near.
 
 Pulled up, the sheet has the stops, the battery with - and +, Add stop, Settings and a red End.
 
@@ -123,7 +126,7 @@ Pulled up, the sheet has the stops, the battery with - and +, Add stop, Settings
 
 ABRP's was seen only in pictures of CarPlay, which shares its code with Android Auto. It has a list at the left (car, Home, Work, bookmarks, search), the map beside it, and Find chargers above. On the way: turn card, arrival time, battery now and on arrival in one small box, free plugs of the next charger, alternatives as labels on the map, End trip.
 
-**Before a drive** the first page is "Where to?": the plan of today, Home and Work, chargers nearby, the battery, saved trips and the last places, and a search. A tap plans the way from here and shows it with Start drive, so the phone can stay in the pocket. A plan that the phone makes opens by itself. A charger nearby may be planned with less battery than usual.
+**Before a drive** the first page is "Where to?": the plan of today, Home and Work, chargers nearby, the battery, saved trips and the last places, and a search. A tap plans the way from here and shows it with Start drive, so the phone can stay in the pocket. While it plans, the car shows the seconds and Cancel at once, and soon the plain road, pale, with its time without charging, and the first charger as an estimate with `~`. A plan that the phone makes opens by itself. A charger nearby may be planned with less battery than usual.
 
 **Every state says what to do**, in the card or on a page of its own: no server yet, no car chosen, location not allowed or switched off, planning, no plan and why, the trip changed, waiting for GPS, off the road, wait for the ferry, on board, charging, arrived, another app gives the turns. A page that sends the driver to the phone says to look at it only when parked.
 

@@ -37,6 +37,12 @@ internal fun Correction.after(was: EnergyRoad, now: EnergyRoad, distanceM: Doubl
     return copy(driving = (driving + trust * (same - driving)).coerceIn(MIN_DRIVING, MAX_DRIVING))
 }
 
+/**
+ * Turns metres of the plan into metres along its drawn line. The two differ from part to part, because a guessed road has more metres than
+ * its line, so one scale for the whole trip is wrong.
+ */
+fun EnergyProfile.toLine(): (Double) -> Double = EnergyRoad(this)::lineAt
+
 /** An [EnergyProfile] with sums from the start, so that any part of the road is two lookups. */
 internal class EnergyRoad(profile: EnergyProfile) {
     private val along = sums(profile.distanceM)
@@ -62,7 +68,9 @@ internal class EnergyRoad(profile: EnergyProfile) {
     inline fun walk(fromM: Double, toM: Double, visit: (Part) -> Unit) {
         var at = fromM
         while (at < toM) {
-            val next = along.binarySearch(at).let { if (it >= 0) it + 1 else -it - 1 }
+            var next = along.binarySearch(at).let { if (it >= 0) it + 1 else -it - 1 }
+            // A piece can have 0 m, when a road ends with a very short step.
+            while (next <= along.lastIndex && along[next] <= at) next++
             val end = if (next > along.lastIndex) toM else minOf(along[next], toM)
             visit(between(at, end))
             at = end

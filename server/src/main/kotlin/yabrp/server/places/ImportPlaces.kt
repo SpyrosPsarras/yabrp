@@ -26,14 +26,21 @@ import yabrp.server.files.FileKeeper
 import yabrp.server.files.FileStore
 import yabrp.server.files.Made
 import yabrp.server.files.SharedFiles
+import yabrp.server.files.StoredFile
+import yabrp.server.planner.headingDeg
+import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.distanceM
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
+import java.time.Instant
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.fileSize
 import kotlin.io.path.outputStream
+import kotlin.math.roundToInt
 import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.TimeSource
@@ -71,14 +78,26 @@ private val log = LoggerFactory.getLogger("yabrp.places")
 private val EVERY = Duration.ofDays(30)
 private val RETRY = Duration.ofDays(1)
 
-/** For the data server: makes the places from the map of the country. */
-fun placeKeeper(client: HttpClient, files: FileStore, dataDir: Path) = FileKeeper(files, PLACE_FILES, EVERY, RETRY) { country -> Made(geofabrikPlaces(country, client, dataDir) { log.info("$country: $it") }) }
+/**
+ * With `YABRP_SPEED_CAMERAS=1`, a file from before the cameras had a heading is no good, because only a few of them have a direction there.
+ * Only where yabrp warns, so no other map of gigabytes comes again.
+ */
+private fun withoutHeadings(env: Map<String, String>): (StoredFile) -> Boolean {
+    if (env.setting("YABRP_SPEED_CAMERAS") != "1") return { false }
+    val good = ConcurrentHashMap<String, Boolean>()
+    return { file -> file.entry.country in CAMERA_COUNTRIES && !good.computeIfAbsent(file.entry.sha256) { hasHeadings(file.bytes, file.entry.country) } }
+}
+
+/** Makes the places from the map of the country, for the data server and for a yabrp server without one. */
+fun placeKeeper(client: HttpClient, files: FileStore, dataDir: Path, env: Map<String, String> = emptyMap()) = FileKeeper(files, PLACE_FILES, EVERY, RETRY, outdated = withoutHeadings(env)) { country -> Made(geofabrikPlaces(country, client, dataDir) { log.info("$country: $it") }) }
 
 /** For a yabrp server: takes them from the data server. Null without one, and then only the command import-places loads them. */
 fun sharedPlaceKeeper(env: Map<String, String>, client: HttpClient, files: FileStore): FileKeeper? {
     val url = (env.setting("YABRP_DATA_URL") ?: SHARED_DATA_SERVER).takeIf { env.setting("YABRP_CHARGER_SOURCE") in listOf(null, "shared") } ?: return null
     val shared = SharedFiles(client, url)
-    return FileKeeper(files, PLACE_FILES, EVERY, RETRY) { shared.file(PLACE_FILES, it, files.find(PLACE_FILES.name, it)?.bytes) }
+    val old = withoutHeadings(env)
+    // The data server can have the old file too, so not again before a day is over.
+    return FileKeeper(files, PLACE_FILES, EVERY, RETRY, outdated = { it.checked <= Instant.now() - RETRY && old(it) }) { shared.file(PLACE_FILES, it, files.find(PLACE_FILES.name, it)?.bytes) }
 }
 
 /**
@@ -86,7 +105,7 @@ fun sharedPlaceKeeper(env: Map<String, String>, client: HttpClient, files: FileS
  * setting, and then only the command import-places loads them.
  */
 fun amenityKeeper(env: Map<String, String>, client: HttpClient, files: FileStore, dataDir: Path): FileKeeper? =
-    if (env.setting("YABRP_AMENITIES") != "1") null else sharedPlaceKeeper(env, client, files) ?: placeKeeper(client, files, dataDir)
+    if (env.setting("YABRP_AMENITIES") != "1") null else sharedPlaceKeeper(env, client, files) ?: placeKeeper(client, files, dataDir, env)
 
 /** Loads the map of a country from Geofabrik, keeps the places that yabrp shows, and deletes the map. */
 suspend fun geofabrikPlaces(country: String, client: HttpClient, dataDir: Path, say: (String) -> Unit): ByteArray {
@@ -129,21 +148,37 @@ private suspend fun load(client: HttpClient, url: String, to: Path, say: (String
     check(to.fileSize() == size) { "The download stopped halfway" }
 }
 
-/** The places in a map file. A building has only the numbers of its corners, so a second pass looks up the first one of each. */
-// shortcut: hotels that are a relation of several buildings are missing. They are few, so nobody reads relations yet.
+/**
+ * The places in a map file. A building has only the numbers of its corners, and the enforcement relation of a camera only those of the
+ * nodes where it begins and ends, so a second pass looks them up.
+ */
+// shortcut: hotels that are a relation of several buildings are missing. They are few, so nobody reads them yet.
 internal fun places(map: Path): List<OsmPlace> {
     val found = mutableListOf<OsmPlace>()
     val buildings = mutableListOf<Pair<Long, OsmPlace>>()
+    val cameras = HashMap<Long, Int>()
+    val measured = mutableListOf<Triple<Int, Long, Long>>()
     readOsm(map, tagged = { thing ->
         for (kind in kinds(thing.tags)) {
             val camera = kind == PlaceKind.SPEED_CAMERA
             val place = OsmPlace(kind, thing.lat, thing.lon, thing.tags["name"], thing.tags["maxspeed"].takeIf { camera }, thing.tags["direction"].takeIf { camera })
+            if (camera && !thing.way) cameras[thing.id] = found.size
             if (thing.way) buildings += thing.firstNode to place else found += place
         }
+    }, relation = { relation ->
+        // https://wiki.openstreetmap.org/wiki/Relation:enforcement. The cars come from "from" and go to "to".
+        if (relation.tags["type"] != "enforcement" || relation.tags["enforcement"] != "maxspeed") return@readOsm
+        val device = relation.nodes.firstNotNullOfOrNull { (role, id) -> cameras[id]?.takeIf { role == "device" } } ?: return@readOsm
+        val ends = listOf("from", "to").map { end -> relation.nodes.find { it.first == end }?.second }
+        if (ends.all { it != null }) measured += Triple(device, ends[0]!!, ends[1]!!)
     })
-    val corners = buildings.map { it.first }.toLongArray().apply { sort() }
+    val corners = (buildings.map { it.first } + measured.flatMap { listOf(it.second, it.third) }).toLongArray().apply { sort() }
     val at = HashMap<Long, Pair<Double, Double>>()
     readOsm(map, node = { id, lat, lon -> if (corners.binarySearch(id) >= 0) at[id] = lat to lon })
+    for ((camera, from, to) in measured) {
+        val (a, b) = (at[from] ?: continue).let { LatLon(it.first, it.second) } to (at[to] ?: continue).let { LatLon(it.first, it.second) }
+        if (distanceM(a, b) >= 5) found[camera] = found[camera].copy(heading = headingDeg(a, b).mod(360.0).roundToInt() % 360)
+    }
     return found + buildings.mapNotNull { (corner, place) -> at[corner]?.let { (lat, lon) -> place.copy(lat = lat, lon = lon) } }
 }
 

@@ -1,5 +1,6 @@
 package yabrp.android
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -126,5 +127,45 @@ class GzipTest {
             hold.await()
         }
         assertEquals(NETWORK_CHANGED, error()!!.code)
+    }
+
+    @Test
+    fun `a new network is the reason also when the call has failed before anybody waits for it`() {
+        // The whole call runs before the app begins to wait for its end.
+        network = Dispatchers.Unconfined
+        act = { out, body ->
+            out.half(body)
+            networkChanged("another one")
+        }
+        assertEquals(NETWORK_CHANGED, error()!!.code)
+    }
+
+    @Test
+    fun `a call that breaks inside Java because of the new network does not end the app`() {
+        network = Dispatchers.Unconfined
+        connect = { url: URL ->
+            object : HttpURLConnection(url) {
+                override fun connect() = Unit
+                override fun usingProxy() = false
+                override fun disconnect() = Unit
+                override fun getResponseCode(): Int { networkChanged("another one"); throw NullPointerException("this.http is null") }
+            }
+        }
+        assertEquals(NETWORK_CHANGED, error()!!.code)
+    }
+
+    @Test
+    fun `an answer that came before the new network counts`() {
+        network = Dispatchers.Unconfined
+        connect = { url: URL ->
+            object : HttpURLConnection(url) {
+                override fun connect() = Unit
+                override fun usingProxy() = false
+                override fun disconnect() = Unit
+                override fun getResponseCode() = 200
+                override fun getInputStream(): InputStream = text.byteInputStream().also { networkChanged("another one") }
+            }
+        }
+        assertEquals(300, runBlocking { client.vehicles() }.size)
     }
 }
