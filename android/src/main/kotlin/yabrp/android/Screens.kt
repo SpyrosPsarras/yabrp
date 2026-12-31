@@ -219,6 +219,10 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     val wish = state.roadWish.takeIf { state.screen == Screen.FORM && state.busy == null }
     // A moment, because the user can still be moving stops.
     LaunchedEffect(wish) { if (wish != null) { delay(600); model.loadRoad(wish) } }
+    // The same for an estimate, for one that the user stays with. Not while the app is away.
+    val way = state.wayWish.takeIf { (state.screen == Screen.ALTERNATIVES || state.screen == Screen.PLAN) && state.busy == null && !live.running }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(way, state.shown, state.plan?.id) { if (way != null) { delay(600); lifecycle.withResumed { model.loadWay(way) } } }
     val road = state.road?.takeIf { it.asked == state.roadWish }
     val roads by app.driving.roads.collectAsState()
     val turn by app.driving.turn.collectAsState()
@@ -638,7 +642,7 @@ private fun planPage(state: AppState, drive: Drive, live: DriveState, model: Mod
             val other = state.alternative
             (if (other == null || other.estimated) plan.note else other.note)?.let { Message("$it.") }
             if (other == null && plan.estimated) Message("~ Estimate\nThe road to the chargers was not checked.")
-            if (other?.estimated == true) Message("~ Estimate\nThe dotted line is the road of the best plan.")
+            if (other?.estimated == true) Message("~ Estimate\n${if (other.polyline == null) "The dotted line is the road of the best plan." else "yabrp checks time and battery when you use it."}")
             val totals = other?.totals ?: plan.totals
             val times = totals?.let { schedule(state.shownStops, it, state.planStart) }
             StopList(state.shownStops, times, state.planStart, { i -> state.placeOf(i)?.let { state.stops[it]?.wish?.empty == false } == true }, state, model)

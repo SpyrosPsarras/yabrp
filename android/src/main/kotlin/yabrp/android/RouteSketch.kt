@@ -109,7 +109,7 @@ fun scene(plan: Plan?, other: PlanAlternative? = null, chosen: Int? = null, numb
     val road = decodePolyline(other?.polyline ?: plan.polyline).ifEmpty { stops.map { it.lat to it.lon } }
     val pins = stopLines(stops).zip(stops).mapIndexed { i, (line, stop) ->
         val text = if (stop.meal) duration(stop.stayMinutes ?: stop.waitMinutes) else if (stop.chargesNear && !numbers) "${percent((stop.arrivalPercent ?: 0.0).coerceAtLeast(0.0))} to ${percent(stop.departurePercent ?: 0.0)}" else if (stop.charger != null) duration(stop.chargeMinutes) else percent((stop.arrivalPercent ?: stop.departurePercent ?: 0.0).coerceAtLeast(0.0))
-        Pin(stop.lat, stop.lon, if (stop.charger != null && !stop.meal) R.drawable.ic_zap else stopIcon(stops, i), if (numbers) "${line.marker}  $text" else if (guess && stop.charger != null) "~$text" else text, line.name, stop.charger != null, !stop.validStep, i == chosen)
+        Pin(stop.lat, stop.lon, if (stop.charger != null && !stop.meal) R.drawable.ic_zap else stopIcon(stops, i), if (numbers) "${line.marker}  $text" else if (compares && other?.estimated == true && stop.charger != null) "~$text" else text, line.name, stop.charger != null, !stop.validStep, i == chosen)
     }
     val drawn = road.zipWithNext { a, b -> distanceM(LatLon(a.first, a.second), LatLon(b.first, b.second)) }.sum() / stops.sumOf { it.distanceM }.coerceAtLeast(1.0)
     var passed = 0.0

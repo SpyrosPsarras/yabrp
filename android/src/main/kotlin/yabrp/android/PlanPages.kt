@@ -139,7 +139,7 @@ fun alternativesPage(state: AppState, model: Model): SheetPage {
         body = {
             Messages(state, model)
             (listOf(null) + plan.alternatives).forEachIndexed { i, other -> Alternative(state, model, plan, other, i) }
-            if (plan.alternatives.any { it.estimated }) Note("~ Estimate", "~ is an estimate, and its road is not known yet. yabrp works it out when you use that way.")
+            if (plan.alternatives.any { it.estimated }) Note("~ Estimate", "~ is an estimate. yabrp checks the road, the time and the battery when you use that way.")
         },
         foot = if (state.busy == null) null else { { Waiting(state, model) } },
     )

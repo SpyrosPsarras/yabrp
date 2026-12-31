@@ -173,6 +173,7 @@ class ScreensTest {
     private var chargers = NEAR_HAMAR
     private var code = 200
     private var cameras = ""
+    private var wayRoad: String? = null
     private val server = TinyServer { asked ->
         when {
             code != 200 -> code to """{"code":"UNAUTHORIZED","message":"x"}"""
@@ -182,6 +183,7 @@ class ScreensTest {
             "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
             "/search" in asked.line && "farv" in asked.body -> 200 to """[{"label":"Farville, Nowhere","lat":60.54,"lon":18.99}]"""
             "/search" in asked.line -> 200 to """[{"label":"Trondheim, Trøndelag, Norway","lat":63.43,"lon":10.4},{"label":"Trondheim S, Norway","lat":63.44,"lon":10.4}]"""
+            "/road" in asked.line && wayRoad != null -> 200 to wayRoad!!
             "/chargers" in asked.line -> 200 to Json.encodeToString(chargers)
             else -> 200 to Json.encodeToString(PlanResponse("p${plan.hashCode()}", plan))
         }
@@ -735,6 +737,7 @@ class ScreensTest {
     /** A tap on a card shows its way and the page stays. Back leaves the plan as it was, and Use takes the way. */
     private fun ways() {
         plan = WAYS
+        wayRoad = Json.encodeToString(yabrp.shared.api.RoadReply(encode(road(WAYS.alternatives[1].stops)), 495_000.0, 392.0))
         toPlan(if (name.contains("light")) Look.LIGHT else Look.DARK)
         open()
         // In landscape the row of buttons is below the edge, and a test cannot scroll both ways.
@@ -760,6 +763,17 @@ class ScreensTest {
         val use = app.onNodeWithContentDescription("Use this way").fetchSemanticsNode()
         assertEquals("all of its button is in sight", use.size.height.toFloat(), use.boundsInRoot.height, 1f)
         picture("88-estimate")
+        // Its road follows after a moment. The numbers stay estimates, and nobody asks twice.
+        fun asks() = server.asked.count { "/road" in it.line && Json.decodeFromString<yabrp.shared.api.RoadRequest>(it.body).places.size == 5 }
+        assertTrue(comes { model.state.value.alternative?.polyline != null })
+        card("~8 h 22 min").assertIsSelected()
+        picture("89-estimate-road")
+        app.runOnUiThread { model.showPlan(0) }
+        app.waitForIdle()
+        app.runOnUiThread { model.showPlan(2) }
+        app.mainClock.advanceTimeBy(2_000)
+        app.waitForIdle()
+        assertEquals("one call for one card", 1, asks())
         app.runOnUiThread { model.back() }
         app.waitForIdle()
         assertEquals("Back leaves the plan as it was", Screen.PLAN to 0, model.state.value.run { screen to shown })

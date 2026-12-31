@@ -473,7 +473,7 @@ test('a charger chosen by hand that needs seconds or nothing says so', async ({ 
   await picture(page, 'charge-seconds')
 })
 
-test('an estimated way shows its stops and what is different, has no road, and Use works it out', async ({ page }) => {
+test('an estimated way shows its stops and what is different, its road follows once, and Use checks it', async ({ page }) => {
   let changed = true
   await page.route('**/api/v1/plans', async route => {
     const response = await route.fetch(), json = await response.json(), { plan } = json
@@ -486,6 +486,13 @@ test('an estimated way shows its stops and what is different, has no road, and U
     other.lon += .3
     plan.alternatives = [{ stops, totals: { ...plan.totals, totalMinutes: plan.totals.totalMinutes + 12 }, estimated: true }]
     await route.fulfill({ response, json })
+  })
+  // The road of the estimate waits until the test lets it go. The one of the trip before the plan has two places.
+  let roads = 0, letGo
+  const held = new Promise(resolve => { letGo = resolve })
+  await page.route('**/api/v1/road', async route => {
+    if (route.request().postDataJSON().places.length > 2) { roads++; await held }
+    await route.continue()
   })
   await before(page, [places.oslo, places.trondheim])
   await page.goto('/')
@@ -507,10 +514,19 @@ test('an estimated way shows its stops and what is different, has no road, and U
   await still()
   await expect(page.locator('.plans .card .title').filter({ visible: true }).last()).toBeInViewport()
   await picture(page, 'estimated-way')
+  await expect.poll(() => roads).toBe(1)
+  letGo()
+  await expect(page.locator('#map path[stroke="#4a2fb5"]').first()).toBeAttached()
+  await expect(page.locator('#map .pin.charge').first()).toHaveText(/^~/)
+  await expect(page.locator('.plans .card .title').filter({ visible: true }).last()).toHaveText(/^~/)
+  await picture(page, 'estimated-road')
   await page.locator('#map path.other-road').dispatchEvent('click')
   await expect(page.locator('.differences')).toHaveCount(0)
   await expect(page.locator('#map path[stroke="#4a2fb5"]').first()).toBeAttached()
   await next.click()
+  // Longer than the pause before a call.
+  await page.waitForTimeout(1000)
+  expect(roads, 'one call for one card').toBe(1)
   const asked = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
   await use.click()
   expect((await asked).postDataJSON().stops.filter(stop => stop.chargeHere).length).toBeGreaterThan(0)

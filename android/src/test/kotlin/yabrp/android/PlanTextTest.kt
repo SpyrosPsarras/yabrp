@@ -54,6 +54,8 @@ class PlanTextTest {
         assertEquals(1, shown.planAt(shown.pins.size + 1))
         assertEquals(null, shown.planAt(0))
         assertEquals(null, shown.planAt(99))
+        val known = scene(plan, guess.copy(polyline = checked.polyline), others = true, compares = true)
+        assertTrue("with its road it still has the numbers of an estimate", known.road.size > 2 && known.pins[1].text == "~28 min")
         val around = scene(plan, checked, others = true, compares = true)
         assertTrue(around.road.size > 2 && around.pins.none { it.text.startsWith("~") } && 0 in around.otherIds)
     }

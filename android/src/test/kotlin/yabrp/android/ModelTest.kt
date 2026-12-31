@@ -592,6 +592,46 @@ class ModelTest {
     }
 
     @Test
+    fun `the road of an estimate comes once, and never from Google or for a way that has gone`() {
+        fun roads() = server.asked.count { "/road" in it.line }
+        fun shown(): Model = ready().apply { plan(); waitFor(); showPlan(1) }
+        plan = plan.copy(alternatives = plan.alternatives.map { it.copy(estimated = true) })
+        val model = shown()
+        val wish = model.state.value.wayWish!!
+        assertEquals(3, wish.places.size)
+        model.showPlan(0)
+        model.loadWay(wish)
+        model.waitFor()
+        assertEquals("he went on to the next card", 0, roads())
+        model.showPlan(1)
+        model.loadWay(wish)
+        model.loadWay(wish)
+        val way = model.waitFor { it.alternative?.polyline != null }.alternative!!
+        assertTrue("time and battery stay estimates", way.estimated)
+        assertNull(model.state.value.wayWish)
+        assertEquals(1, roads())
+
+        status = status.replace("dev", "google")
+        assertNull(shown().state.value.wayWish)
+    }
+
+    @Test
+    fun `an estimate over a long ferry takes no road around the sea, and asks only once`() {
+        val ferry = yabrp.shared.plan.PlanFerry("Northport–Southport", 25.0, 15.0, 9_000.0, 60_000.0, 50.0, 60.0, 61.0, 11.35, 61.1, 11.1)
+        val sea = plan.alternatives[0].let { it.copy(estimated = true, stops = it.stops.mapIndexed { i, stop -> if (i == 1) stop.copy(ferries = listOf(ferry)) else stop }, totals = it.totals.copy(distanceM = 120_000.0)) }
+        plan = plan.copy(alternatives = listOf(sea))
+        val model = ready().apply { plan(); waitFor(); showPlan(1) }
+        val wish = model.state.value.wayWish!!
+        model.loadWay(wish)
+        model.waitFor()
+        assertEquals(1, server.asked.count { "/road" in it.line })
+        assertNull("254 km is not this way of 120 km", model.state.value.alternative!!.polyline)
+        model.loadWay(wish)
+        model.waitFor()
+        assertEquals(1, server.asked.count { "/road" in it.line })
+    }
+
+    @Test
     fun `for the car the road and a first charger come at once, while a long plan is on its way`() {
         val model = ready()
         // 80% down to 10% of 32 kWh at 190 Wh/km lasts 118 km.

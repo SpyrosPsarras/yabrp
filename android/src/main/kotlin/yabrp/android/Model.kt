@@ -343,6 +343,15 @@ data class AppState(
         return RoadRequest(places, preferences.avoidTolls, preferences.avoidHighways, preferences.avoidFerries, others = places.size == 2)
     }
 
+    /** What to ask for the road of the estimate on the screen. Null when it is no estimate, has its road, or when a road costs money. */
+    val wayWish: RoadRequest? get() {
+        if (status == null || status.sources == "google") return null
+        val way = alternative?.takeIf { it.estimated && it.polyline == null && it.stops.size in 2..PlanRequest.MAX_USER_STOPS + 2 } ?: return null
+        // A way around the ferry of the best plan needs its road around it too.
+        val dry = way.stops.none { it.ferries.isNotEmpty() } && plan!!.plan.stops.any { it.ferries.isNotEmpty() }
+        return RoadRequest(way.stops.map { Position(it.lat, it.lon) }, wishes.avoidTolls, wishes.avoidHighways, wishes.avoidFerries || dry)
+    }
+
     /** Where in the trip the stop [index] would be: after the last one before it. */
     fun slot(index: Int) = ((index - 1 downTo 0).firstNotNullOfOrNull(::placeOf) ?: 0) + 1
 }
@@ -1054,6 +1063,28 @@ class Model(
         if (state.value.road?.asked == wish) return
         val reply = try { client().road(wish) } catch (_: ServerException) { return }
         set { if (roadWish == wish) copy(road = Road(wish, decodePolyline(reply.polyline), reply.distanceM, reply.minutes, reply.others)) else this }
+    }
+
+    /** The estimates whose road was asked for, with the plan. Each is asked for once, also when no answer came. */
+    private val waysAsked = mutableSetOf<Pair<String, Int>>()
+
+    /**
+     * Quiet: the road of the estimate on the screen. It goes on when the user looks at the next one, so that coming back needs no second
+     * call. Time and battery stay estimates.
+     */
+    fun loadWay(wish: RoadRequest) {
+        val (id, shown) = state.value.run { (plan?.id ?: return) to shown }
+        val way = state.value.alternative ?: return
+        if (state.value.wayWish != wish || !waysAsked.add(id to shown)) return
+        scope.launch {
+            val reply = try { client().road(wish) } catch (_: ServerException) { return@launch }
+            // This call cannot name a long ferry, so the road can be the one around the sea.
+            if (way.stops.any { it.ferries.isNotEmpty() } && reply.distanceM / way.totals.distanceM !in 0.9..1.1) return@launch
+            set {
+                val now = plan?.takeIf { it.id == id } ?: return@set this
+                copy(plan = now.copy(plan = now.plan.copy(alternatives = now.plan.alternatives.mapIndexed { i, it -> if (i == shown - 1) it.copy(polyline = reply.polyline) else it })))
+            }
+        }
     }
 
     /** The user pulled the road of [line] from one place to another, so the trip gets a stop there, between the right two others. */

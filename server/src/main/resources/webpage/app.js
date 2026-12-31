@@ -1362,7 +1362,7 @@ const views = {
         notSaved && message(notSaved),
         plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
         note && message({ info: true, text: note + '.' }),
-        picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: '~ Estimate\nIts road is not known yet. Use works it out.' })
+        picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: '~ Estimate\nUse checks its road, time and battery.' })
           : estimated && message({ info: true, text: '~ Estimate\nThe road to the chargers was not checked.' }),
         list, phone.matches && h('div', {}, h('h2', {}, 'Battery along the way'), chart(), h('h2', {}, 'All numbers'), table()),
         credits(plan.sources),
@@ -1717,6 +1717,24 @@ function grip(line) {
   })
 }
 
+/** Quiet: the road of the estimate on the screen, once for each, and only for one that the user stays with. Its time and battery stay estimates. */
+function loadWay() {
+  clearTimeout(wayTimer)
+  const one = result.plans[picked], { plan } = result, ferry = stops => stops.some(stop => stop.ferries.length)
+  if (!guessed(one, picked) || one.polyline || one.asked || planning || !server || server.sources === 'google') return
+  wayTimer = setTimeout(async () => {
+    if (view !== 'plan' || result.plans[picked] !== one) return
+    if (document.hidden) return document.addEventListener('visibilitychange', () => { if (result?.plans[picked] === one) loadWay() }, { once: true })
+    one.asked = true
+    const reply = await api('/road', { places: one.stops.map(({ lat, lon }) => ({ lat, lon })), avoidFerries: kept.settings.avoidFerries || !ferry(one.stops) && ferry(plan.stops) }).catch(() => null)
+    // This call cannot name a long ferry, so the road can be the one around the sea.
+    if (!reply || ferry(one.stops) && Math.abs(reply.distanceM / one.totals.distanceM - 1) > .1) return
+    one.polyline = reply.polyline
+    if (view === 'plan' && result?.plans.includes(one)) drawMap()
+  }, 600)
+}
+let wayTimer
+
 /** The other plans: their road when a source checked it, and a label where it covers no other pin. */
 function otherPlans(stops, line, pin) {
   const taken = stops.map(({ lat, lon }) => [lat, lon]), away = (a, b) => [map.distance([a[0], 0], [b[0], 0]), map.distance([a[0], a[1]], [a[0], b[1]])]
@@ -1774,7 +1792,7 @@ function drawMap() {
       const kind = `${stop.charger ? 'charge' : ''} ${stop.validStep ? '' : 'fails'} ${view === 'stop' && chosenStop === i ? 'chosen' : ''}`
       pin(stop, stop.charger ? 'zap' : i === 0 ? 'navigation' : i === stops.length - 1 ? 'flag' : 'map-pin', near(stop) ? charged(stop) : stop.charger ? (guessed(result.plans[picked], picked) && !unknown(stop) ? '~' : '') + chargeTime(stop) : percent(stop.arrivalPercent ?? stop.departurePercent), kind, i, () => { const replace = view === 'stop'; chosenStop = i; go('stop', null, replace) })
     })
-    if (view === 'plan') otherPlans(stops, line, pin)
+    if (view === 'plan') { otherPlans(stops, line, pin); loadWay() }
     if (view === 'plan' && (own || !picked)) grip(points)
     bounds = L.latLngBounds([...points, ...stops.map(stop => [stop.lat, stop.lon])])
   } else {
