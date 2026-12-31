@@ -170,6 +170,8 @@ Cars from before 2023 stand in `tools/cars/older.json`, typed by hand. `build.py
 - Weight, WLTP range and WLTP consumption are the medians of the cars of that trade name in the open data of RDW, over the years in the entry.
 - Battery ÷ range ÷ consumption must be 0.75 to 0.93, because the consumption is measured at the socket. A test checks it. It finds the battery of another version, but not always the whole battery in the place of the usable one, which is only 6 to 12% more. So read that in the document twice.
 
+The WLTP range in open-ev-data is often the highest one of the maker, for the smallest wheels, and a plan with it promises too much. On 31 December 2026 each car was compared with the registered ones of the same version, battery and years at RDW. `tools/cars/rdw.json` has the median for the 28 cars that were more than 5% above it, and names the 62 of which fewer than 10 are registered. The details of a car show the range with the origin `rdw`, `open-ev-data` (compared) or `estimate` (nobody could compare it). After a new release compare again: by version and not only by battery and weight, because a BYD Dolphin Surf is no Dolphin.
+
 `GET /api/v1/vehicles/{id}` lists every value with its origin: `specification`, `open-ev-data` (nobody has checked it), `rdw` (the Dutch vehicle register) or `estimate`. The consumption at 110 km/h is always an estimate:
 
 1. The force in the WLTP test follows from the usable battery and the WLTP range.

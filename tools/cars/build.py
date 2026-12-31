@@ -6,6 +6,10 @@ usage: tools/cars/build.py
 It downloads one release, checks its checksum, and keeps the cars that are sold in Europe and whose numbers can be right. For a newer
 release change VERSION and SHA256, run it, and read what it says that it left out.
 
+The WLTP range of the dataset is often the highest one of the maker, for the smallest wheels. rdw.json has the usual one from the Dutch vehicle
+register for each car that was more than 5% above it: the median of the registered cars of the same version, battery and years. It also names
+the cars of which fewer than 10 are registered, so that nobody can compare them. After a new release compare again.
+
 Cars from before 2023 are not in open-ev-data, and a few newer ones are wrong there. They stand in older.json, typed by hand from the documents of their makers with a link for each
 number, and with the median weight, WLTP range and WLTP consumption of the cars of that trade name in the Dutch vehicle register RDW. The
 script makes older-cars.json of them.
@@ -23,6 +27,7 @@ SHA256 = "38c4f579c8fb4edf27921faa79d9eb27069f522d088578e95637fa9dfe4ef786"
 URL = f"https://github.com/open-ev-data/open-ev-data-dataset/releases/download/v{VERSION}/open-ev-data-v{VERSION}.json"
 OLDER = pathlib.Path(__file__).parent / "older.json"
 OLDER_OUT = pathlib.Path(__file__).parents[2] / "server/src/main/resources/vehicles/older-cars.json"
+RDW_KM = pathlib.Path(__file__).parent / "rdw.json"
 OUT = pathlib.Path(__file__).parents[2] / "server/src/main/resources/vehicles/open-ev-data.json"
 
 EUROPE = {"AT", "BE", "CH", "CZ", "DE", "DK", "ES", "FI", "FR", "GB", "GR", "IE", "IT", "NL", "NO", "PL", "PT", "SE"}
@@ -102,7 +107,7 @@ def older():
             **{field: car[field] for field in ("acKw", "dcKw", "grossKwh", "usableKwh", "massKg", "make", "model", "version", "firstYear", "lastYear")},
             "plugs": sorted({"TYPE2", *car["plugs"]}), "referenceWhPerKm": round(reference(car["usableKwh"], car["wltpKm"], car["massKg"])),
             "regenMaxKw": round(min(150, max(40, 0.4 * car["motorKw"]))), "estimates": sorted(["referenceWhPerKm", "regenMaxKw", *car["estimates"]]),
-            "rdw": ["massKg"],
+            "wltpKm": car["wltpKm"], "rdw": ["massKg", "wltpKm"],
         })
     return result
 
@@ -111,6 +116,7 @@ def main():
     data = urllib.request.urlopen(URL, timeout=60).read()
     if hashlib.sha256(data).hexdigest() != SHA256:
         sys.exit("The file has another checksum")
+    usual = json.loads(RDW_KM.read_text())
     left_out = collections.Counter()
     odd = []
     cars = {}
@@ -157,18 +163,20 @@ def main():
             "regenMaxKw": round(min(150, max(40, 0.4 * car["powertrain"].get("system_power_kw", 100)))), "estimates": sorted(estimates),
             **({"rdw": ["massKg"]} if weighed else {}),
         }
-        cars.setdefault((make, model, json.dumps(profile, sort_keys=True)), []).append((name, car["year"], kind))
+        cars.setdefault((make, model, json.dumps(profile, sort_keys=True)), []).append((name, car["year"], kind, round(wltp[0])))
     # The same numbers over several years and trims are one car, with the shortest name.
     kinds = {}
+    kms = {}
     merged = {}
     for (make, model, profile), seen in cars.items():
-        name, _, kind = min(seen, key=lambda one: len(one[0]))
+        name, _, kind, _ = min(seen, key=lambda one: len(one[0]))
         # For the steps in the app and on the page: the make, the model without it, and the version without the words of the model.
         model = model.removeprefix(make).strip() or model
         version = " ".join(word for word in kind.split() if word not in model.split())
         model, version = KIND.get(model, (model, version))
         kinds[name, profile] = {"make": make, "model": model, "version": version.replace("PRO", "Pro")}
-        merged[name, profile] = [year for _, year, _ in seen]
+        merged[name, profile] = [year for _, year, _, _ in seen]
+        kms[name, profile] = min(km for _, _, _, km in seen)
     cars = merged
     # Two of one name and year get their battery in the name.
     twins = collections.Counter((name, min(years)) for (name, _), years in cars.items())
@@ -176,12 +184,19 @@ def main():
     for (name, profile), years in cars.items():
         first, last = min(years), max(years)
         kind = dict(kinds[name, profile])
+        km = kms[name, profile]
         if twins[name, first] > 1:
             battery = f" {json.loads(profile)['usableKwh']:.0f} kWh"
             name += battery
             kind["version"] = (kind["version"] + battery).strip()
         car = {"id": f"{slug(name)}-{first}", "name": f"{name} {first}" + (f" to {last}" if last > first else ""), **json.loads(profile)}
-        car |= {**kind, "firstYear": first, "lastYear": last}
+        car |= {**kind, "firstYear": first, "lastYear": last, "wltpKm": km}
+        if car["id"] in usual["usualKm"]:
+            car["wltpKm"] = usual["usualKm"][car["id"]]
+            car["referenceWhPerKm"] = round(reference(car["usableKwh"], car["wltpKm"], car["massKg"]))
+            car["rdw"] = sorted([*car.get("rdw", []), "wltpKm"])
+        if car["id"] in usual["unchecked"]:
+            car["estimates"] = sorted([*car["estimates"], "wltpKm"])
         if any(other["id"] == car["id"] for other in result):
             left_out["twice with other numbers"] += 1
             odd.append(f"{car['name']}: twice")
@@ -192,6 +207,9 @@ def main():
     lost = {car["id"] for file in (OUT, OLDER_OUT) if file.exists() for car in json.loads(file.read_text())["cars"]} - {car["id"] for car in result + old} - GONE
     if lost:
         sys.exit(f"These IDs are gone: {sorted(lost)}")
+    unknown = {*usual["usualKm"], *usual["unchecked"]} - {car["id"] for car in result}
+    if unknown:
+        sys.exit(f"rdw.json names cars that are not there: {sorted(unknown)}")
     write(OUT, f"open-ev-data v{VERSION}, CDLA-Permissive-2.0", result)
     both = {car["id"] for car in old} & {car["id"] for car in result}
     if both:

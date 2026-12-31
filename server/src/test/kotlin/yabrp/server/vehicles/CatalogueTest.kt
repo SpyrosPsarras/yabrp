@@ -15,6 +15,7 @@ import yabrp.server.planner.Connector
 import yabrp.server.planner.LatLon
 import yabrp.server.planner.Planner
 import yabrp.server.planner.Plug
+import yabrp.shared.api.CarValue
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.Stop
@@ -73,7 +74,7 @@ class CatalogueTest {
         for (car in catalogue.drop(1)) {
             // open-ev-data has none of these.
             for (guess in listOf("referenceWhPerKm", "airShare", "driveEfficiency", "regenMaxKw", "auxTable", "chargeKneePercent")) assertEquals(ValueOrigin.ESTIMATE, car.origins[guess], "${car.name} $guess")
-            assertEquals(if ("RDW" in car.source!!) ValueOrigin.RDW else ValueOrigin.OPEN_EV_DATA, car.origins["massKg"], car.name)
+            assertEquals(if ("Weight" in car.source!!) ValueOrigin.RDW else ValueOrigin.OPEN_EV_DATA, car.origins["massKg"], car.name)
             // A car is from the dataset or from the documents of its maker, never from both.
             assertEquals("open-ev-data" in car.source!!, ValueOrigin.SPECIFICATION !in car.origins.values, car.name)
         }
@@ -130,6 +131,20 @@ class CatalogueTest {
         // 365 km with 60 kWh, and 850 km.
         assertTrue(catalogue.none { it.id == "mercedes-benz-eqv-2023" || it.id.startsWith("zeekr-001-140") })
         assertTrue(catalogue.any { it.id == "mercedes-benz-eqv-long-range-2023" })
+    }
+
+    /** The dataset often has the highest range of the maker, for the smallest wheels. A plan with it promises too much. */
+    @Test
+    fun `the range of a car is the usual one of the registered cars, or it is called an estimate`() {
+        fun range(id: String) = details(catalogue.single { it.id == id }).values.single { it.name == "Range in the official test" }
+        assertEquals(CarValue("Range in the official test", "522 km", ValueOrigin.RDW), range("audi-q8-e-tron-55-2023"))
+        // The register has none of them, so nobody can compare it.
+        assertEquals(CarValue("Range in the official test", "470 km", ValueOrigin.ESTIMATE), range("lexus-rz-450e-2023"))
+        assertEquals(ValueOrigin.OPEN_EV_DATA, range("skoda-enyaq-iv-80-2023").origin)
+        assertEquals(ValueOrigin.RDW, range("bmw-i3-120-ah-2018").origin)
+        assertTrue(catalogue.single { it.id == "audi-q8-e-tron-55-2023" }.referenceWhPerKm > 240)
+        // The e-Golf is made by hand and has a measured consumption.
+        assertTrue(details(catalogue.first()).values.none { "Range" in it.name })
     }
 
     @Test
