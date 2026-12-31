@@ -96,7 +96,7 @@ class CatalogueTest {
     fun `battery, range and consumption of an older car fit together, its plug is right, and every number has a link or is a guess`() {
         val older = Json.parseToJsonElement(java.io.File("../tools/cars/older.json").readText()).jsonArray.map { it.jsonObject }
         val shipped = catalogue.filter { "documents of the maker" in it.source.orEmpty() }
-        assertTrue(older.size >= 29)
+        assertTrue(older.size >= 30)
         assertTrue(listOf("volkswagen-e-up-2020", "bmw-i3-120-ah-2018", "bmw-i3s-120-ah-2018").all { id -> catalogue.single { it.id == id }.name.contains("with CCS") })
         assertEquals(older.size, shipped.size)
         for (one in older) {
