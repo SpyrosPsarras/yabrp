@@ -60,3 +60,24 @@ fun roadPlan(chargerKm: Int = 100, endKm: Int = 180, start: Double = 90.0, other
 fun nearPlan() = roadPlan().run {
     copy(plan = plan.copy(stops = plan.stops.mapIndexed { i, it -> if (i == 1) it.copy(kind = StopKind.STOP, name = "Mall, Town", waitMinutes = 40.0, walkM = 350, stayMinutes = 65.0) else it }))
 }
+
+/** The road of [roadPlan] from [fromKm] on, with a far stop of the user: 500 km to the east from km 60, and back to the road at km 90. It charges at 6 places on each side. */
+fun farPlan(fromKm: Double = 2.6, start: Double = 88.0): PlanResponse {
+    val (turn, far, back) = Triple(at(60.0), at(60.0, 500.0), at(90.0))
+    fun part(a: LatLon, b: LatLon, share: Double) = LatLon(a.lat + (b.lat - a.lat) * share, a.lon + (b.lon - a.lon) * share)
+    val places = listOf("Start" to at(fromKm)) + (1..6).map { "Charger E$it" to part(turn, far, it / 7.0) } + ("Farville" to far) + (1..6).map { "Charger W$it" to part(far, back, it / 7.0) } + ("End" to at(180.0))
+    val corners = mapOf(1 to turn, places.lastIndex to back)
+    var km = 0.0
+    val stops = places.mapIndexed { i, (name, place) ->
+        val metres = if (i == 0) 0.0 else listOfNotNull(places[i - 1].second, corners[i], place).zipWithNext { a, b -> yabrp.shared.geo.distanceM(a, b) }.sum()
+        km += metres / 1000
+        val kind = when { i == 0 -> StopKind.ORIGIN; i == places.lastIndex -> StopKind.DESTINATION; name == "Farville" -> StopKind.STOP; else -> StopKind.CHARGER }
+        val charges = kind == StopKind.CHARGER
+        PlanStop(kind, name, place.lat, place.lon, metres, metres / 1500, if (i == 0) null else 20.0, if (charges) 80.0 else if (kind == StopKind.DESTINATION) null else start, if (charges) 45.0 else 0.0, minimumPercent = 10.0, charger = if (charges) charger(name) else null)
+    }
+    val line = places.indices.flatMap { listOfNotNull(corners[it], places[it].second) }
+    var passed = 0.0
+    val battery = stops.flatMap { stop -> passed += stop.distanceM; listOfNotNull(stop.arrivalPercent, stop.departurePercent).map { BatteryPoint(passed, it) } }
+    val drive = stops.sumOf { it.driveMinutes }
+    return PlanResponse("far", Plan(PlanStatus.OK, stops = stops, totals = PlanTotals(km * 1000, drive, 540.0, drive + 600), polyline = encodePolyline(line), battery = battery, profile = roadProfile(km.toInt())))
+}

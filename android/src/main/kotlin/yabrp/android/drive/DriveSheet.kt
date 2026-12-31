@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -244,7 +245,7 @@ private fun ColumnScope.Rest(live: DriveState, sound: Sound, model: Model) {
     if (others.isNotEmpty()) {
         Heading("Charge somewhere else")
         ListBox(others.map { way ->
-            { Item(R.drawable.ic_split, fullName(way.stop), value = difference(way.minutes), second = "${way.stop.charger!!.powerKw.roundToInt()} kW") { driving.live.goTo(way.asStop()) } }
+            { Item(R.drawable.ic_split, fullName(way.stop), value = difference(way.minutes), second = "${way.stop.charger!!.powerKw.roundToInt()} kW") { driving.live.via(way.asStop()) } }
         })
     }
     ListBox(listOf(
@@ -315,13 +316,15 @@ private fun questionPage(live: DriveState): SheetPage {
     val offer = live.offer
     val notice = live.notice
     val low = live.low != null && (offer == null || offer.lowBattery)
+    // With large letters the chargers of a new stop would leave no room for the map, and the lines above count them.
+    @Composable fun below() = offer?.stop != null && LocalDensity.current.fontScale > 1.3f
     return SheetPage(
         "question", first = Stand.LOW,
         head = {
             val c = LocalColours.current
             Row(Modifier.semantics { heading(); liveRegion = LiveRegionMode.Assertive }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                Sign(if (low) R.drawable.ic_triangle_alert else if (offer != null && offer.savedMinutes < 0) R.drawable.ic_route else R.drawable.ic_clock, if (low) c.bad else c.accent, 28.dp)
-                Text(questionTitle(live), Modifier.weight(1f), c.text, style = HEAD)
+                Sign(if (low) R.drawable.ic_triangle_alert else if (offer?.stop != null) R.drawable.ic_map_pin else if (offer != null && offer.savedMinutes < 0) R.drawable.ic_route else R.drawable.ic_clock, if (low) c.bad else c.accent, 28.dp)
+                Text(questionTitle(live), Modifier.weight(1f), c.text, style = HEAD, maxLines = if (offer?.stop != null) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                 if (live.demo) DemoBadge()
             }
         },
@@ -333,8 +336,13 @@ private fun questionPage(live: DriveState): SheetPage {
                     LinearProgressIndicator(Modifier.fillMaxWidth(), c.accent, c.control)
                 } else live.noOffer?.let { Text(noOfferText(it), color = c.text, style = Type.text) }
             } else {
-                Change(offer.added, offer.removed)
-                val next = offer.response.plan.stops.getOrNull(1)
+                // A stop can cost a day. That comes before the chargers, each line whole and as large as it fits.
+                if (offer.stop != null) {
+                    SmallScreen { Column { offer.costs().forEach { Text(it, color = c.text, style = HEAD, maxLines = 1, softWrap = false, autoSize = TextAutoSize.StepBased(12.sp, HEAD.fontSize, 0.5.sp)) } } }
+                    Text(offer.arrival(), color = c.text, style = Type.strong)
+                }
+                if (!below()) Change(offer.chargers, offer.removed, offer.stop == null)
+                val next = offer.response.plan.stops.getOrNull(1)?.takeIf { offer.stop == null }
                 val note = offer.response.plan.note?.takeIf { it != live.plan?.plan?.note }
                 next?.let { Text("Then ${it.name.substringBefore(',')} with ${percent(it.arrivalPercent ?: 0.0)}, ${arrival(offer)}", color = c.muted, style = Type.text) }
                 note?.let { Text("$it.", color = c.text, style = Type.small) }
@@ -342,7 +350,10 @@ private fun questionPage(live: DriveState): SheetPage {
             if (low) UrgencyLine(live)
             if (low) live.slowerText()?.let { Slower(if (offer != null || live.seeking) "Or: ${it.replaceFirstChar(Char::lowercase)}" else it) }
         },
-        body = { MapsButton(live) },
+        body = {
+            if (offer != null && below()) Change(offer.chargers, offer.removed, false)
+            MapsButton(live)
+        },
         foot = {
             val driving = LocalContext.current.driving
             // First, because at a charger it is the most likely answer. Accept and Ignore stay where they always are.
@@ -365,6 +376,7 @@ fun questionTitle(live: DriveState): String {
     return when {
         low != null -> headline(low) + (live.plan?.plan?.stops?.getOrNull(low.stopIndex ?: -1)?.let { (if (headline(low).startsWith("Not")) " for " else " at ") + it.name.substringBefore(',') } ?: "")
         offer == null -> ""
+        offer.stop != null -> "+ ${offer.stop.label.substringBefore(',').ifBlank { "Stop" }}"
         offer.savedMinutes.roundToInt() == 0 -> "Another charger, same time"
         offer.savedMinutes > 0 -> "Save ${duration(offer.savedMinutes)}"
         else -> "${duration(-offer.savedMinutes)} longer"
@@ -373,7 +385,7 @@ fun questionTitle(live: DriveState): String {
 
 /** Which chargers come and go, with a sign for each and not only a colour. */
 @Composable
-private fun Change(added: List<PlanStop>, removed: List<PlanStop>) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+private fun Change(added: List<PlanStop>, removed: List<PlanStop>, always: Boolean) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     val c = LocalColours.current
     @Composable fun line(icon: Int, color: Color, text: String, sign: String) = Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Sign(icon, color, 22.dp, sign)
@@ -384,7 +396,7 @@ private fun Change(added: List<PlanStop>, removed: List<PlanStop>) = Column(vert
     fun few(all: List<PlanStop>) = if (all.size > 2) all.take(1) else all
     few(added).forEach { line(R.drawable.ic_circle_plus, c.charge, "${fullName(it)}, ${duration(it.chargeMinutes)}${more(added)}", "New") }
     few(removed).forEach { line(R.drawable.ic_circle_minus, c.bad, fullName(it) + more(removed), "No longer") }
-    if (added.isEmpty() && removed.isEmpty()) Text("The same chargers, with other charging times", color = c.text, style = Type.strong)
+    if (always && added.isEmpty() && removed.isEmpty()) Text("The same chargers, with other charging times", color = c.text, style = Type.strong)
 }
 
 // ---- At the charger

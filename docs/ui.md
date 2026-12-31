@@ -109,6 +109,8 @@ Pulled up, the sheet has the stops, the battery with - and +, Add stop, Settings
 
 **Another charger.** Other chargers for the next stop have a pale label on the map with the difference, "+4 min", and a row under "Charge somewhere else" in the high sheet. **D**: a tap works the way out and asks with Accept. ABRP changes the route at once, and a wrong tap while driving is easy. They are gone 5 km before the exit, and while there is a question.
 
+**Add stop.** The question begins with the new place, "+ Farville", then what it costs, large, "19 h 47 min longer" and "11 more charge stops", then the arrival with its day, and only then the chargers. More than two are "and 11 more".
+
 **Off the road.** The banner says that a new route is on its way, and the sheet shows grey lines. No question.
 
 **Charging.** Starts by itself at the charger. It says "At the charger" and the planned target, and "Charging" only when the car or a typed battery value shows it. The banner goes away. The sheet shows battery now, minutes left, a bar with the target, and a button to end. The map shows the rest of the trip: the part that the battery reaches now in the road colour with its kilometres, the rest grey, and the percent at the destination. Both change while the car charges. Pulled up: Change charger, the next stops, Search along the route.

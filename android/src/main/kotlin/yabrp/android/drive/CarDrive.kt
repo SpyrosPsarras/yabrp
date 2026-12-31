@@ -196,9 +196,11 @@ fun questionText(state: DriveState): String {
         }
     }
     val offer = state.offer ?: return if (state.seeking) "Looking for a charger" else state.noOffer?.let(::noOfferText) ?: state.slowerText() ?: "No other plan found"
-    fun names(all: List<yabrp.shared.plan.PlanStop>) = all.joinToString(", ") { it.name.substringBefore(',') }
+    // More than two do not fit into a glance.
+    fun names(all: List<yabrp.shared.plan.PlanStop>) = all.take(if (all.size > 2) 1 else 2).joinToString(", ") { it.name.substringBefore(',') } + if (all.size > 2) " and ${all.size - 1} more" else ""
     return listOfNotNull(
-        offer.added.takeIf { it.isNotEmpty() }?.let { "Add ${names(it)}, ${duration(it.sumOf { stop -> stop.chargeMinutes })}" }, offer.removed.takeIf { it.isNotEmpty() }?.let { "Leave out ${names(it)}" },
+        offer.stop?.let { offer.costs().joinToString(", ") }, offer.stop?.let { offer.arrival() },
+        offer.chargers.takeIf { it.isNotEmpty() }?.let { "Add ${names(it)}, ${duration(it.sumOf { stop -> stop.chargeMinutes })}" }, offer.removed.takeIf { it.isNotEmpty() }?.let { "Leave out ${names(it)}" },
     ).joinToString(". ").ifEmpty { "Charge longer at the same chargers" }
 }
 

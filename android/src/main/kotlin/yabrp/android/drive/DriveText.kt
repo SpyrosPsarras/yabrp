@@ -3,6 +3,7 @@ package yabrp.android.drive
 import androidx.annotation.DrawableRes
 import yabrp.android.R
 import yabrp.android.chargesNear
+import yabrp.android.clock
 import yabrp.android.duration
 import yabrp.android.kilometres
 import yabrp.android.percent
@@ -249,6 +250,25 @@ fun noOfferText(why: NoOffer) = when (why) {
     NoOffer.NO_CHARGER -> "No charger in reach."
     NoOffer.SERVER -> "Your server cannot plan now. yabrp tries again."
 }
+
+/** What a new plan costs, a line for each: "19 h 47 min longer" and "11 more charge stops". */
+fun Offer.costs(): List<String> {
+    val minutes = savedMinutes.roundToInt()
+    val stops = added.size - removed.size
+    return listOfNotNull(
+        if (minutes == 0) "Same time" else if (minutes > 0) "${duration(savedMinutes)} shorter" else "${duration(-savedMinutes)} longer",
+        if (stops == 0) null else "${abs(stops)} ${if (stops > 0) "more" else "fewer"} charge ${if (abs(stops) == 1) "stop" else "stops"}",
+    )
+}
+
+/** "Arrive Sun 18:40 with 23%", the day when it is not today. */
+fun Offer.arrival(): String {
+    val now = System.currentTimeMillis()
+    return "Arrive ${clock(now + ((response.plan.totals?.totalMinutes ?: 0.0) * 60_000).toLong(), now)}" + (response.plan.stops.lastOrNull()?.arrivalPercent?.let { " with ${percent(it)}" } ?: "")
+}
+
+/** The new chargers beside the place that the driver asked for. */
+val Offer.chargers get() = added.filterNot { stop?.chargeHere == true && distanceM(LatLon(it.lat, it.lon), LatLon(stop.lat, stop.lon)) < 100 }
 
 /** What the driver can do when the server cannot make a new plan. It uses only what the phone knows. */
 fun offlineAdvice(plan: Plan, status: LiveStatus): String {

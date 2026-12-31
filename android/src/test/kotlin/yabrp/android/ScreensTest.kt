@@ -171,6 +171,7 @@ class ScreensTest {
             "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
             "/search" in asked.line && "hama" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
             "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
+            "/search" in asked.line && "farv" in asked.body -> 200 to """[{"label":"Farville, Nowhere","lat":60.54,"lon":18.99}]"""
             "/search" in asked.line -> 200 to """[{"label":"Trondheim, Trøndelag, Norway","lat":63.43,"lon":10.4},{"label":"Trondheim S, Norway","lat":63.44,"lon":10.4}]"""
             "/chargers" in asked.line -> 200 to Json.encodeToString(NEAR_HAMAR)
             else -> 200 to Json.encodeToString(PlanResponse("p${plan.hashCode()}", plan))
@@ -860,6 +861,42 @@ class ScreensTest {
         for (i in 1..5) moves(i * 0.5)
         moves(2.6, kmh = 0.0)
     }
+
+    /** A far stop, added by mistake while the car stands. The question has to say so without a pull, with both answers in sight. */
+    private fun addsFarville(look: Look = Look.DARK) {
+        parkedDrive(look)
+        plan = yabrp.android.drive.farPlan().plan
+        button("Height of the panel").performClick()
+        tap("Add stop")
+        app.onNode(hasSetTextAction()).performTextInput("farville")
+        tap("Farville")
+        assertTrue(comes { app.activity.driving.live.state.value.offer != null })
+        repeat(30) { app.mainClock.advanceTimeByFrame() }
+        picture("62-question")
+    }
+
+    private fun questionInSight() {
+        for (line in listOf("+ Farville", "Accept", "Ignore")) text(line).assertIsDisplayed()
+        val longer = app.onNodeWithText("longer", substring = true).assertIsDisplayed()
+        val stops = text("11 more charge stops").assertIsDisplayed()
+        val accept = text("Accept").getUnclippedBoundsInRoot()
+        for (line in listOf(longer, stops)) assertTrue("above the buttons, not below them", line.getUnclippedBoundsInRoot().bottom <= accept.top)
+    }
+
+    @Test @Config(qualifiers = "w411dp-h914dp-xhdpi")
+    fun `the question after Add stop`() { name = "port-411x914-dark"; addsFarville(); questionInSight() }
+
+    @Test @Config(qualifiers = "w411dp-h914dp-xhdpi")
+    fun `the question after Add stop by day`() { name = "port-411x914-light"; addsFarville(Look.LIGHT); questionInSight() }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2f)
+    fun `the question after Add stop with the largest letters`() { name = "port-360x640-largest-light"; addsFarville(Look.LIGHT); questionInSight() }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `the question after Add stop in landscape`() { name = "land-640x360-dark"; addsFarville(); questionInSight() }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi", fontScale = 2f)
+    fun `the question after Add stop in landscape with the largest letters`() { name = "land-640x360-largest-dark"; addsFarville(); questionInSight() }
 
     private fun searches() = server.asked.count { "/search" in it.line }
     private fun shown(text: String) = app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()

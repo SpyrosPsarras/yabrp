@@ -769,6 +769,24 @@ class LiveDriveTest {
         assertTrue("Charger A" in json.decodeFromString<PlanRequest>(server.asked.last { "/plans?" in it.line }.body).preferences.excludedChargers)
     }
 
+    private fun askForFarville(): Offer {
+        replan = { 200 to json.encodeToString(farPlan(kmOf(it.lat), it.batteryPercent)) }
+        demo(roadPlan(), DemoKind.NORMAL, 20.0)
+        drive.goTo(yabrp.shared.plan.Stop(at(60.0, 500.0).lat, at(60.0, 500.0).lon, "Farville, Nowhere"))
+        return waitFor { it.offer != null }.offer!!
+    }
+
+    @Test
+    fun `the question after Add stop begins with the new place, and says what it costs`() {
+        askForFarville()
+        assertEquals("+ Farville", questionTitle(state))
+        assertTrue(questionText(state), Regex("\\d+ h( \\d+ min)? longer, 11 more charge stops\\. Arrive (\\w{3} )?\\d\\d:\\d\\d with 20%\\. Add Charger E1 and 11 more, 9 h\\. Leave out Charger A").matches(questionText(state)))
+        drive.ignore()
+        drive.without("Charger A")
+        waitFor { it.offer != null }
+        assertTrue("nothing was added", questionTitle(state).endsWith("longer"))
+    }
+
     @Test
     fun `charging ends when the car drives away`() {
         val plan = roadPlan()

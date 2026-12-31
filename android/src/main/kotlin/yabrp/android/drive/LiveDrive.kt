@@ -120,6 +120,8 @@ data class Offer(
     /** Null when the driver asked for another charger. */
     val kind: NoticeKind?,
     val wish: (ReplanRequest) -> ReplanRequest = { it },
+    /** The new place that the driver asked for. */
+    val stop: Stop? = null,
 ) {
     /** The same chargers, and within [WORTH_MINUTES] of the time: for the driver it is the plan that runs. */
     val changesNothing get() = added.isEmpty() && removed.isEmpty() && abs(savedMinutes) < WORTH_MINUTES
@@ -502,7 +504,7 @@ class LiveDrive(
             // The exit is behind the car. The same wish gets a new answer.
             mutable.update { it.copy(offer = null, message = "That exit is behind you. yabrp plans again.") }
             asked.clear()
-            return if (offer.kind == null) seek(null, PlanWhy.LATE, wish = offer.wish) else refresh()
+            return if (offer.kind == null) seek(null, PlanWhy.LATE, adds = offer.stop, wish = offer.wish) else refresh()
         }
         adopt(offer.response)
         // Only what the driver does not know yet.
@@ -534,13 +536,17 @@ class LiveDrive(
     /** Asks for a plan without the charger [id]. */
     fun without(id: String) = seek(null, PlanWhy.CHARGER) { it.copy(without = setOf(id)) }
 
-    fun goTo(place: Stop) = seek(null, PlanWhy.PLACE) { it.copy(via = place) }
+    /** Adds a stop to the trip, before all others. */
+    fun goTo(place: Stop) = seek(null, PlanWhy.PLACE, adds = place) { it.copy(via = place) }
+
+    /** Another way to what the trip has already: a road, a charger instead of the next one, or a wish for the next stop. */
+    fun via(place: Stop) = seek(null, PlanWhy.PLACE) { it.copy(via = place) }
 
     /** The driver looks for a charger on the spot, so the answer comes without a question. [missing] is the charger that is not there. */
     fun goNow(place: Stop, missing: String? = null) = seek(null, PlanWhy.OTHERS, now = true) { it.copy(via = place, without = it.without + setOfNotNull(missing)) }
 
     /** Works out the rest of the trip and shows it as a question. */
-    private fun seek(kind: NoticeKind?, why: PlanWhy, key: Triple<NoticeKind, Int?, Double>? = null, now: Boolean = false, wish: (ReplanRequest) -> ReplanRequest = { it }) {
+    private fun seek(kind: NoticeKind?, why: PlanWhy, key: Triple<NoticeKind, Int?, Double>? = null, now: Boolean = false, adds: Stop? = null, wish: (ReplanRequest) -> ReplanRequest = { it }) {
         val old = state.value
         val plan = old.plan ?: return
         if (old.status == null || old.position == null || old.seeking) return
@@ -559,7 +565,7 @@ class LiveDrive(
                 if (answer == null && kind == null) message = TOO_LATE
                 // Too late for the car twice: the answer was slow.
                 none = if (answer == null) NoOffer.SLOW else if (answer.response.plan.status == PlanStatus.ERROR) NoOffer.SERVER else if (problem != null) NoOffer.NO_CHARGER else null
-                if (answer != null && problem == null) offer(plan.plan, answer, kind, wish) else null
+                if (answer != null && problem == null) offer(plan.plan, answer, kind, wish).copy(stop = adds) else null
             } catch (e: ServerException) {
                 if (kind == null) message = if (e.code == "UNREACHABLE") "${if (e.message?.startsWith(SLOW_NETWORK) == true) SLOW_NETWORK else "No connection to your server."} The old plan stays." else e.message
                 failed = true
@@ -677,7 +683,7 @@ class LiveDrive(
         val now = state.value
         val stop = now.status?.passedChargeStop ?: return
         chargerAt(stop)?.let(passed::want)
-        goTo(charger(now.plan ?: return, stop))
+        via(charger(now.plan ?: return, stop))
         wayBack = seeking.takeIf { state.value.seeking }
     }
 
