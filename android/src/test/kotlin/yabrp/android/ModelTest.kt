@@ -425,6 +425,27 @@ class ModelTest {
     }
 
     @Test
+    fun `a charger is excluded from a search of a place, nearest first, and a second tap takes it back`() {
+        val model = connected()
+        model.findToExclude("trondheim")
+        val places = model.waitFor { it.excludeFind?.places != null }.excludeFind!!.places!!
+        assertEquals("Trondheim, Norway", places.single().label)
+        model.chargersAt(places.single())
+        val found = model.waitFor { it.excludeFind?.chargers != null }.excludeFind!!.chargers!!
+        val asked = Json.decodeFromString<ChargerSearch>(server.asked.last { "/chargers" in it.line }.body)
+        assertEquals(0.0, asked.minKw, 0.0)
+        assertTrue(asked.unknownPower)
+        assertEquals(found.sortedBy { it.besideM }, found)
+        model.toggleExclude(found[1].charger)
+        assertEquals(setOf("c90"), model.state.value.excluded.keys)
+        assertEquals(setOf("c90"), model.state.value.preferences.excludedChargers)
+        assertEquals(setOf("c90"), model().state.value.excluded.keys)
+        model.toggleExclude(found[1].charger)
+        assertTrue(model.state.value.excluded.isEmpty())
+        assertTrue(model.state.value.preferences.excludedChargers.isEmpty())
+    }
+
+    @Test
     fun `an alternative becomes a checked plan through its own chargers`() {
         val model = ready()
         model.plan()

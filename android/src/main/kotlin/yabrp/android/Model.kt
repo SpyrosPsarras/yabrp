@@ -151,6 +151,9 @@ val LOADS = listOf(Load("Roof box", 15), Load("Trailer", 50, 80))
 /** So many cars stay at the top of the list. */
 private const val MOST_USED = 4
 
+/** Places for [text], then the chargers at one [place] of them, the nearest first. Null while the server looks. */
+data class ExcludeFind(val text: String, val places: List<SearchResult>? = null, val place: SearchResult? = null, val chargers: List<FoundCharger>? = null, val problem: String? = null)
+
 /** A maximum speed for the way to [goal] only. With another destination it does not count any more. */
 data class TripSpeed(val goal: Place?, val kmh: Int)
 
@@ -237,6 +240,8 @@ data class AppState(
     val tripWeather: TripWeather? = null,
     /** Arrive at [Place] by then, on this trip only. It ends Leave at, and Leave at ends it. */
     val tripArrival: Pair<Place?, Long>? = null,
+    /** The search for chargers to leave out, on the page Excluded chargers. */
+    val excludeFind: ExcludeFind? = null,
     /** Saved places and trips that the server refused, by savedKey, with the reason. They are on this phone only. */
     val onlyHere: Map<String, String> = emptyMap(),
     val loads: List<Load> = LOADS,
@@ -902,6 +907,32 @@ class Model(
         prefer { copy(excludedChargers = excludedChargers - id) }
     }
 
+    /** One tap leaves it out, the next one takes it back. */
+    fun toggleExclude(charger: PlanCharger) = if (charger.id in state.value.excluded) allow(charger.id) else exclude(charger)
+
+    /** The places for [text], as the search of a trip finds them. */
+    fun findToExclude(text: String) {
+        if (text.isBlank()) return
+        set { copy(excludeFind = ExcludeFind(text)) }
+        scope.launch {
+            val found = try { client().search(text.trim()) } catch (e: ServerException) { return@launch set { copy(excludeFind = excludeFind?.copy(problem = e.message)) } }
+            set { copy(excludeFind = excludeFind?.takeIf { it.text == text }?.copy(places = found) ?: excludeFind) }
+        }
+    }
+
+    /** The chargers within [EXCLUDE_M] of [place], the nearest first, also those whose power nobody knows. */
+    fun chargersAt(place: SearchResult) {
+        val vehicle = state.value.vehicle ?: return
+        set { copy(excludeFind = excludeFind?.copy(place = place, chargers = null, problem = null)) }
+        scope.launch {
+            val search = ChargerSearch(vehicle.id, encodePolyline(listOf(LatLon(place.lat, place.lon))), EXCLUDE_M, 0.0, unknownPower = true)
+            val found = try { client().chargers(search) } catch (e: ServerException) { return@launch set { copy(excludeFind = excludeFind?.copy(problem = e.message)) } }
+            set { copy(excludeFind = excludeFind?.takeIf { it.place == place }?.copy(chargers = found.sortedBy { it.besideM }) ?: excludeFind) }
+        }
+    }
+
+    fun closeExcludeFind() = set { copy(excludeFind = null) }
+
     // ---- Chargers in a list
 
     fun openAlong(of: PlanResponse? = null) = find(Finder("Chargers along the road", of?.let { decodePolyline(it.plan.polyline) } ?: road(), ALONG_M))
@@ -1264,6 +1295,7 @@ class Model(
         const val FAST_KW = 50.0
         const val KEEP_MS = 29 * 86_400_000L
         const val JOIN = "saved join"
+        const val EXCLUDE_M = 10_000.0
         const val ALONG_M = 3_000.0
         const val MOST_DRIVES = 150
         const val LOWEST = 3.0

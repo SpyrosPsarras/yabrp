@@ -260,7 +260,9 @@ fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): S
             when {
                 found == null -> if (state.error == null) Note("Looking for chargers")
                 found.isEmpty() -> Note(if (finder.found.isNullOrEmpty()) "None within ${kilometres(finder.withinM)}" else "0 of ${finder.found.size} pass the filters")
-                else -> found.take(MOST_ROWS).forEach { ChargerCard(it, finder.line.size == 1, if (finder.replaces != null) "Use ${it.charger.name} instead" else "Add ${it.charger.name}") { take(it) } }
+                else -> found.take(MOST_ROWS).forEach {
+                    ChargerCard(it, finder.line.size == 1, if (finder.replaces != null) "Use ${it.charger.name} instead" else "Add ${it.charger.name}", it.charger.id in state.excluded, { model.toggleExclude(it.charger) }) { take(it) }
+                }
             }
             if ((found?.size ?: 0) > MOST_ROWS) Note("$MOST_ROWS of ${found?.size}", "More power shows fewer.")
         },
@@ -272,7 +274,7 @@ fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): S
 }
 
 @Composable
-private fun ChargerCard(found: FoundCharger, near: Boolean, label: String, take: () -> Unit) = CardBox {
+private fun ChargerCard(found: FoundCharger, near: Boolean, label: String, out: Boolean, never: () -> Unit, take: () -> Unit) = CardBox {
     val c = LocalColours.current
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
@@ -284,8 +286,11 @@ private fun ChargerCard(found: FoundCharger, near: Boolean, label: String, take:
                 Text(listOfNotNull(plugs(found.charger.plugs), if (near) "${kilometres(found.besideM)} away" else "after ${kilometres(found.alongM)}").joinToString(" · "), Modifier.padding(start = 6.dp), c.muted, style = Type.small)
             }
             NearFacts(found.charger)
+            if (out) Text("Excluded", color = c.bad, style = Type.small)
         }
-        RoundButton(R.drawable.ic_add, label, tap = take)
+        // A second tap takes it back.
+        RoundButton(R.drawable.ic_ban, if (out) "Use ${found.charger.name} again" else "Never use ${found.charger.name}", color = if (out) c.badSoft else c.control, tap = never)
+        if (!out) RoundButton(R.drawable.ic_add, label, tap = take)
     }
 }
 

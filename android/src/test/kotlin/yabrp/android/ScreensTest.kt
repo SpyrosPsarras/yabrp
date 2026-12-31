@@ -117,6 +117,12 @@ private val HINT = STAY.copy(stops = STAY_STOPS.mapIndexed { i, it -> if (i == 1
 /** A place to eat beside the first charger, and the trip after a tap on it. */
 private val FOOD = Amenity("food", 120, "Exampletown Kafé", 60.631, 11.271)
 private val EAT = GOOD.copy(stops = NORTH.mapIndexed { i, it -> if (i == 1) it.copy(charger = it.charger!!.copy(near = listOf(FOOD, Amenity("toilets", 120)))) else it })
+/** Made-up chargers around Hamar, the nearest first as the server would not sort them. */
+private val NEAR_HAMAR = listOf(2 to 900.0, 1 to 120.0, 3 to 2400.0).map { (n, m) ->
+    val name = listOf("Hamar Torg", "Hamar Lund", "Hamar Nord")[n - 1]
+    yabrp.shared.api.FoundCharger(PlanCharger("near:$n", name, "Testnett".takeIf { n != 3 }, VehiclePlug.CCS2, 50.0 * n, "Made up", plugs = 2 * n), 60.79, 11.07, 0.0, m)
+}
+
 private val EATEN = GOOD.copy(stops = NORTH.mapIndexed { i, it -> if (i == 1) it.copy(kind = StopKind.STOP, name = "Exampletown Kafé", walkM = 120, stayMinutes = 45.0, waitMinutes = 24.0) else it })
 
 private val BAD = GOOD.copy(status = PlanStatus.INVALID, reason = "No charger within range between km 244 and 489", alternatives = emptyList(),
@@ -147,6 +153,7 @@ class ScreensTest {
             "/search" in asked.line && "hamar" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
             "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
             "/search" in asked.line -> 200 to """[{"label":"Trondheim, Trøndelag, Norway","lat":63.43,"lon":10.4},{"label":"Trondheim S, Norway","lat":63.44,"lon":10.4}]"""
+            "/chargers" in asked.line -> 200 to Json.encodeToString(NEAR_HAMAR)
             else -> 200 to Json.encodeToString(PlanResponse("p${plan.hashCode()}", plan))
         }
     }
@@ -545,6 +552,42 @@ class ScreensTest {
 
     @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi", fontScale = 2f)
     fun `two places are above the keyboard in landscape with the largest text`() { name = "keyboard-800x360-largest"; placesAboveTheKeyboard() }
+
+    /** Excluded chargers: empty, a place, its chargers, one left out, and the ban on a list of chargers. */
+    private fun excluded(look: Look) {
+        toPlan(look)
+        button("Settings").performClick()
+        tap("Charging")
+        tap("Excluded chargers")
+        text("No plan leaves out a charger yet.").assertIsDisplayed()
+        picture("84-excluded-empty")
+        app.onNode(hasSetTextAction()).performTextInput("hamar")
+        tap("Search")
+        assertTrue(comes { model.state.value.excludeFind?.places != null })
+        tap("Hamar")
+        assertTrue(comes { model.state.value.excludeFind?.chargers != null })
+        picture("85-excluded-chargers")
+        tap("Hamar Torg")
+        assertEquals(setOf("near:1"), model.state.value.excluded.keys)
+        text("Excluded").assertIsDisplayed()
+        picture("86-excluded-one")
+        button("Close").performClick()
+        open()
+        tap("Chargers on the way")
+        assertTrue(comes { model.state.value.finder?.found != null })
+        button("Never use Hamar Lund").performClick()
+        assertEquals(setOf("near:1", "near:2"), model.state.value.excluded.keys)
+        picture("87-chargers-never")
+        button("Use Hamar Lund again").performClick()
+        assertEquals(setOf("near:1"), model.state.value.excluded.keys)
+    }
+
+    @Test fun `excluded chargers, dark`() { name = "390-dark"; excluded(Look.DARK) }
+
+    @Test fun `excluded chargers, light`() { name = "390-light"; excluded(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2f)
+    fun `excluded chargers with the largest text`() { name = "360-largest"; excluded(Look.DARK) }
 
     @Test
     fun `a station with one plug can be like any other`() {

@@ -55,6 +55,7 @@ import yabrp.android.Heading
 import yabrp.android.Item
 import yabrp.android.ListBox
 import yabrp.android.LocalColours
+import yabrp.android.NEVER
 import yabrp.android.BUTTONS
 import yabrp.android.CAMERA_EDGE
 import yabrp.android.LocalColumnRoom
@@ -428,6 +429,7 @@ private fun chargingPage(live: DriveState, sound: Sound, model: Model): SheetPag
                 Text(listOfNotNull("${stop.charger?.powerKw?.roundToInt()} kW", yabrp.android.plugs(stop.charger?.plugs)).joinToString(", "), Modifier.padding(top = 4.dp, bottom = 10.dp), c.muted, style = Type.small)
                 NotHere(stop, live)
                 WideButton(if (live.seeking) "Looking for a charger" else "Plan without this charger", icon = R.drawable.ic_replace, enabled = !live.seeking) { stop.charger?.let { driving.live.without(it.id) } }
+                stop.charger?.let { charger -> WideButton(NEVER, Modifier.padding(top = 8.dp), icon = R.drawable.ic_ban, enabled = !live.seeking) { model.exclude(charger); driving.live.without(charger.id) } }
             }
             Rest(live, sound, model)
         },

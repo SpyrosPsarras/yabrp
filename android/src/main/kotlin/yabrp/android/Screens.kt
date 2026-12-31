@@ -867,7 +867,11 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
             if (live.follows(state)) {
                 // Changing numbers is not for the road. Another charger is one tap, and then a question.
                 val driving = LocalContext.current.driving
-                if (charger != null && live.ahead.any { it.index == i }) WideButton("Use another charger", icon = R.drawable.ic_replace) { driving.live.without(charger.id); model.openNavigation() }
+                if (charger != null && live.ahead.any { it.index == i }) {
+                    WideButton("Use another charger", icon = R.drawable.ic_replace) { driving.live.without(charger.id); model.openNavigation() }
+                    // For every plan from now on, and this drive asks for another one.
+                    WideButton(NEVER, icon = R.drawable.ic_ban) { model.exclude(charger); driving.live.without(charger.id); model.openNavigation() }
+                }
                 // The car stands, or a passenger has the phone. Only the next stop, because every later one can still change.
                 if (live.ahead.firstOrNull()?.index == i && i < stops.lastIndex) {
                     var wish by remember(stop.name) { mutableStateOf(StopWish()) }
@@ -892,7 +896,7 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                 if (own == null) ChargeNearChoice(stop, wish) { change -> model.wish(i, change) }
                 if (own != null) ListBox(listOfNotNull(
                     { Item(R.drawable.ic_replace, "Use another charger here") { model.openReplace(i) } },
-                    { Item(R.drawable.ic_ban, "Never use this charger", end = null) { model.exclude(own) } },
+                    { Item(R.drawable.ic_ban, NEVER, end = null) { model.exclude(own) } },
                     if (at != null) ({ Item(R.drawable.ic_trash_2, "Take it out of the trip", end = null) { model.removeStop(at); model.back() } }) else null,
                 ))
             }
