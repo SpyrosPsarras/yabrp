@@ -16,6 +16,8 @@ data class PlanRequest(
     val preferences: Preferences = Preferences(),
     /** The user's own numbers for the car. Empty means the profile of [vehicleId]. */
     val car: CarValues = CarValues(),
+    /** Arrive at the destination by then. The plan says when to leave, and [departure] does not count. A replan keeps it only as a wish. */
+    val arriveBy: Instant? = null,
 ) {
     init {
         require(stops.size in 2..MAX_USER_STOPS + 2) { "A plan needs an origin, a destination and at most $MAX_USER_STOPS stops between them" }

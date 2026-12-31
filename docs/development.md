@@ -417,6 +417,12 @@ The planner guesses the way to a charger from its distance to the road. The sear
 
 One plug is a risk, because it can be taken or broken. This is an assumption and not measured: 1 time in 10, and it costs 30 minutes. So a station with one plug costs 3 minutes in the search, and up to 6 when the car arrives with 10%. Two plugs cost 18 seconds. An unknown number counts as two. The user can switch it off in the settings, Charging, "Stations with one plug" (`avoidSinglePlug`). The shown times do not have this in them, so a plan with more plugs can be a minute or two longer than the fastest one.
 
+## Arrive by
+
+`PlanRequest.arriveBy` (status `api` 11). For a first plan `Planner.backwards` plans as if the car left at that time, to learn how long the trip takes, then from the corrected start, at most 3 rounds, until the start moves less than 2 minutes. Each round asks only for the weather again, at its hours: roads, heights and chargers are those of the first round (`Remembered.kt`), so a road of Google keeps the traffic of the first round. The plan gets `leaveAt`, earlier by what the last round would still be late, and arrives at the time or a few minutes before. Even leaving now too late, it leaves now and has `lateMinutes`. When the rounds do not come closer, for example because a stop has a time to leave, it keeps the last start and says how late. The trace has `leaveAt` as its departure, so the drive, a link and a replan start then.
+
+A replan keeps the time only as a wish (`Plan.arriveBy`) and plans the fastest way from where the car is. The app says once when the arrival of the drive gets more than 10 minutes later. The time belongs to this trip and goes with another destination. A saved trip and a trip link keep no time.
+
 ## Charging during a stay
 
 `StayCharge.kt` in `yabrp.server.planner`. A stop of the user without "charge here" and with a stay can charge at a charger a short walk away, while the user is there. The car drives to the charger, not to the door. The plan stop keeps the name of the place and gets `charger`, `walkM` (straight line), `stayMinutes` and `chargersNear` (up to 6, the best first). `Stop.chargeNear` in the request: null is automatic, `{}` is no, a charger ID (and plug) is that charger, also when the trip needs nothing.

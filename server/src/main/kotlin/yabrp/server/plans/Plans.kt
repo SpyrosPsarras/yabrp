@@ -446,7 +446,7 @@ class Plans(
         val id = Uuid.generateV7().toString()
         val created = clock()
         val calls = Calls(id, patient = replan == null)
-        val planner = Planner(calls.Routes(), calls.Elevation(), calls.Weather(), calls.Chargers())
+        val planner = Planner(calls.Routes(), calls.Elevation(), calls.Weather(), calls.Chargers(), clock)
         val bestSoFar = AtomicReference<Planned>()
         val planned = try {
             withTimeoutOrNull(timeLimit) { withContext(Dispatchers.Default) { planner.planned(request, vehicle, replan, bestSoFar::set) } }
@@ -462,7 +462,8 @@ class Plans(
             .let { amenities?.addTo(it) ?: it }
             .let { cameras?.addTo(it) ?: it }
         val durationMs = calls.passedMs()
-        val trace = PlanTrace(id, created.toString(), request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction, why = why, passed = passed)
+        // The time to leave of a plan that arrives by a time is its start, for the drive, the link and a replan.
+        val trace = PlanTrace(id, created.toString(), plan.leaveAt?.let { request.copy(departure = it) } ?: request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction, why = why, passed = passed)
         // The reason can name a place, so it is only in the trace.
         log.info("plan {} {} {} stops={} calls={} ms={} why={} by={}", id, plan.status.name.lowercase(), plan.code ?: "-", plan.stops.size, trace.calls.size, durationMs, why?.name?.lowercase() ?: "-", why?.run { if (byDriver) "driver" else "yabrp" } ?: "-")
         val trip = planned.drive?.let { Trip(id, plan, it, created, replan != null) }

@@ -30,6 +30,7 @@ import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlin.time.toJavaInstant
+import kotlin.time.toKotlinInstant
 
 private const val CORRIDOR_M = 5000.0
 internal const val DETOUR_FACTOR = 1.4
@@ -102,6 +103,10 @@ private const val AROUND_PLANNED = 3
 /** After the real roads broke the minimum: a bit lower, lower, as low as it may. */
 private val LOWER_STEPS = listOf(1.0, 2.0, 100.0)
 
+/** Rounds of a plan that arrives by a time, and when its start is close enough. */
+private const val ROUNDS = 3
+private val CLOSE = Duration.ofMinutes(2)
+
 /** A driver who waits for a replan gets one from what is known when a source takes longer. */
 private val SOURCE_LIMIT = 10.seconds
 
@@ -128,11 +133,56 @@ class Planner(
     private val elevations: ElevationSource,
     private val weather: WeatherSource,
     private val chargers: ChargerSource,
+    private val clock: () -> Instant = Instant::now,
 ) {
     suspend fun plan(request: PlanRequest, vehicle: VehicleProfile) = planned(request, vehicle).plan
 
     /** [onValid] gets each valid plan at once, so a caller that stops the planning has the best one so far. */
     suspend fun planned(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, onValid: (Planned) -> Unit = {}): Planned {
+        val by = request.arriveBy ?: return fromStart(request, vehicle, replan, onValid)
+        if (replan == null) return backwards(request, vehicle, onValid)
+        // On the road the time stays a wish. The plan is the fastest from here, never a slower one because of it.
+        fun Planned.wish() = Planned(plan.copy(arriveBy = by), drive)
+        return fromStart(request.copy(arriveBy = null), vehicle, replan) { onValid(it.wish()) }.wish()
+    }
+
+    /**
+     * Plans from an estimated start and again from the corrected one: first as if it left at the time to arrive, to learn how long the trip
+     * takes. Each round asks only the weather again, for its hours. It ends when the start moves less than [CLOSE], at most after [ROUNDS].
+     */
+    private suspend fun backwards(request: PlanRequest, vehicle: VehicleProfile, onValid: (Planned) -> Unit): Planned {
+        val by = request.arriveBy!!.toJavaInstant()
+        val now = clock()
+        val rounds = Planner(RememberedRoutes(routes), RememberedHeights(elevations), weather, RememberedChargers(chargers), clock)
+        var leave = maxOf(by, now)
+        var last: Pair<Planned, Instant>? = null
+        repeat(ROUNDS) {
+            val round = leave
+            val planned = rounds.fromStart(request.copy(departure = round.toKotlinInstant(), arriveBy = null), vehicle, null) { onValid(it.leaving(round, request, now)) }
+            last = planned to round
+            val minutes = planned.plan.totals?.totalMinutes?.takeIf { planned.plan.status == PlanStatus.OK } ?: return planned.leaving(round, request, now)
+            leave = maxOf(by.minusMillis((minutes * 60_000).toLong()), now)
+            if (Duration.between(leave, round).abs() < CLOSE) return planned.leaving(round, request, now)
+        }
+        // Leaving earlier did not help, for example because a stop has a time to leave. Then it is late by as much.
+        return last!!.let { (planned, round) -> planned.leaving(round, request, now, earlier = false) }
+    }
+
+    /**
+     * This plan, made for leaving at [round], with the time to leave: with [earlier] a little earlier when it would arrive late, now at the
+     * earliest. Late is what it still arrives after the time.
+     */
+    private fun Planned.leaving(round: Instant, request: PlanRequest, now: Instant, earlier: Boolean = true): Planned {
+        val wish = plan.copy(arriveBy = request.arriveBy)
+        val minutes = plan.totals?.totalMinutes?.takeIf { plan.status == PlanStatus.OK } ?: return Planned(wish, drive)
+        val by = request.arriveBy!!.toJavaInstant()
+        val trip = Duration.ofMillis((minutes * 60_000).toLong())
+        val leave = if (earlier) maxOf(now, minOf(round, by - trip)) else round
+        val late = Duration.between(by, leave + trip).seconds / 60.0
+        return Planned(wish.copy(leaveAt = leave.toKotlinInstant(), lateMinutes = late.takeIf { it >= 1 }), drive)
+    }
+
+    private suspend fun fromStart(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, onValid: (Planned) -> Unit): Planned {
         val minimum = request.preferences.minArrivalChargerPercent.let { if (replan == null) it else min(it, EMERGENCY_PERCENT) }
         if (request.startBatteryPercent < minimum && replan == null) {
             return notFound("Start battery ${percent(request.startBatteryPercent)} is below your minimum ${percent(minimum)}")
@@ -141,7 +191,7 @@ class Planner(
         val old = replan?.road?.route
         if (replan != null && old != null && replan.aheadM > 0) {
             val ahead = RoadAhead(routes, old, replan.distanceM, replan.aheadM).apply { here = request.stops.first().let { LatLon(it.lat, it.lon) } }
-            return Planner(ahead, elevations, weather, chargers).planned(request, vehicle, Replan(replan.correction, replan.road, replan.distanceM, searchesAround = replan.searchesAround), onValid)
+            return Planner(ahead, elevations, weather, chargers, clock).planned(request, vehicle, Replan(replan.correction, replan.road, replan.distanceM, searchesAround = replan.searchesAround), onValid)
         }
         return try {
             val ahead = if (request.startBatteryPercent < minimum) notFound("Battery ${percent(request.startBatteryPercent)} is below ${percent(minimum)}") else fastest(request, vehicle, replan, onValid)
@@ -293,7 +343,7 @@ class Planner(
         private val consumption = Consumption(vehicle)
         private val correction = replan?.correction ?: Correction.NONE
         private val stops = request.stops.map { LatLon(it.lat, it.lon) }
-        private val start = options.departure ?: Instant.now()
+        private val start = options.departure ?: clock()
 
         private lateinit var base: Road
         private lateinit var baseDrive: Drive

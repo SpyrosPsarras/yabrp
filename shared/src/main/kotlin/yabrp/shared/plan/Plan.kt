@@ -4,6 +4,7 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlin.time.Instant
 
 @Serializable
 data class Plan(
@@ -38,6 +39,12 @@ data class Plan(
     val startsOnShip: Boolean = false,
     /** Null when a lower top speed does not make the trip clearly faster. */
     val slower: SpeedTip? = null,
+    /** The wish of [PlanRequest.arriveBy], also on the plans of the drive. */
+    val arriveBy: Instant? = null,
+    /** When to leave to arrive by [arriveBy]. Only on the first plan, not on a replan. */
+    val leaveAt: Instant? = null,
+    /** Even leaving now it arrives so many minutes after [arriveBy]. */
+    val lateMinutes: Double? = null,
     /** Where to turn, when the route source may tell. Google's may not (design F12). */
     val turns: List<Turn> = emptyList(),
     /** The numbers of the roads, each from where it begins. */
