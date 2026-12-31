@@ -549,7 +549,7 @@ const chargingPage = () => ({
     h('h2', {}, 'Chargers'),
     h('div', { class: 'list' },
       item('', 'Charging networks', networkCount(), () => openDialog(networksPage)),
-      item('', 'Excluded chargers', kept.settings.excludedChargers.length || 'None', () => openDialog(excludedPage))),
+      item('', 'Excluded chargers', kept.settings.excludedChargers.length || 'None', () => { excludeFind = null; openDialog(excludedPage) })),
     card(slider('Minimum charger power', kept.settings.minChargerKw, { max: 300, step: 10, text: v => v ? `${v} kW` : 'Any' }, set('minChargerKw')),
       slider('Plugs at a station', kept.settings.minPlugs, { min: 1, max: 12, text: v => v === 1 ? 'Any number' : `${v} or more` }, set('minPlugs')),
       slider('Charge to at most', kept.settings.maxChargePercent, { min: 50 }, set('maxChargePercent')),
@@ -588,17 +588,70 @@ function weatherCards() {
       segments('Road', [[false, 'Dry'], [true, 'Rain']], weather.rain, rain => change({ rain })))),
   ]
 }
-const excludedPage = () => ({
-  title: 'Excluded chargers', side: true, content: kept.settings.excludedChargers.length
-    ? [note('A tap allows one again', 'No plan uses these.'), h('p', { style: 'height: 8px' }),
-      h('div', { class: 'list' }, kept.settings.excludedChargers.map(id => button('item', `allow ${id}`, () => {
-        kept.settings.excludedChargers = kept.settings.excludedChargers.filter(other => other !== id)
-        delete kept.excluded[id]
-        keep()
-        drawDialog()
-      }, icon('ban'), h('span', { class: 'grow' }, kept.excluded[id] ?? id), icon('x'))))]
-    : [note('None', 'To leave out a charger, open it in a plan and tap "Never use this charger".')],
-})
+const EXCLUDED = 'No plan uses an excluded charger, also not in a replan. Search a place or the name of a charger, or tap Never use this charger on a charger of a plan or of a list. A second tap takes it back.'
+/** The search of Excluded chargers: places for a text, then the chargers at one of them, the nearest first. */
+let excludeFind = null // { text, places, place, chargers, failed }
+const isExcluded = id => kept.settings.excludedChargers.includes(id)
+function allow(id) {
+  kept.settings.excludedChargers = kept.settings.excludedChargers.filter(other => other !== id)
+  delete kept.excluded[id]
+  keep()
+}
+/** One tap leaves it out, the next one takes it back. */
+function toggleExcluded(charger) {
+  if (isExcluded(charger.id)) allow(charger.id)
+  else exclude(charger, true)
+  drawDialog()
+}
+const excludedPage = () => {
+  const input = h('input', { class: 'box', type: 'search', 'aria-label': 'Place or charger', placeholder: 'Gardermoen, Mer Hamar', maxlength: 200, value: excludeFind?.text ?? '' })
+  const find = async event => {
+    event.preventDefault()
+    const text = input.value.trim()
+    if (!text) return
+    excludeFind = { text }
+    drawDialog()
+    try { excludeFind = { text, places: await api('/destinations/search', { text }) } } catch (error) { excludeFind = { text, failed: error.message } }
+    drawDialog()
+  }
+  const at = async place => {
+    excludeFind = { text: excludeFind.text, places: excludeFind.places, place }
+    drawDialog()
+    try {
+      const got = await api('/chargers', { vehicleId: kept.car ?? cars[0]?.id, line: encode([[place.lat, place.lon]]), withinM: 10000, minKw: 0, unknownPower: true })
+      excludeFind = { ...excludeFind, chargers: got.sort((a, b) => a.besideM - b.besideM) }
+    } catch (error) { excludeFind = { ...excludeFind, failed: error.message } }
+    drawDialog()
+  }
+  const list = kept.settings.excludedChargers
+  return {
+    title: 'Excluded chargers', side: true, content: [
+      list.length ? [note('A tap uses one again', EXCLUDED), h('p', { style: 'height: 8px' }),
+        h('div', { class: 'list' }, list.map(id => button('item', `allow ${id}`, () => { allow(id); drawDialog() }, icon('ban'), h('span', { class: 'grow' }, kept.excluded[id] ?? id), icon('x'))))]
+        : note('No plan leaves out a charger yet.', EXCLUDED),
+      h('h2', {}, 'Add charger'),
+      h('form', { onsubmit: find }, input, h('p', { style: 'height: 12px' }), h('button', { class: 'secondary' }, icon('search'), 'Search')),
+      excludeResults(at),
+    ],
+  }
+}
+function excludeResults(at) {
+  const find = excludeFind
+  if (!find) return null
+  if (find.failed) return message({ text: find.failed })
+  const wait = text => h('p', { class: 'note' }, text)
+  if (!find.place) return !find.places ? wait('Searching…') : !find.places.length ? wait(`No place found for "${find.text}".`)
+    : h('div', { class: 'list', style: 'margin-top: 12px' }, find.places.map(place => item('map-pin', place.label, '', () => at(place))))
+  return [h('h2', {}, `Chargers near ${shortName(find.place.label)}`),
+    !find.chargers ? wait('Looking for chargers') : !find.chargers.length ? wait('None within 10 km')
+      : h('div', { class: 'list' }, find.chargers.slice(0, 40).map(({ charger, besideM }) => {
+        const out = isExcluded(charger.id)
+        const row = button('item', `exclude ${charger.id}`, () => toggleExcluded(charger), icon(out ? 'ban' : 'zap'),
+          h('span', { class: 'grow' }, charger.name, h('span', { class: 'muted small', style: 'display: block' }, [charger.network !== charger.name && charger.network, kilowatts(charger), `${Math.round(besideM / 10) * 10} m`].filter(Boolean).join(' · '))),
+          out && h('span', { class: 'muted' }, 'Excluded'))
+        return pressed(row, out)
+      }))]
+}
 const LOOKS = [['dark', 'Dark'], ['light', 'Light'], ['hour', 'Day and night'], ['device', 'Device']]
 const lookPage = () => ({
   title: 'Appearance', side: true, content: [
@@ -627,6 +680,7 @@ async function openDrives() {
   openDialog(() => ({
     title: 'Your drives', side: true, content: drives.failed ? message({ title: 'The drives are missing', text: drives.failed })
       : [subhead(drives.length ? count(drives.length, 'drive') : 'No drives yet', 'Each drive with the app, with its battery at the end against the plan. A demo is not. The server keeps a drive a year and the live values 30 days, without any position. They are in its backup.'),
+        !drives.length && planATrip(),
         drives.length > 0 && h('div', { class: 'list' }, drives.map(drive => {
           const row = item('route', `${shortName(drive.from)} – ${shortName(drive.to)}`, against(drive.endPercent - drive.endExpectedPercent), () => openDrive(drive.id))
           row.querySelector('.grow').append(h('span', { class: 'muted small', style: 'display: block' }, `${new Date(drive.startUtc * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}–${clock(drive.endUtc * 1000)}`))
@@ -801,12 +855,13 @@ function wishFor(i, change) {
   paintFoot()
 }
 const paintFoot = () => $('foot').replaceChildren(...(views[view]().foot ?? []))
-function exclude({ id, name }) {
+/** No plan uses it any more. A stop of the trip at it goes. Without [stay] it goes back from the stop. */
+function exclude({ id, name }, stay = false) {
   if (!kept.settings.excludedChargers.includes(id)) kept.settings.excludedChargers.push(id)
   kept.excluded[id] = name
   kept.trip = kept.trip.filter(place => place?.charger?.id !== id)
   keep()
-  back()
+  if (!stay) back()
 }
 
 function encode(points) {
@@ -850,7 +905,9 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
         : found.slice(0, 80).map(one => card(h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, one.charger.network ?? one.charger.name),
           one.charger.network && one.charger.network !== one.charger.name && h('div', { class: 'muted small' }, one.charger.name),
           h('div', { class: 'small' }, h('span', { class: 'power' }, kilowatts(one.charger)), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`)), nearFacts(one.charger)),
-        round('plus', `Use ${one.charger.name}`, () => { closeDialog(); take(one) })))),
+        // A second tap takes it back.
+        pressed(round('ban', isExcluded(one.charger.id) ? `Use ${one.charger.name} again` : `Never use ${one.charger.name}`, () => toggleExcluded(one.charger)), isExcluded(one.charger.id)),
+        !isExcluded(one.charger.id) && round('plus', `Use ${one.charger.name}`, () => { closeDialog(); take(one) })))),
       found?.length > 80 && note(`80 of ${found.length}`, 'More power shows fewer.'),
       found?.length > 0 && credits([...new Set(found.map(one => one.charger.attribution)), hasNear(found) && NEAR_CREDIT]),
     ],
@@ -1072,8 +1129,10 @@ const savedPage = () => ({
     notSaved && message(notSaved),
     saved.trips.length > 0 && [h('h2', {}, 'Trips'), h('div', { class: 'list' }, saved.trips.map(({ name, value }) => savedRow('route', name, () => { closeDialog(); openTrip(value) }, () => changeSaved('trips', name))))],
     saved.places.length > 0 && [h('h2', {}, 'Places'), h('div', { class: 'list' }, saved.places.map(({ name, value }) => savedRow(savedIcon(name), name, () => { closeDialog(); goSaved(value) }, () => changeSaved('places', name))))],
-  ] : [note('None yet', 'Press long on the map, or click it with the right button, to save a place. Tap Save under a plan to save the trip. Your server keeps them for every browser.')],
+  ] : [note('None yet', 'Press long on the map, or click it with the right button, to save a place. Tap Save under a plan to save the trip. Your server keeps them for every browser.'), planATrip()],
 })
+/** The way out of an empty page: a trip, which brings drives and things to save. */
+const planATrip = () => [h('p', { style: 'height: 12px' }), button('primary', 'plan a trip', () => { closeDialog(); go('search', kept.trip.length - 1) }, icon('search'), 'Plan a trip')]
 
 // ---- The panel, one function per view
 
