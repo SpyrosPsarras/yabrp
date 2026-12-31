@@ -822,7 +822,8 @@ test('excludes a charger from a search of a place, and from the list of chargers
   const rows = dialog.locator('[data-key^="exclude "]')
   await expect(rows.first()).toBeVisible()
   // The nearest first, with name, kW and metres.
-  const metres = (await rows.allInnerTexts()).map(text => +text.match(/(\d+) m/)[1])
+  // From 1 km on in km.
+  const metres = (await rows.allInnerTexts()).map(text => text.match(/([\d.]+) (k?m)$/m)).map(([, n, unit]) => +n * (unit === 'km' ? 1000 : 1))
   expect(metres).toEqual([...metres].sort((a, b) => a - b))
   await rows.first().click()
   await expect(rows.first()).toHaveAttribute('aria-pressed', 'true')

@@ -70,7 +70,8 @@ const pressed = (element, on) => { element.setAttribute('aria-pressed', on); ret
 
 const minutes = m => { m = Math.round(m); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min` }
 const percent = p => `${Math.round(p)}%`
-const km = m => `${Math.round(m / 1000)} km`
+/** As kilometres() of the app: "350 m", "2.4 km", "152 km". */
+const km = m => m < 995 ? `${Math.round(m / 10) * 10} m` : m < 10000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 1000)} km`
 const clock = time => new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const day = time => new Date(time).toDateString() === new Date(result.start).toDateString() ? clock(time) : `${new Date(time).toLocaleDateString([], { weekday: 'short' })} ${clock(time)}`
 const shortName = label => label.split(',')[0]
@@ -647,7 +648,7 @@ function excludeResults(at) {
       : h('div', { class: 'list' }, find.chargers.slice(0, 40).map(({ charger, besideM }) => {
         const out = isExcluded(charger.id)
         const row = button('item', `exclude ${charger.id}`, () => toggleExcluded(charger), icon(out ? 'ban' : 'zap'),
-          h('span', { class: 'grow' }, charger.name, h('span', { class: 'muted small', style: 'display: block' }, [charger.network !== charger.name && charger.network, kilowatts(charger), `${Math.round(besideM / 10) * 10} m`].filter(Boolean).join(' · '))),
+          h('span', { class: 'grow' }, charger.name, h('span', { class: 'muted small', style: 'display: block' }, [charger.network !== charger.name && charger.network, kilowatts(charger), km(besideM)].filter(Boolean).join(' · '))),
           out && h('span', { class: 'muted' }, 'Excluded'))
         return pressed(row, out)
       }))]
@@ -904,7 +905,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
       failed ? message({ title: 'The list failed', text: failed, again: look }) : !found ? h('p', { class: 'note' }, 'Looking for chargers') : !found.length ? h('p', { class: 'note' }, all.length ? `0 of ${all.length} pass the filters` : `None within ${km(withinM)}`)
         : found.slice(0, 80).map(one => card(h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, one.charger.network ?? one.charger.name),
           one.charger.network && one.charger.network !== one.charger.name && h('div', { class: 'muted small' }, one.charger.name),
-          h('div', { class: 'small' }, h('span', { class: 'power' }, kilowatts(one.charger)), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${(one.besideM / 1000).toFixed(1)} km away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`)), nearFacts(one.charger)),
+          h('div', { class: 'small' }, h('span', { class: 'power' }, kilowatts(one.charger)), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${km(one.besideM)} away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`)), nearFacts(one.charger)),
         // A second tap takes it back.
         pressed(round('ban', isExcluded(one.charger.id) ? `Use ${one.charger.name} again` : `Never use ${one.charger.name}`, () => toggleExcluded(one.charger)), isExcluded(one.charger.id)),
         !isExcluded(one.charger.id) && round('plus', `Use ${one.charger.name}`, () => { closeDialog(); take(one) })))),
@@ -1402,7 +1403,7 @@ function batteryChart(line, floor, planned) {
   const svg = drawing('svg', { class: 'chart', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': label })
   for (const p of [0, 25, 50, 75, 100]) svg.append(drawing('line', { class: 'rule', x1: left, x2: width - right, y1: y(p), y2: y(p) }), drawing('text', { x: left - 6, y: y(p) + 4 * big, 'text-anchor': 'end' }, p + '%'))
   if (floor != null) svg.append(drawing('line', { class: 'floor', x1: left, x2: width - right, y1: y(floor), y2: y(floor) }))
-  for (const part of big > 1.4 ? [0, .5, 1] : [0, .25, .5, .75, 1]) svg.append(drawing('text', { x: x(end * part), y: height - 6, 'text-anchor': part === 1 ? 'end' : part ? 'middle' : 'start' }, km(end * part)))
+  for (const part of big > 1.4 ? [0, .5, 1] : [0, .25, .5, .75, 1]) svg.append(drawing('text', { x: x(end * part), y: height - 6, 'text-anchor': part === 1 ? 'end' : part ? 'middle' : 'start' }, `${Math.round(end * part / 1000)} km`))
   svg.append(drawing('polygon', { class: 'under', points: `${x(0)},${y(0)} ${points} ${x(end)},${y(0)}` }), drawing('polyline', { class: 'curve', points }))
   if (planned) svg.append(drawing('polyline', { class: 'planned', points: planned.map(p => `${x(p.distanceM).toFixed(1)},${y(p.percent).toFixed(1)}`).join(' ') }))
   return svg
