@@ -1289,13 +1289,14 @@ def job_slow(w, validated=True, full=False):
 
 
 def no_way_back(w, state, charger, since):
-    """The new plans since [since] (plan ids before), and the ones of them that lead back to [charger]."""
+    """The new plans since [since] (plan ids before), and the ones of them that lead back to [charger], each as "id why"."""
     new = [i for i in w.server.plan_ids() if i not in since]
+    why = dict(re.findall(r"plan (\S+) \w+ - .*why=(\w+)", open(w.server.log, errors="replace").read()))
     back = []
     for i in new:
         plan = w.server.call(f"/plans/{i}")["plan"]
         if any(metres((s["lat"], s["lon"]), (charger["lat"], charger["lon"])) < 300 for s in plan["stops"][1:]):
-            back.append(i)
+            back.append(f"{i[-6:]} {why.get(i, '?')}")
     return new, back
 
 
@@ -1334,7 +1335,7 @@ def past_step(w, player, state, charger, at, after, from_m=2_200, low_ok=False):
             raise Failed(f"the car never got {from_m} m away from {charger['name']}")
         new, back = no_way_back(w, state, charger, since)
         if not (low_ok and low):
-            w.check(not back, f"{len(back)} of {len(new)} new plan(s) from {from_m} m after {charger['name']} on lead back to it" + ("" if low_ok else ", with enough battery"))
+            w.check(not back, f"{len(back)} of {len(new)} new plan(s) from {from_m} m after {charger['name']} on lead back to it ({', '.join(back)})" + ("" if low_ok else ", with enough battery"))
             w.check(not said, f"from {from_m} m after the charger on the screen leads back: {', '.join(sorted(said))}" + (", and no low battery is said" if low_ok else ""))
         return f"battery {shown[0] if shown else None}% to {shown[-1] if shown else None}%, largest drop {max(drops, default=0)}; from {from_m} m on {len(new)} new plan(s), {len(back)} back to {charger['name']}" + (f", the screen says why: {low}" if back and low else "")
     return past
@@ -1606,7 +1607,7 @@ def job_interrupt(w):
             time.sleep(3)
         new, back = no_way_back(w, state, charger, since)
         w.check(not said, f"after Skip the screen led back again: {', '.join(sorted(said))}")
-        w.check(not back, f"{len(back)} of {len(new)} new plan(s) after Skip lead back to {charger['name']}")
+        w.check(not back, f"{len(back)} of {len(new)} new plan(s) after Skip lead back to {charger['name']}: {', '.join(back)}")
         return f"Skip ended Way back; {len(new)} new plan(s) after it, none back to {charger['name']}"
 
     w.step("leave the charger early, then Skip on Way back", go_on, stop_on_fail=False)
