@@ -431,6 +431,64 @@
  {
   "make": "Audi",
   "model": "Q4 e-tron",
+  "version": "40",
+  "firstYear": 2023,
+  "lastYear": 2025,
+  "usableKwh": 76.6,
+  "grossKwh": 82,
+  "acKw": 11,
+  "dcKw": 125,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 150,
+  "massKg": 2125,
+  "wltpKm": 499,
+  "wltpWhPerKm": 178,
+  "rdw": "Q4 40 E-TRON, 3970 cars of 2021 and 2022, the same car",
+  "estimates": [],
+  "links": {
+   "usableKwh": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "grossKwh": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "acKw": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "dcKw": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "plugs": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902"
+  },
+  "id": "audi-q4-e-tron-40-2023",
+  "note": "open-ev-data has the 52 kWh of the Q4 35 here."
+ },
+ {
+  "make": "Audi",
+  "model": "Q4 e-tron",
+  "version": "Sportback 40",
+  "firstYear": 2023,
+  "lastYear": 2025,
+  "usableKwh": 76.6,
+  "grossKwh": 82,
+  "acKw": 11,
+  "dcKw": 125,
+  "plugs": [
+   "CCS2"
+  ],
+  "motorKw": 150,
+  "massKg": 2120,
+  "wltpKm": 510,
+  "wltpWhPerKm": 174,
+  "rdw": "Q4 SPORTBACK 40 E-TRON, 696 cars of 2021 and 2022, the same car",
+  "estimates": [],
+  "links": {
+   "usableKwh": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "grossKwh": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "acKw": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "dcKw": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902",
+   "plugs": "https://www.audi.com/en/electric-suvs-in-the-premium-compact-segment-the-audi-q4-e-tron-and-the-q4-sportback-e-tron-until-2026-13887/battery-thermal-management-and-charging-13902"
+  },
+  "id": "audi-q4-e-tron-sportback-48-kwh-2023",
+  "note": "open-ev-data has the 52 kWh of the Q4 35 here, and the ID still says so."
+ },
+ {
+  "make": "Audi",
+  "model": "Q4 e-tron",
   "version": "50 quattro",
   "firstYear": 2021,
   "lastYear": 2022,
