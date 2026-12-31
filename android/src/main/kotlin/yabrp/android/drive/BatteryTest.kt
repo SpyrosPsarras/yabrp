@@ -205,7 +205,8 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
     private suspend fun runCompare() {
         val all = drive() ?: return run { status.value = "This build has no standard drive." }
         // Each round has every setting once, in an order that is new for each round.
-        val order = (1..COMPARE_ROUNDS).flatMap { COMPARE.shuffled() }
+        // A first minute as now that does not count: the start loads the map and the plan, whatever the setting.
+        val order = listOf(COMPARE.first()) + (1..COMPARE_ROUNDS).flatMap { COMPARE.shuffled() }
         // The replay counts the seconds from its own start.
         val seconds = all.filter { it.t in COMPARE_FROM until COMPARE_FROM + order.size * COMPARE_S }.map { it.copy(t = it.t - COMPARE_FROM) }
         val before = MapThrift.lessData to MapThrift.calmFrames
@@ -224,9 +225,9 @@ class BatteryTest(private val app: App, private val driving: Driving, private va
                 part?.let { it.readings += read(health = true); parts += it }
                 MapThrift.lessData = less
                 MapThrift.calmFrames = calm
-                status.value = "Comparing: $name, minute ${index + 1} of ${order.size}."
+                status.value = if (index == 0) "Starting, minute 1 of ${order.size}." else "Comparing: $name, minute ${index + 1} of ${order.size}."
                 marker.edit().putString("part", name).apply()
-                part = Part("compare: $name", "screen on, yabrp shown").also { it.readings += read(health = true) }
+                part = Part(if (index == 0) "start, not counted" else "compare: $name", "screen on, yabrp shown").also { it.readings += read(health = true) }
             }
             if (!driving.replaying) throw ServerException("NO_DRIVE", driving.live.state.value.message ?: "The drive did not start.")
             while (driving.replaying) {
