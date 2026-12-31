@@ -241,6 +241,19 @@ class StayChargeTest {
         assertEquals(70.0, less.stops[1].departurePercent!!, 1e-6)
     }
 
+    @Test
+    fun `the limit of the stop reaches always and a chosen charger too, and a short stay goes as far as it can`() {
+        val eighty = wishes.copy(maxChargePercent = 80.0)
+        val slow = ac("MallAC", 0.05)
+        val ways = listOf<(Stop) -> Stop>({ it.copy(stayCharge = StayCharge.ALWAYS) }, { it.copy(chargeNear = ChargeNear(slow.id)) })
+        for (way in ways) for (most in listOf(90.0, 100.0)) {
+            fun leaves(minutes: Double) = trip(slow, mallCcs, place = way(mall.copy(stayMinutes = minutes, chargeToPercent = most)), to = stop(100.0, "End"), preferences = eighty).stops[1].also { assertEquals(slow.id, it.charger!!.id) }.departurePercent!!
+            assertEquals(most, leaves(600.0), 1e-6)
+            // 30 minutes at 144 seconds for 1%, from 65%.
+            assertEquals(65 + 30 * 60 / 144.0, leaves(30.0), 1.1)
+        }
+    }
+
     /** The promise to the driver: the time at a stop is his anyway, so charging there never costs him any. */
     @Test
     fun `charging during a stay never makes a plan slower, and never means more charging on the road`() {
