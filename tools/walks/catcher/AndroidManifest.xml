@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A stand-in for Google Maps on the emulator of the walks (tools/walks). It only shows and logs what it gets, nothing goes to Google. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.google.android.apps.maps" android:versionCode="1" android:versionName="walks">
+    <application android:label="Maps stand-in">
+        <activity android:name=".Catch" android:exported="true" android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="www.google.com" android:pathPrefix="/maps" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -389,6 +390,13 @@ class Player(threading.Thread):
         self.history = []
         self.lock = threading.Condition()
         self.stopped = False
+        self.released = set()
+
+    def release(self, name):
+        """Lets a drive that stands at the row "hold:<name>" go on."""
+        with self.lock:
+            self.released.add(name)
+            self.lock.notify_all()
 
     def run(self):
         start = time.time()
@@ -397,6 +405,23 @@ class Player(threading.Thread):
                 if self.stopped:
                     return
                 time.sleep(0.05)
+            if tag.startswith("hold:"):
+                # The car stands here, with a position every 1 to 5 s as a phone gives it, until the walk lets it go.
+                held = time.time()
+                with self.lock:
+                    self.passed[tag] = held
+                    self.lock.notify_all()
+                rng = random.Random(len(self.history))
+                while tag[5:] not in self.released and not self.stopped:
+                    try:
+                        fix(lat, lon, 0.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    with self.lock:
+                        self.where = (lat, lon)
+                        self.history.append((time.time(), lat, lon))
+                        self.lock.wait_for(lambda: tag[5:] in self.released or self.stopped, rng.uniform(1.0, 5.0))
+                start += time.time() - held
             try:
                 fix(lat, lon, kmh)
                 if self.cars:
@@ -1362,6 +1387,7 @@ def past_step(w, player, state, charger, at, after, from_m=2_200, low_ok=False, 
         player.wait(at)
         shown, said, since, far_at, low = [], set(), None, None, None
         end_tag = None
+        timeline = open(os.path.join(w.out, f"past-{at}.txt"), "a")
         while True:
             screen = dump()
             question(screen)
@@ -1370,6 +1396,9 @@ def past_step(w, player, state, charger, at, after, from_m=2_200, low_ok=False, 
                 shown.append(now)
             with player.lock:
                 away = metres(player.where, (charger["lat"], charger["lon"]))
+            # Each look, so that a red step can say when and where a text stood (UTC, straight metres from the charger).
+            timeline.write(f"{time.strftime('%H:%M:%S', time.gmtime())} {away:.0f} m {now}% {' | '.join(t for t in BACK_WORDS if screen.has(t))}\n")
+            timeline.flush()
             if since is None and away > from_m:
                 since, far_at = w.server.plan_ids(), time.time()
             if since is not None:
@@ -2356,6 +2385,204 @@ def job_climb_past(w, silent=False):
     end_drive_step(w)
 
 
+# ---- Google Maps leads: the button of the drive, a stand-in app for Google Maps, and the card while it leads
+
+
+MAPS_LOG = "yabrpMaps"
+
+
+class Maps:
+    """The stand-in for Google Maps (tools/walks/catcher): what it got since the last look."""
+
+    def __init__(self):
+        self.seen = 0
+
+    def install(self):
+        adb("install", "-r", os.environ["WALK_MAPS_APK"], timeout=120, check=True)
+        adb("logcat", "-c")
+
+    def got(self, seconds=20):
+        """The new lines "view <link>" or "launch", waiting up to [seconds] for the first."""
+        end = time.time() + seconds
+        while True:
+            lines = [l.split(f"{MAPS_LOG}:", 1)[1].strip() for l in adb("logcat", "-d", "-s", f"{MAPS_LOG}:I", timeout=30).splitlines() if f"{MAPS_LOG}:" in l]
+            new = lines[self.seen:]
+            if new or time.time() > end:
+                self.seen = len(lines)
+                return new
+            time.sleep(1)
+
+
+def maps_stops(link):
+    """The places of a link of Google Maps in their order, the last one the destination, and whether it navigates."""
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(link).query)
+    place = lambda text: tuple(map(float, text.split(",")))
+    stops = [place(t) for t in query.get("waypoints", [""])[0].split("|") if t] + [place(t) for t in query.get("destination", [])]
+    return stops, query.get("dir_action", [""])[0] == "navigate"
+
+
+def check_link(w, link, plan, after=0):
+    """The link has the stops of [plan] after the first [after] + 1, in order, and navigates."""
+    stops, navigates = maps_stops(link)
+    want = [(s["lat"], s["lon"]) for s in plan["stops"][1 + after:]][:10]
+    w.check(navigates, "the link does not navigate (dir_action=navigate)")
+    w.check(len(stops) == len(want) and all(metres(a, b) < 50 for a, b in zip(stops, want)), f"the link has {len(stops)} stops, the plan {len(want)} left: {stops} against {want}")
+    return f"{len(stops)} stops in order: " + ", ".join(s["name"] for s in plan["stops"][1 + after:][:10])
+
+
+def back_to_yabrp():
+    sh("am", "start", "-n", ACTIVITY)
+    time.sleep(2)
+    return wait_driving(20)
+
+
+def tap_desc(screen, text):
+    node = screen.find(text, exact=True)
+    if not node:
+        raise Failed(f"no {text!r} on the screen")
+    tap_xy(*node.centre)
+
+
+def job_maps(w):
+    """Spyros could not find how to hand the drive to Google Maps once it had begun. The steps are a list, so that the walk can grow."""
+    maps = Maps()
+    w.step("install, the stand-in for Google Maps, set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), maps.install(), w.setup())[2])
+    state = {}
+    w.step("plan with a charge stop and a stop at the shops", plan_step(w, state))
+    plan = state["plan"]
+    charger = next(s for s in plan["stops"] if s["kind"] == "charger")
+    line = decode(plan["polyline"])
+    mark = min(range(len(line)), key=lambda j: metres(line[j], (charger["lat"], charger["lon"])))
+    along = [0.0]
+    for a, b in zip(line, line[1:]):
+        along.append(along[-1] + metres(a, b))
+    off = next(i for i in range(mark) if along[i] >= max(150.0, along[mark] - 1_300))
+    near = next(i for i in range(off, mark + 1) if along[i] >= along[mark] - 500)
+    d = Drive(seed=43)
+    d.put(line[0], 0.0, "start")
+    d.stand(4)
+    d.put(line[0], 0.0, "hold:handed")
+    d.along(line[:off + 1], 40, tag="road")
+    detour(d, line, off, 60)
+    d.rows[-1] = d.rows[-1][:4] + ("back",)
+    d.along(line[off:near + 1], 40)
+    d.put(line[near], 0.0, "hold:near")
+    d.along(line[near:], 50, slow_end_m=300, tag="on")
+    d.stand(30, "end")
+    d.save(os.path.join(w.out, "positions.csv"))
+    w.step("start the drive", start_step(w, state, d))
+    player = state["player"]
+    ctx = {"plan": plan}
+
+    def hand_over():
+        player.wait("hold:handed")
+        screen = scroll_to("Google Maps leads to the stops that are left", 40, find=lambda screen: screen.find("Google Maps leads to the stops that are left", exact=True))
+        tap_desc(screen, "Google Maps leads to the stops that are left")
+        got = maps.got()
+        w.shot("maps-got-the-way")
+        if not got or not got[-1].startswith("view "):
+            raise Failed(f"Google Maps got no link: {got}")
+        ctx["handed"] = plan
+        return check_link(w, got[-1][5:], plan)
+
+    def card():
+        try:
+            return card_inside()
+        finally:
+            # Also when a check failed: the drive has to go on for the steps after it.
+            player.release("handed")
+
+    def card_inside():
+        screen = back_to_yabrp()
+        w.check(screen.has("Google Maps leads"), "no card Google Maps leads after coming back")
+        w.check(screen.find("Open", exact=True) is not None and screen.find("Use yabrp", exact=True) is not None, "the card has not Open and Use yabrp")
+        tap("Open", True, screen)
+        got = maps.got()
+        w.check(got == ["launch"], f"Open did not bring Google Maps to the front: {got}")
+        back_to_yabrp()
+        return "Google Maps leads, with Open and Use yabrp; Open shows it again"
+
+    def leave_road():
+        before = w.server.plan_ids()
+        player.wait("back")
+        new = [i for i in w.server.plan_ids() if i not in before]
+        w.check(new, "no new plan after leaving the road")
+        screen = dump()
+        latest = w.server.call(f"/plans/{new[-1]}")["plan"] if new else plan
+        same = [(round(s["lat"], 4), round(s["lon"], 4)) for s in latest["stops"][1:]] == [(round(s["lat"], 4), round(s["lon"], 4)) for s in plan["stops"][1:]]
+        # Google Maps finds its own way back to the same stops, so only other stops make the card ask to send them.
+        if same:
+            w.check(screen.has("Google Maps leads") and not screen.has("New stops"), "the stops are the same, but the card is not Google Maps leads")
+        else:
+            w.check(screen.has("New stops"), "other stops after leaving the road, but no card New stops")
+        return f"{len(new)} new plan(s), the stops {'stay the same: Google Maps leads' if same else 'changed: New stops'}"
+
+    def skip_charger():
+        try:
+            return skip_inside()
+        finally:
+            player.release("near")
+
+    def skip_inside():
+        player.wait("hold:near")
+        screen = wait_for("Skip this stop and leave without a charge", 30)
+        tap_desc(screen, "Skip this stop and leave without a charge")
+        time.sleep(3)
+        screen = wait_for("New stops", 30)
+        tap("Send", True, screen)
+        got = maps.got()
+        w.shot("maps-got-the-new-way")
+        if not got or not got[-1].startswith("view "):
+            raise Failed(f"Send gave Google Maps no link: {got}")
+        latest = w.server.call(f"/plans/{w.server.plan_ids()[-1]}")["plan"]
+        left = [s for s in latest["stops"][1:] if metres((s["lat"], s["lon"]), (charger["lat"], charger["lon"])) > 300]
+        stops, navigates = maps_stops(got[-1][5:])
+        w.check(navigates, "the link does not navigate")
+        w.check(len(stops) == len(left) and all(metres(a, (b["lat"], b["lon"])) < 50 for a, b in zip(stops, left)), f"the new link has {stops}, the stops left without the charger are {[(s['lat'], s['lon']) for s in left]}")
+        back_to_yabrp()
+        return "Skip, then New stops, Send: " + ", ".join(s["name"] for s in left)
+
+    def killed():
+        player.wait("on")
+        time.sleep(10)
+        pid = sh("pidof", PACKAGE).strip()
+        sh("run-as", PACKAGE, "kill", "-9", pid)
+        time.sleep(5)
+        sh("am", "start", "-n", ACTIVITY)
+        screen = wait_driving(40)
+        w.check(screen.has("Google Maps leads"), "after the restart the card Google Maps leads is gone")
+        return "the drive goes on after the kill, and Google Maps still leads"
+
+    def use_yabrp():
+        screen = dump()
+        tap("Use yabrp", True, screen)
+        time.sleep(4)
+        screen = dump()
+        w.check(not screen.has("Google Maps leads"), "the card stays after Use yabrp")
+        turns = turn_words(screen)
+        w.check(turns, "no turn card after Use yabrp")
+        return "yabrp leads again: " + ", ".join(sorted(turns))
+
+    # More of his remarks come here, one step each: Alternatives, a stop with a stay, Add stop, Exclude.
+    for name, step in [
+        ("hand the way to Google Maps", hand_over),
+        ("back in yabrp: Google Maps leads, Open", card),
+        ("leave the road: a new plan", leave_road),
+        ("Skip the charger: New stops, Send", skip_charger),
+        ("the app killed: Google Maps still leads", killed),
+        ("Use yabrp", use_yabrp),
+    ]:
+        w.step(name, step, stop_on_fail=False)
+    player.stopped = True
+    end_drive_step(w)
+
+
+def job_maps_land(w):
+    """job_maps on a phone in landscape, 640 x 360 dp."""
+    w.landscape = True
+    job_maps(w)
+
+
 def wait_quietly(text, seconds):
     try:
         wait_for(text, seconds)
@@ -2387,7 +2614,7 @@ def question(screen):
     return title
 
 
-JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "dongle": job_dongle, "dongle-far": job_dongle_far, "charge-tap": job_charge_tap, "leave": job_leave, "climb": job_climb, "climb-past": job_climb_past, "climb-past-silent": lambda w: job_climb_past(w, silent=True), "long": job_long}
+JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "dongle": job_dongle, "dongle-far": job_dongle_far, "charge-tap": job_charge_tap, "leave": job_leave, "maps": job_maps, "maps-land": job_maps_land, "climb": job_climb, "climb-past": job_climb_past, "climb-past-silent": lambda w: job_climb_past(w, silent=True), "long": job_long}
 
 
 def main(job, out):
