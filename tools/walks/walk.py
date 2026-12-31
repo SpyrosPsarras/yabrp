@@ -2446,6 +2446,10 @@ def tap_desc(screen, text):
 def job_maps(w):
     """Spyros could not find how to hand the drive to Google Maps once it had begun. The steps are a list, so that the walk can grow."""
     maps = Maps()
+
+    def leads(screen):
+        """The title of the card, not the words of the button "Google Maps leads to the stops that are left"."""
+        return screen.find("Google Maps leads", exact=True) is not None
     w.step("install, the stand-in for Google Maps, set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), maps.install(), w.setup())[2])
     state = {}
     w.step("plan with a charge stop and a stop at the shops", plan_step(w, state))
@@ -2494,7 +2498,7 @@ def job_maps(w):
 
     def card_inside():
         screen = back_to_yabrp()
-        w.check(screen.has("Google Maps leads"), "no card Google Maps leads after coming back")
+        w.check(leads(screen), "no card Google Maps leads after coming back")
         w.check(screen.find("Open", exact=True) is not None and screen.find("Use yabrp", exact=True) is not None, "the card has not Open and Use yabrp")
         tap("Open", True, screen)
         got = maps.got()
@@ -2512,7 +2516,7 @@ def job_maps(w):
         same = [(round(s["lat"], 4), round(s["lon"], 4)) for s in latest["stops"][1:]] == [(round(s["lat"], 4), round(s["lon"], 4)) for s in plan["stops"][1:]]
         # Google Maps finds its own way back to the same stops, so only other stops make the card ask to send them.
         if same:
-            w.check(screen.has("Google Maps leads") and not screen.has("New stops"), "the stops are the same, but the card is not Google Maps leads")
+            w.check(leads(screen) and not screen.has("New stops"), "the stops are the same, but the card is not Google Maps leads")
         else:
             w.check(screen.has("New stops"), "other stops after leaving the road, but no card New stops")
         return f"{len(new)} new plan(s), the stops {'stay the same: Google Maps leads' if same else 'changed: New stops'}"
@@ -2563,7 +2567,7 @@ def job_maps(w):
         sh("am", "start", "-n", ACTIVITY)
         wait_driving(40)
         screen = card_after_questions()
-        w.check(screen.has("Google Maps leads"), "after the restart the card Google Maps leads is gone")
+        w.check(leads(screen), "after the restart the card Google Maps leads is gone")
         return "the drive goes on after the kill, and Google Maps still leads"
 
     def card_after_questions(seconds=30):
@@ -2573,7 +2577,7 @@ def job_maps(w):
             screen = dump()
             if question(screen):
                 continue
-            if screen.has("Google Maps leads", "New stops") or time.time() > end:
+            if leads(screen) or screen.find("New stops", exact=True) or time.time() > end:
                 return screen
             time.sleep(2)
 
@@ -2583,7 +2587,7 @@ def job_maps(w):
             raise Failed("no Use yabrp on the screen")
         time.sleep(4)
         screen = dump()
-        w.check(not screen.has("Google Maps leads"), "the card stays after Use yabrp")
+        w.check(not leads(screen), "the card stays after Use yabrp")
         turns = turn_words(screen)
         w.check(turns, "no turn card after Use yabrp")
         return "yabrp leads again: " + ", ".join(sorted(turns))
