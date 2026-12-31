@@ -819,17 +819,22 @@ test('excludes a charger from a search of a place, and from the list of chargers
   await dialog.getByLabel('Place or charger').fill('Trondheim')
   await dialog.getByRole('button', { name: 'Search', exact: true }).click()
   await dialog.getByRole('button', { name: /Trondheim \(fake\)/ }).click()
-  const rows = dialog.locator('[data-key^="exclude "]')
-  await expect(rows.first()).toBeVisible()
-  // The nearest first, with name, kW and metres.
-  // From 1 km on in km.
-  const metres = (await rows.allInnerTexts()).map(text => text.match(/([\d.]+) (k?m)$/m)).map(([, n, unit]) => +n * (unit === 'km' ? 1000 : 1))
+  // The chargers of the place over the map, the nearest first, from 1 km on in km.
+  await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Chargers near Trondheim (fake)')
+  const cards = dialog.locator('[data-charger]')
+  await expect(cards.first()).toBeVisible()
+  const metres = (await cards.allInnerTexts()).map(text => text.match(/([\d.]+) (k?m) away/)).map(([, n, unit]) => +n * (unit === 'km' ? 1000 : 1))
   expect(metres).toEqual([...metres].sort((a, b) => a - b))
-  await rows.first().click()
-  await expect(rows.first()).toHaveAttribute('aria-pressed', 'true')
-  await expect(rows.first()).toContainText('Excluded')
+  expect(await cards.allInnerTexts()).not.toContainEqual(expect.stringMatching(/\d{4} m/))
+  // No + here: the list is for leaving chargers out.
+  await expect(dialog.locator('[data-charger] use[href="#i-plus"]')).toHaveCount(0)
+  const id = await cards.first().getAttribute('data-charger')
+  await cards.first().getByRole('button', { name: /^Never use / }).click()
+  await expect(page.locator(`#map [data-pin="${id}"]`)).toHaveClass(/fails/)
   await picture(page, 'excluded-one')
-  const id = (await rows.first().getAttribute('data-key')).slice('exclude '.length)
+  // Back at Excluded chargers, it is in the list.
+  await dialog.getByRole('button', { name: 'Back' }).click()
+  await expect(dialog.locator(`[data-key="allow ${id}"]`)).toBeVisible()
   // The plan does not use it.
   await dialog.getByRole('button', { name: 'Close' }).click()
   await page.locator('[data-key="last trip"]').click()
@@ -848,6 +853,33 @@ test('excludes a charger from a search of a place, and from the list of chargers
   await picture(page, 'chargers-never')
   await list.getByRole('button', { name: `Use ${name} again`, exact: true }).click()
   await expect(list.getByRole('button', { name: `Never use ${name}`, exact: true })).toBeVisible()
+})
+
+test('the chargers of a list are pins: a tap on a card chooses its pin, a tap on a pin its card, and close ones are dots', async ({ page }, { project }) => {
+  test.skip(project.name === 'phone', 'On a phone the list covers the map')
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
+  await page.getByRole('button', { name: 'Chargers on the way' }).click()
+  const list = page.getByRole('dialog', { name: 'Chargers along the road' })
+  const cards = list.locator('[data-charger]')
+  await expect(cards.first()).toBeVisible()
+  const count = await cards.count()
+  const pins = page.locator('#map [data-pin]'), dots = page.locator('#map path.leaflet-interactive')
+  await expect(pins.first()).toBeVisible()
+  // Each charger is a pin or a dot.
+  expect(await pins.count() + await dots.count()).toBeGreaterThanOrEqual(count)
+  const second = await cards.nth(1).getAttribute('data-charger')
+  await cards.nth(1).locator('b').click()
+  await expect(cards.nth(1)).toHaveClass(/chosen/)
+  await expect(page.locator(`#map [data-pin="${second}"]`)).toHaveClass(/chosen/)
+  await picture(page, 'list-pin-chosen')
+  const first = await cards.first().getAttribute('data-charger')
+  await page.locator(`#map [data-pin="${first}"]`).click()
+  await expect(list.locator(`[data-charger="${first}"]`)).toHaveClass(/chosen/)
+  await expect(cards.nth(1)).not.toHaveClass(/chosen/)
 })
 
 test('empty Saved and Your drives lead to a trip', async ({ page }) => {

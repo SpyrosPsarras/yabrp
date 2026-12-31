@@ -348,9 +348,21 @@ function openDialog(page) {
   else pages.at(-1).top = $('dialog').querySelector('.content').scrollTop
   pages.push(page)
   drawDialog()
-  if (!$('dialog').open) $('dialog').showModal()
+  if (!$('dialog').open) freeMap() ? $('dialog').show() : $('dialog').showModal()
 }
+/** Closes that only change between modal and not, and so are no close. */
+let switching = 0
+/** A list of chargers beside the map leaves the map free, so that its pins can be tapped. On a phone the list covers the map. */
+const freeMap = () => !!pages.at(-1)?.chargers && !phone.matches
 function drawDialog() {
+  // The pins of a list of chargers belong to that list.
+  const free = freeMap()
+  if (!pages.at(-1)?.chargers) clearListPins()
+  if ($('dialog').open && $('dialog').matches(':modal') === free) {
+    switching++
+    $('dialog').close()
+    free ? $('dialog').show() : $('dialog').showModal()
+  }
   const { title, content, side } = pages.at(-1)()
   const heading = h('h1', { id: 'dialog-title', tabindex: -1 }, title)
   $('dialog').classList.toggle('side', !!side)
@@ -361,6 +373,8 @@ function drawDialog() {
 }
 function closeDialog() { $('dialog').close() }
 $('dialog').addEventListener('close', () => {
+  if (switching) return switching--
+  clearListPins()
   const closed = pages.at(-1)?.().closed
   pages = []
   closed?.()
@@ -615,15 +629,6 @@ const excludedPage = () => {
     try { excludeFind = { text, places: await api('/destinations/search', { text }) } } catch (error) { excludeFind = { text, failed: error.message } }
     drawDialog()
   }
-  const at = async place => {
-    excludeFind = { text: excludeFind.text, places: excludeFind.places, place }
-    drawDialog()
-    try {
-      const got = await api('/chargers', { vehicleId: kept.car ?? cars[0]?.id, line: encode([[place.lat, place.lon]]), withinM: 10000, minKw: 0, unknownPower: true })
-      excludeFind = { ...excludeFind, chargers: got.sort((a, b) => a.besideM - b.besideM) }
-    } catch (error) { excludeFind = { ...excludeFind, failed: error.message } }
-    drawDialog()
-  }
   const list = kept.settings.excludedChargers
   return {
     title: 'Excluded chargers', side: true, content: [
@@ -632,26 +637,18 @@ const excludedPage = () => {
         : note('No plan leaves out a charger yet.', EXCLUDED),
       h('h2', {}, 'Add charger'),
       h('form', { onsubmit: find }, input, h('p', { style: 'height: 12px' }), h('button', { class: 'secondary' }, icon('search'), 'Search')),
-      excludeResults(at),
+      excludeResults(),
     ],
   }
 }
-function excludeResults(at) {
+/** The places of the search. A tap lists the chargers of one, the nearest first, with their pins. */
+function excludeResults() {
   const find = excludeFind
   if (!find) return null
   if (find.failed) return message({ text: find.failed })
   const wait = text => h('p', { class: 'note' }, text)
-  if (!find.place) return !find.places ? wait('Searching…') : !find.places.length ? wait(`No place found for "${find.text}".`)
-    : h('div', { class: 'list', style: 'margin-top: 12px' }, find.places.map(place => item('map-pin', place.label, '', () => at(place))))
-  return [h('h2', {}, `Chargers near ${shortName(find.place.label)}`),
-    !find.chargers ? wait('Looking for chargers') : !find.chargers.length ? wait('None within 10 km')
-      : h('div', { class: 'list' }, find.chargers.slice(0, 40).map(({ charger, besideM }) => {
-        const out = isExcluded(charger.id)
-        const row = button('item', `exclude ${charger.id}`, () => toggleExcluded(charger), icon(out ? 'ban' : 'zap'),
-          h('span', { class: 'grow' }, charger.name, h('span', { class: 'muted small', style: 'display: block' }, [charger.network !== charger.name && charger.network, kilowatts(charger), km(besideM)].filter(Boolean).join(' · '))),
-          out && h('span', { class: 'muted' }, 'Excluded'))
-        return pressed(row, out)
-      }))]
+  return !find.places ? wait('Searching…') : !find.places.length ? wait(`No place found for "${find.text}".`)
+    : h('div', { class: 'list', style: 'margin-top: 12px' }, find.places.map(place => item('map-pin', place.label, '', () => openChargers(`Chargers near ${shortName(place.label)}`, encode([[place.lat, place.lon]]), 10000, null, 0))))
 }
 const LOOKS = [['dark', 'Dark'], ['light', 'Light'], ['hour', 'Day and night'], ['device', 'Device']]
 const lookPage = () => ({
@@ -880,8 +877,44 @@ const nearFacts = charger => {
 }
 const hasNear = found => (found ?? []).some(one => one.charger.near?.length)
 /** A list of chargers near [line]. [take] gets the chosen one. */
+/** The pins of the open list of chargers, and how to draw them again. */
+let listPins = null, drawListPins = null, zoomWatched = false
+function clearListPins() { listPins?.remove(); listPins = drawListPins = null }
+
+/** Without [take] the list is for leaving chargers out, from Excluded chargers. */
 function openChargers(title, line, withinM, take, minKw = 50, not = null) {
-  let all = null, found = null, failed = null, asking = 0, minPlugs = 1, food = false
+  let all = null, found = null, failed = null, asking = 0, minPlugs = 1, food = false, chosen = null, fitted = false
+  /**
+   * Every charger of the list is a pin with its kW, red when it is excluded and in the accent colour when its card is chosen. Of those
+   * closer than a pin, the strongest is a pin and the others are dots, until a zoom gives them room. A tap chooses the card.
+   */
+  const pins = () => {
+    if (!zoomWatched) { zoomWatched = true; map.on('zoomend', () => drawListPins?.()) }
+    drawListPins = pins
+    const shown = found?.slice(0, 80) ?? [], style = getComputedStyle(document.documentElement), colour = name => style.getPropertyValue(name).trim()
+    // First, because a zoom without animation draws the pins at once, in the middle of this.
+    if (shown.length && !fitted) { fitted = true; map.fitBounds(L.latLngBounds(shown.map(one => [one.lat, one.lon])), { maxZoom: 13, padding: [40, 40] }) }
+    listPins?.remove()
+    const group = listPins = L.layerGroup().addTo(map)
+    const placed = []
+    for (const one of [...shown].sort((a, b) => (b.charger.id === chosen) - (a.charger.id === chosen) || b.charger.powerKw - a.charger.powerKw)) {
+      const { charger } = one, out = isExcluded(charger.id), at = map.latLngToContainerPoint([one.lat, one.lon]), open = () => choose(charger.id, true)
+      if (charger.id === chosen || placed.every(other => at.distanceTo(other) > 56)) {
+        placed.push(at)
+        const label = h('span', { class: `pin charge${out ? ' fails' : ''}${charger.id === chosen ? ' chosen' : ''}`, 'data-pin': charger.id }, icon('zap'), charger.powerKnown === false ? '?' : String(Math.round(charger.powerKw)))
+        L.marker([one.lat, one.lon], { icon: L.divIcon({ html: label, className: '', iconSize: [0, 0] }), title: charger.name, alt: `${charger.name} ${kilowatts(charger)}`, zIndexOffset: charger.id === chosen ? 10000 : Math.round(charger.powerKw) })
+          .on('click', open).addTo(group)
+      } else L.circleMarker([one.lat, one.lon], { radius: 5, color: colour('--panel'), weight: 2, fillColor: colour(out ? '--bad' : '--charge'), fillOpacity: 1 }).on('click', open).addTo(group)
+    }
+  }
+  /** From the map the list goes to its card. From the card the map goes to its pin, and a second tap lets go. */
+  const choose = (id, fromMap) => {
+    const one = found?.find(other => other.charger.id === id)
+    chosen = chosen === id && !fromMap ? null : id
+    drawDialog()
+    if (fromMap) $('dialog').querySelector(`[data-charger="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' })
+    else if (chosen && one) map.panTo([one.lat, one.lon])
+  }
   const networks = new Set()
   const filter = () => { found = all && all.filter(one => (!networks.size || networks.has(one.charger.network)) && (one.charger.plugs ?? 1) >= minPlugs && (!food || one.charger.near?.some(near => near.kind === 'food'))) }
   const near = decode(line).length === 1
@@ -899,20 +932,20 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
     return (Object.keys(names).length > 1 || hasNear(all)) && h('div', { class: 'chips', style: 'margin-top: 12px' }, hasNear(all) && (() => { const one = chip('Food nearby', food, () => { food = !food }); one.prepend(icon('utensils')); return one })(), [2, 6].map(n => chip(`${n} plugs or more`, minPlugs === n, () => { minPlugs = minPlugs === n ? 1 : n })),
       Object.entries(names).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([name]) => chip(name, networks.has(name), () => networks.has(name) ? networks.delete(name) : networks.add(name))))
   }
-  const page = () => ({
+  const page = Object.assign(() => (setTimeout(pins), {
     title, side: true, content: [
       segments('Charger power', [[0, 'Any'], [50, '50 kW'], [150, '150 kW'], [250, '250 kW']], minKw, kw => { minKw = kw; look() }), choices(), h('p', { style: 'height: 12px' }),
       failed ? message({ title: 'The list failed', text: failed, again: look }) : !found ? h('p', { class: 'note' }, 'Looking for chargers') : !found.length ? h('p', { class: 'note' }, all.length ? `0 of ${all.length} pass the filters` : `None within ${km(withinM)}`)
-        : found.slice(0, 80).map(one => card(h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, one.charger.network ?? one.charger.name),
+        : found.slice(0, 80).map(one => h('div', { class: one.charger.id === chosen ? 'card chosen' : 'card', 'data-charger': one.charger.id, onclick: event => event.target.closest('button') || choose(one.charger.id) }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, one.charger.network ?? one.charger.name),
           one.charger.network && one.charger.network !== one.charger.name && h('div', { class: 'muted small' }, one.charger.name),
           h('div', { class: 'small' }, h('span', { class: 'power' }, kilowatts(one.charger)), h('span', { class: 'muted' }, `  ${[plugsOf(one.charger), near ? `${km(one.besideM)} away` : `after ${km(one.alongM)}`].filter(Boolean).join(' · ')}`)), nearFacts(one.charger)),
         // A second tap takes it back.
         pressed(round('ban', isExcluded(one.charger.id) ? `Use ${one.charger.name} again` : `Never use ${one.charger.name}`, () => toggleExcluded(one.charger)), isExcluded(one.charger.id)),
-        !isExcluded(one.charger.id) && round('plus', `Use ${one.charger.name}`, () => { closeDialog(); take(one) })))),
+        take && !isExcluded(one.charger.id) && round('plus', `Use ${one.charger.name}`, () => { closeDialog(); take(one) })))),
       found?.length > 80 && note(`80 of ${found.length}`, 'More power shows fewer.'),
       found?.length > 0 && credits([...new Set(found.map(one => one.charger.attribution)), hasNear(found) && NEAR_CREDIT]),
     ],
-  })
+  }), { chargers: true })
   openDialog(page)
   look()
 }
@@ -1475,6 +1508,8 @@ function enter() {
   ;(focus ?? $('head').querySelector('h1'))?.focus()
   drawMap()
 }
+// A dialog that leaves the map free does not close with Escape by itself.
+addEventListener('keydown', event => { if (event.key === 'Escape' && $('dialog').open && !$('dialog').matches(':modal')) closeDialog() })
 addEventListener('keydown', event => { if (event.key === 'Escape' && !$('dialog').open && !$('info').open && !planning && view !== 'home') back() })
 $('info').addEventListener('click', event => { if (event.target === $('info')) $('info').close() })
 
