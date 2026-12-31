@@ -2209,7 +2209,8 @@ def job_climb_past(w, silent=False):
     w.parked.point = LONG_START
     w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
     state = {}
-    w.step("plan to Lillehammer with a charge stop", plan_step(w, state, shops=False, battery=20, to="Lillehammer"))
+    # Little battery, so that the charge stop comes early on the road.
+    w.step("plan to Lillehammer with a charge stop", plan_step(w, state, shops=False, battery=12, to="Lillehammer"))
     plan = state["plan"]
     charger = next(s for s in plan["stops"] if s["kind"] == "charger")
     line = decode(plan["polyline"])
@@ -2248,7 +2249,8 @@ def job_climb_past(w, silent=False):
     d.save(os.path.join(w.out, "positions.csv"))
     # Without a position the phone sends nothing at all; the walk then gives the old place again only now and then, as Android does.
     held = d.rows[began][1:3]
-    rows = [r[:1] + held + r[3:] if i in lost else r for i, r in enumerate(d.rows) if i not in lost or not silent and (i - began) % 10 == 0]
+    # The first row of the gap is the last place seen, and carries its tag.
+    rows = [r[:1] + held + r[3:] if i in lost else r for i, r in enumerate(d.rows) if i not in lost or i == began or not silent and (i - began) % 10 == 0]
     use = planned(along[first]) - planned(along[last])
 
     def start():
