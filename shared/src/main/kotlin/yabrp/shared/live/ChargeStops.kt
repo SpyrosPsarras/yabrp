@@ -174,7 +174,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     private val quietSince = mutableMapOf<Int, Double>()
 
     /** Where it stood at the charger itself, and not only near it. */
-    private val atCharger = mutableMapOf<Int, LatLon>()
+    private val atCharger = mutableSetOf<Int>()
 
     /** How long the car told nothing there. In that time nobody knew whether it charges, so it does not count. */
     private val silentS = mutableMapOf<Int, Double>()
@@ -207,14 +207,8 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     /** It charges now, or stands where it stopped for the charger. */
     val isVisiting get() = isCharging || isStanding && visit?.run { stood != null && !left } == true
 
-    /** Found at the open charge stop after a time without positions, and since when. It takes [STAND_S] to see whether it stands there. */
-    private var found: Pair<Double, LatLon>? = null
-
-    /** The car stands at a charger, or stood at one and has told no battery since. Then more battery is no surprise. */
-    val mayHaveCharged get() = isVisiting || question != null
-
     /** A new low battery warning waits: the car charges, or it has just come to the charger. */
-    val isQuiet get() = isCharging || found?.let { (since) -> time - since <= STAND_S + FRESH_FIX_S / 2 } == true || isVisiting && visit?.run {
+    val isQuiet get() = isCharging || isVisiting && visit?.run {
         val since = quietSince[stop] ?: time
         val planned = plan.stops[stop].run { chargeMinutes + waitMinutes } * 60
         if (time - carTime > NO_VALUE_S) time - since <= planned + QUIET_AFTER_PLAN_S
@@ -232,18 +226,6 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
     /** Without a position it is nowhere near. */
     fun away(stop: Int) = place?.let { distanceM(it, at(stop)) } ?: Double.MAX_VALUE
 
-    /**
-     * The car stood at [stop], or is behind it, and is seen driving or away from it. Silence is no sign, because a phone sleeps at a charger.
-     * Nor is a queue on the way there, which makes the stop [UNSURE] too.
-     */
-    fun hasLeft(stop: Int): Boolean {
-        val here = place ?: return false
-        if (visits[stop].let { it == null || it == OPEN } || !isFast && away(stop) <= AT_CHARGER_M) return false
-        val end = lineEnd(stop)
-        val isBehind = line.nearest(here, end, line.lastIndex).distanceM <= ON_ROAD_M && line.nearest(here, 0, end).distanceM > ON_ROAD_M
-        return isBehind || atCharger[stop]?.let { away(stop) >= distanceM(it, at(stop)) } == true
-    }
-
     /** The first point of the line where the car can be after its last stop, when it is there already. */
     fun begin(along: Double) = settled?.takeIf { stopM[it] <= along + 5 }?.let(lineEnd) ?: 0
 
@@ -252,9 +234,6 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         time = utc
         val unseen = placeTime.isNaN() || utc - placeTime > UNSEEN_S
         if (placeTime.isNaN()) watched = known?.isEmpty() == true && distanceM(position, line.first()) < LEFT_M else if (unseen) watched = false
-        // Before the lines below decide about the stop.
-        if ((kmh ?: 0.0) > WALKING_KMH || found?.let { (_, at) -> distanceM(at, position) > STAND_M } == true) found = null
-        else if (unseen) found = open?.takeIf { distanceM(position, at(it)) <= AT_CHARGER_M }?.let { utc to position }
         val before = place
         place = position
         question?.let { (_, at) -> if (distanceM(position, at) > LEFT_M) farFromIt = true }
@@ -287,7 +266,7 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         placeTime = utc
         drives(kmh)
         // As long as it stands, everything belongs to the same stop.
-        if (moved || drives || visit.let { it == null || it.left && (isCharging || isStanding && away(it.stop) <= AT_CHARGER_M) }) come(position)
+        if (moved || drives || visit?.left.let { it == null || it && isCharging }) come(position)
         // It was near before and after the time in which nobody saw it.
         if (unseen && before != null) open?.takeIf { distanceM(before, at(it)) < INSTEAD_M && distanceM(position, at(it)) < INSTEAD_M && visit?.stop == it }?.let { settle(UNSURE) }
         return end(position)
@@ -368,11 +347,6 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
             skip()
             passed = stop
         }
-    }
-
-    /** Nobody asks about the stop that the car has [passed] any more. It stays [SKIPPED]. */
-    fun forgetPassed() {
-        passed = null
     }
 
     /** The driver goes on without the next stop, or the car is gone. */
@@ -480,20 +454,15 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         // The stops before it are behind the car, and nobody saw a charge there.
         for (stop in visits.keys) if (stop < visit.stop && visits[stop] == OPEN) visits[stop] = UNSURE
         if (visits[visit.stop] != CHARGED) visits[visit.stop] = state
-        if (visit.stood == null || !visit.left && (isCharging || !drove && time - stillSince >= STAND_S && away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else place
+        if (visit.stood == null || !visit.left && (isCharging || !drove && away(visit.stop) <= AT_CHARGER_M)) visit.stood = if (visit.left) at(visit.stop) else place
         val stood = visit.stood ?: at(visit.stop)
         stoodAt[visit.stop] = stood
         // Without positions it can only be known that it was near, and its time begins when it stands there.
         if (isStanding && !visit.left) {
             // A queue before the charger does not use up the time of the charge.
-            val here = place
-            if (here != null && away(visit.stop) <= AT_CHARGER_M) {
-                val before = atCharger[visit.stop]
-                if (before == null) {
-                    quietSince[visit.stop] = min(time, stillSince + STAND_S)
-                    silentS -= visit.stop
-                }
-                if (before == null || away(visit.stop) < distanceM(before, at(visit.stop))) atCharger[visit.stop] = here
+            if (away(visit.stop) <= AT_CHARGER_M && atCharger.add(visit.stop)) {
+                quietSince[visit.stop] = min(time, stillSince + STAND_S)
+                silentS -= visit.stop
             }
             quietSince.getOrPut(visit.stop) { min(time, standSince + STAND_S) }
         }
