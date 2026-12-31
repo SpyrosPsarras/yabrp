@@ -99,6 +99,9 @@ private const val ON_ROAD_M = 60.0
 /** Faster than this the car is not at a charger, also when it is next to one. */
 internal const val STANDS_KMH = 10.0
 
+/** So long one tap takes an added stop out again. After that the list of the drive does it. */
+private const val UNDO_S = 300.0
+
 /** After a plan that yabrp took by itself, the next one in this time is a question. */
 private const val TOOK_S = 300.0
 
@@ -179,6 +182,8 @@ data class DriveState(
     val noOffer: NoOffer? = null,
     /** The next charge stop is one that the driver passed and left. The plan has it only because the car needs it. */
     val leftBefore: Boolean = false,
+    /** The stop that the driver has just added. For a while one tap takes it out again. */
+    val undo: Stop? = null,
 ) {
     val running get() = plan != null
 
@@ -331,6 +336,7 @@ class LiveDrive(
         profileVersion = 0
         response.plan.arriveBy?.let { arriveBy = it.toEpochMilliseconds() }
         forecast = forecastChange(null, null)
+        before = null
         ignored.clear()
         known.clear()
         nothingNew = null
@@ -348,6 +354,7 @@ class LiveDrive(
     fun stop() {
         teach()
         tracker = null
+        before = null
         mutable.value = DriveState()
     }
 
@@ -500,6 +507,27 @@ class LiveDrive(
         accept(state.value.offer ?: return)
     }
 
+    /** The drive as it was before an added stop, with its tracker, so that Undo needs no server and forgets nothing. */
+    private class Before(val plan: PlanResponse, val tracker: TripTracker, val profile: EnergyProfile?, val version: Int, val forecast: String, val lesson: Lesson, val passed: Int, val untilS: Double)
+    private var before: Before? = null
+
+    /** Takes the stop out that the driver has just added. When the car has left the old road meanwhile, a new one comes as always. */
+    fun undo() {
+        val back = before ?: return
+        val old = state.value
+        val status = old.status ?: return
+        follow(back.plan)
+        tracker = back.tracker
+        profile = back.profile
+        profileVersion = back.version
+        forecast = back.forecast
+        lesson = back.lesson
+        mutable.value = DriveState(back.plan, old.demo, position = old.position, typed = old.typed, speedKmh = old.speedKmh, replanning = old.replanning, rerouting = old.rerouting, headingDeg = old.headingDeg, passed = back.passed)
+        back.tracker.add(LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = old.position?.lat, lon = old.position?.lon, source = if (old.typed) "manual" else null))
+        refresh()
+        onPlan(back.plan)
+    }
+
     private fun accept(offer: Offer) {
         val old = state.value.plan ?: return
         if ((state.value.status?.distanceM ?: 0.0) > offer.untilM) {
@@ -508,10 +536,12 @@ class LiveDrive(
             asked.clear()
             return if (offer.kind == null) seek(null, PlanWhy.LATE, adds = offer.stop, near = offer.near, wish = offer.wish) else refresh()
         }
+        val undo = offer.stop?.let { tracker?.let { tracker -> Before(old, tracker, profile, profileVersion, forecast, lesson, state.value.passed, now() + UNDO_S) } }
         adopt(offer.response)
+        before = undo
         // Only what the driver does not know yet.
         val note = offer.response.plan.note?.takeIf { it != old.plan.note }
-        mutable.update { it.copy(message = note?.let { text -> "$text." }) }
+        mutable.update { it.copy(message = note?.let { text -> "$text." }, undo = offer.stop) }
     }
 
     private var tookAt = Double.NEGATIVE_INFINITY
@@ -537,6 +567,9 @@ class LiveDrive(
 
     /** Asks for a plan without the charger [id]. */
     fun without(id: String) = seek(null, PlanWhy.CHARGER) { it.copy(without = setOf(id)) }
+
+    /** Asks for a plan without the stop number [index] of the user. The server has to take the field, see [yabrp.android.takes]. */
+    fun leaveOut(index: Int) = seek(null, PlanWhy.PLACE) { it.copy(leaveOut = index) }
 
     /** Adds a stop to the trip, before all others. */
     fun goTo(place: Stop) = seek(null, PlanWhy.PLACE, adds = place) { it.copy(via = place) }
@@ -806,6 +839,10 @@ class LiveDrive(
     fun tick(utc: Double) {
         if (!state.value.running) return
         if (arrivedAt.let { it != null && utc - it > END_AFTER_ARRIVAL_S }) return stop()
+        if (before?.let { utc > it.untilS } == true) {
+            before = null
+            mutable.update { it.copy(undo = null) }
+        }
         state.value.offer?.let { if (it.kind == NoticeKind.SURPLUS && now() - it.sinceUtc > OFFER_S) ignore() }
         if (!state.value.demo) mutable.update { it.copy(noGps = utc - fixTime > NO_GPS_S && !it.atPort) }
     }
@@ -970,7 +1007,7 @@ class LiveDrive(
             val vehicle = vehicleId()
             // The drive can have ended meanwhile, and then its position goes nowhere.
             if (e.code !in FORGOTTEN || vehicle == null || state.value.plan !== old) throw e
-            val rest = old.plan.stops.withIndex().filter { (i, stop) -> (stop.charger == null || stop.chargesNear) && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
+            val rest = old.plan.stops.withIndex().filter { (i, stop) -> i != asked.leaveOut && (stop.charger == null || stop.chargesNear) && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
                 // The driver goes there first already.
                 .filter { (_, stop) -> !stop.chargesNear || asked.via?.chargeNear?.chargerId != stop.charger!!.id }
             val (preferences, car) = wishes()

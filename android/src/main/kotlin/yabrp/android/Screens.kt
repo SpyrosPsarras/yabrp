@@ -120,6 +120,7 @@ import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
+import yabrp.shared.plan.StopKind
 import kotlin.math.roundToInt
 
 @Composable
@@ -906,6 +907,10 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                     // For every plan from now on, and this drive asks for another one.
                     WideButton(NEVER, icon = R.drawable.ic_ban) { model.exclude(charger); driving.live.without(charger.id); model.openNavigation() }
                 }
+                // The destination stays, and so does a stop that is behind the car.
+                if (stop.kind == StopKind.STOP && live.ahead.any { it.index == i } && state.status?.takes("leaveOut") == true) ListBox(listOf {
+                    Item(R.drawable.ic_trash_2, "Take it out of the trip", end = null) { driving.live.leaveOut(i); model.openNavigation() }
+                })
                 // The car stands, or a passenger has the phone. Only the next stop, because every later one can still change.
                 if (live.ahead.firstOrNull()?.index == i && i < stops.lastIndex) {
                     var wish by remember(stop.name) { mutableStateOf(StopWish()) }

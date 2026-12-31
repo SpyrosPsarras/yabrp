@@ -211,6 +211,12 @@ private fun Trouble(live: DriveState) {
     if (away || waits != null) Message((waits?.let { "$it: when parked" } ?: "Locked while driving") + "\nWhile the car moves there is only the drive, because the phone can be in the hand of the driver. A passenger can open everything.") {
         WideButton("Passenger") { driving.passenger.value = true }
     }
+    live.undo?.takeIf { !live.asks }?.let { stop ->
+        Row(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Text(added(stop), Modifier.weight(1f), LocalColours.current.text, style = Type.strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            WideButton("Undo", Modifier.weight(1f).heightIn(56.dp).semantics { contentDescription = "Undo, take ${stop.label.substringBefore(',')} out again" }, tap = driving.live::undo)
+        }
+    }
     live.message?.let { text -> Message(text.replaceFirst(". ", ".\n")) { WideButton("OK", main = true, tap = driving.live::clearMessage) } }
     live.status?.passedChargeStop?.takeIf { !live.asks }?.let { index ->
         Message("Passed ${chargerName(live.plan!!.plan.stops[index])}") {
@@ -370,13 +376,16 @@ private fun arrival(offer: Offer): String {
     return "at the destination ${clock(now + ((offer.response.plan.totals?.totalMinutes ?: 0.0) * 60_000).toLong(), now)}"
 }
 
+/** "+ Farville". */
+private fun added(stop: Stop) = "+ ${stop.label.substringBefore(',').ifBlank { "Stop" }}"
+
 fun questionTitle(live: DriveState): String {
     val offer = live.offer
     val low = live.notice?.takeIf { offer == null || offer.lowBattery }
     return when {
         low != null -> headline(low) + (live.plan?.plan?.stops?.getOrNull(low.stopIndex ?: -1)?.let { (if (headline(low).startsWith("Not")) " for " else " at ") + it.name.substringBefore(',') } ?: "")
         offer == null -> ""
-        offer.stop != null -> "+ ${offer.stop.label.substringBefore(',').ifBlank { "Stop" }}"
+        offer.stop != null -> added(offer.stop)
         offer.savedMinutes.roundToInt() == 0 -> "Another charger, same time"
         offer.savedMinutes > 0 -> "Save ${duration(offer.savedMinutes)}"
         else -> "${duration(-offer.savedMinutes)} longer"

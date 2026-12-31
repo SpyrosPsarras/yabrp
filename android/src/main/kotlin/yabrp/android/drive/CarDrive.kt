@@ -56,7 +56,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
     init {
         lifecycleScope.launch {
             // The car counts how often a screen changes, so it changes only when the text does.
-            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning, state.rerouting, state.arrived, state.goal()?.let { goal -> goal.where() }, state.missed, state.status?.passedChargeStop) } } }
+            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning, state.rerouting, state.arrived, state.goal()?.let { goal -> goal.where() }, state.missed, state.status?.passedChargeStop, state.undo) } } }
                 .distinctUntilChanged().collect { invalidate() }
         }
         // shortcut: a new screen for each 10 m near a turn. A real car counts them, so that needs a look.
@@ -136,6 +136,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
         else if (state.status?.passedChargeStop != null && !state.asks) actions.addAction(button("Way back") { driving.live.backToCharger() })
         else if (goal != null) actions.addAction(button("Others") { driving.notHere(goal.stop); screenManager.push(ElsewhereScreen(carContext)) })
+        else if (state.undo != null) actions.addAction(button("Undo") { driving.live.undo() })
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
         // The strip has room for four. At a charger there are no turns to give back.
         if (state.mayCharge) actions.addAction(button("Charging") { driving.live.charges() })

@@ -87,8 +87,12 @@ private fun newWay(offer: Offer, old: List<Pair<Double, Double>>, car: List<Pair
     val new = scene(offer.response.plan)
     val end = new.pins.takeLast(1)
     val place = listOfNotNull(offer.stop?.run { Pin(lat, lon, if (chargeHere) R.drawable.ic_zap else R.drawable.ic_map_pin, label.substringBefore(',').take(24), label, charge = chargeHere) })
-    val room = Room(car + (end + place).map { it.lat to it.lon })
-    val chargers = (offer.removed.map { it.pin(R.drawable.ic_circle_minus, "", good = false) } + offer.chargers.map { it.pin(R.drawable.ic_circle_plus, duration(it.chargeMinutes), good = true) }).filter { room.take(it.lat to it.lon) }
+    // The shorter list first, or its one charger finds no room among twelve others.
+    val changed = listOf(offer.chargers.map { it.pin(R.drawable.ic_circle_plus, duration(it.chargeMinutes), good = true) }, offer.removed.map { it.pin(R.drawable.ic_circle_minus, "", good = false) }).sortedBy { it.size }.flatten()
+    val fixed = car + (end + place).map { it.lat to it.lon }
+    val seen = fixed + offer.response.plan.stops.map { it.lat to it.lon } + changed.map { it.lat to it.lon }
+    val room = Room(fixed, listOf(seen.minOf { it.first } to seen.minOf { it.second }, seen.maxOf { it.first } to seen.maxOf { it.second }))
+    val chargers = changed.filter { room.take(it.lat to it.lon) }
     // The last ones lie on top.
     return new.copy(pins = chargers + place + end, others = listOf(old))
 }

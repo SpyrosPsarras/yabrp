@@ -159,11 +159,11 @@ private fun legs(road: List<Pair<Double, Double>>, stops: List<PlanStop>, turns:
 /** The pale label of another road, "+12 min", at a place that only it has. */
 fun roadPin(road: OtherRoad, minutes: Double, i: Int) = Pin(road.via.lat, road.via.lon, R.drawable.ic_split, difference(road.minutes - minutes), "Another road", other = i)
 
-/** Where a label still fits on a map that shows all these places. */
-class Room(places: List<Pair<Double, Double>>) {
+/** Where a label still fits beside those at [places], on a map that shows all of [shown]. */
+class Room(places: List<Pair<Double, Double>>, shown: List<Pair<Double, Double>> = places) {
     private val taken = places.toMutableList()
-    private fun span(of: (Pair<Double, Double>) -> LatLon) = taken.maxOfOrNull { a -> taken.maxOf { b -> distanceM(of(a), of(b)) } } ?: 0.0
-    private val whole = max(span { LatLon(it.first, taken[0].second) }, span { LatLon(taken[0].first, it.second) })
+    private fun span(all: List<Pair<Double, Double>>, of: (Pair<Double, Double>) -> LatLon) = all.maxOfOrNull { a -> all.maxOf { b -> distanceM(of(a), of(b)) } } ?: 0.0
+    private val whole = max(span(shown) { LatLon(it.first, shown[0].second) }, span(shown) { LatLon(shown[0].first, it.second) })
 
     /** Above a half open sheet a pin is about a third of the map wide and a seventh high. */
     fun take(at: Pair<Double, Double>): Boolean {

@@ -111,6 +111,8 @@ Pulled up, the sheet has the stops, the battery with - and +, Add stop, Settings
 
 **Add stop.** The question begins with the new place, "+ Farville", then what it costs, large, "19 h 47 min longer" and "11 more charge stops", then the arrival with its day, and only then the chargers. More than two are "and 11 more".
 
+**Undo.** For 5 minutes after Accept the low sheet says "+ Farville" with Undo beside it, and the car has Undo in the place of Replan. It brings the old plan back at once, without the server. Later, or after another new plan, the page of the stop in the list of the drive has "Take it out of the trip", which asks with the time that it saves.
+
 **The map of a question** has the whole new way, the old one pale below it, and the new place with its name. A low battery, the way back to a passed charger and another road to the next stop are about what comes next, so there the road ends at the first charger.
 
 **Off the road.** The banner says that a new route is on its way, and the sheet shows grey lines. No question.

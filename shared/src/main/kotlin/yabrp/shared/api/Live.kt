@@ -227,6 +227,8 @@ data class ReplanRequest(
     val without: Set<String> = emptySet(),
     /** A new place to go to first. */
     val via: Stop? = null,
+    /** A stop of the user that the trip does not want any more, by its place in the stops of the plan. From [Status.api] 11 on. */
+    val leaveOut: Int? = null,
     /** How far the car gets until the answer is there. So much of the old road stays, and the new one starts after it. */
     val aheadM: Double = 0.0,
     /** The driving direction, 0 is north. Only for a car that left the road of the plan. */

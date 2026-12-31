@@ -898,6 +898,53 @@ class ScreensTest {
     @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi", fontScale = 2f)
     fun `the question after Add stop in landscape with the largest letters`() { name = "land-640x360-largest-dark"; addsFarville(); questionInSight() }
 
+    /** Undo is in sight without a pull, and the old plan is back at once, without a call. Later the stop goes out in the list. */
+    private fun takesFarvilleOut(look: Look = Look.DARK) {
+        addsFarville(look)
+        val live = app.activity.driving.live
+        val old = live.state.value.plan!!.id
+        text("Accept").performClick()
+        app.waitForIdle()
+        assertEquals(plan, live.state.value.plan!!.plan)
+        repeat(30) { app.mainClock.advanceTimeByFrame() }
+        picture("63-undo")
+        text("+ Farville").assertIsDisplayed()
+        val calls = server.asked.count { "/replan" in it.line }
+        text("Undo").assertIsDisplayed().performClick()
+        app.waitForIdle()
+        assertEquals(old, live.state.value.plan!!.id)
+        assertEquals(calls, server.asked.count { "/replan" in it.line })
+        assertFalse(shown("Undo"))
+
+        app.runOnUiThread { live.goTo(yabrp.shared.plan.Stop(60.54, 18.99, "Farville, Nowhere")) }
+        assertTrue(comes { live.state.value.offer != null })
+        text("Accept").performClick()
+        app.waitForIdle()
+        button("Height of the panel").performClick()
+        tap("Farville")
+        text("Take it out of the trip").performScrollTo()
+        picture("64-take-out")
+        plan = roadPlan().plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0))
+        tap("Take it out of the trip")
+        assertTrue(comes { live.state.value.offer != null })
+        assertTrue(server.asked.last { "/replan" in it.line }.body, "\"leaveOut\":7" in server.asked.last { "/replan" in it.line }.body)
+        assertEquals("a question, in the drive", Screen.NAVIGATION, model.state.value.screen)
+        repeat(30) { app.mainClock.advanceTimeByFrame() }
+        picture("65-taken-out")
+    }
+
+    @Test @Config(qualifiers = "w411dp-h914dp-xhdpi")
+    fun `an added stop goes away again`() { name = "port-411x914-dark"; takesFarvilleOut() }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2f)
+    fun `an added stop goes away again with the largest letters`() { name = "port-360x640-largest-light"; takesFarvilleOut(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `an added stop goes away again in landscape`() { name = "land-640x360-dark"; takesFarvilleOut() }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi", fontScale = 2f)
+    fun `an added stop goes away again in landscape with the largest letters`() { name = "land-640x360-largest-dark"; takesFarvilleOut() }
+
     private fun searches() = server.asked.count { "/search" in it.line }
     private fun shown(text: String) = app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
 

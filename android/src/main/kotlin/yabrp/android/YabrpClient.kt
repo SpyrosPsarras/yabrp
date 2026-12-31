@@ -57,8 +57,8 @@ private const val MIN_GZIP_BYTES = 1_000
 // A newer server may send fields that this app does not know.
 val json = Json { ignoreUnknownKeys = true }
 
-/** The fields of a plan request that came after version 9, with the [Status.api] that takes them first. */
-private val SINCE = mapOf("avoidSinglePlug" to 10, "month" to 10, "arriveBy" to 11)
+/** The fields of a plan request or a replan that came after version 9, with the [Status.api] that takes them first. */
+private val SINCE = mapOf("avoidSinglePlug" to 10, "month" to 10, "arriveBy" to 11, "leaveOut" to 11)
 
 /** An older server refuses a field that it does not know. Without it, it plans as it always did. */
 fun Status.takes(field: String) = (SINCE[field] ?: 0) <= api

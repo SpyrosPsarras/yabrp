@@ -393,6 +393,7 @@ class Plans(
         val planned = old.response.plan.stops.zip(along).withIndex().filter { (_, there) -> there.first.kind == StopKind.STOP }
         return stops.subList(1, stops.lastIndex).zip(planned).filter { (_, there) ->
             val (visit, at) = there.value
+            if (there.index == request.leaveOut) return@filter false
             // Never again as a stop that the trip must have. A place of the user near which it charged stays, without the charge.
             if (isSkipped(there.index) && visit.walkM == null) return@filter false
             // At a charger it may still have to charge. Who drives on is done there, also when nobody knows the battery.

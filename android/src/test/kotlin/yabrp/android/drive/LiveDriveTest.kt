@@ -805,6 +805,71 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `Undo brings the old plan back as it was, without a call`() {
+        val offer = askForFarville()
+        val old = state
+        drive.accept()
+        assertEquals("far", state.plan!!.id)
+        assertEquals(offer.stop, state.undo)
+        val calls = server.asked.size
+        // The car drives on for 2 km before the driver sees it.
+        for (i in 1..8) drive.add(at(kmOf(old.position!!.lat) + 0.25).let { LiveSample(old.status!!.utc + i * 10, old.status!!.batteryPercent - i * 0.1, speed = 90.0, lat = it.lat + (i - 1) * 0.25 / 111.19, lon = it.lon) })
+        drive.undo()
+        assertEquals("p1", state.plan!!.id)
+        assertEquals("p1", shown.last().id)
+        assertNull(state.undo)
+        assertEquals(calls, server.asked.size)
+        assertEquals(old.status!!.distanceM + 2_000, state.status!!.distanceM, 100.0)
+        assertEquals(old.status!!.stops.map { it.index }, state.status!!.stops.map { it.index })
+        assertEquals(old.status!!.stops.first().arrivalPercent, state.status!!.stops.first().arrivalPercent, 1.0)
+        assertFalse(state.asks || state.status!!.offRoute)
+        drive.undo()
+        assertEquals("only once", "p1", state.plan!!.id)
+    }
+
+    @Test
+    fun `the pins of the chargers that go away hide no other`() {
+        askForFarville()
+        drive.accept()
+        replan = { 200 to json.encodeToString(newPlan(it)) }
+        drive.leaveOut(7)
+        waitFor { it.offer != null }
+        assertEquals(12, state.offer!!.removed.size)
+        val scene = driveScene(state)
+        assertTrue("${scene.pins.map { it.name }}", scene.pins.size in 3..6)
+        assertTrue("the old way", scene.others.single().any { it.second > 18 })
+    }
+
+    @Test
+    fun `Undo goes away after 5 minutes, and with another new plan`() {
+        askForFarville()
+        drive.accept()
+        drive.tick(5_299.0)
+        assertNotNull(state.undo)
+        drive.tick(5_301.0)
+        assertNull(state.undo)
+        drive.undo()
+        assertEquals("far", state.plan!!.id)
+        drive.goTo(yabrp.shared.plan.Stop(at(60.0, 500.0).lat, at(60.0, 500.0).lon, "Farville, Nowhere"))
+        waitFor { it.offer != null }
+        drive.accept()
+        assertNotNull(state.undo)
+        drive.replan()
+        waitFor { !it.replanning }
+        assertNull(state.undo)
+    }
+
+    @Test
+    fun `after a restart of the server the stop that goes out is out of the new plan too`() {
+        askForFarville()
+        drive.accept()
+        replan = { 404 to """{"code":"NOT_FOUND","message":"x"}""" }
+        drive.leaveOut(state.plan!!.plan.stops.indexOfFirst { it.name == "Farville" })
+        waitFor { !it.seeking }
+        assertEquals(listOf("Your position", "End"), json.decodeFromString<PlanRequest>(server.asked.last { "/plans?" in it.line }.body).stops.map { it.label })
+    }
+
+    @Test
     fun `charging ends when the car drives away`() {
         val plan = roadPlan()
         demo(plan, DemoKind.NORMAL, 99.0)
