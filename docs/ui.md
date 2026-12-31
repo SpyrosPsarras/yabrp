@@ -111,6 +111,8 @@ Pulled up, the sheet has the stops, the battery with - and +, Add stop, Settings
 
 **Add stop.** The question begins with the new place, "+ Farville", then what it costs, large, "19 h 47 min longer" and "11 more charge stops", then the arrival with its day, and only then the chargers. More than two are "and 11 more".
 
+**The map of a question** has the whole new way, the old one pale below it, and the new place with its name. A low battery, the way back to a passed charger and another road to the next stop are about what comes next, so there the road ends at the first charger.
+
 **Off the road.** The banner says that a new route is on its way, and the sheet shows grey lines. No question.
 
 **Charging.** Starts by itself at the charger. It says "At the charger" and the planned target, and "Charging" only when the car or a typed battery value shows it. The banner goes away. The sheet shows battery now, minutes left, a bar with the target, and a button to end. The map shows the rest of the trip: the part that the battery reaches now in the road colour with its kilometres, the rest grey, and the percent at the destination. Both change while the car charges. Pulled up: Change charger, the next stops, Search along the route.

@@ -788,6 +788,23 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `the map of a question has the whole new way, the old one pale, and the new place by its name`() {
+        val offer = askForFarville()
+        val scene = driveScene(state)
+        fun near(a: Pair<Double, Double>, km: Double, east: Double = 0.0) = yabrp.shared.geo.distanceM(yabrp.shared.geo.LatLon(a.first, a.second), at(km, east)) < 1_000
+        assertTrue("to the destination and not only to the first charger", near(scene.road.last(), 180.0) && scene.road.any { near(it, 60.0, 500.0) })
+        assertTrue("the old way", scene.others.single().let { near(it.first(), 20.0) && near(it.last(), 180.0) })
+        assertEquals("Farville", scene.pins.single { near(it.lat to it.lon, 60.0, 500.0) }.text)
+        // Twelve chargers side by side hide each other.
+        assertTrue("${scene.pins.map { it.name }}", scene.pins.size in 4..11 && scene.pins.any { it.name == "Charger A" && it.failed })
+        // A low battery is about the way to the first charger.
+        val low = state.copy(offer = offer.copy(kind = NoticeKind.LOW_ARRIVAL))
+        assertTrue(near(driveScene(low).road.last(), 60.0, 500.0 / 7))
+        // The way back to a charger, or another road, is about the next turn.
+        assertTrue(near(driveScene(state.copy(offer = offer.copy(stop = null, near = true))).road.last(), 60.0, 500.0 / 7))
+    }
+
+    @Test
     fun `charging ends when the car drives away`() {
         val plan = roadPlan()
         demo(plan, DemoKind.NORMAL, 99.0)
