@@ -2529,7 +2529,8 @@ def job_maps(w):
 
     def skip_inside():
         player.wait("hold:near")
-        screen = wait_for("Skip this stop and leave without a charge", 30)
+        # Near the charger the map draws all the time, also while the car stands, and uiautomator then waits long for a quiet screen.
+        screen = wait_for("Skip this stop and leave without a charge", 120)
         tap_desc(screen, "Skip this stop and leave without a charge")
         time.sleep(3)
         # Without the charge the battery is low: a driver who goes on answers Ignore, then sends the new stops.
