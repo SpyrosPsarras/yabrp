@@ -124,7 +124,8 @@ class LayoutPicturesTest {
     private fun inSight(vararg labels: String) {
         val nodes = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
         for (label in labels) {
-            val node = nodes.first { one -> one.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().any { it.text == label } }
+            val node = nodes.firstOrNull { one -> one.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+                ?: throw AssertionError("$prefix no $label, but ${nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }} on ${state.copy(plan = null)}")
             assertEquals("$prefix$label is cut", node.size.height.toFloat(), node.boundsInRoot.height, 1f)
             assertEquals("low", stand())
         }

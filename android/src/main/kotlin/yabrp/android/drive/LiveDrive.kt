@@ -892,6 +892,9 @@ class LiveDrive(
     private var nearbyUntil = -1.0
     private var looking = false
 
+    /** The last question about them failed. */
+    private var lookFailed = false
+
     /** With a low battery: how bad is it, and which charger is the last one in reach. The question comes back when it gets worse. */
     private fun hurry(status: LiveStatus): Boolean {
         val now = state.value
@@ -906,7 +909,8 @@ class LiveDrive(
         if (nearbyUntil < status.distanceM && !looking) look(status, stop.distanceM)
         val batteryWh = profile?.batteryWh ?: return false
         val new = urgency(status, stop.index, nearby, nearbyUntil >= status.distanceM, now.urgency?.level ?: 0, BESIDE_WH_PER_M / batteryWh * 100, tracker::percentAt)
-        val worse = (new?.level ?: 0) > (now.urgency?.level ?: 0)
+        // Without an answer the battery and the road are as they were, so an ignored warning stays ignored.
+        val worse = (new?.level ?: 0) > (now.urgency?.level ?: 0) && !(lookFailed && now.urgency?.looks == true)
         mutable.update { it.copy(urgency = new) }
         return worse && ignored.remove(low.key) != null
     }
@@ -923,10 +927,13 @@ class LiveDrive(
                 null
             }
             looking = false
+            lookFailed = found == null
             if (state.value.plan !== plan) return@launch
             // Without a signal it tries again a few km further on.
             nearbyUntil = status.distanceM + if (found == null) 5_000.0 else ahead
             if (found != null) nearby = beside(found, start) + beside(plan.plan)
+            // At once, or the page says that it looks until the next position, and a tap on Ignore before that brings the same page back.
+            refresh()
         }
     }
 
