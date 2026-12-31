@@ -111,6 +111,12 @@ A debug build has the page Dongle test in the settings. It connects, sends one c
 
 The conversion to the battery % of the dashboard is two numbers in `EGolf.kt`, `DASHBOARD_FACTOR` and `DASHBOARD_OFFSET`.
 
+A debug build has a fake dongle for the emulator: `FileDongle.kt` in `android/src/debug` answers as an ELM327 in an e-Golf, through the real `DongleReader`. It is the chosen dongle when the app finds `files/fake-dongle.txt` at its start. The last line of the file is the car now, for example `volts=13.5 mode=6 soc=40 voltage=360 current=-105`, so the walk `dongle` of `tools/walks` changes the car by writing it:
+
+```sh
+adb shell "run-as com.example.evplanner.temporary sh -c 'mkdir -p files && echo volts=13.5 mode=1 soc=60 > files/fake-dongle.txt'"
+```
+
 ## Consumption and battery of the car
 
 A plan counts with the profile of the car, or with the user's own numbers in `PlanRequest.car`: the consumption at a steady 110 km/h and the usable battery. `CarSettings` in `yabrp.shared.car` holds them with what the drives taught. The app and the web page share them through `GET` and `PUT /api/v1/vehicles/{id}/settings`, and the newest wins.
@@ -155,9 +161,16 @@ It learns for the car of the newest plan. The e-Golf over the dongle tells nothi
 
 ## Cars
 
-`yabrp.server.vehicles.catalogue` has the e-Golf, made by hand, and the cars of `vehicles/open-ev-data.json`. `tools/cars/build.py` makes that file from a release of [open-ev-data](https://github.com/open-ev-data/open-ev-data-dataset) (CDLA-Permissive-2.0) and prints what it left out. The dataset has cars from 2023 on, only what a maker publishes, and mistakes. So the script keeps the cars that are sold in Europe, gives them the European plugs, and leaves out cars without a WLTP range, a weight or fast charging, and those with an impossible range.
+`yabrp.server.vehicles.catalogue` has the e-Golf, made by hand, and the cars of `vehicles/open-ev-data.json`. `tools/cars/build.py` makes that file from a release of [open-ev-data](https://github.com/open-ev-data/open-ev-data-dataset) (CDLA-Permissive-2.0) and prints what it left out. The dataset has cars from 2023 on, only what a maker publishes, and mistakes. So the script keeps the cars that are sold in Europe, gives them the European plugs, and leaves out cars without a WLTP range, a weight or fast charging, and those with an impossible range. The weights of Škoda and Jaguar are missing there and come from the open data of [RDW](https://opendata.rdw.nl/d/m9d7-ebf2), the Dutch vehicle register (CC0). The script stops when the ID of a car would disappear, because saved plans and settings use it.
 
-`GET /api/v1/vehicles/{id}` lists every value with its origin: `specification`, `open-ev-data` (nobody has checked it) or `estimate`. The consumption at 110 km/h is always an estimate:
+Cars from before 2023 stand in `tools/cars/older.json`, typed by hand. `build.py` makes `vehicles/older-cars.json` of them. The rules:
+
+- Battery, plugs and charging power come from a document of the maker, with a link for each number. Nothing comes from EV Database, ABRP or another site that forbids copying. A number that the maker does not give is in `estimates`, and `note` says why. A car without a battery number or a plug from its maker stays out.
+- In doubt the usable battery is on the low side, because too much strands people. Fast charging is the standard power when the maker names it, else the highest that he names, with a `note`: too much only makes a planned stop too short, and yabrp corrects it with the values of the real charge. Where fast charging itself was an option, the version says "with CCS". An entry whose name changes gets its old `id`.
+- Weight, WLTP range and WLTP consumption are the medians of the cars of that trade name in the open data of RDW, over the years in the entry.
+- Battery ÷ range ÷ consumption must be 0.75 to 0.93, because the consumption is measured at the socket. A test checks it. It finds the battery of another version, but not always the whole battery in the place of the usable one, which is only 6 to 12% more. So read that in the document twice.
+
+`GET /api/v1/vehicles/{id}` lists every value with its origin: `specification`, `open-ev-data` (nobody has checked it), `rdw` (the Dutch vehicle register) or `estimate`. The consumption at 110 km/h is always an estimate:
 
 1. The force in the WLTP test follows from the usable battery and the WLTP range.
 2. Rolling follows from the weight. The rest is air, and at 110 km/h there is 2.03 times as much of it as in the test. Both numbers are set so that the e-Golf gets its 190 Wh/km.
@@ -217,6 +230,10 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 | Leaving | more than 200 m from the charger and from where the car stood. A queue on the road near a charger where it was is no visit |
 | Unsure | it stood there: 2 minutes within 200 m of it or 5 minutes within 1 km, with a position at least every minute and no speed above 7 km/h. Or nobody saw it: more than 5 minutes without a position, or a restart. Without a battery value the app then asks once |
 | Skipped | the driver goes on without it, or the car is 2 km away on the road out that is not the road in. Nearer than that it looks for the charger (`pastChargeStop`): a new road leads back to it |
+| Passed, over all plans | each new plan has a tracker of its own, for which the charger is ahead again. So `PassedChargers.kt` remembers for the whole drive. The voice says once that the car passed it. The first new road leads back, also over a far exit. Who drives past it again, or needs a third new road, more than 2 km from the charger, goes on without it for good. After a charge there, or more than 20 km away, it is a charger like all others. The app keeps this through a restart |
+| The question about a passed charger | `passedChargeStop` begins when the stop becomes skipped, 2 km after the charger. It ends when the trip works without that charge with the usual minimum, when the driver taps that he goes on without it, or with a new plan |
+| A skipped charger in a new plan | never again as a stop that the trip must have. A place of the user near which the car would have charged stays, without the charge. The server first plans without it, and takes it only when no plan works otherwise: a car with a low battery may have nothing else in reach. |
+| No charger ahead | the planner looks for chargers up to 5 km from the road ahead. Only when a replan finds no plan with them, it looks around the car, as far as the battery goes and at most 100 km. It asks the road server for the true way to 6 of them, fast ones first and then the nearest, and plans over up to 3. The first with the usual reserve wins, else the one that arrives highest, but above 0, with a note that says how low. A wish for a least power or more plugs does not count then, a charger that the driver excluded stays out |
 | The forecast | adds the planned charge only at open stops. Everywhere else it goes on from the battery of now. While the car stands at a charger no new low warning starts, but one that is on stays |
 | The phone and the server | the phone sends its states with the samples, because a restarted server knows none |
 | Typed value | counts like the best value of the car and teaches at once, also at a stop. A drive with only typed values teaches the car too, from the first value on. A stop over 30 minutes or at a planned charger begins a new stretch. More than 10 points off, it only sets the battery |
@@ -224,7 +241,7 @@ Do not compare two finished plans to find a tip. On a long trip they can differ 
 
 The design warns below the minimum + 3 points. The planner uses the battery down to the minimum, so that rule alone would warn on most good plans from the first km.
 
-New weather comes with a `live` call when the last forecast is 30 minutes old, and with every replan. The tracker then checks the last 20 km against the new forecast. If the new forecast has the head wind that the car already felt, the factor goes down, or the wind would count twice.
+New weather comes with a `live` call when the last forecast is 30 minutes old, and with every replan. A plan without a forecast asks at its first `live` call, and then every minute until one comes: a plan with a month or typed weather (`Plan.weatherToTry`), or one with careful weather because the forecast failed. After a restart the server has no road with heights any more. Such a plan then gets the forecast from its saved profile (`Restored.kt`): each piece keeps its hills, and its air, rolling and heating change as much as the model of the whole piece says. Weather to try belongs to one trip, in memory only, as the top speed of a trip. A plan with it starts no drive: the app says which weather it has and offers "Use the forecast" instead, and a replan always uses the forecast. The tracker then checks the last 20 km against the new forecast. If the new forecast has the head wind that the car already felt, the factor goes down, or the wind would count twice.
 
 A replan uses the heights of the old road again. A car that is low on battery may go down to 3% to its first charger, if nothing else is in reach. The plan then has a `note`.
 
@@ -238,6 +255,17 @@ When a source fails, the plan uses what is known, and its `note` says what is mi
 | Weather, for a replan | the forecast of the running plan, then careful weather as for a first plan |
 
 `RandomDrivesTest` checks the rules of the charge stops with made-up drives: missed exits, turning round, waiting, all kinds of charges, no GPS, no battery values, restarts and new plans. The truth comes from the made-up car and road only, up to the door. It also checks the low battery warnings: each one must come within 40 seconds after it could be known, and at most 0.25 false ones for each 1,000 km are allowed (0.08 measured). Only a car that charges, or that came to a charger less than 10 minutes ago, may wait with a new warning. No true one may be missing for more than 640 seconds, wherever the car is. The clock stops only while the car stands at a planned charge without values. And a planned charge without values gives no warning. The learned consumption must stay within 0.2 (0.25 with values 60 seconds late) of the plan and the real car. 300 of them run with the tests. After a change of `ChargeStops.kt` run more: `./gradlew :shared:test --tests '*RandomDrives*' -Pdrives=1..60000`. A failure names its seed, and `-Pdrives=<seed>` runs only that one.
+
+**The live correction is that of 0.9.1.** Rewrites of it after 0.9.1 repaired some of the limits below, and each one lost a low warning somewhere else. So the tests hold it: `Shadow.kt` gives the same samples to the tracker of 0.9.1 (`old091`, test code only), and place, battery, arrivals and warnings must be equal at each sample. `SameAs091Test` has the drives of the reviewers, and `RandomDrivesTest` compares too. The normal build takes a small sample. After a change here run at least 2,000, in parts of 500: `:shared:test --tests '*SameAs091*' --tests '*RandomDrives*' -Pdrives=1..500`. A change needs a name there, and it may never remove or delay a warning of 0.9.1. Known limits:
+
+- Who drives past a charger beside the road without a battery value has the way there and back taken from the battery, down to 0% in the worst case. The next value repairs it.
+- After a place of the driver beside the road, without a charge there and without a battery value, the way back to the road counts twice.
+- After 20 minutes in which the car stood and told nothing, one wrong value is believed until the next right ones.
+- The app starts again and nobody told the battery since the plan began: it counts with the battery of the plan from its start, and can be 20 points too good behind a charger that gave nothing. With any value before, typed or of the car, it is right.
+- The car leaves the road of the plan and comes back without a battery value: the way beside it is not taken, so 10 km there and back are 8 points too good.
+- A car that turns round after a long descent, without a battery value, has up to 8 points too much, because the climb back is not counted.
+- After a restart of the app, or minutes without a position, a car that is found at its charger can get a needless low warning for about 2 minutes.
+- A queue of 5 minutes within 1 km before a charger counts as a visit: the low warning goes off while the car stands there, and comes back when it drives on.
 
 `GET /api/v1/plans/{id}/trace` lists every correction, warning, forecast and replan under `live`. The log has the same without names of places.
 
@@ -300,17 +328,22 @@ Nobody has driven with yabrp yet. These numbers of `TripTracker.kt` are assumpti
 |---|---|
 | `LiveDrive.kt` | The trip: `TripTracker`, warnings, replan. Plain Kotlin, one thread, no Android |
 | `DriveText.kt` | Every text about the drive, and the advice for a replan without a server |
+| `Cameras.kt` | The speed camera ahead, from the plan, for the sign, the pin and the tone. [speed-cameras.md](speed-cameras.md) has the rules and the law |
 | `Outbox.kt` | Samples on their way to the server. They wait in the file `outbox` until the server has confirmed them. A new file is written beside it and takes its place in one step |
 | `Pauses.kt` | After a new plan that brought nothing, the next one waits 1, 2, 4, 8, then 15 minutes, unless the battery rises, the car charges, the driver taps or the network is back. A new road also asks again 1, 2, 4 km from the place of the refusal, and once when the car is on the road of an answer that did not fit. While the car drives, a new road waits at most 90 s or 2 km, because an answer is about 28 KB and the driver has no turns. A new road that the car took and left again is no refusal, but the next one waits 30 s, unless the car followed it for 200 m or turned into another road (more than 60° for 50 m), or a car beside the road asks every few seconds. A call without a whole answer (cut, timeout, no network, any error) is no refusal: a new road asks again after 10, 20, 40, then every 60 s, and at once when another call comes through or a network comes |
-| `KeptDrive.kt` | The running drive in the files `drive` and `drive-plan`, written as the outbox is, when it changes and at most every 10 seconds: plan, passed stops, the state of each charge stop, typed battery, learned correction, the stops for Google Maps and the drive so far |
+| `KeptDrive.kt` | The running drive in the files `drive` and `drive-plan`, written as the outbox is, when it changes and at most every 10 seconds: plan, passed stops, the chargers that the car has driven past, the state of each charge stop, typed battery, learned correction, the stops for Google Maps and the drive so far |
 | `Driving.kt` | Joins GPS, dongle, guidance, service and demo |
 | `LiveService.kt` | The foreground service and the notifications |
 | `DrivePanel.kt`, `DriveParts.kt` | The phone |
-| `CarDrive.kt` | The car |
+| `CarDrive.kt` | The car. While a first plan is on its way, the car shows the plain road, a first charger as an estimate, the seconds and Cancel (`Early` in `Model.kt`, Google's rule DR-3) |
 | `Permissions.kt` | Asks for the user's yes to the location (design 10.3), then for Android's permissions for the location and the notifications, each with its reason. Without the yes yabrp reads no position and sends no values of the dongle outside a drive |
 | `DongleTest.kt` | The page Dongle test in the settings of test builds |
 
 **After Android ended the app.** When yabrp starts again, a drive younger than 2 hours goes on by itself where the car is, with "Drive goes on". An older one asks "Go on with the drive to X?", and No keeps what was driven in the drives. A drive that the driver ended, a demo, or a drive after a No to the location never comes back. Charge stops keep only what was known, the others become unsure as after a restart of the server. During a drive the service is `START_STICKY`. From Android 12 Android may refuse to start it from the background, and from Android 14 a service with the location needs a screen of yabrp unless an exemption holds. Then a notification opens yabrp with one tap, and the drive goes on.
+
+**A drive that starts in the car.** The car session binds `LiveService` while the car shows yabrp, as Google's sample of a navigation app does. Android 14 decides about the location of a foreground service when the service is started or bound, so a drive that starts later from the car can make the bound service a foreground service with the phone locked. It is then also started, so it stays when the car shows another app. A drive that Android refused before, also one that went on after Android ended the app, tries again as soon as the car holds the service. In the car, an older drive that waits for its answer is the first place, "Go on to X". Another trip is a No.
+
+What stays impossible without `ACCESS_BACKGROUND_LOCATION`, which yabrp does not ask for (design N5): starting the drive while neither the phone nor the car shows yabrp, for example after Android ended the app with the car screen on another app. Then the notification asks for a tap. Whether Android Auto on a phone counts the car screen as yabrp in front is not documented. Google's sample relies on it, and only a real car shows it.
 
 Without a Google key the button says Start drive, and the trip runs without turns. With a key it says Navigate, and trip and guidance start and end together.
 
@@ -338,6 +371,7 @@ A phone on the road has a slow and often expensive connection, and each transfer
 | Samples of a trip | each live answer has `nextS`, the seconds until the next forecast is due. The app keeps the samples until then, also through a restart, and sends them at once before a replan and at the end of a trip. Up to 1,000 in a call, in gzip, and the answer leaves out the `status` that the phone works out itself |
 | Digits of a sample | positions to 1 cm, the speed as the float that Android gives, the power to 7 decimals, which hold the quarters of volt and ampere of the car exactly. The trip on the phone has the numbers as they came |
 | The history | the server looks at the trip only where a drive may take a point: each 500 m, 10 minutes or battery point. So half an hour at once gives the same points, and costs a status about every 20 seconds |
+| Newer fields of a plan | `Status.api` says which fields of a plan request the server takes. The app leaves out the others and does not offer them, because a server of 9.1 refuses a field that it does not know |
 
 The app of version 0.1.0 gets gzip and nothing else changes for it. The app sends to a server of 0.1.0 as before: every 30 seconds, 200 samples at most, without gzip.
 
@@ -375,10 +409,11 @@ The planner guesses the way to a charger from its distance to the road. The sear
 
 - One request has up to 30 chargers: those of the plan and those near them. Each comes with a place on the road 10 km before and after it. The free table service answers too seldom for this.
 - The request needs `continue_straight=false`. The places overlap, and without turning round a charger beside the road can look 13 km away.
+- With it the road can also turn round at a charger, because the car stops there. It cannot do so on a motorway or another road with one direction. In 36 trips with 152 stops, 92 begin with a turn at the charger: 63 on its own ground, 14 on a small street, and 15, at 7 stations, on a road for more than 30 km/h. There the map place of the charger is probably closer to the road than to the car park.
 - It asks until the best plan has no guess in it: at most 6 requests for a plan, and 1 for a replan. Google's routes do not have this.
 - The answers also correct the guesses for the others, by how much the guesses were too short on average.
 
-One plug is a risk, because it can be taken or broken. This is an assumption and not measured: 1 time in 10, and it costs 30 minutes. So a station with one plug costs 3 minutes in the search, and up to 6 when the car arrives with 10%. Two plugs cost 18 seconds. An unknown number counts as two. The shown times do not have this in them, so a plan with more plugs can be a minute or two longer than the fastest one.
+One plug is a risk, because it can be taken or broken. This is an assumption and not measured: 1 time in 10, and it costs 30 minutes. So a station with one plug costs 3 minutes in the search, and up to 6 when the car arrives with 10%. Two plugs cost 18 seconds. An unknown number counts as two. The user can switch it off in the settings, Charging, "Stations with one plug" (`avoidSinglePlug`). The shown times do not have this in them, so a plan with more plugs can be a minute or two longer than the fastest one.
 
 ## Charging during a stay
 
@@ -409,6 +444,31 @@ The app and the page show the place with ⚡ power · walk, and on the stop the 
 | All plugs broken | counts as 30 minutes for a car that is there within 6 hours |
 
 The numbers are estimates. They decide only between chargers that are almost as good, and the times of the plan do not have them. `wait` in `Search.kt` holds them.
+
+## Saved places and trips
+
+`SavedPlaces.kt` in `yabrp.server.plans` keeps Home, Work, bookmarks and trips of the web page in the table `saved`, so every browser has them, and the backup too. `GET /api/v1/saved` lists them, the newest first. `PUT /api/v1/saved/places` or `/trips` with `{"name":"Home","value":{...}}` keeps one, `DELETE /api/v1/saved/places?name=Home` forgets it. A value is a place as the page keeps it, or a list of them. A position from Google loses `lat`, `lon` and `placeId` after 29 days, also on the disk, and the page then searches for it again.
+
+The app keeps its own copy on the phone, so they work without a server, and joins it with the server's (`SavedJoin.kt`, `POST /api/v1/saved/sync`). The rules are in `SavedRules` of `yabrp.shared.api`, the same for both sides. No clock counts, neither of a phone nor of the server:
+
+| Rule | How |
+|---|---|
+| Version | each change on the server gives the entry a new random version, and keeps the versions before it (the last 50). A deletion stays as a row without a value |
+| The page | its change is always kept |
+| A change of the phone | it sends the version that it knew. When that is the server's, its change is kept, also a deletion |
+| Both changed | both values stay: the phone's comes as "Home (phone)", "Home (phone 2)" and so on, cut to 60 characters. "Home (phone)" belongs to Home, so its copy is "Home (phone 2)". A value that the server has under a name of this family comes no second time, and when the phone saves it under its own name, the copy goes. A deletion loses against a change, so it never takes a value away that the other side wrote |
+| The phone takes | an entry of the server only when it descends from the version that the phone has. One whose version the server does not know, after a backup went back or on another server, the server asks for, and the phone sends it again as it got it, with every field of the page |
+| First join | the phone knows no versions, so each entry is a change of both: nothing is written over |
+| When | only when something changed: the status has `savedHead`, the version of the last change on the server, which is another after each change and after a backup went back. The phone sends what waits. A call that fails keeps it for the next time |
+| Refused | an entry that the server does not take, for example at 200, comes back with its name and why. It stays on the phone only, says so under Saved places and trips, and goes again only when it changes |
+| Older server | without `savedHead` the app does not ask and keeps its own |
+| Size | in gzip, so a first join of 200 entries is far below the 100 KB of a request |
+| Across | a place has label, position, Google's `placeId` and `googleMs`, a charger and the wishes. The page knows only the ID of a charger, and the phone then shows its power as unknown. A time to leave belongs to one day and stays where it was set. The phone's own position travels as a place without a position |
+| Google | each side takes a position from Google away after 29 days. The server does it without a new version, so it does not wake the phone. A copy without the position is the same place as one with it, so it never doubles |
+
+`SavedJoinTest` drives three phones with wrong clocks and the page at random: changes, deletions, joins, lost networks and answers, restarts and a server from a backup. A value may go only when somebody who had it changed or deleted its entry, and at the end the phones and the server have the same. 40 runs go with the tests, `-PsavedRuns=1..1000` more, and a failure names its seed.
+
+Deletions stay for ever, a row of a name each.
 
 ## Links and live data for others
 

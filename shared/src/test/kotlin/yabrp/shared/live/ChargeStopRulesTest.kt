@@ -13,6 +13,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -314,6 +315,7 @@ class ChargeStopRulesTest {
     @Test
     fun `an old charging flag does not outlive the opposite value`() {
         val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 28.0))
+        t.feed(990.0, 19.9, 18.0, 30.0)
         t.feed(1000.0, 20.0, 18.0, 0.0, charging = 1)
         t.feed(1010.0, null, 18.0, charging = 0)
         assertTrue(t.low())
@@ -925,5 +927,59 @@ class ChargeStopRulesTest {
         }
         for (i in 1..8) t.feed(4490.0 + i * 5, 20.0 + i * 0.125, 7.5, 90.0)
         assertTrue(t.low(), "it left with too little")
+    }
+
+    /** Seed 206646. The phone tells no speed, and the car leaves the charger without a charge. */
+    @Test
+    fun `a queue 300 m after the charger keeps the low warning, also without speeds`() {
+        val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 24.0))
+        for (i in 0..160) t.feed(1000.0 + i * 5, i * 0.125, 24.0 - i * 0.09, null)
+        for (s in 5..200 step 5) t.feed(1800.0 + s, 20.0, 9.0, null)
+        for (i in 1..5) t.feed(2000.0 + i * 5, 20.0 + i * 0.06, 9.0, null)
+        for (s in 5..600 step 5) {
+            t.feed(2025.0 + s, 20.3, 8.8, null)
+            if (s > 20) assertEquals(2, t.lowStop(), "$s s in the queue, ${t.status().visits}")
+        }
+    }
+
+    /** The question about the way back is only for a trip that needs it. */
+    @Test
+    fun `a passed charger is forgotten when the trip works without it, or when the driver says so`() {
+        fun past(start: Double) = TripTracker(plan(chargerKm = 20, endKm = 60, start = start)).also { t ->
+            for (i in 0..230) t.feed(1_000.0 + i * 4, i * 0.1, start - i * 0.1 * 0.47, 90.0)
+            assertEquals(StopVisit.SKIPPED, t.status().visits[1])
+        }
+        assertEquals(null, past(70.0).status().passedChargeStop)
+        val t = past(35.0)
+        assertEquals(1, t.status().passedChargeStop)
+        t.forgetPassed()
+        for (i in 230..300) {
+            t.feed(1_000.0 + i * 4, i * 0.1, 35 - i * 0.1 * 0.47, 90.0)
+            assertEquals(null, t.status().passedChargeStop)
+        }
+        // Back to the charger, past it, and on again.
+        for (i in 0..100) t.feed(2_300.0 + i * 4, 30 - i * 0.1, 20.0, 90.0)
+        for (i in 0..60) t.feed(2_800.0 + i * 4, 20 + i * 0.1, 15.0, 90.0)
+        assertEquals(null, t.status().passedChargeStop)
+        assertEquals(StopVisit.SKIPPED, t.status().visits[1])
+    }
+
+    @Test
+    fun `who waits before the charger has not left it, and who was there has`() {
+        fun drive(queueKm: Double?, atCharger: Boolean, toKm: Double): Boolean {
+            val t = TripTracker(plan(chargerKm = 20, endKm = 60, start = 40.0))
+            var utc = 1_000.0
+            fun go(km: Double, kmh: Double) { utc += 5; t.feed(utc, km, null, kmh) }
+            for (i in 0..190) go(i * 0.1, 72.0)
+            queueKm?.let { for (i in 0..120) go(it, 0.0) }
+            if (atCharger) for (i in 0..120) go(20.0, 0.0)
+            go(toKm - 0.05, 40.0)
+            go(toKm, 40.0)
+            return t.hasLeft(1)
+        }
+        for (queue in listOf(19.2, 19.6, 19.75)) assertFalse(drive(queue, atCharger = false, toKm = queue + 0.05), "a queue at $queue km")
+        assertTrue(drive(19.2, atCharger = true, toKm = 20.1))
+        assertTrue(drive(null, atCharger = true, toKm = 20.1))
+        assertTrue(drive(null, atCharger = true, toKm = 20.5))
     }
 }

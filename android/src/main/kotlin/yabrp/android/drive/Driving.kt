@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.location.LocationManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.SystemClock
 import android.net.ConnectivityManager
 import android.net.Network
@@ -88,6 +90,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** PROTOTYPE. Turns without Google. Null when Google guides, or the plan has no turns. */
     val turn = MutableStateFlow<NextTurn?>(null)
     private var guide: TurnGuide? = null
+
+    /** The fixed speed camera ahead, when the driver wants to know. Null when there is none, or something else comes first. */
+    val camera = MutableStateFlow<CameraAhead?>(null)
+    private val cameras = CameraWatch()
 
     /** yabrp gives turns now, without Google. The car has to know, because only one app may. */
     val guiding = MutableStateFlow(false)
@@ -215,6 +221,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     private fun guide(response: PlanResponse) {
         guide = TurnGuide(response.plan).takeIf { it.hasTurns && !googleGuides(app.model.state.value.mapKey) }
+        cameras.follow(response.plan)
         lost = 0
         if (guide == null) turn.value = null
         guiding.value = guide != null && !yielded.value
@@ -224,6 +231,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     private fun add(sample: LiveSample) {
         live.add(sample)
+        watchCameras()
         val (lat, lon) = (sample.lat ?: return) to (sample.lon ?: return)
         val now = live.state.value
         val stop = now.status?.chargeStop
@@ -232,14 +240,19 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         if (words != null) say(words)
         // A few fixes in a row, because one can be wrong. At a charger or a ferry port no road of the plan is close.
         lost = if (next.turn != null || now.run { atCharger || atPort || (ahead.firstOrNull()?.distanceM ?: 0.0) < 500 && goal() == null || (speedKmh ?: 0.0) < STANDS_KMH }) 0 else lost + 1
-        if (lost >= 3) live.reroute(PlanWhy.NO_TURNS)
+        if (lost >= 3) live.reroute(PlanWhy.BESIDE_ROAD)
         // The live drive asks for the way back by itself.
-        val past = now.status?.pastChargeStop == true
-        if (past && !toldPast) say("You passed the charger. Turn back when you can")
-        toldPast = past
+        if (live.takePassed()) say("You passed the charger. Turn back when you can")
     }
 
-    private var toldPast = false
+    private fun watchCameras() {
+        val ahead = if (app.model.state.value.speedCameras) cameras.at(live.state.value, turn.value) else null
+        camera.value = ahead
+        if (ahead?.sound == true && app.model.state.value.sound != Sound.OFF) beep?.startTone(ToneGenerator.TONE_PROP_BEEP, BEEP_MS)
+    }
+
+    /** One short tone, not the voice: quieter than a turn or a warning. Null when the phone has no sound for it, and then the drive goes on without. */
+    private val beep by lazy { runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 60) }.getOrNull() }
 
     private fun say(words: String) {
         if (!yielded.value && app.model.state.value.sound == Sound.ON) voice.say(words)
@@ -326,6 +339,9 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
     /** For the battery test: says [words] whatever the setting of the sound. */
     fun speak(words: String) = voice.say(words, warning = true)
 
+    /** Only when yabrp has a voice already: asking must not start one. */
+    val speaking get() = voiced && voice.speaking
+
     /**
      * Builds for tests: a real drive of [response], with samples to the server and GPS on, but the positions come from [seconds], at
      * the rate that the app asks GPS for. [each] hears of every second. The drive does not go into the user's drives.
@@ -403,7 +419,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             val status = state.status ?: return@collectLatest
             delay(savedAt + KEEP_EVERY_MS - android.os.SystemClock.elapsedRealtime())
             savedAt = android.os.SystemClock.elapsedRealtime()
-            keeper.save(plan, KeptDrive(plan.id, System.currentTimeMillis(), state.passed, status.visits, status.correction, live.typedSample, stops?.map { Position(it.lat, it.lon) }, recorder.record))
+            keeper.save(plan, KeptDrive(plan.id, System.currentTimeMillis(), state.passed, status.visits, status.correction, live.batterySample, stops?.map { Position(it.lat, it.lon) }, recorder.record, live.passedChargers, live.skippedChargers))
         }
     }
 
@@ -552,7 +568,12 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         notifier.show(live.state.value, true)
         if (phone) dongle.open()
         // The drive began in the car with the phone locked, and now Android allows the service.
-        if (phone && trouble.value != null) keepAlive(live.state.value.running, dongle.state.value == DongleState.Reading)
+        if (phone) tryAgain()
+    }
+
+    /** A yabrp screen shows, or the car holds the service. A drive that Android refused before, also one that went on after Android ended the app, may now keep GPS on. */
+    fun tryAgain() {
+        if (trouble.value != null) keepAlive(live.state.value.running, dongle.state.value == DongleState.Reading)
     }
 
     fun screenHides(phone: Boolean = false) {
@@ -574,10 +595,13 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         handed.value = null
         passenger.value = false
         if (autoDrive) return demo(response, DemoKind.NORMAL, 5)
+        if (response.plan.weatherToTry) return live.refuse(TRY_WEATHER)
         if (!app.mayFollow) return refuse("Allow the precise location for yabrp on the phone, then tap again.")
         val location = app.getSystemService(LocationManager::class.java)
         if (!LocationManagerCompat.isLocationEnabled(location)) return refuse("Location is switched off on this phone. Switch it on, then tap again.")
         demo?.cancel()
+        // Another trip instead of the drive that waits for an answer, for example from the car: that is a No.
+        if (kept == null && !live.state.value.running) this.kept?.let { goOnWithKept(false) }
         // Another trip straight after this one is a drive of its own.
         recorder.finish()?.let(app.model::keepDrive)
         beforeDemo = null
@@ -680,9 +704,10 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         roads.value = emptyList()
         roadsFor = null
         turn.value = null
+        cameras.follow(null)
+        camera.value = null
         place.value = null
         elsewhere.value = null
-        toldPast = false
         beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)
         beforeDemo = null
         driven = null
@@ -697,5 +722,6 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     private companion object {
         const val DEMO_TICK_MS = 100L
+        const val BEEP_MS = 150
     }
 }

@@ -2,7 +2,7 @@
 
 Every feature and behaviour of A Better Route Planner (ABRP) that we could find, what yabrp has, and what is missing. What is Premium at ABRP is free in yabrp, always.
 
-ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an account and without Premium, with a simulated drive on the E6 from Oslo. yabrp is the state after version 6 on 2026-12-27, for the phone. The page has the planning rows (26 to 30, 32 to 38, 40, 46, 47, 49 to 51, 58, 65), and the car screen rows 1 to 6 and 21 to 23.
+ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an account and without Premium, with a simulated drive on the E6 from Oslo. yabrp is the state after version 6 on 2026-12-27, for the phone. The page has the planning rows (26 to 30, 32 to 38, 40, 41, 46, 47, 49 to 51, 58, 65), and the car screen rows 1 to 6 and 21 to 23.
 
 ## How to read it
 
@@ -33,7 +33,7 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | 15 | Notification with progress line, arrival and End | free | app | Have. The line shows the trip, and the battery at a charger | | | |
 | 16 | A better route appears as a notification over other apps | free | help | Have for #7 | | | |
 | 17 | No signal: red "Offline", the drive goes on | free | app | Have, with a sign on the map. The phone calculates by itself and gives advice | | | |
-| 18 | Speed cameras on the map and as a warning | Premium | app (switches), help | Nothing | Everything. Illegal to use while driving in some countries, so off by default | M | data: OpenStreetMap |
+| 18 | Speed cameras on the map and as a warning | Premium | app (switches), help | Fixed cameras of OpenStreetMap as a sign, a pin and a tone, in Norway and Sweden only. Off by default, for the server and the driver ([speed-cameras.md](speed-cameras.md)) | Average speed sections, other countries, a sign on the car screen | | data: OpenStreetMap |
 | 19 | Arrival: the trip ends by itself | free | app | Says "You have arrived", ends after 30 minutes or with End | | | |
 | 20 | Search along the route during the drive | free | app (button) | Chargers ahead, in the list of the drive | Other places | L | data |
 
@@ -52,22 +52,22 @@ ABRP 8.0.5 for Android was used on 2026-12-27 on an emulated phone, without an a
 | # | ABRP does | ABRP | Seen | yabrp today | Missing | Size | Needs |
 |---|---|---|---|---|---|---|---|
 | 26 | Totals: time, driving, charging, km, stops, **kWh**, tolls, charging cost | free | app | Have, except tolls and cost | See section 8 | | |
-| 27 | Edit a stop: battery on arrival with 5, 10, 15%, own charge target, power or minutes, leave at, stay for, replace, avoid | free | app | Have, except power | Power at a stop | S | |
+| 27 | Edit a stop: battery on arrival with 5, 10, 15%, own charge target, power or minutes, leave at, stay for, replace, avoid | free | app | Have, except power. Minutes are Stay or Leave at | Not planned: power at a stop. The plan takes the power of the charger and the car, and learns the curve from real charges. A typed power is a guess | | |
 | 28 | An edited stop becomes a stop of the trip, with a blue dot | free | app | Have, with a dot | | | |
 | 29 | Alternatives page: each way with all its stops and arrival times, tags such as Fewer stops and Saves energy, more on request | free | app | Have, with tags. Most are estimates and show `~` | | | |
 | 30 | Alternatives on the map with "+4 min", one tap chooses | free | app | Have. A label only where it covers no other pin | | | |
-| 31 | Restaurant, café, hotel or toilet stop: ABRP lists chargers with such a place, the extra minutes and the walk | free | app | With `YABRP_AMENITIES=1`: food, toilets, shops and playgrounds within 400 m on the charger's page and in each list of chargers, and the filter Food nearby | A stop of its own at such a place, the extra minutes, the walk on real paths | M | |
+| 31 | Restaurant, café, hotel or toilet stop: ABRP lists chargers with such a place, the extra minutes and the walk | free | app | With `YABRP_AMENITIES=1`: food, toilets, shops and playgrounds within 400 m on the charger's page and in each list of chargers, and the filter Food nearby. Eat here on a charger's page makes the nearest place to eat a stop of its own for 45 minutes, which the stop can change, and the car charges at that charger meanwhile. The walk counts in the time | Not planned: the walk on real paths. Our road server knows only roads for cars, so the walk is 1.3 times the straight line | | |
 | 32 | Leave at a date and time. Battery at the start with 80, 90, 100% | free | app | Have, with the three chips | | | |
-| 33 | Plan options: stops, arrival battery, avoid tolls, motorways, ferries, borders, networks | free | app | Have, except borders | Avoid borders. Low value in the Nordics | S | |
+| 33 | Plan options: stops, arrival battery, avoid tolls, motorways, ferries, borders, networks | free | app | Have, except borders | Not planned: avoid borders. Neither OSRM nor Google's routes can leave out a border. A stop on your side keeps the road there | | |
 | 34 | A pale estimated road as soon as two places are known | free | app | Have, with time and distance. Not with Google as the source, where each road costs | | | |
 | 35 | Drag the road to change it | free | help | Have: hold and pull in the app, the mouse on the page. Not with Google as the source, before there is a plan | | | |
 | 36 | Long press on the map: address, Add to plan, Nearby chargers | free | app | Have, with Home, Work and Bookmark | | | |
 | 37 | Chargers along the route with filter and + | free | app | Have, with filters for power, network and plugs | | | |
-| 38 | Weather: forecast, season or typed in | forecast Premium, others free | app | Have. Typed weather counts only for planning, never on the road | Season as a choice | S | |
+| 38 | Weather: forecast, season or typed in | forecast Premium, others free | app | Have. The season is a month: its usual temperature along the road, from 30 years of weather. Typed weather and the month are for one trip and only for planning. Such a plan says which weather it has, and has "Use the forecast" instead of Start drive | | | |
 | 39 | Live traffic | Premium | help | With Google's routes | | | key |
-| 40 | Share: link, live drive, other map app, Excel, calendar | free | app (list) | Have: the plan or the rest of a drive as text, a link to the plan, Google Maps with the stops that are left, and the calendar. The web page has the same for a plan, the calendar as a file, and a link that opens the trip | A live drive that somebody else can follow | M | |
-| 41 | Save plans, home, work, bookmarks | account | app (asks for login) | Home, Work, bookmarks and trips, on the phone | The same on the server and the page | M | |
-| 42 | Ferry: long press on a ferry line adds it | free | help | Ferry as an own step, with and without it compared | Have the better part. Choose a ferry by hand | M | key |
+| 40 | Share: link, live drive, other map app, Excel, calendar | free | app (list) | Have: the plan or the rest of a drive as text, a link to the plan, Google Maps with the stops that are left, and the calendar. The web page has the same for a plan, the calendar as a file, and a link that opens the trip | A live drive that somebody else can follow. Left out for now: the server keeps no position of a drive on purpose, and this needs one, with its own yes and end | M | |
+| 41 | Save plans, home, work, bookmarks | account | app (asks for login) | Home, Work, bookmarks and trips, on the phone and on the server, shared by the app and the page | | | |
+| 42 | Ferry: long press on a ferry line adds it | free | help | Ferry as an own step, with and without it compared | Not planned: choose a ferry by hand. The road server chooses the ferries. A stop at the port, or Avoid ferries, decides it | | |
 | 43 | Battery chart and table | free | web | Have. We did not find them in ABRP's app | | | |
 
 ## 4. Chargers
@@ -139,10 +139,10 @@ All seen in the app:
 
 Every other row above is done.
 
-- **No new data, still open:** #63 sharing between users, #69 languages and miles, and the small rests in #1, #4, #13, #27, #33, #38 and #67.
-- **New data:** #44 free plugs first, because every ABRP user looks for the green "5/6". Then #45, #31, #18, #48, #52, #59.
+- **No new data, still open:** #40 a live drive for others, #63 sharing between users, #69 languages and miles, and the small rests in #1, #4, #13 and #67.
+- **New data:** #44 free plugs first, because every ABRP user looks for the green "5/6". Then #45, #18, #48, #52, #59.
 - **A real car:** #22, #25, #54, #55.
-- **Only the page:** Home, Work, bookmarks and saved trips in the browser (#36, #41), and consumption and charge stops on the page of a drive (#61).
+- **Only the page:** consumption and charge stops on the page of a drive (#61).
 
 ## Not checked
 

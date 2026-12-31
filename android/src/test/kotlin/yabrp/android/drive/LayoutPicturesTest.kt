@@ -37,6 +37,7 @@ import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter
 import yabrp.android.MainActivity
 import yabrp.android.RouteSketch
+import yabrp.android.percent
 import yabrp.shared.api.LiveSample
 import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.Turn
@@ -123,7 +124,8 @@ class LayoutPicturesTest {
     private fun inSight(vararg labels: String) {
         val nodes = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
         for (label in labels) {
-            val node = nodes.first { one -> one.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().any { it.text == label } }
+            val node = nodes.firstOrNull { one -> one.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+                ?: throw AssertionError("$prefix no $label, but ${nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }} on ${state.copy(plan = null)}")
             assertEquals("$prefix$label is cut", node.size.height.toFloat(), node.boundsInRoot.height, 1f)
             assertEquals("low", stand())
         }
@@ -141,6 +143,10 @@ class LayoutPicturesTest {
             assertTrue("$prefix$name: ${text(node)} ends at ${line.getLineRight(0)} of ${line.size.width}", line.getLineRight(0) <= line.size.width + 1)
         }
         buttonsClear(name)
+        // The battery on arrival, in the sheet that is low.
+        val arrival = state.ahead.firstOrNull()?.takeIf { stand() == "low" && state.goal() == null && !state.asks }?.let { percent(it.arrivalPercent) } ?: return
+        val shown = all.filter { text(it) == arrival }
+        assertTrue("$prefix$name: $arrival on arrival is cut", shown.isEmpty() || shown.any { it.boundsInRoot.height >= it.size.height - 1 })
     }
 
     /** How many round buttons are on the map, all of them below the speed. One without room is not placed. */
@@ -205,8 +211,8 @@ class LayoutPicturesTest {
         goTo(2.9, 0f, 2.0)
         for (km in listOf(3.0, 4.0, 5.0)) goTo(km)
         if (wanted("far")) { turn(far, 9_000.0, follow = "E 6"); picture("1-far") }
-        if (wanted("lanes")) { turn(lanes, 450.0); picture("2-lanes") }
-        if (wanted("then")) { turn(left, 180.0, then = right); picture("3-then") }
+        if (wanted("lanes")) { turn(lanes, 450.0); repeat(3) { page() }; picture("2-lanes") }
+        if (wanted("then")) { turn(left, 180.0, then = right); repeat(3) { page() }; picture("3-then") }
         if (wanted("maps")) {
             turn(null, 0.0)
             driving.handOver(state.ahead.map { ahead -> plan.plan.stops[ahead.index].let { LatLon(it.lat, it.lon) } })
@@ -322,6 +328,27 @@ class LayoutPicturesTest {
         assertTrue("a higher card leaves room for fewer buttons: $far, then $counts", counts[0] < far && counts[1] == far)
     }
 
+    /** In landscape the sheet is below the turn card, and leaves it free on the first page that is drawn with a higher one. */
+    @Test @Config(qualifiers = "w609dp-h274dp-land-420dpi", fontScale = 2.0f)
+    fun `the sheet makes room for a higher card in the same frame`() {
+        prefix = "land-609x274-largest-"
+        bars = true
+        open()
+        driving.begin(plan, activity = null)
+        for (km in listOf(3.0, 4.0)) goTo(km)
+        fun named(name: String) = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }.first { name in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }.boundsInRoot
+        for ((change, next) in listOf(NextTurn(far, 9_000.0, follow = "E 6"), NextTurn(lanes, 450.0), NextTurn(far, 9_000.0, follow = "E 6"), NextTurn(left, 180.0, right)).withIndex()) {
+            driving.turn.value = next
+            page()
+            repeat(4) { later ->
+                val card = named(next.turn!!.text)
+                val sheet = named("Height of the panel")
+                assertTrue("change $change, page $later: the sheet from ${sheet.top} lies on the card to ${card.bottom}", sheet.top >= card.bottom)
+                page()
+            }
+        }
+    }
+
     /** The sign after the end of the app stands on the map for some seconds, has no button, and goes by itself. */
     @Test @Config(qualifiers = "w360dp-h640dp-xhdpi")
     fun `a drive that went on says so for a moment`() {
@@ -353,6 +380,74 @@ class LayoutPicturesTest {
     /** As the phone of the automatic walks, 720 x 1600 pixels with 420 dpi. */
     @Test @Config(qualifiers = "w274dp-h609dp-420dpi")
     fun `narrower than any phone`() { prefix = "port-274x609-"; bars = true; walk(setOf("far", "lanes", "then", "charger")) }
+
+    /** As the automatic walk with the largest letters. The rows that have no room give way, and none is cut. */
+    @Test @Config(qualifiers = "w609dp-h274dp-land-420dpi", fontScale = 2.0f)
+    fun `lower than any phone, with the largest letters`() { prefix = "land-609x274-largest-"; bars = true; walk(setOf("far", "lanes", "then")) }
+
+    /** The car has driven past its charger. The way back and the way on are equally large, in sight without a pull, and Skip ends it. */
+    private fun passed() {
+        open()
+        // Too little for the 37 km that are left, or nobody needs the way back.
+        driving.begin(roadPlan(chargerKm = CHARGER_KM.toInt(), endKm = 60, start = 23.0), activity = null)
+        for (km in listOf(17.0, 18.0, 19.0, 19.5, 19.8, 20.1, 20.4, 20.8, 21.2, 21.6, 22.0, 22.5, 23.0)) goTo(km)
+        assertTrue("${state.copy(plan = null)}", state.status?.passedChargeStop == 1 && state.asks)
+        // The low battery is asked about first, and then the charger stands there.
+        driving.live.ignore()
+        turn(far, 9_000.0, follow = "E 6")
+        repeat(3) { page() }
+        picture("12-passed")
+        inSight("Way back", "Skip")
+        fun nodes(label: String) = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }.filter { one -> one.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        val (back, skip) = listOf("Way back", "Skip").map { nodes(it).single().size }
+        assertTrue("equally large: $back and $skip", back.height == skip.height && kotlin.math.abs(back.width - skip.width) <= 1)
+        nodes("Skip").single().config.getOrNull(SemanticsActions.OnClick)!!.action!!()
+        repeat(3) { page() }
+        assertTrue("no way back, and no question", nodes("Way back").isEmpty() && !state.asks && state.offer == null && state.status!!.passedChargeStop == null)
+        for (km in listOf(24.0, 25.0, 26.0)) goTo(km)
+        assertTrue("${state.copy(plan = null)}", state.status!!.passedChargeStop == null && !state.asks && state.ahead.single().index == 2)
+        repeat(3) { page() }
+        picture("13-skipped")
+    }
+
+    @Test @Config(qualifiers = "w411dp-h914dp-xhdpi")
+    fun `a passed charger`() { prefix = "port-411x914-"; bars = true; passed() }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `a passed charger with the largest letters`() { prefix = "port-360x640-largest-"; bars = true; passed() }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `a passed charger in landscape`() { prefix = "land-640x360-"; passed() }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi", fontScale = 2.0f)
+    fun `a passed charger in landscape with the largest letters`() { prefix = "land-800x360-largest-"; passed() }
+
+    /** A speed camera 400 m ahead, on a road without a turn and with one far away. */
+    private fun camera(look: yabrp.android.Look = yabrp.android.Look.DARK) {
+        val place = at(7.0)
+        val watched = plan.copy(plan = plan.plan.copy(cameras = listOf(yabrp.shared.plan.SpeedCamera(7_000.0, place.lat, place.lon))))
+        open()
+        app.model.setLook(look)
+        app.model.setSpeedCameras(true)
+        driving.begin(watched, activity = null)
+        for (km in listOf(3.0, 4.0, 5.0, 6.0, 6.6)) goTo(km)
+        turn(far, 9_000.0, follow = "E 6")
+        repeat(3) { page() }
+        assertTrue("${driving.camera.value}", driving.camera.value != null)
+        picture("11-camera")
+    }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    fun `a speed camera`() { prefix = "port-360x640-"; bars = true; camera() }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    fun `a speed camera by day`() { prefix = "port-360x640-light-"; bars = true; camera(yabrp.android.Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `a speed camera with the largest letters`() { prefix = "port-360x640-largest-"; bars = true; camera() }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `a speed camera in landscape`() { prefix = "land-640x360-"; camera() }
 
     private companion object {
         const val CHARGER_KM = 20.0

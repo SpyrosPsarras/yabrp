@@ -9,7 +9,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import yabrp.shared.api.ChargerSearch
+import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.PlanResponse
+import yabrp.shared.api.RoadReply
+import yabrp.shared.geo.LatLon
+import yabrp.shared.geo.distanceM
+import yabrp.shared.geo.encodePolyline
+import yabrp.shared.geo.decodePolyline
+import yabrp.shared.plan.Amenity
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.Preferences
 import yabrp.shared.api.VehicleSummary
@@ -42,6 +50,12 @@ class ModelTest {
 
     private var good = "good"
 
+    /** A straight road of 254 km to the north, and chargers along it. */
+    private val road = Json.encodeToString(RoadReply(encodePolyline(listOf(LatLon(59.91, 10.75), LatLon(62.19, 10.75))), 254_000.0, 170.0))
+    private val chargers = Json.encodeToString(
+        listOf(40 to 150.0, 90 to 50.0, 100 to 150.0, 130 to 300.0).map { (km, kw) -> FoundCharger(CHARGER.copy(id = "c$km", name = "Charger $km", powerKw = kw), 59.91 + km / 111.2, 10.75, km * 1000.0, 50.0) },
+    )
+
     /** The first answers to a plan. */
     private val answers = java.util.concurrent.ConcurrentLinkedDeque<String>()
     private val server = TinyServer { asked ->
@@ -50,6 +64,8 @@ class ModelTest {
             "/status" in asked.line -> 200 to status
             "/vehicles" in asked.line -> 200 to """[{"id":"e-golf","name":"e-Golf"}]"""
             "/search" in asked.line -> 200 to found
+            "/road" in asked.line -> 200 to road
+            "/chargers" in asked.line -> 200 to chargers
             else -> {
                 gate.await()
                 200 to (answers.poll() ?: Json.encodeToString(PlanResponse("p1", plan)))
@@ -285,6 +301,74 @@ class ModelTest {
     }
 
     @Test
+    fun `a month or own weather is for this trip only, and the forecast plans it again for the drive`() {
+        status = """{"version":"10","sources":"dev","chargers":10,"api":10}"""
+        saved["preferences"] = Json.encodeToString(Preferences(weather = yabrp.shared.plan.FixedWeather(30.0)))
+        val model = ready()
+        model.plan()
+        model.waitFor()
+        assertNull("own weather from before stays no more", request().preferences.weather)
+        model.tripWeather(null, 7)
+        model.plan()
+        model.waitFor()
+        assertEquals(7, request().preferences.month)
+        model.planWithForecast()
+        model.waitFor()
+        assertEquals(listOf(null, null), request().preferences.run { listOf(month, weather) })
+
+        model.tripWeather(yabrp.shared.plan.FixedWeather(-5.0), null)
+        model.plan()
+        model.waitFor()
+        assertEquals(-5.0, request().preferences.weather!!.temperatureC, 0.0)
+        // Another destination is another trip.
+        model.openSearch(1)
+        model.pick(Place("Bergen", 60.39, 5.32))
+        model.plan()
+        model.waitFor()
+        assertNull(request().preferences.weather)
+        assertNull(model.state.value.weatherWish)
+        // Nor after a restart.
+        model.tripWeather(null, 1)
+        assertNull(model().state.value.weatherWish)
+        assertNull(model().state.value.preferences.month)
+    }
+
+    @Test
+    fun `a server of 9_1 gets no field that it refuses`() {
+        // The status of 9.1 has no api.
+        val model = ready()
+        model.prefer { copy(avoidSinglePlug = false) }
+        model.tripWeather(null, 12)
+        model.plan()
+        model.waitFor()
+        val body = server.asked.last { "/plans" in it.line }.body
+        assertFalse(body, "month" in body || "avoidSinglePlug" in body)
+        assertFalse("the plan has the forecast", model.state.value.plan!!.plan.weatherToTry)
+
+        // A server of 10 gets both.
+        status = """{"version":"10","sources":"dev","chargers":10,"api":10}"""
+        model.refresh()
+        model.waitFor()
+        model.tripWeather(null, 12)
+        model.plan()
+        model.waitFor()
+        assertEquals(12, request().preferences.month)
+        assertFalse(request().preferences.avoidSinglePlug)
+    }
+
+    @Test
+    fun `own weather from a server of 9_1 is still for trying`() {
+        // It takes own weather, but its answer does not say that it is to try.
+        val model = ready()
+        model.tripWeather(yabrp.shared.plan.FixedWeather(-5.0), null)
+        model.plan()
+        model.waitFor()
+        assertEquals(-5.0, request().preferences.weather!!.temperatureC, 0.0)
+        assertTrue(model.state.value.plan!!.plan.weatherToTry)
+        assertEquals("-5 °C", triedWeather(model.state.value))
+    }
+
+    @Test
     fun `an alternative becomes a checked plan through its own chargers`() {
         val model = ready()
         model.plan()
@@ -293,6 +377,20 @@ class ModelTest {
         model.waitFor()
         assertEquals(listOf(false, true, false), request().stops.map { it.chargeHere })
         assertEquals("the form keeps only the user's places", 2, model.state.value.stops.size)
+    }
+
+    @Test
+    fun `eat here is a stop of its own beside the charger, and the car charges there during the meal`() {
+        val model = ready()
+        model.plan()
+        model.waitFor()
+        model.eatNear(1, Amenity("food", 120, "Kafé", 60.791, 11.071), 45)
+        model.plan()
+        model.waitFor()
+        assertFalse("an older server refuses a field that it does not know", "meal" in server.asked.last { "/plans" in it.line }.body)
+        val stops = request().stops
+        assertEquals(3, stops.size)
+        assertEquals(listOf<Any?>("Kafé", 60.791, 11.071, 45.0, false, CHARGER.id), stops[1].run { listOf(label, lat, lon, stayMinutes, chargeHere, chargeNear?.chargerId) })
     }
 
     @Test
@@ -345,6 +443,40 @@ class ModelTest {
         assertNull(waits.error)
         assertEquals("p1", model.waitFor { it.busy == null }.plan!!.id)
         assertEquals(2, server.asked.count { "/plans" in it.line })
+    }
+
+    @Test
+    fun `for the car the road and a first charger come at once, while a long plan is on its way`() {
+        val model = ready()
+        // 80% down to 10% of 32 kWh at 190 Wh/km lasts 118 km.
+        model.changeCar { copy(automatic = false, referenceWhPerKm = 190.0, usableKwh = 32.0) }
+        model.waitFor()
+        model.plan()
+        main.idle()
+        assertTrue("the phone asks for no more than the plan", server.asked.none { "/road" in it.line })
+        answers += Json.encodeToString(PlanResponse("p0", Plan(PlanStatus.NOTFOUND, stops = emptyList()), retryAfterS = 600))
+        model.plan(early = true)
+        val early = model.waitFor { it.early?.charger != null }.early!!
+        assertEquals("Planning your trip", model.state.value.busy)
+        assertEquals(254_000.0, early.metres, 0.0)
+        assertEquals("the strongest in the last third of the way that the battery lasts", "Charger 100", early.charger!!.charger.name)
+        val line = decodePolyline(Json.decodeFromString<ChargerSearch>(server.asked.last { "/chargers" in it.line }.body).line)
+        assertEquals("only as far as the battery lasts", 118.0, distanceM(line.first(), line.last()) / 1000, 1.0)
+        model.cancel()
+        model.plan()
+        main.idle()
+        assertNull("a plan of the phone starts without it", model.state.value.early)
+    }
+
+    @Test
+    fun `the first charge is a guess from the numbers of the car`() {
+        val found = Json.decodeFromString<List<FoundCharger>>(chargers)
+        assertEquals("Charger 90", firstCharger(found.filter { it.charger.powerKw < 100 } + found.first(), 118_000.0)!!.charger.name)
+        assertEquals("the last one before, when none is in the last third", "Charger 40", firstCharger(found, 70_000.0)!!.charger.name)
+        assertNull(firstCharger(found, 30_000.0))
+        assertEquals(117_900.0, reachM(80.0, 10.0, CarValues(190.0, 32.0), null)!!, 100.0)
+        assertNull("nothing known of the car", reachM(80.0, 10.0, CarValues(), null))
+        assertEquals("never negative", 0.0, reachM(5.0, 10.0, CarValues(190.0, 32.0), null)!!, 0.0)
     }
 
     @Test

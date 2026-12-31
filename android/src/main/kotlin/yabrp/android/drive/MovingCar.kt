@@ -82,6 +82,8 @@ data class Urgency(
     /** 0 there is time, 1 the last charger in reach comes within 15 km, 2 within 5 km, 3 no charger is in reach any more. */
     val level: Int,
     val text: String,
+    /** The chargers on this road are not known yet. */
+    val looks: Boolean = false,
 )
 
 /** A place to charge beside the road of the plan. */
@@ -101,6 +103,9 @@ fun beside(plan: Plan): List<Beside> {
     }.filter { it.besideM < 3_000 }
 }
 
+/** The road ahead has none. The server also looks behind the car and beside the road. */
+internal const val NO_CHARGER_AHEAD = 3
+
 /**
  * [percentAt] is the battery at a place of the road, and [wayPercent] what a metre beside it costs. Without the [complete] list of
  * chargers it does not say that there is none.
@@ -112,8 +117,8 @@ fun urgency(status: LiveStatus, next: Int, chargers: List<Beside>, complete: Boo
     val least = EMERGENCY_PERCENT + if (before == 3) 2 else 0
     val last = chargers.filter { it.atM > status.distanceM + TURN_M && it.atM < status.distanceM + stop.distanceM }
         .filter { percentAt(it.atM) - it.besideM * DETOUR * wayPercent >= least }.maxByOrNull { it.atM }
-    if (last == null && !complete) return Urgency(before, "Looking for the chargers on this road.")
-    if (last == null) return Urgency(3, "yabrp knows no charger in reach on this road. Drive slowly and look for one.")
+    if (last == null && !complete) return Urgency(before, "Looking for the chargers on this road.", looks = true)
+    if (last == null) return Urgency(NO_CHARGER_AHEAD, "yabrp knows no charger in reach on the road ahead. Drive slowly.")
     val left = last.atM - status.distanceM
     val level = max(if (before == 3) 0 else before, if (left < NOW_M) 2 else if (left < SOON_M) 1 else 0)
     return Urgency(level, "The last charger you can reach is ${last.name}, in ${yabrp.android.kilometres(left)}.")

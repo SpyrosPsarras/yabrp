@@ -53,12 +53,15 @@ import yabrp.server.plans.CarSettingsStore
 import yabrp.server.plans.History
 import yabrp.server.plans.PlanStore
 import yabrp.server.plans.Plans
+import yabrp.server.plans.SavedPlaces
 import yabrp.server.plans.Telemetry
 import yabrp.server.plans.learnCharge
 import yabrp.server.plugs.freePlugs
 import yabrp.server.share.LinkStore
 import yabrp.server.places.PLACE_FILES
 import yabrp.server.places.Amenities
+import yabrp.server.places.SpeedCameras
+import yabrp.server.places.speedCameras
 import yabrp.server.places.amenityKeeper
 import yabrp.server.structures.STRUCTURE_FILES
 import yabrp.server.structures.structureKeeper
@@ -70,6 +73,7 @@ import java.nio.file.Path
 import java.time.Instant
 import kotlin.system.exitProcess
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import yabrp.server.chargers.main as importChargers
 import yabrp.server.dataserver.main as dataServer
@@ -124,6 +128,8 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     val client = importClient()
     val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     background.launch { refreshChargers(env, dataDir, store, client) }
+    // A place from Google loses its position after 29 days, also when nobody opens it.
+    background.launch { SavedPlaces(database, System::currentTimeMillis).keepForgetting(1.hours) }
     val chargers = RoadChargers(store, background, plugs = freePlugs(env, client, background) { store.countries().keys }) { loadCountry(it, env, client, dataDir, store) }
     // After the chargers of a country, its tunnels and bridges.
     val files = FileStore(dataDir.resolve("files"), listOf(STRUCTURE_FILES, PLACE_FILES))
@@ -135,7 +141,7 @@ private fun serve(env: Map<String, String>, dataDir: Path) {
     val sources = externalSources(database, env, ferryLines = { here -> structures.ferriesNear(here).map { FerryLine(it.name, it.line, it.seconds.toDouble()) } })
         .run { ExternalSources(routes, KnownTunnels(elevation, structures, withinM), weather, places) }
     val port = listenPort(env)
-    val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, sources, chargers = chargers, code = code, sending = AccessCode.toSend(dataDir), amenities = Amenities(files)) }
+    val server = embeddedServer(Netty, configure = { connectors(port, env, listenAddress(code)) }) { module(database, env, sources, chargers = chargers, code = code, sending = AccessCode.toSend(dataDir), amenities = Amenities(files), cameras = speedCameras(env, files)) }
     server.monitor.subscribe(ServerReady) { println(welcome(port, code)) }
     server.start(wait = true)
 }
@@ -183,6 +189,7 @@ fun Application.module(
     code: AccessCode? = if (env.setting("YABRP_TOKEN") == null) null else AccessCode.of(env, Path.of("")),
     sending: AccessCode? = null,
     amenities: Amenities? = null,
+    cameras: SpeedCameras? = null,
 ) {
     // With the defaults, so that a reader other than the app sees every field.
     install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
@@ -206,7 +213,7 @@ fun Application.module(
     // Google's times and distances may never be on a disk (design 9.1).
     // Drives keep no Google content: the labels of the user, battery % and metres.
     val history = History(database, clock)
-    val plans = Plans(sources, sourcesName, chargers, timeLimit, clock, if (sourcesName == "google") null else PlanStore(database), metrics, history, amenities)
+    val plans = Plans(sources, sourcesName, chargers, timeLimit, clock, if (sourcesName == "google") null else PlanStore(database), metrics, history, amenities, cameras)
     val cars = CarSettingsStore(database)
     val own = OwnCars(database)
     val telemetry = Telemetry(clock, history) { charge ->
@@ -217,7 +224,7 @@ fun Application.module(
         get("/healthz") { call.respond(Health("ok")) }
         apiRoutes(
             plans, cars, own, telemetry, history, sources.places, ChargerStore(database), chargers, sources.routes, sourcesName, env.setting("YABRP_GOOGLE_ANDROID_KEY"),
-            code, behindProxy, metrics, timeLimit, if (sourcesName == "google") null else LinkStore(database), clock, amenities,
+            code, behindProxy, metrics, timeLimit, if (sourcesName == "google") null else LinkStore(database), clock, SavedPlaces(database) { clock().toEpochMilli() }, amenities, speedCameras = cameras,
         )
         abrpRoutes(telemetry, { token -> code == null || code.matches(token) || sending?.matches(token) == true }, behindProxy, metrics)
         metricsPort(env)?.let { localPort(it) { get("/metrics") { call.respondText(metrics.text(ChargerStore(database))) } } }

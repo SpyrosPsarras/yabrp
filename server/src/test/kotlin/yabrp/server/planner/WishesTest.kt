@@ -107,4 +107,14 @@ class WishesTest {
         assertContains(plan(start, stop(100.0, "End"), preferences = testLimits.copy(weather = FixedWeather(0.0))).note!!, "weather that you typed")
     }
 
+    @Test
+    fun `a month gives the usual weather of the road, without a forecast`() {
+        val weather = FakeWeather()
+        fun plan(month: Int) = plan(start, stop(100.0, "End"), weather = weather, preferences = testLimits.copy(month = month))
+        // 60°N: about -6 °C in January and 13 °C in July.
+        assertTrue(plan(1).stops.last().arrivalPercent!! < plan(7).stops.last().arrivalPercent!! - 1)
+        assertEquals(0, weather.calls.size)
+        assertContains(plan(1).note!!, "usual weather of January")
+    }
+
 }

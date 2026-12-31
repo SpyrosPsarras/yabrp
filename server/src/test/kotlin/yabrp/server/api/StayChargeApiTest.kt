@@ -114,7 +114,8 @@ class StayChargeApiTest {
 
         // Who asked is in the trace. What nobody knows is not said, and so is an older app.
         suspend fun why(query: String) = post("/plans/${made.id}/replan$query", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":60}""").read<PlanResponse>().let { client.get("/api/v1/plans/${it.id}/trace").read<PlanTrace>().why }
-        assertEquals(listOf(yabrp.shared.api.PlanWhy.NO_TURNS, null, null), listOf(why("?why=no_turns"), why("?why=x%0Ay"), why("")))
+        val beside = yabrp.shared.api.PlanWhy.BESIDE_ROAD
+        assertEquals(listOf(beside, beside, null, null), listOf(why("?why=beside_road"), why("?why=no_turns"), why("?why=x%0Ay"), why("")))
 
         // Another charger, said the driver. The lunch stays.
         val other = post("/plans/${made.id}/replan", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":60,"without":["${charger.id}"]}""").read<PlanResponse>()

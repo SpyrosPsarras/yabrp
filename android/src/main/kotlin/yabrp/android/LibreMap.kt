@@ -2,6 +2,7 @@ package yabrp.android
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -143,6 +144,10 @@ class LibreMap(private val context: Context, private val density: Float, private
     private var drawn: Pair<Double, Double>? = null
     private var drawnHeading = 0.0
     private val glide = Glide()
+
+    /** The log of the walks (tools/walks) has positions, so only a debuggable build writes it, and only with the property set over adb. */
+    private val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    private fun logsArrow() = debuggable && Log.isLoggable(ARROW_LOG, Log.VERBOSE)
     private var frameAt = 0L
     private var zoomAt = 0L
     private val loop = FrameLoop { frame(it) }
@@ -182,7 +187,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         shown.onStart()
         shown.onResume()
         // For the walks of tools/walks, with the arrow below: each frame that MapLibre really drew.
-        shown.addOnDidFinishRenderingFrameListener { _, _, _ -> if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "frame ${SystemClock.uptimeMillis()}") }
+        shown.addOnDidFinishRenderingFrameListener { _, _, _ -> if (logsArrow()) Log.v(ARROW_LOG, "frame ${SystemClock.uptimeMillis()}") }
         shown.addOnDidFailLoadingMapListener { loading = false; onNote("The map did not load: $it") }
         shown.addOnDidFinishLoadingMapListener { onNote(null) }
         shown.addOnDidFinishRenderingFrameListener { _, _, _ -> watch.rest(); if (info) MapFrames.phone++ else MapFrames.car++ }
@@ -267,8 +272,9 @@ class LibreMap(private val context: Context, private val density: Float, private
             style.addImage("own-car", arrow)
             mark.setImageBitmap(arrow)
             // The mark of the car moves at once. What belongs to it must not come later, or the line hangs behind the car.
-            val withCar = setOf("near", "turn", "turn-head", "car")
-            for (name in listOf("others", "walk", "end", "rest", "road", "near", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in withCar)))
+            val withCar = setOf("near", "ahead", "turn", "turn-head", "car")
+            // Not simplified: with less data the map takes tiles of a lower level, and our lines must still lie on the road.
+            for (name in listOf("others", "walk", "end", "rest", "road", "near", "ahead", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in withCar).withTolerance(0f)))
             // Below the first label, so that the line never cuts a road sign.
             val labels = style.layers.firstOrNull { it is SymbolLayer }?.id
             fun add(layer: Layer) = if (labels != null) style.addLayerBelow(layer, labels) else style.addLayer(layer)
@@ -281,10 +287,12 @@ class LibreMap(private val context: Context, private val density: Float, private
             add(line("rest", "rest", c.muted.toArgb(), 1f))
             add(line("road-edge", "road", c.routeEdge.toArgb(), 1f, 4f))
             add(line("near-edge", "near", c.routeEdge.toArgb(), 1f, 4f))
+            add(line("ahead-edge", "ahead", c.routeEdge.toArgb(), 1f, 4f))
             add(line("next-edge", "next", c.routeEdge.toArgb(), 1f, 4f))
             add(line("next", "next", c.routeNext.toArgb(), 1f))
             add(line("road", "road", c.route.toArgb(), 1f))
             add(line("near", "near", c.route.toArgb(), 1f))
+            add(line("ahead", "ahead", c.route.toArgb(), 1f))
             add(line("failed", "failed", c.bad.toArgb(), 1f))
             add(line("sea-edge", "sea", c.routeEdge.toArgb(), 0.6f, 4f))
             add(line("sea", "sea", c.route.toArgb(), 0.5f).apply { setProperties(lineDasharray(arrayOf(0.1f, 2.5f))) })
@@ -307,7 +315,6 @@ class LibreMap(private val context: Context, private val density: Float, private
     private fun source(name: String) = map?.style?.takeIf { it.isFullyLoaded }?.getSourceAs<GeoJsonSource>(name)
 
     private fun point(place: Pair<Double, Double>) = Point.fromLngLat(place.second, place.first)
-    private fun lines(lines: List<List<Pair<Double, Double>>>) = FeatureCollection.fromFeatures(lines.filter { it.size > 1 }.map { Feature.fromGeometry(LineString.fromLngLats(it.map(::point))) })
 
     private fun fill() {
         val style = map?.style?.takeIf { it.isFullyLoaded } ?: return
@@ -318,6 +325,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         glide.road(if (scene.driving && !scene.estimate) near else emptyList())
         val parts = scene.parts.ifEmpty { listOf((if (scene.driving) far else scene.road).takeUnless { scene.estimate }.orEmpty()) }
         source("near")?.setGeoJson(lines(listOf(near.takeIf { scene.driving && !scene.estimate }.orEmpty())))
+        source("ahead")?.setGeoJson(lines(emptyList()))
+        cut.reset()
         nearDrawnAt = 0
         source("road")?.setGeoJson(lines(parts.filterIndexed { i, _ -> i % 2 == 0 }))
         source("next")?.setGeoJson(lines(parts.filterIndexed { i, _ -> i % 2 == 1 }))
@@ -349,8 +358,8 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     /** With the camera behind the car, or as a part of the map. [zoomMs] is the time that the zoom moves on. */
     private fun drawCar(zoomMs: Double = FRAME_STEP_MS) {
-        // For the walks of tools/walks: `adb shell setprop log.tag.yabrpArrow VERBOSE` logs where each frame draws the arrow, each position (car), each frame MapLibre drew and when the map is seen.
-        if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) drawn?.let { Log.v(ARROW_LOG, "arrow ${SystemClock.uptimeMillis()} ${it.first} ${it.second}") }
+        // For the walks of tools/walks: in a debug build `adb shell setprop log.tag.yabrpArrow VERBOSE` logs where each frame draws the arrow, each position (car), each frame MapLibre drew and when the map is seen.
+        if (logsArrow()) drawn?.let { Log.v(ARROW_LOG, "arrow ${SystemClock.uptimeMillis()} ${it.first} ${it.second}") }
         drawNear()
         val leads = look(zoomMs)
         mark.visibility = if (leads) View.VISIBLE else View.GONE
@@ -449,7 +458,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             return if (seen) drawCar() else Unit
         }
         if (position !== car) {
-            if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "fix $now ${position.lat} ${position.lon} ${position.speedMps}")
+            if (logsArrow()) Log.v(ARROW_LOG, "fix $now ${position.lat} ${position.lon} ${position.speedMps}")
             val far = car?.let { distanceM(LatLon(it.lat, it.lon), LatLon(position.lat, position.lon)) > JUMP_M } ?: true
             car = position
             if (position.track == null) glide.fix(now, position)
@@ -477,7 +486,8 @@ class LibreMap(private val context: Context, private val density: Float, private
         val turned = (heading - drawnHeading + 540).mod(360.0) - 180
         val zoomBy = if (following && goal == null) ease(closeness, zoomGoal(), (now - zoomAt).toDouble()) - closeness else 0.0
         val settled = (track?.still ?: glide.still) && abs(zoomBy) < 0.001
-        if (drawsFrame(now - frameAt, shiftPx(from, place, closeness, turned, zoomBy, density, corner), settled)) {
+        val frameMs = if (MapThrift.calmFrames && calm(pace?.second, turned)) CALM_FRAME_MS else FRAME_MS
+        if (drawsFrame(now - frameAt, shiftPx(from, place, closeness, turned, zoomBy, density, corner), settled, frameMs)) {
             drawn = place
             drawnHeading = heading
             drawCar((now - zoomAt).toDouble())
@@ -493,10 +503,23 @@ class LibreMap(private val context: Context, private val density: Float, private
         return !settled
     }
 
+    /** Tiles one level lower at speed, see [MapThrift.lessData]. */
+    private var lessNow = false
+    private var tileShift = 0.0
+
+    private fun thrift(map: MapLibreMap) {
+        lessNow = MapThrift.lessData && following && scene.driving && lessData(pace?.first ?: 0.0, lessNow)
+        val shift = tileShift(lessNow, closeness)
+        if (shift == tileShift) return
+        tileShift = shift
+        map.tileLodZoomShift = shift
+    }
+
     /** Puts the camera behind the car: the car low in the free part, the road ahead above it. False when the camera is elsewhere. */
     private fun look(zoomMs: Double): Boolean {
         val (lat, lon) = drawn ?: return false
         val map = map ?: return false
+        thrift(map)
         // The driver moved the map. It stays there for a while.
         if (!following || shown.height == 0 || userAt > 0 && SystemClock.uptimeMillis() - userAt < 8_000) return false
         mark.translationX = (sides.left + shown.width - sides.right - mark.width) / 2f
@@ -529,6 +552,7 @@ class LibreMap(private val context: Context, private val density: Float, private
     private var near = emptyList<Pair<Double, Double>>()
     private var nearDrawnAt = 0L
     private var nearFrom: LatLon? = null
+    private val cut = NearCut()
 
     private var far = emptyList<Pair<Double, Double>>()
 
@@ -539,10 +563,15 @@ class LibreMap(private val context: Context, private val density: Float, private
         if (!scene.driving || near.size < 2 || !nearAgain(now - nearDrawnAt, nearFrom, at)) return
         nearDrawnAt = now
         nearFrom = at
-        source("near")?.setGeoJson(lines(listOf(if (scene.estimate) emptyList() else near.under(at, car?.let { LatLon(it.lat, it.lon) } ?: at, anywhere = rushes))))
+        // Once for both: the line from the arrow and the road that is left.
+        val on = near.from(at, anywhere = rushes)
+        val (head, ahead) = cut.step(if (scene.estimate) emptyList() else near.under(at, car?.let { LatLon(it.lat, it.lon) } ?: at, anywhere = rushes, on = on))
+        // Both in the same frame, so that no piece is missing between them.
+        if (ahead != null) source("ahead")?.setGeoJson(lines(listOf(ahead)))
+        source("near")?.setGeoJson(lines(listOf(head)))
         // The next scene can be far away, so the line gets shorter here. Only what is next to the car counts, or a car park would cut it at a later corner.
         // A fast demo is some hundred metres further than the last position.
-        near = near.from(at, anywhere = rushes) ?: near
+        near = on ?: near
         if (scene.turn.size > 1) source("turn")?.setGeoJson(lines(listOf(scene.turn.from(at, anywhere = false) ?: scene.turn)))
     }
 
@@ -568,7 +597,7 @@ class LibreMap(private val context: Context, private val density: Float, private
     override fun seen(on: Boolean) {
         if (seen == on) return
         seen = on
-        if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "seen ${SystemClock.uptimeMillis()} $on")
+        if (logsArrow()) Log.v(ARROW_LOG, "seen ${SystemClock.uptimeMillis()} $on")
         loop.seen = on
         watch.rest()
         if (!on) {
@@ -594,7 +623,7 @@ class LibreMap(private val context: Context, private val density: Float, private
     }
 
     override fun close() {
-        if (Log.isLoggable(ARROW_LOG, Log.VERBOSE)) Log.v(ARROW_LOG, "seen ${SystemClock.uptimeMillis()} false")
+        if (logsArrow()) Log.v(ARROW_LOG, "seen ${SystemClock.uptimeMillis()} false")
         loop.seen = false
         map = null
         if (seen) {
@@ -733,7 +762,31 @@ internal fun shiftPx(a: Pair<Double, Double>, b: Pair<Double, Double>, zoom: Dou
 }
 
 /** A frame when the picture has moved by a pixel, at most one in [FRAME_MS], and the last one of a movement when it moves at all. */
-internal fun drawsFrame(sinceMs: Long, shiftPx: Double, last: Boolean) = if (last) shiftPx > 0 else sinceMs >= FRAME_MS && shiftPx >= MIN_SHIFT_PX
+internal fun drawsFrame(sinceMs: Long, shiftPx: Double, last: Boolean, frameMs: Long = FRAME_MS) = if (last) shiftPx > 0 else sinceMs >= frameMs && shiftPx >= MIN_SHIFT_PX
+
+/** At most one frame in this time on a straight road without a turn near, when [MapThrift.calmFrames] is on: 20 frames a second. */
+internal const val CALM_FRAME_MS = 50L
+
+/** A straight road: no turn within 500 m, and the arrow does not turn. */
+internal fun calm(turnM: Double?, turnedDeg: Double) = (turnM ?: Double.MAX_VALUE) > 500 && abs(turnedDeg) < 0.5
+
+/** What the map may leave out to save battery and data. The battery test compares them on a phone. Main thread only. */
+object MapThrift {
+    /** Map tiles one level lower at speed: a quarter of the map data, without the names of small roads and some houses. */
+    var lessData = false
+
+    /** 20 frames a second instead of 30 on a straight road. */
+    var calmFrames = false
+}
+
+/** Less data from above 85 km/h until below 75 km/h, so that a speed around 80 does not switch it back and forth. */
+internal fun lessData(kmh: Double, was: Boolean) = if (was) kmh >= 75 else kmh > 85
+
+/**
+ * The shift that brings the road zooms of speed (14.1 and 14.8) just below 14: MapLibre takes the tiles of floor(zoom + shift), so z13.
+ * Not when the map comes close for a turn, where the small roads and exits count.
+ */
+internal fun tileShift(on: Boolean, zoom: Double) = if (!on || zoom >= 15.0 || zoom < 14.0) 0.0 else kotlin.math.floor((13.95 - zoom) * 20) / 20
 
 /** What a flat map shows: its [middle], and where the car is on it, in dp from there. */
 internal class Frame(val middle: LatLon, val zoom: Double, val rightDp: Double, val downDp: Double)
@@ -770,27 +823,65 @@ internal fun List<Pair<Double, Double>>.splitAt(metres: Double): Pair<List<Pair<
  * nearest one. Null when the car is beside the road. With [anywhere] the car can also be further along than the counted metres say.
  */
 internal fun List<Pair<Double, Double>>.from(car: LatLon, anywhere: Boolean = true): List<Pair<Double, Double>>? {
-    val line = map { LatLon(it.first, it.second) }
-    val at = line.zipWithNext(::distanceM).runningFold(0.0, Double::plus)
+    // Only the first 300 m count below, so a road of some kilometres is not measured whole at each frame.
+    val at = arrayListOf(0.0)
+    while (at.size < size && at.last() <= 300.0) at += at.last() + distanceM(LatLon(this[at.size - 1].first, this[at.size - 1].second), LatLon(this[at.size].first, this[at.size].second))
+    val line = subList(0, at.size).map { LatLon(it.first, it.second) }
     // Far along the road counts like far beside it, because the car glides straight over a bend and can come close to a later piece there.
     fun first(within: Double) = (0 until line.lastIndex).takeWhile { at[it] <= within }.map { i -> line.nearest(car, i, i + 1).let { Spot(i, it.part, it.distanceM) } }
         .filter { it.distanceM < 30 }.minByOrNull { it.distanceM + 0.25 * (at[it.index] + it.part * (at[it.index + 1] - at[it.index])) }
-    val spot = first(60.0) ?: first(300.0) ?: line.nearest(car).takeIf { anywhere && it.distanceM < 80 } ?: return null
-    val (a, b) = line[spot.index] to line[minOf(spot.index + 1, line.lastIndex)]
-    return listOf(a.lat + (b.lat - a.lat) * spot.part to a.lon + (b.lon - a.lon) * spot.part) + drop(spot.index + 1)
+    val spot = first(60.0) ?: first(300.0) ?: (if (anywhere) map { LatLon(it.first, it.second) }.nearest(car).takeIf { it.distanceM < 80 } else null) ?: return null
+    val (a, b) = this[spot.index] to this[minOf(spot.index + 1, lastIndex)]
+    return listOf(a.first + (b.first - a.first) * spot.part to a.second + (b.second - a.second) * spot.part) + drop(spot.index + 1)
 }
 
 /**
  * The road under the [drawn] car. It glides to its [newest] place, where this road begins, so until then it is behind the first point.
  * The nearest piece can then be a much later one, around the corner of a car park.
  */
-internal fun List<Pair<Double, Double>>.under(drawn: LatLon, newest: LatLon, anywhere: Boolean = false): List<Pair<Double, Double>> {
-    val on = from(drawn, anywhere)
+internal fun List<Pair<Double, Double>>.under(drawn: LatLon, newest: LatLon, anywhere: Boolean = false, on: List<Pair<Double, Double>>? = from(drawn, anywhere)): List<Pair<Double, Double>> {
     // On the road the line begins exactly at the arrow, also when the arrow is a few metres beside the line or cuts a corner.
     if (on != null && on.first() != first() && distanceM(drawn, LatLon(on.first().first, on.first().second)) in 0.5..ON_LINE_M) return listOf(drawn.lat to drawn.lon) + on
     val rest = on ?: this
     // Further away it would be a line across the map and no road.
     return if (rest.first() == first() && distanceM(drawn, newest) > 1 && distanceM(drawn, LatLon(first().first, first().second)) < LAG_M) listOf(drawn.lat to drawn.lon) + rest else rest
+}
+
+internal fun lines(lines: List<List<Pair<Double, Double>>>): FeatureCollection = FeatureCollection.fromFeatures(lines.filter { it.size > 1 }.map { line -> Feature.fromGeometry(LineString.fromLngLats(line.map { Point.fromLngLat(it.second, it.first) })) })
+
+/**
+ * The line from the arrow in two pieces: a short head that is drawn again with each step of the arrow, and the road after it, drawn again only
+ * when the car has passed where it begins. Each drawing costs the main thread by the points of the line.
+ */
+internal class NearCut {
+    private var from: Pair<Double, Double>? = null
+    private var cleared = false
+
+    fun reset() {
+        from = null
+        cleared = false
+    }
+
+    /** The head of [line], and the rest of it when the rest is new. Both share the point between them. */
+    fun step(line: List<Pair<Double, Double>>): Pair<List<Pair<Double, Double>>, List<Pair<Double, Double>>?> {
+        val at = from?.let(line::indexOf) ?: -1
+        if (at >= 1) return line.subList(0, at + 1) to null
+        if (line.size < 2) {
+            from = null
+            return line to (if (cleared) null else emptyList<Pair<Double, Double>>().also { cleared = true })
+        }
+        fun metres(i: Int) = distanceM(LatLon(line[i - 1].first, line[i - 1].second), LatLon(line[i].first, line[i].second))
+        var end = 1
+        var passed = metres(1)
+        while (end < line.lastIndex && passed < HEAD_M) passed += metres(++end)
+        from = line[end]
+        cleared = false
+        return line.subList(0, end + 1) to line.subList(end, line.size)
+    }
+
+    private companion object {
+        const val HEAD_M = 300.0
+    }
 }
 
 /** The line is drawn from the arrow again once it moved by a metre, and at least every 80 ms. */

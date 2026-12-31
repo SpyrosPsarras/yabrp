@@ -1,6 +1,12 @@
 package yabrp.android
 
+import java.time.Month
+import java.time.format.TextStyle
 import yabrp.shared.api.ErrorCode
+import yabrp.shared.api.FoundCharger
+import yabrp.shared.api.PlanResponse
+import yabrp.shared.car.CarFacts
+import yabrp.shared.car.CarValues
 import yabrp.shared.api.LoadingCountry
 import yabrp.shared.api.SearchResult
 import yabrp.shared.api.Status
@@ -66,6 +72,31 @@ val PlanStop.roadM get() = distanceM - ferries.sumOf { it.distanceM }
 val PlanStop.chargesNear get() = walkM != null
 
 /** To go to this charger. Near a place of the user the stay goes on, and the server knows where the place is. */
+/** A stop of the user by its name and how many of that name come before it. Two stops can have the same name. */
+typealias StopKey = Pair<String, Int>
+
+/** The keys of [names] in their order. */
+fun keys(names: List<String>): List<StopKey> {
+    val seen = HashMap<String, Int>()
+    return names.map { it to seen.merge(it, 1, Int::plus)!! }
+}
+
+/** The stops for a meal, from the stop [from] on. */
+fun Plan.meals(from: Int = 0): Set<StopKey> = stops.drop(from).filter { it.kind == StopKind.STOP }.let { mine -> keys(mine.map { it.name }).filterIndexed { i, _ -> mine[i].meal }.toSet() }
+
+/**
+ * The same plan with its [meals] marked. An older server refuses a question with a field that it does not know, so no question says what a
+ * stop is for, and the phone marks each answer. The server gives a stop back with the name that it got.
+ */
+fun PlanResponse.withMeals(meals: Set<StopKey>): PlanResponse {
+    if (meals.isEmpty()) return this
+    fun mark(stops: List<PlanStop>): List<PlanStop> {
+        val mine = keys(stops.filter { it.kind == StopKind.STOP }.map { it.name }).iterator()
+        return stops.map { if (it.kind == StopKind.STOP && mine.next() in meals) it.copy(meal = true) else it }
+    }
+    return copy(plan = plan.copy(stops = mark(plan.stops), alternatives = plan.alternatives.map { it.copy(stops = mark(it.stops)) }))
+}
+
 fun PlanStop.asStop() = if (chargesNear) Stop(lat, lon, name, stayMinutes = stayMinutes, chargeNear = ChargeNear(charger!!.id, charger!!.plug)) else Stop(lat, lon, name, chargeHere = true)
 
 /** When the car arrives at each stop and leaves it. The extra time of a charge stop is what the total has more than driving and charging. */
@@ -126,6 +157,14 @@ fun details(result: SearchResult, away: String?) =
     listOfNotNull(result.kind?.replaceFirstChar { it.uppercase() }, result.label.substringAfter(", ", "").ifEmpty { null }, away).joinToString(" · ").ifEmpty { null }
 
 fun title(plan: Plan): String? = if (plan.stops.isEmpty()) null else stopLines(plan.stops).let { "${it.first().name} to ${it.last().name}" }
+
+/** The button on a plan with a month or typed weather. A drive needs the weather of today. */
+const val WITH_FORECAST = "Use the forecast"
+
+/** What weather the plan on the screen has, when it is not the forecast: "December weather" or "-5 °C". After a restart only the plan is left. */
+fun triedWeather(state: AppState): String? = if (state.plan?.plan?.weatherToTry != true) null else state.planned?.preferences?.run {
+    weather?.let { "${it.temperatureC.roundToInt()} °C" } ?: month?.let { "${Month.of(it).getDisplayName(TextStyle.FULL, Locale.ENGLISH)} weather" }
+} ?: "Not the forecast"
 
 /** Headline and reason when the plan cannot be driven. */
 fun problem(plan: Plan): Pair<String, String>? = when (plan.status) {
@@ -283,6 +322,19 @@ fun List<Pair<Double, Double>>.part(fromM: Double, toM: Double): List<Pair<Doubl
         passed += length
     }
     return part
+}
+
+/** How far the battery lasts from [percent] down to [least], at the consumption of 110 km/h. Null without the numbers of the car. */
+fun reachM(percent: Double, least: Double, car: CarValues, facts: CarFacts?): Double? {
+    val kwh = car.usableKwh ?: facts?.usableKwh ?: return null
+    val whPerKm = car.referenceWhPerKm ?: facts?.referenceWhPerKm ?: return null
+    return (percent - least).coerceAtLeast(0.0) / 100 * kwh / whPerKm * 1_000_000
+}
+
+/** Where the first charge may be: the strongest charger in the last third of the [reachM], or else the last one before it. */
+fun firstCharger(found: List<FoundCharger>, reachM: Double): FoundCharger? {
+    val reached = found.filter { it.alongM <= reachM }
+    return reached.filter { it.alongM >= reachM * 2 / 3 }.maxByOrNull { it.charger.powerKw } ?: reached.maxByOrNull { it.alongM }
 }
 
 /** What sets a plan apart from the best one, in one or two words. Null when nothing does. */

@@ -18,8 +18,8 @@ android {
         manifestPlaceholders["appName"] = providers.gradleProperty("appName").getOrElse("@string/app_name")
         minSdk = 24
         targetSdk = 36
-        versionCode = 11
-        versionName = "9.1"
+        versionCode = 12
+        versionName = "10"
     }
 
     compileOptions {
@@ -47,6 +47,8 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // See SavedJoinTest.
+        unitTests.all { test -> providers.gradleProperty("savedRuns").orNull?.let { test.systemProperty("savedRuns", it) } }
     }
 }
 

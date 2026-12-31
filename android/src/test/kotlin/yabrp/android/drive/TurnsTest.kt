@@ -1,7 +1,8 @@
 package yabrp.android.drive
 
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 import yabrp.shared.geo.LatLon
@@ -46,6 +47,17 @@ class TurnsTest {
 
         assertEquals("Turn left onto E6", next.turn?.text)
         assertEquals(512.0, next.metres, 2.0)
+    }
+
+    @Test
+    fun `the card at the destination goes when the car stands there, and not before`() {
+        val end = NextTurn(Turn(0.0, "Arrive", "arrive"), 5.0)
+        assertTrue(end.isOver(DriveState(arrived = true, speedKmh = 0.0)))
+        assertTrue(end.isOver(DriveState(arrived = true)))
+        assertFalse("it still rolls", end.isOver(DriveState(arrived = true, speedKmh = 8.0)))
+        assertFalse("a red light before the end", end.copy(metres = 150.0).isOver(DriveState(arrived = true, speedKmh = 0.0)))
+        assertFalse("a turn is left", NextTurn(Turn(0.0, "Turn left", "turn", "left"), 5.0).isOver(DriveState(arrived = true, speedKmh = 0.0)))
+        assertFalse("a stop on the way", end.isOver(DriveState(speedKmh = 0.0)))
     }
 
     @Test

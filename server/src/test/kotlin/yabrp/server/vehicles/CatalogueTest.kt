@@ -2,6 +2,11 @@ package yabrp.server.vehicles
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.descriptors.elementNames
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import yabrp.server.google.externalSources
 import yabrp.server.db.Database
 import yabrp.server.planner.Charger
@@ -34,6 +39,21 @@ class CatalogueTest {
     }
 
     @Test
+    fun `every car has its make, model, version and years, and no two look the same in the list`() {
+        assertEquals(catalogue.map { it.id }.toSet(), carKinds.keys)
+        for (car in catalogue) carKinds.getValue(car.id).run {
+            assertTrue(make.isNotBlank() && model.isNotBlank() && version == version.trim(), car.name)
+            assertTrue(firstYear in 2010..lastYear && "$firstYear" in car.name && "$lastYear" in car.name, car.name)
+        }
+        assertEquals(catalogue.size, catalogue.distinctBy { carKinds.getValue(it.id) to listOf(it.usableKwh, it.dcKw) }.size)
+        // More than one word, so the first word of the name is not the make.
+        assertEquals("MG Motor", carKinds.getValue("mg-motor-mg4-2023").make)
+        // The same make has one spelling.
+        val makes = carKinds.values.map { it.make }.distinct()
+        assertEquals(makes.size, makes.distinctBy { it.lowercase() }.size)
+    }
+
+    @Test
     fun `the numbers of every car can be right`() {
         for (car in catalogue) {
             assertTrue(car.usableKwh < car.grossKwh && car.usableKwh in 15.0..150.0, car.name)
@@ -53,11 +73,63 @@ class CatalogueTest {
         for (car in catalogue.drop(1)) {
             // open-ev-data has none of these.
             for (guess in listOf("referenceWhPerKm", "airShare", "driveEfficiency", "regenMaxKw", "auxTable", "chargeKneePercent")) assertEquals(ValueOrigin.ESTIMATE, car.origins[guess], "${car.name} $guess")
-            assertEquals(ValueOrigin.OPEN_EV_DATA, car.origins["massKg"])
-            assertTrue("open-ev-data" in car.source!!)
+            assertEquals(if ("RDW" in car.source!!) ValueOrigin.RDW else ValueOrigin.OPEN_EV_DATA, car.origins["massKg"], car.name)
+            // A car is from the dataset or from the documents of its maker, never from both.
+            assertEquals("open-ev-data" in car.source!!, ValueOrigin.SPECIFICATION !in car.origins.values, car.name)
         }
         val leaf = assertNotNull(catalogue.find { it.id == "nissan-leaf-2023" })
         assertEquals(ValueOrigin.ESTIMATE, leaf.origins["usableKwh"])
+    }
+
+    @Test
+    fun `a weight that open-ev-data lacks is from the Dutch vehicle register`() {
+        val enyaq = assertNotNull(catalogue.find { it.id == "skoda-enyaq-iv-80-2023" })
+        assertEquals(2111.0, enyaq.massKg)
+        assertEquals(ValueOrigin.RDW, enyaq.origins["massKg"])
+        assertEquals(ValueOrigin.OPEN_EV_DATA, enyaq.origins["usableKwh"])
+        assertTrue("CC0" in enyaq.source!!)
+        assertTrue(catalogue.any { it.id.startsWith("skoda-elroq") } && catalogue.any { it.id.startsWith("jaguar-i-pace") })
+        assertTrue("opendata.rdw.nl" in java.io.File("../NOTICE").readText())
+    }
+
+    @Test
+    fun `battery, range and consumption of an older car fit together, its plug is right, and every number has a link or is a guess`() {
+        val older = Json.parseToJsonElement(java.io.File("../tools/cars/older.json").readText()).jsonArray.map { it.jsonObject }
+        val shipped = catalogue.filter { "documents of the maker" in it.source.orEmpty() }
+        assertTrue(older.size >= 30)
+        assertTrue(listOf("volkswagen-e-up-2020", "bmw-i3-120-ah-2018", "bmw-i3s-120-ah-2018").all { id -> catalogue.single { it.id == id }.name.contains("with CCS") })
+        assertEquals(older.size, shipped.size)
+        for (one in older) {
+            fun text(name: String) = one.getValue(name).jsonPrimitive.content
+            fun number(name: String) = one.getValue(name).jsonPrimitive.double
+            val kind = yabrp.shared.api.CarKind(text("make"), text("model"), text("version"), text("firstYear").toInt(), text("lastYear").toInt())
+            val car = catalogue.single { carKinds[it.id] == kind }
+            // The consumption is measured at the socket, so the usable battery is a part of it. The e-Golf has 0.90. This finds the battery of another version, but not always the whole battery in place of the usable one.
+            val part = number("usableKwh") * 1000 / number("wltpKm") / number("wltpWhPerKm")
+            // The upper limit guards against a battery that is too large. The Zoe is lowest with 0.76, and its maker names the usable battery.
+            assertTrue(part in 0.75..0.93, "${car.name} $part")
+            assertTrue(car.usableKwh / car.grossKwh in 0.85..0.96, car.name)
+            assertEquals(if (kind.model in setOf("Leaf", "e-NV200", "i-MiEV", "iOn", "C-Zero") || kind.model == "Soul" && kind.firstYear < 2019) VehiclePlug.CHADEMO else VehiclePlug.CCS2, car.plugs.single { it != VehiclePlug.TYPE2 }, car.name)
+            val links = one.getValue("links").jsonObject
+            for (field in listOf("usableKwh", "grossKwh", "acKw", "dcKw", "plugs")) {
+                val link = links[field]?.jsonPrimitive?.content
+                assertEquals(if (link == null) ValueOrigin.ESTIMATE else ValueOrigin.SPECIFICATION, car.origins[field], "${car.name} $field")
+                assertTrue(link == null || link.startsWith("https://") && listOf("ev-database", "abetterrouteplanner", "wikipedia").none { it in link }, "$link")
+            }
+        }
+    }
+
+    @Test
+    fun `a car with the numbers of another version is not taken from open-ev-data`() {
+        // The 48 kWh of the dataset are those of the Q4 35.
+        for (id in listOf("audi-q4-e-tron-40-2023", "audi-q4-e-tron-sportback-48-kwh-2023")) {
+            val car = catalogue.single { it.id == id }
+            assertEquals(76.6, car.usableKwh)
+            assertEquals(ValueOrigin.SPECIFICATION, car.origins["usableKwh"])
+        }
+        // 365 km with 60 kWh, and 850 km.
+        assertTrue(catalogue.none { it.id == "mercedes-benz-eqv-2023" || it.id.startsWith("zeekr-001-140") })
+        assertTrue(catalogue.any { it.id == "mercedes-benz-eqv-long-range-2023" })
     }
 
     @Test

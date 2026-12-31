@@ -4,9 +4,9 @@ const phone = matchMedia('(max-width: 800px)'), deviceDark = matchMedia('(prefer
 // What the browser remembers. The numbers are the defaults of PlanRequest.
 const usual = {
   minArrivalChargerPercent: 10, minArrivalDestinationPercent: 10, maxChargePercent: 100, chargeStops: 'optimal', minChargerKw: 0,
-  favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, weather: null, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
+  favoriteNetworks: [], preferredNetworks: [], avoidedNetworks: [], excludedChargers: [], minPlugs: 1, avoidSinglePlug: true, stopOverheadMinutes: 5, speedPercent: 100, maxSpeedKmh: null, avoidFerries: false,
 }
-const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
+const kept = { look: 'dark', car: null, battery: 90, trip: [null, null], recent: [], networks: [], usedCars: [], excluded: {}, loads: [{ name: 'Roof box', extra: 15 }, { name: 'Trailer', extra: 50, most: 80 }], loaded: null }
 try { Object.assign(kept, JSON.parse(localStorage.yabrp)) } catch { /* the first visit, or no storage */ }
 // Google's places may stay 29 days (design 9.1).
 const KEEP_GOOGLE_MS = 29 * 86400000
@@ -14,6 +14,9 @@ const mayStay = place => !place?.googleMs || Date.now() - place.googleMs < KEEP_
 kept.trip = kept.trip.map(place => mayStay(place) ? place : null)
 kept.recent = kept.recent.filter(mayStay)
 kept.settings = { ...usual, ...kept.changed }
+// Weather to try belongs to one trip. Before version 10 it stayed.
+delete kept.settings.weather
+delete kept.settings.month
 // A position from Google may stay for 29 days only. Google's places have an ID, and those from before had no date.
 const tooOld = place => (place?.placeId || place?.googleMs) && !(Date.now() - place.googleMs < 29 * 864e5)
 if (kept.trip.some(tooOld) || kept.recent.some(tooOld)) {
@@ -63,6 +66,7 @@ const round = (name, label, onclick, className = 'round') => {
   return element
 }
 const say = text => { $('live').textContent = text }
+const pressed = (element, on) => { element.setAttribute('aria-pressed', on); return element }
 
 const minutes = m => { m = Math.round(m); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min` }
 const percent = p => `${Math.round(p)}%`
@@ -125,7 +129,7 @@ async function connect() {
   try {
     [server, cars] = await Promise.all([api('/status'), api('/vehicles/catalogue')])
     if (!cars.some(car => car.id === kept.car)) kept.car = cars.length === 1 ? cars[0].id : null
-    await Promise.all([loadNumbers(), askCar()])
+    await Promise.all([loadNumbers(), askCar(), loadSaved()])
   } catch (error) { problem = { title: 'No connection', text: error.message, again: connect } }
   render()
 }
@@ -150,9 +154,12 @@ const loadedValues = () => {
 let tripSpeed = null // { goal, kmh }
 const goal = () => { const last = kept.trip.at(-1); return last && `${last.lat} ${last.lon}` }
 const tripKmh = () => tripSpeed && tripSpeed.goal === goal() ? tripSpeed.kmh : null
+/** A month or typed weather for the way to one destination only. A new trip has the forecast. */
+let tripWeather = null // { goal, weather, month }
+const tripWish = () => tripWeather?.goal === goal() ? tripWeather : null
 const loadedSettings = () => {
   const most = Math.min(...[load()?.most, tripKmh()].filter(Boolean))
-  return Number.isFinite(most) ? { ...kept.settings, maxSpeedKmh: Math.min(kept.settings.maxSpeedKmh ?? most, most) } : kept.settings
+  return { ...kept.settings, ...(Number.isFinite(most) && { maxSpeedKmh: Math.min(kept.settings.maxSpeedKmh ?? most, most) }), weather: tripWish()?.weather ?? null, month: tripWish()?.month ?? null }
 }
 function loadCards() {
   if (!facts()) return []
@@ -295,6 +302,12 @@ function request() {
   }
 }
 const changed = () => result && kept.trip.every(Boolean) && JSON.stringify(request()) !== result.asked
+/** What weather the plan has when it is not the forecast: "December weather" or "-5 °C". */
+function triedWeather() {
+  if (!result.plan.weatherToTry) return null
+  const { weather, month } = JSON.parse(result.asked).preferences
+  return weather ? `${Math.round(weather.temperatureC)} °C` : month ? `${new Date(2000, month - 1).toLocaleString('en-GB', { month: 'long' })} weather` : 'Not the forecast'
+}
 
 // ---- Controls
 
@@ -325,6 +338,7 @@ const networkCount = () => [...kept.settings.favoriteNetworks, ...kept.settings.
 let pages = [], opener = null
 function openDialog(page) {
   if (!pages.length) opener = document.activeElement?.dataset.key
+  else pages.at(-1).top = $('dialog').querySelector('.content').scrollTop
   pages.push(page)
   drawDialog()
   if (!$('dialog').open) $('dialog').showModal()
@@ -334,7 +348,7 @@ function drawDialog() {
   const heading = h('h1', { id: 'dialog-title', tabindex: -1 }, title)
   $('dialog').classList.toggle('side', !!side)
   $('dialog').replaceChildren(
-    h('header', {}, pages.length > 1 ? round('arrow-left', 'Back', () => { pages.pop(); drawDialog() }) : h('span'), heading, round('x', 'Close', closeDialog)),
+    h('header', {}, pages.length > 1 ? round('arrow-left', 'Back', () => { pages.pop(); drawDialog(); $('dialog').querySelector('.content').scrollTop = pages.at(-1).top ?? 0 }) : h('span'), heading, round('x', 'Close', closeDialog)),
     h('div', { class: 'content' }, content))
   if ($('dialog').open) heading.focus()
 }
@@ -364,34 +378,88 @@ const settingsPage = () => ({
       item('zap', 'Charging', '', () => openDialog(chargingPage)),
       item('route', 'Routing', '', () => openDialog(routingPage))),
     h('div', { class: 'list' }, item('monitor', 'Appearance', LOOKS.find(([key]) => key === kept.look)?.[1], () => openDialog(lookPage)),
-      item('history', 'Your drives', driveCount ?? '', openDrives)),
+      item('history', 'Your drives', driveCount ?? '', openDrives),
+      item('bookmark', 'Saved places and trips', saved.places.length + saved.trips.length || 'None', () => openDialog(savedPage))),
     h('div', { class: 'list' }, item('info', 'About and data', '', () => openDialog(aboutPage))),
   ],
 })
 const carName = () => cars.find(car => car.id === kept.car)?.name
-/** The choice of the car. The list follows the typing, and the input stays. [then] goes on after the choice. */
-function carPage(then) {
-  const input = h('input', { class: 'box', type: 'search', placeholder: 'Search, for example ID.4', 'aria-label': 'Search a car', autocomplete: 'off' })
-  const list = h('div', { class: 'list' }), found = h('span', { role: 'status' })
-  const choose = async car => {
-    if (car.id !== kept.car) { kept.car = car.id; keep(); numbers = { automatic: true, changedMs: 0 }; await loadNumbers() }
-    pages.pop()
-    if (then) { closeDialog(); then() } else if (pages.length) drawDialog(); else closeDialog()
+/** Small letters without accents, dots and spaces: "ID.4" and "id 4" are the same. */
+const plainText = text => text.toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, '')
+const carTitle = ({ kind, name }) => kind ? `${kind.make} ${kind.model} ${kind.version}`.trim() : name
+const carYears = ({ kind }) => kind && (kind.firstYear === kind.lastYear ? `${kind.firstYear}` : `${kind.firstYear} to ${kind.lastYear}`)
+/** How many letters are wrong, missing, too much, or in the place of their neighbour. The same as in Cars.kt of the app. */
+function mistakes(a, b) {
+  const rows = [...Array(a.length + 1)].map((_, i) => [...Array(b.length + 1)].map((_, j) => i ? j ? 0 : i : j))
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    rows[i][j] = Math.min(rows[i - 1][j] + 1, rows[i][j - 1] + 1, rows[i - 1][j - 1] + (a[i - 1] !== b[j - 1]))
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) rows[i][j] = Math.min(rows[i][j], rows[i - 2][j - 2] + 1)
+  }
+  return rows[a.length][b.length]
+}
+/** The cars with every word of [text], in any order, the best first. When there is none, a small mistake in a word is fine. */
+function findCars(text) {
+  const words = text.split(' ').map(plainText).filter(Boolean).map(word => ({ vw: 'volkswagen', merc: 'mercedes' })[word] ?? word)
+  const all = cars.map(car => {
+    const title = carTitle(car), known = title.split(/[ .-]/).map(plainText).filter(Boolean), whole = plainText(title), battery = car.numbers ? `${Math.round(car.numbers.usableKwh)}kwh` : ''
+    return { car, known, whole, battery, starts: [...known, whole, ...car.kind ? [plainText(car.kind.model)] : []] }
+  })
+  const fits = ({ car: { kind }, whole, battery, starts }, word) => starts.includes(word) ? 0 : starts.some(start => start.startsWith(word)) || word.length > 1 && battery.startsWith(word) ? 1
+    : whole.includes(word) || kind && /^\d{4}$/.test(word) && +word >= kind.firstYear && +word <= kind.lastYear ? 2 : null
+  const almost = (one, word) => fits(one, word) ?? (word.length > 3 && !/\d/.test(word) && one.known.some(known => known.length > 3 && [-1, 0, 1].some(more => mistakes(word, known.slice(0, word.length + more)) <= (word.length < 8 ? 1 : 2))) ? 3 : null)
+  const rated = rate => all.map(one => ({ car: one.car, rates: words.map(word => rate(one, word)) })).filter(({ rates }) => !rates.includes(null))
+    .map(({ car, rates }) => ({ car, sum: rates.reduce((a, b) => a + b, 0) })).sort((a, b) => a.sum - b.sum).map(({ car }) => car)
+  const right = rated(fits)
+  return right.length ? right : rated(almost)
+}
+const MOST_FOUND = 30
+/** Leaves the pages of the car list, however deep the choice was. */
+const leaveCars = () => { while (pages.at(-1)?.cars) pages.pop(); if (pages.length) drawDialog(); else closeDialog() }
+async function chooseCar(id) {
+  if (id === kept.car) return
+  kept.usedCars = [...new Set([id, kept.car, ...kept.usedCars])].filter(Boolean).slice(0, 4)
+  kept.car = id
+  numbers = { automatic: true, changedMs: 0 }
+  keep()
+  await loadNumbers()
+}
+/**
+ * The cars in steps, as in the app: your cars and the makes, then the models of a [make], then the versions of a [model]. The list follows
+ * the typing, and the input stays. [then] goes on after the choice.
+ */
+function carPage(then, make, model) {
+  const input = h('input', { class: 'box', type: 'search', placeholder: 'Model 3, ID.4', 'aria-label': 'Search a car', autocomplete: 'off' })
+  const content = h('div'), found = h('p', { role: 'status', class: 'small muted', style: 'margin: 8px 0' })
+  const list = (...rows) => h('div', { class: 'list' }, rows)
+  const carRow = (car, title) => {
+    const fact = (sign, spoken, text) => h('span', { class: 'row', style: 'gap: 6px' }, icon(sign), h('span', { class: 'sr' }, spoken), text)
+    const row = button('item', car.id, async () => { await chooseCar(car.id); if (then) { closeDialog(); then() } else leaveCars() },
+      h('span', { class: 'grow' }, title, h('span', { class: 'car-facts small muted' }, car.numbers && fact('battery-medium', 'Usable battery', `${Math.round(car.numbers.usableKwh)} kWh`), car.numbers && fact('zap', 'Fastest charging', `${Math.round(car.numbers.dcKw)} kW`), h('span', {}, car.own ? 'Own' : carYears(car)))),
+      car.id === kept.car && icon('check'))
+    row.setAttribute('aria-pressed', car.id === kept.car)
+    return row
+  }
+  // Without accents, or Škoda comes after Zeekr. A group with one car is that car.
+  const groups = (of, by, title, open) => [...of.reduce((all, car) => all.set(by(car), [...all.get(by(car)) ?? [], car]), new Map())].sort(([a], [b]) => plainText(a) < plainText(b) ? -1 : 1).map(([name, some]) => some.length === 1 ? carRow(some[0], title(some[0]))
+    : withLabel(button('item', name, () => openDialog(open(name)), h('span', { class: 'grow' }, name), h('span', { class: 'muted' }, some.length), icon('chevron-right')), `${name}, ${some.length} cars`))
+  const own = () => list(item('plus', 'New own car', '', () => openDialog(ownCarPage(false, !kept.car))))
+  const known = cars.filter(car => car.kind)
+  const steps = () => {
+    if (model) return [list(...known.filter(car => car.kind.make === make && car.kind.model === model)
+      .sort((a, b) => a.kind.version.localeCompare(b.kind.version) || (a.numbers?.usableKwh ?? 0) - (b.numbers?.usableKwh ?? 0) || b.kind.lastYear - a.kind.lastYear).map(car => carRow(car, car.kind.version || model)))]
+    if (make) return [list(...groups(known.filter(car => car.kind.make === make), car => car.kind.model, car => `${car.kind.model} ${car.kind.version}`.trim(), name => carPage(then, make, name)))]
+    const yours = [...new Set([...[kept.car, ...kept.usedCars].map(id => cars.find(car => car.id === id)).filter(Boolean), ...cars.filter(car => car.own)])]
+    return [yours.length > 0 && [h('h2', {}, 'Your cars'), list(...yours.map(car => carRow(car, carTitle(car)))), h('h2', {}, 'Makes')], list(...groups(known, car => car.kind.make, carTitle, name => carPage(then, name))), own()].flat()
   }
   const show = () => {
-    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean), fits = cars.filter(car => words.every(word => car.name.toLowerCase().includes(word)))
-    found.textContent = fits.length ? count(fits.length, 'car') : 'No such car'
-    list.replaceChildren(...fits.map(car => {
-      const row = button('item', car.id, () => choose(car), icon('car'), h('span', { class: 'grow' }, car.name), car.own && h('span', { class: 'muted' }, 'Own'), car.id === kept.car && icon('check'))
-      row.setAttribute('aria-pressed', car.id === kept.car)
-      return row
-    }))
+    const text = input.value.trim(), fits = text ? findCars(text) : []
+    found.textContent = !text ? '' : !fits.length ? 'No such car' : count(fits.length, 'car')
+    content.replaceChildren(...(text ? [fits.length > 0 && list(...fits.slice(0, MOST_FOUND).map(car => carRow(car, carTitle(car)))), fits.length > MOST_FOUND && h('p', { class: 'small muted' }, `${fits.length - MOST_FOUND} more`), own()] : steps()).filter(Boolean))
   }
   input.addEventListener('input', show)
-  show()
-  return () => ({ title: 'Choose your car', side: true, content: [input, note(found, 'Not there? Make an own car: Settings, Vehicle, New own car.'), h('p', { style: 'height: 8px' }), list] })
+  return Object.assign(() => { show(); return { title: [make, model].filter(Boolean).join(' ') || 'Choose your car', side: true, content: [input, found, content] } }, { cars: true })
 }
-const origins = { estimate: 'Estimate', specification: 'From the maker', 'open-ev-data': 'open-ev-data', own: 'Yours' }
+const origins = { estimate: 'Estimate', specification: 'From the maker', 'open-ev-data': 'open-ev-data', rdw: 'Dutch vehicle register', own: 'Yours' }
 const PLUGS = [['TYPE2', 'Type 2'], ['CCS2', 'CCS'], ['CHADEMO', 'CHAdeMO']]
 /** A new own car starts from the chosen car, or [empty]. [change] changes the chosen own car. */
 function ownCarPage(change, empty) {
@@ -418,9 +486,9 @@ function ownCarPage(change, empty) {
   }))
   const after = async id => {
     cars = await api('/vehicles/catalogue')
-    if (id !== kept.car) { kept.car = id; keep(); numbers = { automatic: true, changedMs: 0 }; await loadNumbers() }
+    await chooseCar(id)
     pages.pop()
-    drawDialog()
+    leaveCars()
   }
   const save = async event => {
     event.preventDefault()
@@ -451,7 +519,7 @@ async function openKnown() {
     title: car.name, side: true, content: [
       car.failed ? message({ title: 'The values are missing', text: car.failed }) : note('Estimates can be wrong', 'The consumption gets better with the drives of the app, or set your own number.'),
       h('dl', { class: 'grid' }, car.values.map(({ name, value, origin }) => h('div', {}, h('dt', {}, name), h('dd', {}, value, h('span', { class: 'muted small', style: 'display: block' }, origins[origin] ?? origin))))),
-      car.source && h('p', { class: 'note' }, `Data: ${car.source}. Nobody has checked it for yabrp.`),
+      car.source && h('p', { class: 'note' }, `Data: ${car.source}.${car.source.startsWith('open-ev-data') ? ' Nobody has checked it for yabrp.' : ''}`),
     ],
   }))
 }
@@ -480,6 +548,8 @@ const chargingPage = () => ({
       slider('Plugs at a station', kept.settings.minPlugs, { min: 1, max: 12, text: v => v === 1 ? 'Any number' : `${v} or more` }, set('minPlugs')),
       slider('Charge to at most', kept.settings.maxChargePercent, { min: 50 }, set('maxChargePercent')),
       slider('Extra time per stop', kept.settings.stopOverheadMinutes, { max: 30, unit: ' min' }, set('stopOverheadMinutes'))),
+    subhead('Stations with one plug', 'One plug can be taken or broken, so yabrp counts 3 to 6 minutes more when it chooses. That is a guess, and not in the times of the plan.'),
+    segments('Stations with one plug', [[true, 'Avoid'], [false, 'Allow']], kept.settings.avoidSinglePlug, set('avoidSinglePlug')),
     h('h2', {}, 'Lowest battery on arrival'),
     card(slider('At a charger', kept.settings.minArrivalChargerPercent, { max: 50 }, set('minArrivalChargerPercent')),
       slider('At the destination', kept.settings.minArrivalDestinationPercent, { max: 80 }, set('minArrivalDestinationPercent'))),
@@ -491,16 +561,25 @@ const routingPage = () => ({
     ...weatherCards(),
   ],
 })
-/** The forecast, or weather to try out. */
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const WEATHER = 'Month is the usual temperature of that month along the road, from 30 years of weather, without wind and on dry roads. Own is weather to try out. Both are only for planning this trip: a drive and a new trip use the forecast.'
+/** The forecast, the usual weather of a month, or weather to try out, for this trip. */
 function weatherCards() {
-  const { weather } = kept.settings, change = part => { kept.settings.weather = { ...kept.settings.weather, ...part } }
+  const weather = tripWish()?.weather, month = tripWish()?.month
+  const put = (weather, month) => { tripWeather = weather || month ? { goal: goal(), weather, month } : null }
+  const change = part => put({ ...weather, ...part }, null)
   return [
-    h('h2', {}, 'Weather'),
-    segments('Weather', [[false, 'Forecast'], [true, 'Try my own']], !!weather, own => { kept.settings.weather = own ? { temperatureC: 0, headWindMs: 0, rain: false } : null; setTimeout(drawDialog) }),
+    subhead('Weather on this trip', WEATHER),
+    segments('Weather', [['forecast', 'Forecast'], ['month', 'Month'], ['own', 'Own']], weather ? 'own' : month ? 'month' : 'forecast', how => {
+      put(how === 'own' ? { temperatureC: 0, headWindMs: 0, rain: false } : null, how === 'month' ? new Date().getMonth() + 1 : null)
+      setTimeout(drawDialog)
+    }),
+    // All twelve in sight, one tap each.
+    month && h('div', { style: 'margin-top: 8px' }, withClass(segments('Month', MONTHS.map((name, i) => [i + 1, name]), month, value => put(null, value)), 'months')),
     weather && h('div', { style: 'margin-top: 12px' }, card(
       slider('Temperature', weather.temperatureC, { min: -30, max: 40, text: v => `${v} °C` }, temperatureC => change({ temperatureC })),
       slider('Wind', weather.headWindMs, { min: -20, max: 20, text: v => v ? `${Math.abs(v)} m/s ${v > 0 ? 'against you' : 'behind you'}` : 'None' }, headWindMs => change({ headWindMs })),
-      segments('Road', [[false, 'Dry'], [true, 'Rain']], weather.rain, rain => change({ rain }))), note('For planning only', 'During a drive yabrp uses the forecast.')),
+      segments('Road', [[false, 'Dry'], [true, 'Rain']], weather.rain, rain => change({ rain })))),
   ]
 }
 const excludedPage = () => ({
@@ -526,7 +605,7 @@ const aboutPage = () => ({
     card(h('p', {}, 'yabrp plans trips for electric cars on your own server.'),
       h('p', { class: 'note' }, server ? `Version ${server.version}. Sources: ${server.sources}. ${server.chargers} usable charging stations.` : 'The server does not answer.')),
     card(h('p', { class: 'small' }, 'Place search: Photon by Komoot, © OpenStreetMap contributors. Map: © OpenStreetMap contributors. Icons: Lucide, ISC License.')),
-    h('p', { class: 'note' }, 'Your trip, places, settings and access code stay in this browser.'),
+    h('p', { class: 'note' }, 'Your trip, last places, settings and access code stay in this browser. Saved places and trips are on your server.'),
     h('p', { style: 'height: 12px' }),
     button('secondary', 'forget', () => { localStorage.removeItem('yabrp'); localStorage.removeItem('yabrpCode'); location.reload() }, icon('trash-2'), 'Forget them'),
   ],
@@ -654,7 +733,6 @@ const nearCharge = (charger, metres) => h('div', { class: 'row battery' }, h('sp
 function nearChoice(stop, wish, change, redraw) {
   if (!stop.chargersNear?.length) return null
   const put = chargeNear => { change(old => ({ ...old, chargeNear, ...(chargeNear?.chargerId && old.stay == null && !old.leaveAt && { stay: 45 }) })); setTimeout(redraw) }
-  const pressed = (element, on) => { element.setAttribute('aria-pressed', on); return element }
   const used = one => wish.chargeNear ? wish.chargeNear.chargerId === one.charger.id && [undefined, null, one.charger.plug].includes(wish.chargeNear.plug)
     : near(stop) && stop.charger.id === one.charger.id && stop.charger.plug === one.charger.plug
   return [
@@ -777,6 +855,12 @@ function openSpot(lat, lon) {
       kept.trip.at(-1) && [button('primary', 'add this place', () => { closeDialog(); if (view === 'plan') return addAlong(place, alongRoad(lat, lon)); kept.trip.splice(-1, 0, place); keep(); view === 'edit' ? (render(), drawMap()) : go('edit') }, icon('plus'), 'Add to the trip'), h('p', { style: 'height: 8px' })],
       button('secondary', 'go to this place', () => { kept.trip[kept.trip.length - 1] = place; keep(); closeDialog(); go('edit') }, icon('navigation'), 'Go here'), h('p', { style: 'height: 8px' }),
       button('secondary', 'chargers near this place', () => openChargers('Chargers nearby', encode([[lat, lon]]), 10000, one => { kept.trip.splice(kept.trip.at(-1) ? -1 : kept.trip.length - 1, kept.trip.at(-1) ? 0 : 1, asPlace(one)); keep(); go('edit') }, 0), icon('zap'), 'Chargers nearby'),
+      h('h2', {}, 'Save as'),
+      h('div', { class: 'chips' }, ['Home', 'Work', cut(shortName(place.label), 60)].map((name, i) => {
+        const on = saved.places.some(one => one.name === name && one.value.lat === lat && one.value.lon === lon)
+        return pressed(button('chip', `save as ${i < 2 ? name : 'bookmark'}`, () => changeSaved('places', name, on ? null : place), icon(savedIcon(i < 2 ? name : '')), i < 2 ? name : 'Bookmark'), on)
+      })),
+      notSaved && message(notSaved),
     ],
   })
   openDialog(page)
@@ -914,6 +998,50 @@ async function openLinks() {
   })
 }
 
+// ---- Home, Work, bookmarks and trips, on the server, so that every browser has them
+
+let saved = { places: [], trips: [] }
+const loadSaved = () => api('/saved').then(found => { saved = found }).catch(() => { /* the page works without them */ })
+const savedIcon = name => ({ Home: 'house', Work: 'briefcase' })[name] ?? 'bookmark'
+const cut = (text, most) => text.length > most ? `${text.slice(0, most - 1)}…` : text
+/** At most 60 characters, as the server allows. */
+const tripName = () => `${cut(shortName(kept.trip[0].label), 28)} to ${cut(shortName(kept.trip.at(-1).label), 28)}`
+/** Why the last save failed, shown where it was tapped. */
+let notSaved = null
+/** This trip as it is now. Another one of the same name is replaced by Save. */
+const tripSaved = () => saved.trips.some(one => one.name === tripName() && JSON.stringify(one.value) === JSON.stringify(kept.trip))
+/** Keeps [value] under [name], or forgets it without one. */
+async function changeSaved(kind, name, value) {
+  try {
+    await (value ? api(`/saved/${kind}`, { name, value }, undefined, 'PUT') : api(`/saved/${kind}?name=${encodeURIComponent(name)}`, undefined, undefined, 'DELETE'))
+    notSaved = null
+  } catch (error) { notSaved = { title: value ? 'Not saved' : 'Not forgotten', text: error.message } }
+  await loadSaved()
+  $('dialog').open ? drawDialog() : render(true)
+  // On a phone the message is below the low sheet.
+  if (notSaved && !$('dialog').open && phone.matches) sheet.set(true)
+}
+/** A position from Google goes after 29 days. Then the user searches for it again. */
+function goSaved(place) {
+  if (place.lat == null) return go('search', kept.trip.length - 1)
+  kept.trip[kept.trip.length - 1] = place
+  keep()
+  go('edit')
+}
+function openTrip(places) {
+  kept.trip = places.map(place => place?.lat == null ? null : place)
+  keep()
+  go('edit')
+}
+const savedRow = (name, text, open, forget) => h('div', { class: 'saved-row' }, item(name, text, '', open), round('trash-2', `Forget ${text}`, forget))
+const savedPage = () => ({
+  title: 'Saved', side: true, content: saved.places.length || saved.trips.length ? [
+    notSaved && message(notSaved),
+    saved.trips.length > 0 && [h('h2', {}, 'Trips'), h('div', { class: 'list' }, saved.trips.map(({ name, value }) => savedRow('route', name, () => { closeDialog(); openTrip(value) }, () => changeSaved('trips', name))))],
+    saved.places.length > 0 && [h('h2', {}, 'Places'), h('div', { class: 'list' }, saved.places.map(({ name, value }) => savedRow(savedIcon(name), name, () => { closeDialog(); goSaved(value) }, () => changeSaved('places', name))))],
+  ] : [note('None yet', 'Press long on the map, or click it with the right button, to save a place. Tap Save under a plan to save the trip. Your server keeps them for every browser.')],
+})
+
 // ---- The panel, one function per view
 
 const batterySlider = label => slider(label, kept.battery, {}, value => { kept.battery = value }, icon('battery-medium'))
@@ -930,6 +1058,7 @@ const subhead = (title, more) => h('div', { class: 'row subhead' }, h('h2', { cl
 /** A few words, and the explanation behind an info button. */
 const note = (text, more) => h('div', { class: 'row note' }, h('span', { class: 'grow' }, text), info(more))
 const withLabel = (element, label) => { element.setAttribute('aria-label', label); return element }
+const withClass = (element, name) => { element.classList.add(name); return element }
 const optionsButton = () => round('sliders-horizontal', 'Plan options', () => openDialog(optionsPage))
 const heading = text => h('h1', { tabindex: -1 }, text)
 const vehicleCard = () => card(
@@ -957,7 +1086,11 @@ const views = {
     return {
       wide: true,
       head: [button('field', 'where', () => go('search', kept.trip.length - 1), h('span', { class: 'mark', 'aria-hidden': 'true' }, markIcon()), 'Where to?'), optionsButton()],
-      body: [problem && message(problem), vehicleCard(), from && to && button('secondary', 'last trip', () => go('edit'), icon('history'), h('span', { class: 'one-line' }, `${shortName(from.label)} to ${shortName(to.label)}`))],
+      body: [problem && message(problem),
+        (saved.places.length > 0 || saved.trips.length > 0) && h('div', { class: 'chips' },
+          saved.trips.length > 0 && button('chip', 'saved trips', () => openDialog(savedPage), icon('route'), 'Saved trips'),
+          saved.places.map(({ name, value }) => button('chip', `saved ${name}`, () => goSaved(value), icon(savedIcon(name)), name))),
+        vehicleCard(), from && to && button('secondary', 'last trip', () => go('edit'), icon('history'), h('span', { class: 'one-line' }, `${shortName(from.label)} to ${shortName(to.label)}`))],
     }
   },
 
@@ -1031,7 +1164,9 @@ const views = {
         h('span', { class: i || plan.status === 'ok' ? 'badge' : 'badge fails' }, i ? tag(one) ?? 'Estimate' : plan.status === 'ok' ? 'Best plan' : 'Does not work')),
       h('div', { class: 'facts' }, fact('car', minutes(one.totals.driveMinutes - ferryMinutes(one)), 'Driving'), ferryMinutes(one) > 0 && fact('ship', minutes(ferryMinutes(one)), 'Ferry'), fact('battery-charging', minutes(one.totals.chargeMinutes), 'Charging'),
         fact('route', km(one.totals.distanceM - sum(ferriesOf(one), ferry => ferry.distanceM)), 'Distance'), fact('plug-zap', count(one.stops.filter(stop => stop.charger).length, 'charge stop'), ''),
-        one.totals.energyWh > 0 && fact('zap', `${Math.round(one.totals.energyWh / 1000)} kWh`, 'Energy')))
+        one.totals.energyWh > 0 && fact('zap', `${Math.round(one.totals.energyWh / 1000)} kWh`, 'Energy')),
+      // Brighter than the numbers above, because they are not those of a drive today.
+      triedWeather() && h('div', { class: 'row tried' }, icon('cloud-sun'), h('span', { class: 'hidden' }, 'Weather'), triedWeather()))
       if (i !== picked) box.classList.add('phone')
       return box
     }))
@@ -1058,7 +1193,9 @@ const views = {
           h('span', { class: 'grow' }, `Max ${plan.slower.maxSpeedKmh} km/h, ${minutes(plan.slower.savedMinutes)} faster`, h('span', { class: 'muted small', style: 'display: block' }, `${minutes(plan.slower.totalMinutes)} · ${count(plan.slower.chargeStops, 'charge stop')}`)), icon('chevron-right'))),
         !changed() && tripKmh() && h('div', { class: 'list', style: 'margin-top: 12px' }, button('item', 'no limit', () => { tripSpeed = null; planAgain() }, icon('turtle'),
           h('span', { class: 'grow' }, `Max ${tripKmh()} km/h on this trip`), icon('x'))),
-        h('div', { class: 'chips', style: 'margin-top: 12px' }, button('chip', 'chargers along', openAlong, 'Chargers on the way'), button('chip', 'share', () => openDialog(sharePage), 'Share')),
+        h('div', { class: 'chips', style: 'margin-top: 12px' }, button('chip', 'chargers along', openAlong, 'Chargers on the way'), button('chip', 'share', () => openDialog(sharePage), 'Share'),
+          pressed(button('chip', 'save trip', () => changeSaved('trips', tripName(), tripSaved() ? null : kept.trip), icon('bookmark'), 'Save'), tripSaved())),
+        notSaved && message(notSaved),
         plan.status !== 'ok' && message({ title: 'This trip does not work', text: plan.reason + '.' }),
         note && message({ info: true, text: note + '.' }),
         picked > 0 ? guessed(plans[picked], picked) && message({ info: true, text: '~ Estimate\nThe dotted line is the road of the best plan.' })
@@ -1542,6 +1679,7 @@ function loadingText(loading) {
 }
 
 async function plan() {
+  notSaved = null
   const missing = kept.trip.findIndex(place => !place)
   if (missing >= 0) return go('search', missing)
   if (!kept.car) return openDialog(carPage(plan))

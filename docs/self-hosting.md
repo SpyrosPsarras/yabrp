@@ -148,6 +148,7 @@ You need none. Settings go into the file `.env` next to `compose.yaml`, one on e
 | `YABRP_NOBIL_KEY`, `YABRP_OCM_KEY` | Better charger data, see below |
 | `YABRP_FREE_PLUGS=off` | Asks nobody which plugs are free. Without it, yabrp asks the open national feeds of the Netherlands, France, Finland and Lithuania, for the whole country and only when a plan goes there |
 | `YABRP_AMENITIES=1` | Food, toilets, shops and playgrounds near chargers, see below |
+| `YABRP_SPEED_CAMERAS=1` | Fixed speed cameras in plans, for drivers who turn them on in the app. Only in Norway and Sweden, see [speed-cameras.md](speed-cameras.md). Needs `YABRP_AMENITIES=1` |
 | `YABRP_CHARGER_COUNTRIES` | Countries to load at the start and not with the first trip, for example `NO,SE` |
 | `YABRP_OSRM_URL`, `YABRP_PHOTON_URL` | Your own road server and place search, see below |
 | `YABRP_GOOGLE_SERVER_KEY` | Roads with traffic, heights and place search from Google, instead of the free services. Google wants a billing account. Then plans do not survive a restart, because Google does not allow storing its data |

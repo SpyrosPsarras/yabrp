@@ -11,10 +11,12 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -112,6 +114,11 @@ private val STAY_STOPS = listOf(
 private val STAY = GOOD.copy(stops = STAY_STOPS, totals = PlanTotals(489_000.0, 370.0, 21.0, 446.4), polyline = encode(road(STAY_STOPS)), battery = battery(STAY_STOPS), alternatives = emptyList())
 private val HINT = STAY.copy(stops = STAY_STOPS.mapIndexed { i, it -> if (i == 1) it.copy(charger = null, walkM = null, stayMinutes = null, chargeMinutes = 0.0, waitMinutes = 0.0, departurePercent = 28.0) else it })
 
+/** A place to eat beside the first charger, and the trip after a tap on it. */
+private val FOOD = Amenity("food", 120, "Exampletown Kafé", 60.631, 11.271)
+private val EAT = GOOD.copy(stops = NORTH.mapIndexed { i, it -> if (i == 1) it.copy(charger = it.charger!!.copy(near = listOf(FOOD, Amenity("toilets", 120)))) else it })
+private val EATEN = GOOD.copy(stops = NORTH.mapIndexed { i, it -> if (i == 1) it.copy(kind = StopKind.STOP, name = "Exampletown Kafé", walkM = 120, stayMinutes = 45.0, waitMinutes = 24.0) else it })
+
 private val BAD = GOOD.copy(status = PlanStatus.INVALID, reason = "No charger within range between km 244 and 489", alternatives = emptyList(),
     stops = NORTH.take(3) + NORTH.last().copy(distanceM = 245_000.0, driveMinutes = 205.0, arrivalPercent = -20.0, validStep = false))
 
@@ -131,10 +138,11 @@ class ScreensTest {
     private var plan = GOOD
     private var name = "390"
     private var code = 200
+    private var cameras = ""
     private val server = TinyServer { asked ->
         when {
             code != 200 -> code to """{"code":"UNAUTHORIZED","message":"x"}"""
-            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000}"""
+            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000,"api":10$cameras}"""
             "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
             "/search" in asked.line && "hamar" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
             "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
@@ -188,12 +196,12 @@ class ScreensTest {
         app.runOnUiThread { model.setLook(look) }
         picture("01-setup")
         app.onAllNodesWithText("Server address")[0].performTextInput(server.url)
-        text("Connect").performClick()
+        tap("Connect")
         text(LOCATION_ASK).assertIsDisplayed()
         text(if (location) "Allow" else "No").performClick()
-        text("Volkswagen e-Golf 2019").assertIsDisplayed()
+        text("Volkswagen e-Golf").assertIsDisplayed()
         picture("02-car")
-        text("Volkswagen e-Golf 2019").performClick()
+        text("Volkswagen e-Golf").performClick()
         app.runOnUiThread { model.setBattery(90) }
         text("Where to?").assertIsDisplayed()
         picture("03-home")
@@ -329,7 +337,7 @@ class ScreensTest {
         app.onAllNodesWithText("Server address")[0].performTextInput(server.url)
         tap("Connect")
         tap("Allow")
-        tap("Volkswagen e-Golf 2019")
+        tap("Volkswagen e-Golf")
         val old = System.currentTimeMillis() - 6 * 60_000
         val cases = listOf(
             { model.setBattery(72); model.carBattery(CarBattery(16.0, live = false, atMs = old)) },
@@ -511,6 +519,114 @@ class ScreensTest {
         assertEquals(true, model.state.value.location)
         picture("51-location-settings")
     }
+
+    /** The place search opens with the keyboard. Its first two places are above it in landscape, and so are two results. */
+    private fun placesAboveTheKeyboard() {
+        toPlan(Look.DARK)
+        button("Back to the trip").performClick()
+        app.runOnUiThread { model.openSearch(1) }
+        app.waitForIdle()
+        app.activity.keyboard(202)
+        app.waitForIdle()
+        fun above(text: String) = app.onAllNodesWithText(text)[0].assertIsDisplayed().getUnclippedBoundsInRoot().let { assertTrue("$text $it", it.top.value >= 24 && it.bottom.value <= 360 - 202) }
+        above("Current position")
+        above(model.state.value.recent.first().label)
+        picture("81-places")
+        search("trondheim", "Trondheim S")
+        above("Trondheim")
+        above("Trondheim S")
+        picture("82-results")
+        app.activity.keyboard(0)
+        button("Close the search").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi")
+    fun `two places are above the keyboard in landscape`() { name = "keyboard-800x360"; placesAboveTheKeyboard() }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi", fontScale = 2f)
+    fun `two places are above the keyboard in landscape with the largest text`() { name = "keyboard-800x360-largest"; placesAboveTheKeyboard() }
+
+    @Test
+    fun `a station with one plug can be like any other`() {
+        name = "390-dark"
+        toPlan(Look.DARK)
+        button("Settings").performClick()
+        tap("Charging")
+        text("Stations with one plug").performScrollTo().assertIsDisplayed()
+        tap("Allow")
+        assertFalse(model.state.value.wishes.avoidSinglePlug)
+        picture("52-one-plug")
+        tap("Avoid")
+        assertTrue(model.state.value.wishes.avoidSinglePlug)
+    }
+
+    /** Eat here, the weather of a month, the speed cameras and the stations with one plug. */
+    private fun newest(look: Look) {
+        plan = EAT
+        cameras = ""","speedCameras":true"""
+        toPlan(look)
+        open()
+        tap("Mer")
+        picture("70-charger")
+        text("Eat here").performScrollTo()
+        picture("71-eat-here")
+        plan = EATEN
+        tap("Eat here")
+        assertEquals("Exampletown Kafé", model.state.value.stops[1]!!.label)
+        // One tap plans the trip with it.
+        text("Start drive")
+        picture("73-eat-planned")
+        open()
+        picture("74-eat-high")
+        tap("Exampletown Kafé")
+        picture("75-eat-stop")
+        button("Close this stop").performClick()
+        button("Settings").performClick()
+        tap("Routing")
+        tap("Month")
+        assertTrue(model.state.value.wishes.month in 1..12)
+        picture("76-month")
+        text("Speed cameras").performScrollTo()
+        tap("On")
+        assertTrue(model.state.value.speedCameras)
+        picture("77-cameras")
+        button("Close").performClick()
+        plan = EATEN.copy(weatherToTry = true)
+        tap("Plan again")
+        assertTrue(comes { model.state.value.plan?.plan?.weatherToTry == true })
+        text("Use the forecast").assertIsDisplayed()
+        assertTrue("which month", app.onAllNodesWithText(java.time.LocalDate.now().month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH) + " weather").fetchSemanticsNodes().isNotEmpty())
+        picture("79-month-plan")
+        open()
+        picture("80-month-plan-high")
+    }
+
+    /** Pulls the sheet all the way up. In landscape there is a panel, which is open. */
+    private fun open() {
+        fun stand() = app.onAllNodesWithContentDescription("Height of the panel").fetchSemanticsNodes().firstOrNull()?.config?.get(SemanticsProperties.StateDescription)
+        while (stand().let { it != null && it != "high" }) button("Height of the panel").performClick()
+    }
+
+    @Test
+    fun `a server without speed cameras offers no switch for them`() {
+        name = "390-dark"
+        toPlan(Look.DARK)
+        button("Settings").performClick()
+        tap("Routing")
+        text("Off on your server").performScrollTo().assertIsDisplayed()
+        assertTrue(app.onAllNodesWithText("On").fetchSemanticsNodes().isEmpty())
+        picture("78-cameras-off")
+    }
+
+    @Test fun `the newest pages, dark`() { name = "390-dark"; newest(Look.DARK) }
+
+    @Test fun `the newest pages, light`() { name = "390-light"; newest(Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `the newest pages with the largest text`() { name = "360-largest"; newest(Look.DARK) }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `the newest pages in landscape`() { name = "land-640x360"; newest(Look.DARK) }
 
     @Test fun `a drive, dark`() { name = "390-dark"; drive(Look.DARK) }
 

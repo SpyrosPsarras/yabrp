@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import yabrp.android.drive.LOCATION_ASK
+import yabrp.android.drive.driving
 import yabrp.shared.api.ChargerSearch
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.geo.LatLon
@@ -70,6 +71,7 @@ class HomeScreen(carContext: CarContext, private val map: CarMap) : Screen(carCo
 
     init {
         lifecycleScope.launch { model.state.map { listOf(it.connected, it.vehicle, it.plan?.id, it.places, it.trips, it.recent, it.battery) }.distinctUntilChanged().drop(1).collect { invalidate() } }
+        lifecycleScope.launch { carContext.driving.keptTo.drop(1).collect { invalidate() } }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = map.follow(false)
         })
@@ -92,6 +94,8 @@ class HomeScreen(carContext: CarContext, private val map: CarMap) : Screen(carCo
     }
 
     private fun rows(state: AppState): List<CarRow> = buildList {
+        // A drive that Android ended a while ago. Another trip is a No.
+        carContext.driving.keptTo.value?.let { to -> add(CarRow("Go on to ${to.substringBefore(',')}", null, R.drawable.ic_route) { carContext.driving.goOnWithKept(true) }) }
         val plan = state.plan?.plan
         if (plan != null && plan.stops.isNotEmpty()) add(
             CarRow(title(plan) ?: "Your plan", problem(plan)?.first ?: plan.totals?.let { "Planned: ${duration(it.totalMinutes)}, ${kilometres(it.distanceM)}" }, R.drawable.ic_route) { screenManager.push(PlanScreen(carContext, map)) },
@@ -102,7 +106,7 @@ class HomeScreen(carContext: CarContext, private val map: CarMap) : Screen(carCo
         if (state.places["Home"] == null && state.places["Work"] == null) add(
             CarRow("Add Home and Work", "Then a trip there is one tap", R.drawable.ic_house) { screenManager.push(NoteScreen(carContext, "In yabrp on your phone, press long on the map at your home, then tap Home. The same for Work. $LOOK_LATER", "Home and Work")) },
         )
-        state.trips.forEach { trip -> add(CarRow(trip.name, "Saved trip", R.drawable.ic_bookmark) { model.planTrip(trip.stops); screenManager.push(PlanScreen(carContext, map)) }) }
+        state.trips.forEach { trip -> add(CarRow(trip.name, "Saved trip", R.drawable.ic_bookmark) { model.planTrip(trip.stops, early = true); screenManager.push(PlanScreen(carContext, map)) }) }
         state.places.filterKeys { it != "Home" && it != "Work" }.forEach { (name, place) -> add(go(place, name, R.drawable.ic_bookmark)) }
         state.recent.filter { it.lat != null && it !in state.places.values }.forEach { add(go(it, it.label.substringBefore(','), R.drawable.ic_history)) }
     }
@@ -115,7 +119,7 @@ class HomeScreen(carContext: CarContext, private val map: CarMap) : Screen(carCo
 
 /** Plans the way there from here, and shows it. */
 fun Screen.goTo(place: Place, map: CarMap, start: Boolean = false) {
-    carContext.model.planTo(place)
+    carContext.model.planTo(place, early = true)
     screenManager.push(PlanScreen(carContext, map, start = start))
 }
 

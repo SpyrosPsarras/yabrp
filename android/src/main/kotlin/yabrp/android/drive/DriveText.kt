@@ -100,8 +100,7 @@ private const val BACK_M = 3_000.0
 
 /** The next charge stop, on the way there. Null when it is far, and when the car stands there already. */
 fun DriveState.goal(): Goal? {
-    val past = status?.pastChargeStop == true
-    val withinM = if (past) BACK_M else NEAR_M
+    val withinM = if (missed) BACK_M else NEAR_M
     val here = position ?: return null
     val next = ahead.firstOrNull()?.takeIf { chargesAt(it) && it.index == status?.chargeStop } ?: return null
     if (atCharger || arrived || aboard != null) return null
@@ -111,7 +110,7 @@ fun DriveState.goal(): Goal? {
     return Goal(stop, next.index, metres, headingDeg?.let { (Math.toDegrees(atan2(eastM(here, place), northM(here, place))) - it).mod(360.0) })
 }
 
-val DriveState.missed get() = status?.pastChargeStop == true
+val DriveState.missed get() = status?.pastChargeStop == true && !leftBefore
 
 /** "240 m ahead to the right". */
 fun Goal.where(): String {
@@ -173,7 +172,7 @@ fun facts(state: DriveState): Facts {
     val target = stop.departurePercent?.takeIf { stop.chargeMinutes > 0 }
     val planned = percent(stop.arrivalPercent ?: 0.0)
     if (status?.offRoute == true) return Facts(R.drawable.ic_route, battery, batterySource(status, state.typed), "Off the planned road", "", 0.0, "", "", null, false)
-    val icon = if (stop.charger != null) R.drawable.ic_zap else if (stop.kind == StopKind.DESTINATION) R.drawable.ic_flag else R.drawable.ic_map_pin
+    val icon = if (stop.charger != null) R.drawable.ic_zap else if (stop.kind == StopKind.DESTINATION) R.drawable.ic_flag else if (stop.meal) R.drawable.ic_utensils else R.drawable.ic_map_pin
     val seas = state.ferries
     // The sea is not a road to drive.
     val road = max(0.0, (ahead.firstOrNull()?.distanceM ?: stop.distanceM) - (if (status == null) stop.ferries.map { it to 0.0 } else seas).sumOf { (ferry, toPort) -> ferry.distanceM + min(0.0, toPort) })
@@ -200,6 +199,9 @@ fun facts(state: DriveState): Facts {
         "Arrive ${percent(forecast?.arrivalPercent ?: stop.arrivalPercent ?: 0.0)}", "plan $planned", then, false,
     )
 }
+
+/** A plan with a month or typed weather does not start a drive. */
+const val TRY_WEATHER = "This plan has weather to try. Plan it with the forecast."
 
 /** The biggest cause of a change that is worth telling. [forecast] is the text for the weather. */
 fun reason(why: ArrivalChange, forecast: String): String? {

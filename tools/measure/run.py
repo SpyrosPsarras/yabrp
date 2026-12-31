@@ -158,6 +158,12 @@ def setup(run, trip):
             tap("Allow", True, screen)
         elif "Volkswagen e-Golf 2019" in words:
             tap("Volkswagen e-Golf 2019", True, screen)
+        # Newer versions have a search instead of one long list.
+        elif "Volkswagen e-Golf" in words:
+            tap("Volkswagen e-Golf", True, screen)
+        elif "Search a car" in words:
+            tap("Search a car", True, screen)
+            sh("input", "text", "e-golf")
         time.sleep(2)
     else:
         raise RuntimeError("setup did not reach the home screen")

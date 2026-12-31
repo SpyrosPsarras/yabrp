@@ -119,6 +119,16 @@ class LiveDriveTest {
         assertTrue("Plan the trip again" in state.message!!)
     }
 
+    @Test
+    fun `a plan with weather to try starts no drive, and a demo still drives it`() {
+        val plan = roadPlan().let { it.copy(plan = it.plan.copy(weatherToTry = true)) }
+        drive.start(plan)
+        assertFalse(state.running)
+        assertEquals(TRY_WEATHER, state.message)
+        drive.start(plan, demo = true)
+        assertTrue(state.running)
+    }
+
     // More use than planned
 
     @Test
@@ -351,6 +361,10 @@ class LiveDriveTest {
         assertTrue("the warning stays", state.asks)
         assertNull(state.offer)
         assertEquals(NoOffer.NO_CHARGER, state.noOffer)
+        // Only now it may say that there is none.
+        val none = state.copy(offer = null, urgency = Urgency(NO_CHARGER_AHEAD, "None on the road ahead."))
+        assertEquals("No charger in reach. Drive slowly and look for one.", questionText(none))
+        assertEquals("None on the road ahead. It looks for one around you.", questionText(none.copy(seeking = true, noOffer = null)))
         replan = { 200 to json.encodeToString(newPlan(it)) }
         // After each answer without a plan it waits longer, up to 15 minutes (PausesTest).
         var km = 60.0
@@ -519,7 +533,7 @@ class LiveDriveTest {
             val before = server.asked.count { "/replan" in it.line }
             drive.add(at(km, eastKm).let { LiveSample(utc, 80.0, speed = 80.0, lat = it.lat, lon = it.lon) })
             // As Driving does after three positions without a turn of the plan.
-            if (check) drive.reroute(PlanWhy.NO_TURNS)
+            if (check) drive.reroute(PlanWhy.BESIDE_ROAD)
             main.idle()
             if (server.asked.count { "/replan" in it.line } > before) asked += utc
         }

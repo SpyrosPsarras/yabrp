@@ -1,6 +1,7 @@
 package yabrp.server.planner
 
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import yabrp.shared.geo.Spot
@@ -90,6 +91,14 @@ private const val LOW_SPEED_KMH = 80.0
 /** A car on its way may go this low to its first charger, when nothing else is in reach. */
 private const val EMERGENCY_PERCENT = 3.0
 
+/** And this low when the road ahead has nothing at all, to a charger anywhere around the car. */
+private const val LAST_PERCENT = 0.5
+
+/** The search around the car: how far at most, how many true ways it asks for, and how many of those it plans. */
+private const val AROUND_M = 100_000.0
+private const val AROUND_ASKED = 6
+private const val AROUND_PLANNED = 3
+
 /** After the real roads broke the minimum: a bit lower, lower, as low as it may. */
 private val LOWER_STEPS = listOf(1.0, 2.0, 100.0)
 
@@ -106,6 +115,8 @@ class Replan(
     /** For a car beside [road]. */
     val headingDeg: Double? = null,
     val onShip: Boolean = false,
+    /** Whether a charger behind the car or far beside its road counts, when there is no other. */
+    val searchesAround: Boolean = true,
 )
 
 /** [drive] is null when the plan has no checked road. */
@@ -123,20 +134,59 @@ class Planner(
     /** [onValid] gets each valid plan at once, so a caller that stops the planning has the best one so far. */
     suspend fun planned(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, onValid: (Planned) -> Unit = {}): Planned {
         val minimum = request.preferences.minArrivalChargerPercent.let { if (replan == null) it else min(it, EMERGENCY_PERCENT) }
-        if (request.startBatteryPercent < minimum) {
+        if (request.startBatteryPercent < minimum && replan == null) {
             return notFound("Start battery ${percent(request.startBatteryPercent)} is below your minimum ${percent(minimum)}")
         }
         nowhere(request, replan != null)?.let { return notFound(it) }
         val old = replan?.road?.route
         if (replan != null && old != null && replan.aheadM > 0) {
             val ahead = RoadAhead(routes, old, replan.distanceM, replan.aheadM).apply { here = request.stops.first().let { LatLon(it.lat, it.lon) } }
-            return Planner(ahead, elevations, weather, chargers).planned(request, vehicle, Replan(replan.correction, replan.road, replan.distanceM), onValid)
+            return Planner(ahead, elevations, weather, chargers).planned(request, vehicle, Replan(replan.correction, replan.road, replan.distanceM, searchesAround = replan.searchesAround), onValid)
         }
         return try {
-            fastest(request, vehicle, replan, onValid)
+            val ahead = if (request.startBatteryPercent < minimum) notFound("Battery ${percent(request.startBatteryPercent)} is below ${percent(minimum)}") else fastest(request, vehicle, replan, onValid)
+            if (replan?.searchesAround != true || ahead.plan.status != PlanStatus.INVALID && ahead.plan.status != PlanStatus.NOTFOUND) ahead
+            else around(request, vehicle, replan, onValid) ?: Planned(ahead.plan.copy(reason = listOfNotNull(ahead.plan.reason, "No charger is in reach, also around you").joinToString(". ")), ahead.drive)
         } catch (e: SourceException) {
             Planned(Plan(PlanStatus.ERROR, code = e.code, reason = e.message), null)
         }
+    }
+
+    /**
+     * The road ahead has no charger in reach. Then one behind the car counts too, or one far beside the road. The road source says how far
+     * it really is, because on a motorway the way back goes over an exit. The plan with the usual reserve wins, else the one that arrives highest.
+     */
+    private suspend fun around(request: PlanRequest, vehicle: VehicleProfile, replan: Replan, onValid: (Planned) -> Unit): Planned? = coroutineScope {
+        // Better one plug with little power than none.
+        val wishes = request.preferences.copy(minChargerKw = 0.0, minPlugs = 1)
+        val (here, rest) = request.stops.map { LatLon(it.lat, it.lon) }.let { it.first() to it.drop(1) }
+        val options = RouteOptions(request.departure?.toJavaInstant(), wishes.avoidTolls, wishes.avoidHighways, wishes.avoidFerries, headingDeg = replan.headingDeg)
+        // No car drives with less than half of its usual energy for long.
+        val reachM = request.startBatteryPercent / 100 * vehicle.batteryWh / (vehicle.referenceWhPerKm / 2) * 1000
+        val found = chargers.near(listOf(here), min(reachM, AROUND_M)).filter { it.id !in wishes.excludedChargers }
+            .mapNotNull { vehicle.plug(it, 0.0, wishes.plugs) }.sortedWith(compareBy({ it.slow }, { distanceM(here, it.charger.position) })).take(AROUND_ASKED)
+        val byRoad = found.map { one -> async { ask(replan) { routes.route(listOf(here, one.charger.position), options) }?.let { one to it.legs.sumOf { leg -> leg.distanceM } } } }
+            .awaitAll().filterNotNull().filter { (_, metres) -> metres <= reachM }.sortedWith(compareBy({ (one) -> one.slow }, { (_, metres) -> metres }))
+        var best: Planned? = null
+        for ((one) in byRoad.take(AROUND_PLANNED)) {
+            val route = ask(replan) { routes.route(listOf(here, one.charger.position) + rest, options) } ?: continue
+            // The way over the charger is one piece of the trip, so the charger is one of the plan and no stop of the user.
+            val (to, on) = route.legs
+            val whole = RouteLeg(to.distanceM + on.distanceM, to.durationS + on.durationS, to.staticDurationS + on.staticDurationS, to.steps + on.steps)
+            val planned = try {
+                Trip(request.copy(preferences = wishes), vehicle, replan, options, lowest = LAST_PERCENT).plan(Route(route.points, listOf(whole) + route.legs.drop(2))) { true }
+            } catch (_: SourceException) {
+                continue
+            }
+            if (planned.plan.status != PlanStatus.OK) continue
+            fun Planned.arrives() = plan.stops[1].arrivalPercent ?: 0.0
+            if (best == null || planned.arrives() > best.arrives()) {
+                best = planned
+                onValid(planned)
+            }
+            if (planned.arrives() >= wishes.minArrivalChargerPercent) break
+        }
+        best
     }
 
     /** What is wrong with a trip that has two places in a row that are one. A car that replans at a charger may still charge there, also when its driver stays. */
@@ -236,6 +286,8 @@ class Planner(
         roadsDown: Boolean = false,
         /** The same trip at another speed. Its heights, weather and chargers count here too, and it needs no alternatives. */
         private val like: Trip? = null,
+        /** How low the car may arrive at its first charger in need. */
+        private val lowest: Double = EMERGENCY_PERCENT,
     ) {
         private val preferences = request.preferences
         private val consumption = Consumption(vehicle)
@@ -252,6 +304,9 @@ class Planner(
         private lateinit var near: List<Charger>
         private lateinit var forecast: List<Pair<LatLon, Weather>>
         private var weatherIncluded = false
+
+        /** A month or typed weather. A drive needs the forecast. */
+        private var weatherToTry = false
 
         /** Careful weather and careful hills on the same day are less likely than one of them. */
         private val carefulClimb get() = if (weatherIncluded) CAREFUL_CLIMB_M_PER_KM else CAREFUL_CLIMB_WITHOUT_WEATHER_M_PER_KM
@@ -450,8 +505,8 @@ class Planner(
         /** Lets the car arrive [points] lower at its first charger. False when it is at the lowest already. */
         private fun lower(points: Double): Boolean {
             val now = firstMinimum ?: preferences.minArrivalChargerPercent
-            if (now <= EMERGENCY_PERCENT) return false
-            firstMinimum = max(EMERGENCY_PERCENT, now - points)
+            if (now <= lowest) return false
+            firstMinimum = max(lowest, now - points)
             search = search()
             return true
         }
@@ -594,13 +649,21 @@ class Planner(
             if (like != null) {
                 forecast = like.forecast
                 weatherIncluded = like.weatherIncluded
+                weatherToTry = like.weatherToTry
                 weatherNote = like.weatherNote
                 return
             }
             // On the road the real weather counts.
             preferences.weather?.takeIf { replan == null }?.let { wish ->
                 weatherNote = "This plan uses the weather that you typed"
+                weatherToTry = true
                 forecast = listOf(track.points.first() to Weather(wish.temperatureC, wish.headWindMs, Double.NaN, if (wish.rain) 1.0 else 0.0))
+                return
+            }
+            preferences.month?.takeIf { replan == null }?.let { month ->
+                weatherNote = "This plan uses the usual weather of ${Climate.name(month)}"
+                weatherToTry = true
+                forecast = Climate.usual(track, month)
                 return
             }
             val new = ask { weather.along(track, 0, start) { standingS(track, it) } }
@@ -771,6 +834,7 @@ class Planner(
                 battery = battery(visits),
                 alternatives = alternatives.map { PlanAlternative(it.map(::stop), totals(it)) },
                 weatherIncluded = weatherIncluded,
+                weatherToTry = weatherToTry,
                 sources = credits,
                 profile = drive?.profile(::weatherAt),
                 correction = correction,
