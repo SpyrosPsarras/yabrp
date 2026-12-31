@@ -1,5 +1,8 @@
 package yabrp.shared.live
 
+import yabrp.shared.plan.EnergyProfile
+import java.time.Duration
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import yabrp.shared.api.LiveSample
 import yabrp.shared.api.NoticeKind
 import yabrp.shared.plan.Correction
@@ -678,5 +681,16 @@ class TripTrackerTest {
         val car = car(correction = Correction(driving = 1.2, speed = 1.1, trust = 0.9))
         near(1.2, car.driving, 1e-9)
         car.drive(30.0, driving = 1.2, kmh = 99.0) { near(1.2, car.driving, 0.05) }
+    }
+
+    /** A road can end with a step of some centimetres, and then the server gives the pieces 600 m and 0 m. */
+    @Test
+    fun `a piece of the road without metres is no loop without an end`() {
+        fun pieces(vararg metres: Int) = metres.toList().let { m -> m.map { 20 }.let { EnergyProfile(BATTERY_WH, 10.0, m, m, it, it, it, m.map { 0 }, m.map { 5 }, m.map { 0 } + 0) } }
+        for (metres in listOf(intArrayOf(600, 0), intArrayOf(0, 600), intArrayOf(600, 0, 0, 500))) assertTimeoutPreemptively(Duration.ofSeconds(5)) {
+            var sum = 0.0
+            EnergyRoad(pieces(*metres)).walk(0.0, metres.sum().toDouble()) { sum += it.metres }
+            assertEquals(metres.sum().toDouble(), sum, 1e-6)
+        }
     }
 }

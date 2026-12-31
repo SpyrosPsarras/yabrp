@@ -68,7 +68,9 @@ internal class EnergyRoad(profile: EnergyProfile) {
     inline fun walk(fromM: Double, toM: Double, visit: (Part) -> Unit) {
         var at = fromM
         while (at < toM) {
-            val next = along.binarySearch(at).let { if (it >= 0) it + 1 else -it - 1 }
+            var next = along.binarySearch(at).let { if (it >= 0) it + 1 else -it - 1 }
+            // A piece can have 0 m, when a road ends with a very short step.
+            while (next <= along.lastIndex && along[next] <= at) next++
             val end = if (next > along.lastIndex) toM else minOf(along[next], toM)
             visit(between(at, end))
             at = end
