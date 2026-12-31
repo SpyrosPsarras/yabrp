@@ -2206,11 +2206,11 @@ def job_climb_past(w, silent=False):
     position for 13 km of road (a tunnel, a dead GPS), so that the first one after it is 10 km or more from the charger. When the position
     comes back, and 2 km later, the battery on the screen may be at most 2 points above what the plan's road needs from the charger on,
     without the charge. With [silent] nothing comes in the gap, else the old place now and then. Run by hand with the input jobs."""
-    w.parked.point = LONG_START
+    # About 6 km south of the made-up charger at 60.0 N 10.8 E, so that the charge stop comes early on the road to Lillehammer.
+    w.parked.point = (59.95, 10.78)
     w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
     state = {}
-    # Little battery, so that the charge stop comes early on the road.
-    w.step("plan to Lillehammer with a charge stop", plan_step(w, state, shops=False, battery=12, to="Lillehammer"))
+    w.step("plan to Lillehammer with a charge stop", plan_step(w, state, shops=False, battery=20, to="Lillehammer"))
     plan = state["plan"]
     charger = next(s for s in plan["stops"] if s["kind"] == "charger")
     line = decode(plan["polyline"])
