@@ -1230,6 +1230,8 @@ def job_slow(w, validated=True, full=False):
         time.sleep(4)
         after = w.battery_now(dump())
         w.check(after is not None and after >= 38, f"the battery shows {after}% after typing 40%")
+        with player.lock:
+            state["typed_at"] = (after, player.where)
         return f"typed {before}% up to {after}%"
 
     if full:
@@ -1283,9 +1285,57 @@ def job_slow(w, validated=True, full=False):
 
     w.step("back on the road", back, stop_on_fail=False)
     w.line.say("net N0")
-    w.step("drive past the charger beside the road", past_step(w, player, state, charger, "charger", "leg2", low_ok=not full), stop_on_fail=False)
+    # The tracker of 0.9.1 takes the way back to a passed charger and out again at once when it has no battery value
+    # (docs/development.md, known limits). So a drop may be as large as that in the plan, and 1 point more.
+    detour = detour_points(state["plan"], charger)
+    line = decode(state["plan"]["polyline"])
+
+    def good(shown, where):
+        """Not better than the typed battery minus what the plan's road needs since then, without the charge."""
+        if "typed_at" not in state:
+            return True, ""
+        typed, at = state["typed_at"]
+        use = plan_use(state["plan"], line, at, where)
+        return shown <= typed - use + 2, f"the screen shows {shown}%, the typed {typed}% minus the plan's {use:.1f} points since then is {typed - use:.1f}%"
+
+    w.step("drive past the charger beside the road", past_step(w, player, state, charger, "charger", "leg2", low_ok=not full, drop_ok=max(2.0, detour + 1), good=good if full else None), stop_on_fail=False)
     player.stopped = True
     end_drive_step(w)
+
+
+# yabrp counts a charger as skipped when the car is this far on the road out (docs/development.md, Skipped).
+GONE_M = 2_000
+
+
+def detour_points(plan, charger):
+    """The battery points of the way back to [charger] and out again from where it counts as skipped, at the plan's use on the road
+    after it. The tracker of 0.9.1 takes them at once from a car without a battery value that drives past (docs/development.md)."""
+    stops = plan["stops"]
+    i = next(n for n, s in enumerate(stops) if (s["lat"], s["lon"]) == (charger["lat"], charger["lon"]))
+    after = stops[i + 1]
+    per_m = ((charger.get("departurePercent") or 0) - (after.get("arrivalPercent") or 0)) / max(1.0, after["distanceM"])
+    return 2 * GONE_M * max(0.0, per_m)
+
+
+def plan_use(plan, line, a, b):
+    """The battery points that the plan's road needs from place [a] to place [b], without the charges on it."""
+    along = [0.0]
+    for p, q in zip(line, line[1:]):
+        along.append(along[-1] + metres(p, q))
+    def m(place):
+        return along[min(range(len(line)), key=lambda j: metres(line[j], place))]
+    battery = plan["battery"]
+
+    def used(to):
+        down, last = 0.0, None
+        for point in battery:
+            if point["distanceM"] > to:
+                break
+            if last is not None and point["percent"] < last:
+                down += last - point["percent"]
+            last = point["percent"]
+        return down
+    return used(m(b)) - used(m(a))
 
 
 def no_way_back(w, state, charger, since):
@@ -1303,10 +1353,11 @@ def no_way_back(w, state, charger, since):
 BACK_WORDS = ("turn back", "Way back", "You passed the charger")
 
 
-def past_step(w, player, state, charger, at, after, from_m=2_200, low_ok=False):
+def past_step(w, player, state, charger, at, after, from_m=2_200, low_ok=False, drop_ok=2.0, good=None):
     """The car passes [charger] at [at] and drives on to [after]. The battery may not jump down. Within 2 km of the charger the app may
     look for it (docs/development.md, Skipped), so from [from_m] on no new plan and no text may lead back to it. With [low_ok] a low
-    battery may lead back, when no other charger is in reach, but then the screen must say that the battery is low."""
+    battery may lead back, when no other charger is in reach, but then the screen must say that the battery is low. [drop_ok] is the
+    largest drop between two looks; [good] says whether the last battery and place are not better than the plan allows."""
     def past():
         player.wait(at)
         shown, said, since, far_at, low = [], set(), None, None, None
@@ -1330,14 +1381,19 @@ def past_step(w, player, state, charger, at, after, from_m=2_200, low_ok=False):
                     break
             time.sleep(3)
         drops = [a - b for a, b in zip(shown, shown[1:])]
-        w.check(not drops or max(drops) <= 2, f"the battery jumped down by {max(drops, default=0)} points: {shown}")
+        w.check(not drops or max(drops) <= drop_ok, f"the battery jumped down by {max(drops, default=0)} points, at most {drop_ok:.1f} allowed: {shown}")
+        if good and shown:
+            with player.lock:
+                where = player.where
+            ok, why = good(shown[-1], where)
+            w.check(ok, why)
         if since is None:
             raise Failed(f"the car never got {from_m} m away from {charger['name']}")
         new, back = no_way_back(w, state, charger, since)
         if not (low_ok and low):
             w.check(not back, f"{len(back)} of {len(new)} new plan(s) from {from_m} m after {charger['name']} on lead back to it ({', '.join(back)})" + ("" if low_ok else ", with enough battery"))
             w.check(not said, f"from {from_m} m after the charger on the screen leads back: {', '.join(sorted(said))}" + (", and no low battery is said" if low_ok else ""))
-        return f"battery {shown[0] if shown else None}% to {shown[-1] if shown else None}%, largest drop {max(drops, default=0)}; from {from_m} m on {len(new)} new plan(s), {len(back)} back to {charger['name']}" + (f", the screen says why: {low}" if back and low else "")
+        return f"battery {shown[0] if shown else None}% to {shown[-1] if shown else None}%, largest drop {max(drops, default=0)} of {drop_ok:.1f} allowed; from {from_m} m on {len(new)} new plan(s), {len(back)} back to {charger['name']}" + (f", the screen says why: {low}" if back and low else "")
     return past
 
 

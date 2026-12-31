@@ -96,7 +96,7 @@ class CatalogueTest {
     fun `battery, range and consumption of an older car fit together, its plug is right, and every number has a link or is a guess`() {
         val older = Json.parseToJsonElement(java.io.File("../tools/cars/older.json").readText()).jsonArray.map { it.jsonObject }
         val shipped = catalogue.filter { "documents of the maker" in it.source.orEmpty() }
-        assertTrue(older.size >= 27)
+        assertTrue(older.size >= 30)
         assertTrue(listOf("volkswagen-e-up-2020", "bmw-i3-120-ah-2018", "bmw-i3s-120-ah-2018").all { id -> catalogue.single { it.id == id }.name.contains("with CCS") })
         assertEquals(older.size, shipped.size)
         for (one in older) {
@@ -117,6 +117,19 @@ class CatalogueTest {
                 assertTrue(link == null || link.startsWith("https://") && listOf("ev-database", "abetterrouteplanner", "wikipedia").none { it in link }, "$link")
             }
         }
+    }
+
+    @Test
+    fun `a car with the numbers of another version is not taken from open-ev-data`() {
+        // The 48 kWh of the dataset are those of the Q4 35.
+        for (id in listOf("audi-q4-e-tron-40-2023", "audi-q4-e-tron-sportback-48-kwh-2023")) {
+            val car = catalogue.single { it.id == id }
+            assertEquals(76.6, car.usableKwh)
+            assertEquals(ValueOrigin.SPECIFICATION, car.origins["usableKwh"])
+        }
+        // 365 km with 60 kWh, and 850 km.
+        assertTrue(catalogue.none { it.id == "mercedes-benz-eqv-2023" || it.id.startsWith("zeekr-001-140") })
+        assertTrue(catalogue.any { it.id == "mercedes-benz-eqv-long-range-2023" })
     }
 
     @Test

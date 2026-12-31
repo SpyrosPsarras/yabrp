@@ -6,7 +6,7 @@ usage: tools/cars/build.py
 It downloads one release, checks its checksum, and keeps the cars that are sold in Europe and whose numbers can be right. For a newer
 release change VERSION and SHA256, run it, and read what it says that it left out.
 
-Cars from before 2023 are not in open-ev-data. They stand in older.json, typed by hand from the documents of their makers with a link for each
+Cars from before 2023 are not in open-ev-data, and a few newer ones are wrong there. They stand in older.json, typed by hand from the documents of their makers with a link for each
 number, and with the median weight, WLTP range and WLTP consumption of the cars of that trade name in the Dutch vehicle register RDW. The
 script makes older-cars.json of them.
 """
@@ -48,6 +48,17 @@ POSSIBLE = 100, 250
 
 WRONG = {"Tesla Model Y Long Range AWD": "goes further than the lighter Model 3 with the same battery, so the range is of another test"}
 
+# Cars whose numbers belong to another version, by make, model, trim and whole battery. Checked against the WLTP range and consumption of the
+# registered cars at RDW on 31 December 2026.
+ANOTHER = {
+    ("Audi", "Q4 e-tron", "40", 52.0): "has the battery of the Q4 35, see older.json",
+    ("Mercedes-Benz", "EQV", "Base", 60.0): "has the range of the EQV with 90 kWh",
+    ("Zeekr", "001", "Extended Range", 140.0): "850 km, and no registered one goes further than 620",
+}
+
+# Cars of the last release that are left out on purpose. A plan with one of them says that the server does not know this car.
+GONE = {"mercedes-benz-eqv-2023", "zeekr-001-140-kwh-extended-range-2023", "zeekr-001-140-kwh-extended-range-2024"}
+
 # Weights that the dataset lacks, from the open data of the Dutch vehicle register RDW (CC0), read on 30 December 2026: the median of
 # massa_rijklaar over the cars of this trade name first registered in 2023 to 2025, for the I-Pace since 2018. It is the weight that fits
 # the others here: 1,615 kg for the e-Golf. RDW has one name for the Enyaq with and without the coupé roof.
@@ -75,10 +86,6 @@ def slug(name):
 
 
 def write(file, source, cars):
-    # Saved plans and settings know a car by its ID.
-    lost = {car["id"] for car in json.loads(file.read_text())["cars"]} - {car["id"] for car in cars} if file.exists() else set()
-    if lost:
-        sys.exit(f"These IDs are gone: {sorted(lost)}")
     cars.sort(key=lambda car: car["name"].lower().replace("š", "s"))
     lines = ",\n".join(json.dumps(car, ensure_ascii=False) for car in cars)
     file.write_text(f'{{"source": "{source}", "cars": [\n{lines}\n]}}\n')
@@ -116,7 +123,8 @@ def main():
         mass = mass or weighed
         found = {port["connector"] for port in car["charge_ports"]}
         why = (
-            "not sold in Europe" if not EUROPE & set(car["markets"])
+            "numbers of another version" if (car["make"]["name"], car["model"]["name"], car["trim"]["name"], gross) in ANOTHER
+            else "not sold in Europe" if not EUROPE & set(car["markets"])
             else "also burns fuel" if "phev" in car["unique_code"] or "erev" in car["unique_code"]
             else "never built" if car.get("availability", {}).get("status") == "announced"
             else "no WLTP range" if not wltp
@@ -179,8 +187,12 @@ def main():
             odd.append(f"{car['name']}: twice")
             continue
         result.append(car)
-    write(OUT, f"open-ev-data v{VERSION}, CDLA-Permissive-2.0", result)
     old = older()
+    # Saved plans and settings know a car by its ID.
+    lost = {car["id"] for file in (OUT, OLDER_OUT) if file.exists() for car in json.loads(file.read_text())["cars"]} - {car["id"] for car in result + old} - GONE
+    if lost:
+        sys.exit(f"These IDs are gone: {sorted(lost)}")
+    write(OUT, f"open-ev-data v{VERSION}, CDLA-Permissive-2.0", result)
     both = {car["id"] for car in old} & {car["id"] for car in result}
     if both:
         sys.exit(f"In both files: {sorted(both)}")

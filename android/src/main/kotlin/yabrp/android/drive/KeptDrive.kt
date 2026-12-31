@@ -34,6 +34,8 @@ data class KeptDrive(
     val record: DriveRecord? = null,
     /** The chargers that the car has driven past. */
     val passedChargers: Map<String, PassedChargers.Step> = emptyMap(),
+    /** Those of them that the driver skipped with a tap. */
+    val skippedChargers: Set<String> = emptySet(),
 )
 
 /** The running drive in two files beside the outbox, each written as [replaceWith] does. */
