@@ -357,20 +357,20 @@ fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): S
                 finder.choices.take(12).forEach { network -> Chip(network, network in finder.networks) { model.filter { copy(networks = if (network in networks) networks - network else networks + network) } } }
             }
             val found = finder.shown
-            when {
-                found == null -> if (state.error == null) Note("Looking for chargers")
-                found.isEmpty() -> Note(if (finder.found.isNullOrEmpty()) "None within ${kilometres(finder.withinM)}" else "0 of ${finder.found.size} pass the filters")
-                else -> found.take(MOST_ROWS).forEach {
-                    val label = if (finder.replaces != null) "Use ${it.charger.name} instead" else "Add ${it.charger.name}"
-                    val chosen = it.charger.id == finder.chosen
-                    ChargerCard(it, finder.line.size == 1, label.takeUnless { _ -> finder.excluding }, it.charger.id in state.excluded, { model.toggleExclude(it.charger) }, chosen, { model.chooseFound(it.charger.id.takeUnless { _ -> chosen }) }) { take(it) }
-                }
-            }
-            if ((found?.size ?: 0) > MOST_ROWS) Note("$MOST_ROWS of ${found?.size}", "More power shows fewer.")
+            if (found == null) { if (state.error == null) Note("Looking for chargers") }
+            else if (found.isEmpty()) Note(if (finder.found.isNullOrEmpty()) "None within ${kilometres(finder.withinM)}" else "0 of ${finder.found.size} pass the filters")
         },
+        // The cards below, as on Alternatives: the sheet opens at half height with the pins in sight, and goes lower or higher by a pull.
         body = {
-            val found = finder.found.orEmpty()
-            (found.map { it.charger.attribution }.distinct() + listOfNotNull(NEAR_CREDIT.takeIf { found.any { it.charger.near.isNotEmpty() } })).forEach { Text(it, color = LocalColours.current.muted, style = Type.tiny) }
+            val found = finder.shown.orEmpty()
+            found.take(MOST_ROWS).forEach {
+                val label = if (finder.replaces != null) "Use ${it.charger.name} instead" else "Add ${it.charger.name}"
+                val chosen = it.charger.id == finder.chosen
+                ChargerCard(it, finder.line.size == 1, label.takeUnless { _ -> finder.excluding }, it.charger.id in state.excluded, { model.toggleExclude(it.charger) }, chosen, { model.chooseFound(it.charger.id.takeUnless { _ -> chosen }) }) { take(it) }
+            }
+            if (found.size > MOST_ROWS) Note("$MOST_ROWS of ${found.size}", "More power shows fewer.")
+            val all = finder.found.orEmpty()
+            (all.map { it.charger.attribution }.distinct() + listOfNotNull(NEAR_CREDIT.takeIf { all.any { it.charger.near.isNotEmpty() } })).forEach { Text(it, color = LocalColours.current.muted, style = Type.tiny) }
         },
     )
 }

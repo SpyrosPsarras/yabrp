@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
@@ -169,6 +170,7 @@ class ScreensTest {
     @get:Rule(order = 1) val app = createAndroidComposeRule<MainActivity>()
     private var plan = GOOD
     private var name = "390"
+    private var chargers = NEAR_HAMAR
     private var code = 200
     private var cameras = ""
     private val server = TinyServer { asked ->
@@ -180,7 +182,7 @@ class ScreensTest {
             "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
             "/search" in asked.line && "farv" in asked.body -> 200 to """[{"label":"Farville, Nowhere","lat":60.54,"lon":18.99}]"""
             "/search" in asked.line -> 200 to """[{"label":"Trondheim, Trøndelag, Norway","lat":63.43,"lon":10.4},{"label":"Trondheim S, Norway","lat":63.44,"lon":10.4}]"""
-            "/chargers" in asked.line -> 200 to Json.encodeToString(NEAR_HAMAR)
+            "/chargers" in asked.line -> 200 to Json.encodeToString(chargers)
             else -> 200 to Json.encodeToString(PlanResponse("p${plan.hashCode()}", plan))
         }
     }
@@ -676,6 +678,39 @@ class ScreensTest {
 
     @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2f)
     fun `excluded chargers with the largest text`() { name = "360-largest"; excluded(Look.DARK) }
+
+    /** Many chargers along the road: the list opens at half height with the pins in sight, and a pin brings its card without moving the sheet. */
+    private fun manyChargers(look: Look) {
+        chargers = (1..30).map { n -> yabrp.shared.api.FoundCharger(PlanCharger("many:$n", "Charger $n", "Testnett", VehiclePlug.CCS2, 50.0 + n * 10, "Made up", plugs = 2), 60.0 + n * 0.03, 11.0, n * 3_000.0, 200.0) }
+        toPlan(look)
+        open()
+        tap("Chargers on the way")
+        assertTrue(comes { model.state.value.finder?.shown?.size == 30 })
+        val screen = app.onRoot().fetchSemanticsNode().size.height
+        fun handle() = button("Height of the panel").fetchSemanticsNode()
+        fun mapInSight() = assertTrue("the sheet starts at ${handle().boundsInRoot.top} of $screen", handle().boundsInRoot.top >= screen * 0.35f)
+        assertEquals("middle", handle().config[SemanticsProperties.StateDescription])
+        mapInSight()
+        picture("89-many-chargers")
+        // A pin far down the list brings its card, and the sheet stays.
+        app.runOnUiThread { model.chooseFound("many:25") }
+        assertTrue(comes { app.onAllNodesWithText("Charger 25").fetchSemanticsNodes().any { it.boundsInRoot.top > 0 } })
+        assertEquals("middle", handle().config[SemanticsProperties.StateDescription])
+        mapInSight()
+        picture("90-many-chargers-pin")
+        // A pull takes it up, and lower than half at low.
+        button("Height of the panel").performClick()
+        assertEquals("high", handle().config[SemanticsProperties.StateDescription])
+        button("Height of the panel").performClick()
+        assertEquals("low", handle().config[SemanticsProperties.StateDescription])
+        assertTrue("low is lower than half: ${handle().boundsInRoot.top} of $screen", handle().boundsInRoot.top >= screen * 0.6f)
+        picture("91-many-chargers-low")
+    }
+
+    @Test fun `many chargers leave the map in sight`() { name = "390-dark"; manyChargers(Look.DARK) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2f)
+    fun `many chargers leave the map in sight with the largest text`() { name = "360-largest"; manyChargers(Look.DARK) }
 
     @Test
     fun `a station with one plug can be like any other`() {
