@@ -135,8 +135,8 @@ internal class Search(
      */
     private class Departure(val state: State, val battery: Double, val cost: Double, val time: Double, val chargedTo: Double?, val via: Node? = null)
 
-    private val chargeLevels = (CHARGE_STEP_PERCENT..100 step CHARGE_STEP_PERCENT).map { it.toDouble() }
-        .filter { it < preferences.maxChargePercent } + preferences.maxChargePercent
+    private val grid = (CHARGE_STEP_PERCENT..100 step CHARGE_STEP_PERCENT).map { it.toDouble() }
+    private val chargeLevels = grid.filter { it < preferences.maxChargePercent } + preferences.maxChargePercent
     private val overhead = preferences.stopOverheadMinutes * 60
 
     /** What a stop costs in seconds, without the charging. */
@@ -251,8 +251,10 @@ internal class Search(
     /** Charging near a stop of the user: the best way to leave with each battery %. A charger the user chose replaces the stop. */
     private fun stay(node: Node, stay: StayCharging, arrivals: List<State>): List<Departure> {
         val floor = node.minArrival ?: preferences.minArrivalChargerPercent
+        // The limit of the stop can be above the one of the road, because the time there costs nothing.
+        val levels = node.chargeTo?.let { most -> grid.filter { it < most } + most } ?: chargeLevels
         val charged = arrivals.flatMap { state ->
-            stay.options(node, state.battery, state.time, node.leave(state.time, state.time), floor, chargeLevels)
+            stay.options(node, state.battery, state.time, node.leave(state.time, state.time), floor, levels)
                 .map { Departure(state, it.battery, state.cost + it.left - state.time + it.cost, it.left, it.level, it.twin) }
         }
         val plain = arrivals.filter { state -> !stay.forced || charged.none { it.state === state } }.map { plain(node, it) }

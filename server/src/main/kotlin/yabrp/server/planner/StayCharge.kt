@@ -4,6 +4,7 @@ import yabrp.shared.geo.distanceM
 import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.NearbyCharger
 import yabrp.shared.plan.Preferences
+import yabrp.shared.plan.StayCharge
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehicleProfile
 import kotlin.math.ceil
@@ -32,6 +33,9 @@ private const val BOTHER_S = 60.0
 /** Once the car charges, it may as well charge until the user comes back. Never enough to decide anything else. */
 private const val CREDIT_S_PER_PERCENT = 0.1
 
+/** For a driver who waits: a charger that gives much is worth some steps more. No car charges 1% in so few seconds, so nobody waits longer for it. */
+private const val WAITING_CREDIT_S_PER_PERCENT = 5.0
+
 /** Less is no charge, also for a user who chose the charger. */
 private const val LEAST_PERCENT = 1.0
 
@@ -51,9 +55,10 @@ internal class StayOption(val level: Double, val battery: Double, val left: Doub
 
 /**
  * Charging during a stay at a stop of the user, at a charger a short walk away. [usable] are in the order of design: a short walk,
- * more plugs, a slower charger. [forced] when the user chose one: then the car charges there whenever it can.
+ * more plugs, a slower charger. [forced] when the user chose one or always wants to charge: then the car charges there whenever it can.
+ * With [always] a short stay gets as long as the charge.
  */
-internal class StayCharging(val shown: List<NearCharger>, private var usable: List<NearCharger>, val forced: Boolean, private val batteryWh: Double) {
+internal class StayCharging(val shown: List<NearCharger>, private var usable: List<NearCharger>, val forced: Boolean, private val always: Boolean, private val batteryWh: Double) {
     private val twins = HashMap<NearCharger, Node>()
 
     /** The stop at the charger, with the user's name and wishes. The stay grows by the walk both ways. */
@@ -76,7 +81,10 @@ internal class StayCharging(val shown: List<NearCharger>, private var usable: Li
      * can leave with, at the first charger that gets there. Nothing for a short stay or a battery that is full.
      */
     fun options(place: Node, battery: Double, arrived: Double, left: Double, floor: Double, levels: List<Double>): List<StayOption> {
-        if (left - arrived < STAY_MIN_S - EPSILON && !(forced && arrived < HERE_S)) return emptyList()
+        if (left - arrived < STAY_MIN_S - EPSILON) {
+            if (always) return waiting(place, battery, arrived, floor, levels)
+            if (!(forced && arrived < HERE_S)) return emptyList()
+        }
         class Way(val twin: Node, val near: NearCharger, val atCharger: Double, val back: Double, val top: Double)
         val ways = usable.mapNotNull { near ->
             val atCharger = battery - near.detour.wh / batteryWh * 100
@@ -90,6 +98,23 @@ internal class StayCharging(val shown: List<NearCharger>, private var usable: Li
         return (levels + ways.map { it.top }).distinct().mapNotNull { level ->
             val way = ways.firstOrNull { level >= it.atCharger + LEAST_PERCENT - EPSILON && level <= it.top + EPSILON } ?: return@mapNotNull null
             StayOption(level, level - way.near.detour.wh / batteryWh * 100, way.back, BOTHER_S - CREDIT_S_PER_PERCENT * level, way.twin)
+        }
+    }
+
+    /**
+     * The driver waits for the car, so each level comes from the charger that is done first. It charges for [STAY_MIN_S] at least, or until the
+     * car is full, because he wants a charge and not a sign of one. How much more is worth it the search decides, as at a charger on the road.
+     */
+    private fun waiting(place: Node, battery: Double, arrived: Double, floor: Double, levels: List<Double>): List<StayOption> = usable.flatMap { near ->
+        val atCharger = battery - near.detour.wh / batteryWh * 100
+        if (atCharger < floor - EPSILON || atCharger + LEAST_PERCENT > levels.last() + EPSILON) return@flatMap emptyList()
+        val twin = twin(place, near)
+        val there = arrived + near.detour.seconds
+        val least = minOf(STAY_MIN_S, near.plugged.charging.seconds(atCharger, levels.last()))
+        val first = near.plugged.charging.reach(atCharger, least, levels.last())
+        (levels.filter { it > first } + first).filter { it > atCharger }.map { level ->
+            val left = twin.leave(there, there + near.plugged.charging.seconds(atCharger, level)) + near.detour.seconds
+            StayOption(level, level - near.detour.wh / batteryWh * 100, left, BOTHER_S - WAITING_CREDIT_S_PER_PERCENT * level, twin)
         }
     }
 }
@@ -117,6 +142,7 @@ internal fun VehicleProfile.stayCharging(
     wish: ChargeNear?,
     near: List<Charger>,
     preferences: Preferences,
+    how: StayCharge = preferences.stayCharge,
     detour: (LatLon, Double) -> Detour,
 ): StayCharging? {
     fun Set<String>.has(network: String?) = network != null && any { it.equals(network, ignoreCase = true) }
@@ -133,12 +159,13 @@ internal fun VehicleProfile.stayCharging(
         .toList()
     if (found.isEmpty()) return null
     val usable = when {
-        wish == null -> found
+        wish == null -> if (how == StayCharge.NEVER) emptyList() else found
         wish.chargerId == null -> emptyList()
         else -> found.filter { it.plugged.charger.id == wish.chargerId && (wish.plug == null || it.plugged.plug == wish.plug) }
             .sortedByDescending { it.plugged.powerKw }.take(1)
     }
-    return StayCharging(found.take(SHOWN), usable.take(SHOWN), forced = wish?.chargerId != null && usable.isNotEmpty(), batteryWh)
+    val always = how == StayCharge.ALWAYS && usable.isNotEmpty()
+    return StayCharging(found.take(SHOWN), usable.take(SHOWN), forced = always || wish?.chargerId != null && usable.isNotEmpty(), always, batteryWh)
 }
 
 private val NearCharger.plugs get() = plugged.plugs

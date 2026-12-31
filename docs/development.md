@@ -425,7 +425,7 @@ A replan keeps the time only as a wish (`Plan.arriveBy`) and plans the fastest w
 
 ## Charging during a stay
 
-`StayCharge.kt` in `yabrp.server.planner`. A stop of the user without "charge here" and with a stay can charge at a charger a short walk away, while the user is there. The car drives to the charger, not to the door. The plan stop keeps the name of the place and gets `charger`, `walkM` (straight line), `stayMinutes` and `chargersNear` (up to 6, the best first). `Stop.chargeNear` in the request: null is automatic, `{}` is no, a charger ID (and plug) is that charger, also when the trip needs nothing.
+`StayCharge.kt` in `yabrp.server.planner`. A stop of the user without "charge here" and with a stay can charge at a charger a short walk away, while the user is there. The car drives to the charger, not to the door. The plan stop keeps the name of the place and gets `charger`, `walkM` (straight line), `stayMinutes` and `chargersNear` (up to 6, the best first). `Stop.chargeNear` in the request: null is automatic, `{}` is no, a charger ID (and plug) is that charger, also when the trip needs nothing. `Stop.stayCharge`, or `Preferences.stayCharge` for all stops: `helps` is automatic, `never` is no, and `always` charges whenever a charger is near. A charger in `chargeNear` counts more than both.
 
 | Rule | Number |
 |---|---|
@@ -434,7 +434,9 @@ A replan keeps the time only as a wish (`Plan.arriveBy`) and plans the fastest w
 | Walk | 80 m a minute on ways 1.3 times the straight line, both ways. It adds to the stop, so the user keeps the whole stay at the place |
 | Chargers | the filters of the user, as on the road: plugs, power, plugs at the station, excluded chargers, avoided networks. Only a known power. AC counts, each plug kind of a station counts by itself |
 | Which | the first that reaches the battery % in the time, in this order: walks within 100 m are the same, then more plugs, then the slower one. Free plugs do not count |
-| When | only when it makes the trip faster by more than a minute. Then as much as the stay allows, up to the maximum charge. No overhead per stop |
+| When | with `helps` only when it makes the trip faster by more than a minute, with `always` whenever the battery has room. Then as much as the stay allows, up to the maximum charge. No overhead per stop |
+| Maximum | "Charge to" of the stop (`chargeToPercent`), also above the maximum charge of the road, because the time there costs nothing. Else the maximum charge. Never above it by itself |
+| Always without a stay | also for one under 20 minutes. The driver waits, so the charge is the stay: 20 minutes at least, or until the maximum. The search decides how much more is worth it, and the charger that gives the most in the time wins |
 | The arrival at the charger | must keep the minimum of the stop |
 | Alternatives | charge at the charger of the plan or not at all |
 | Replan | keeps the charger that the plan chose (`stopsAhead` in `Plans.kt`), also while it charges. Without it (`without`), the place stays and another charger may come |

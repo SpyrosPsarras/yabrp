@@ -749,7 +749,7 @@ class Planner(
                 nodes += Node(
                     kind, stop.label, stops[number], to, here, minArrival = stop.minArrivalPercent, chargeTo = stop.chargeToPercent, staySeconds = (stop.stayMinutes ?: 0.0) * 60,
                     leaveSeconds = stop.leaveAt?.let { Duration.between(start, it.toJavaInstant()).toMillis() / 1000.0 } ?: 0.0,
-                    stay = if (kind != StopKind.STOP || stop.chargeHere) null else vehicle.stayCharging(stops[number], stop.chargeNear, near, preferences, ::nearDetour),
+                    stay = if (kind != StopKind.STOP || stop.chargeHere) null else vehicle.stayCharging(stops[number], stop.chargeNear, near, preferences, stop.stayCharge ?: preferences.stayCharge, ::nearDetour),
                 )
                 from = to
             }
@@ -955,7 +955,9 @@ class Planner(
                 ferries = visit.ferries,
                 walkM = node.during?.metres?.roundToInt(),
                 // To the second, because the walk was added in fractions.
-                stayMinutes = ((node.staySeconds - 2 * (node.during?.walkSeconds ?: 0.0)).roundToInt() / 60.0).takeIf { node.kind == StopKind.STOP && it > 0 },
+                stayMinutes = ((node.staySeconds - 2 * (node.during?.walkSeconds ?: 0.0)).roundToInt() / 60.0).takeIf { node.kind == StopKind.STOP && it > 0 }
+                    // Without a stay of the user the charge is the stay.
+                    ?: node.during?.let { (visit.chargeSeconds + visit.waitSeconds) / 60 },
                 chargersNear = node.stay?.shown.orEmpty().map { it.forUser() },
             )
         }
