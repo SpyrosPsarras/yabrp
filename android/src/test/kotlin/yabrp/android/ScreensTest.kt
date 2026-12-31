@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import kotlinx.serialization.json.Json
@@ -168,7 +169,7 @@ class ScreensTest {
             code != 200 -> code to """{"code":"UNAUTHORIZED","message":"x"}"""
             "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000,"api":11$cameras}"""
             "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
-            "/search" in asked.line && "hamar" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
+            "/search" in asked.line && "hama" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
             "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
             "/search" in asked.line -> 200 to """[{"label":"Trondheim, Trøndelag, Norway","lat":63.43,"lon":10.4},{"label":"Trondheim S, Norway","lat":63.44,"lon":10.4}]"""
             "/chargers" in asked.line -> 200 to Json.encodeToString(NEAR_HAMAR)
@@ -327,7 +328,7 @@ class ScreensTest {
         tap("Add stop")
         search("hamar", "Innlandet, Norway · 100 km")
         tap("Hamar")
-        assertEquals(listOf("Oslo", "Stange", "Hamar", "Trondheim"), model.state.value.stops.map { it!!.label })
+        assertEquals(listOf("Oslo", "Stange", "Hamar", "Trondheim S"), model.state.value.stops.map { it!!.label })
         picture("22-extra-stop")
         button("More for the start").performClick()
         picture("23-start-menu")
@@ -848,6 +849,63 @@ class ScreensTest {
         app.onNodeWithContentDescription("Charge here. Mall, Town", substring = true).assertIsDisplayed()
         text("Mall").assertIsDisplayed()
         text("350 m").assertIsDisplayed()
+    }
+
+    /** A drive that stands, with Trondheim and Oslo as the last places of the user. */
+    private fun parkedDrive(look: Look = Look.DARK) {
+        org.robolectric.Shadows.shadowOf(app.activity.application).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS)
+        plan = roadPlan().plan.copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 155.0))
+        toPlan(look)
+        app.runOnUiThread { app.activity.driving.begin(model.state.value.plan!!, app.activity) }
+        for (i in 1..5) moves(i * 0.5)
+        moves(2.6, kmh = 0.0)
+    }
+
+    private fun searches() = server.asked.count { "/search" in it.line }
+    private fun shown(text: String) = app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+
+    @Test
+    fun `while typing the list has only what fits, and the results come by themselves`() {
+        name = "add-stop"
+        parkedDrive()
+        tap("Add stop")
+        assertFalse("the car is there already", shown("Current position"))
+        val before = searches()
+        app.onNode(hasSetTextAction()).performTextInput("ha")
+        app.waitForIdle()
+        assertFalse("a last place that does not fit", shown("Trondheim S") || shown("Oslo"))
+        repeat(200) { app.mainClock.advanceTimeByFrame() }
+        assertEquals("two letters are too few", before, searches())
+        app.onNode(hasSetTextAction()).performTextInput("m")
+        app.onNode(hasSetTextAction()).performTextInput("a")
+        text("Hamar")
+        assertEquals("one call, after the last letter", before + 1, searches())
+        picture("60-typed")
+        // The Search key and the same text again ask nothing.
+        app.onNode(hasSetTextAction()).performImeAction()
+        app.onNode(hasSetTextAction()).performTextInput("r")
+        app.waitForIdle()
+        assertFalse("what was found for another text", shown("Hamar"))
+        text("Hamar")
+        app.onNode(hasSetTextAction()).performTextReplacement("hama")
+        text("Hamar")
+        assertEquals(before + 2, searches())
+    }
+
+    @Test
+    fun `an answer moves no row, because it comes below the places of the user`() {
+        name = "add-stop"
+        parkedDrive()
+        tap("Add stop")
+        app.onNode(hasSetTextAction()).performTextInput("tro")
+        app.waitForIdle()
+        val row = text("Trondheim S").getUnclippedBoundsInRoot()
+        assertTrue("it says what it is", shown("Last place"))
+        // Trondheim S is the last place itself, so it does not come twice.
+        text("Trondheim")
+        assertEquals(row, text("Trondheim S").getUnclippedBoundsInRoot())
+        assertEquals(1, app.onAllNodesWithText("Trondheim S").fetchSemanticsNodes().size)
+        picture("61-last-place-and-results")
     }
 
     @Test

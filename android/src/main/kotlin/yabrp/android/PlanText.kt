@@ -1,5 +1,7 @@
 package yabrp.android
 
+import androidx.annotation.DrawableRes
+import java.text.Normalizer
 import java.time.Month
 import java.time.format.TextStyle
 import yabrp.shared.api.ErrorCode
@@ -155,6 +157,29 @@ fun carLines(stop: PlanStop): List<String> {
 /** The second line of a search result: what it is, where, and how far. */
 fun details(result: SearchResult, away: String?) =
     listOfNotNull(result.kind?.replaceFirstChar { it.uppercase() }, result.label.substringAfter(", ", "").ifEmpty { null }, away).joinToString(" · ").ifEmpty { null }
+
+/** The search waits so long for the next letter, as the web page does, and begins with so many letters. */
+const val TYPING_MS = 700L
+const val LEAST_LETTERS = 3
+
+/** A place that the user had before the search. [sort] says where it comes from, when the name does not. */
+class OwnPlace(val name: String, val sort: String, @DrawableRes val icon: Int, val place: Place)
+
+/** Home, Work, the bookmarks and the last places that fit the [typed] text, all of them without one. A running drive starts where the car is, so it has no current position to choose. */
+fun ownPlaces(state: AppState, typed: String): List<OwnPlace> = (
+    listOfNotNull(OwnPlace(HERE.label, "", R.drawable.ic_my_location, HERE).takeIf { state.searchFrom != Screen.NAVIGATION }) +
+        state.places.map { (name, place) -> OwnPlace(name, if (name == "Home" || name == "Work") "" else "Bookmark", when (name) { "Home" -> R.drawable.ic_house; "Work" -> R.drawable.ic_briefcase; else -> R.drawable.ic_bookmark }, place) } +
+        state.recent.map { OwnPlace(it.label, "Last place", R.drawable.ic_history, it) }
+    ).distinctBy { it.place.label }.filter { fits(typed, "${it.name} ${it.place.label}") }
+
+/** Every typed word begins a word of the [name], whatever the capitals and accents. */
+fun fits(typed: String, name: String) = words(name).let { all -> words(typed).all { word -> all.any { it.startsWith(word) } } }
+
+private fun words(text: String) = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").replace("ø", "o").replace("æ", "ae").split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+
+/** The result is the place [own], which the list has already. */
+fun same(result: SearchResult, own: OwnPlace) = own.place.lat != null && result.label.substringBefore(',').equals(own.place.label.substringBefore(','), ignoreCase = true) &&
+    distanceM(LatLon(result.lat, result.lon), LatLon(own.place.lat, own.place.lon!!)) < 500
 
 fun title(plan: Plan): String? = if (plan.stops.isEmpty()) null else stopLines(plan.stops).let { "${it.first().name} to ${it.last().name}" }
 

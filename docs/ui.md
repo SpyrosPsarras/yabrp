@@ -21,7 +21,7 @@ The sheet of the page has two heights, and the one of the app three. Low shows t
 ## Main flow
 
 1. **Home.** Search field, Plan options, and the car with its battery slider. Home, Work, bookmarks and saved trips are chips, and the last trip is one tap away. A long press on the map saves a place, Save under a plan saves the trip. The page keeps them on the server.
-2. **Search.** The panel grows to full height. Recent places first, then results. One tap chooses.
+2. **Search.** The panel grows to full height. Recent places first, then results. One tap chooses. With typed text only what fits it is in the list.
 3. **Your trip.** One row per place: grip to move it, name, menu. Below: Add stop, Reverse, the car, and the wide Plan button. The map already shows the plain road, pale, with its time and distance without charging. Pull it, and the trip gets a stop there. With Google as the source there is no road before the plan, because each one costs. The menu of the start has the battery when you leave and the departure time. The menu of the destination has Arrival: Any time or Arrive by. Leave at and Arrive by end each other, and the other menu says so. With Arrive by the plan has "Leave 14:20" at its top, or "Leave now · 25 min late".
 4. **Plan.** See below. When a setting changes, Plan again appears at the bottom. ABRP's app does the same: Drive stays at the bottom, also when the list scrolls, and turns into Replan when the plan is old or changed.
 5. **Stop.** Tap a stop in the list or on the map. The map moves to it. The cross goes back. Here you set the battery on arrival, an own charge target, and when to leave, or choose another charger. A charger with a wish becomes a stop of the trip, with a dot. A charger can also be left out of every plan.
@@ -73,7 +73,8 @@ Plan options, for this trip: charge stops (Optimal, Fewer, Fewest), battery at t
 ## Only in the Android app
 
 - **First run.** Server address and token, then the car, without a map. Settings has a row Server to change it.
-- **Search** starts with a tap on Search, not while typing. Google counts every search.
+- **Search** looks up 0.7 s after the last letter, from 3 letters on, as the page does: one call at a time, none twice for the same text. With Google as the source only a tap on Search looks up, because Google counts every search. A call is 0.5 to 1 KB.
+- **The places of the user** that fit the typed text come first, marked Last place or Bookmark, and what is found comes below them. So a late answer never moves a row under the finger.
 - **Map.** OpenStreetMap by default, without a key. The night look is ours (`map-night.json`): nearly black ground, grey roads that get brighter with their size, green road numbers, and nothing brighter than the route. The credit line shows for five seconds and then folds into the (i), as the rules of OpenStreetMap allow.
 - **Map buttons** lie under the sheet, so it covers them when it is high. "Show the whole trip" appears only after the user moved the map.
 - **D: route sketch.** When no map can load, the sketch takes its place: the real shape of the route, the same labels, a grid of latitude and longitude, and a scale. A small note says what it is. It has no roads or place names.

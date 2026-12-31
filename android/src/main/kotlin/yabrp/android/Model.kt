@@ -309,6 +309,9 @@ data class AppState(
         return stops.indices.filter { stops[it]?.charger == null }.getOrNull(nth)
     }
 
+    /** The search looks up while the user types. Not with Google, which counts every search. */
+    val searchesTyping get() = status != null && status.sources != "google"
+
     /** What to ask for the road of the trip on the screen. Null when a place is missing, or when a road costs money. */
     val roadWish: RoadRequest? get() {
         if (status == null || status.sources == "google") return null
@@ -656,21 +659,40 @@ class Model(
 
     fun openForm() = set { copy(screen = Screen.FORM, error = null, notice = null) }
 
-    fun openSearch(index: Int) = set { copy(screen = Screen.SEARCH, searchFrom = screen, searchFor = index, searchText = "", results = null, error = null, notice = null) }
+    /** What this search page found, so that no text goes out twice. */
+    private val answers = mutableMapOf<String, List<SearchResult>>()
+
+    fun openSearch(index: Int) {
+        answers.clear()
+        set { copy(screen = Screen.SEARCH, searchFrom = screen, searchFor = index, searchText = "", results = null, error = null, notice = null) }
+    }
+
+    /** Each change of the search field. What was found for another text goes away at once, or a tap would take it. */
+    fun type(text: String) {
+        val typed = text.trim()
+        if (typed == state.value.searchText) return
+        job?.cancel()
+        set { copy(searchText = typed, results = answers[typed], busy = null, error = null, notice = null) }
+    }
 
     fun search(text: String) {
+        type(text)
         val typed = text.trim()
-        if (typed.isEmpty()) return
-        set { copy(searchText = typed, results = null) }
-        work("Searching") {
+        if (typed.isEmpty() || state.value.run { results != null || busy == SEARCHING }) return
+        work(SEARCHING) {
             val results = client().search(typed)
+            answers[typed] = results
             set { copy(results = results) }
         }
     }
 
-    /** The address text of Google's search may not appear next to a map, so the stop keeps the typed text (design F11). */
+    /**
+     * The address text of Google's search may not appear next to a map, so the stop keeps the typed text (design F11). Other results have
+     * their own name, because the typed text can be only its first letters.
+     */
     fun pick(result: SearchResult) {
-        val place = Place(state.value.searchText.replaceFirstChar { it.uppercase() }, result.lat, result.lon, result.placeId, googleMs = searched())
+        val name = result.label.substringBefore(',').takeIf { result.placeId == null && it.isNotBlank() } ?: state.value.searchText.replaceFirstChar { it.uppercase() }
+        val place = Place(name, result.lat, result.lon, result.placeId, googleMs = searched())
         // Positions come from Google, and may stay for 30 days (design P58).
         val recent = (listOf(SavedPlace(now(), place)) + recent().filter { it.place.label != place.label }).take(6)
         write("recent", recent)
@@ -1296,6 +1318,7 @@ class Model(
 
     private companion object {
         const val TELL_MS = 3_000L
+        const val SEARCHING = "Searching"
         const val SLOW = "A new long trip can take a minute or two."
         const val FAST_KW = 50.0
         const val KEEP_MS = 29 * 86_400_000L

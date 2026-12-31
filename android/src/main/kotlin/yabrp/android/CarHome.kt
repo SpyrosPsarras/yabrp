@@ -24,6 +24,9 @@ import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withStarted
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -152,15 +155,34 @@ class SearchScreen(carContext: CarContext, private val map: CarMap, private var 
     private var found: List<Place>? = null
     private var problem: String? = null
     private var busy = false
+    private var asking: Job? = null
 
     init { if (words.isNotBlank()) look() }
 
+    /** Another text. What was found for the old one goes at once, or a tap would take it. */
+    private fun type(text: String) {
+        if (text == words) return
+        words = text
+        asking?.cancel()
+        val shown = busy || found != null || problem != null
+        found = null
+        problem = null
+        busy = false
+        if (shown) invalidate()
+        if (text.length < LEAST_LETTERS || !carContext.model.state.value.searchesTyping) return
+        asking = lifecycleScope.launch {
+            delay(TYPING_MS)
+            lifecycle.withStarted { look() }
+        }
+    }
+
     private fun look() {
-        if (words.isBlank()) return
+        if (words.isBlank() || busy || found != null) return
         val asked = words
         busy = true
         problem = null
-        lifecycleScope.launch {
+        asking?.cancel()
+        asking = lifecycleScope.launch {
             val all = try {
                 carContext.model.client().search(asked).map(carContext.model::found)
             } catch (e: ServerException) {
@@ -177,7 +199,8 @@ class SearchScreen(carContext: CarContext, private val map: CarMap, private var 
 
     override fun onGetTemplate(): Template {
         val template = SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
-            override fun onSearchSubmitted(searchText: String) { words = searchText.trim(); look() }
+            override fun onSearchTextChanged(searchText: String) = type(searchText.trim())
+            override fun onSearchSubmitted(searchText: String) { type(searchText.trim()); look() }
         }).setHeaderAction(Action.BACK).setShowKeyboardByDefault(words.isBlank()).setSearchHint("A city, address or place").setInitialSearchText(words)
         if (busy) return template.setLoading(true).build()
         val rows = found.orEmpty().take(carContext.rowLimit()).map { place ->

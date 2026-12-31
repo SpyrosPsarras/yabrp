@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +77,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
 import kotlinx.coroutines.delay
 import yabrp.android.drive.BatteryCover
 import yabrp.android.drive.BatteryPill
@@ -457,13 +460,19 @@ private fun searchPage(state: AppState, model: Model, instead: (Place) -> Boolea
             val focus = remember { FocusRequester() }
             val done = closesKeyboard()
             LaunchedEffect(Unit) { if (state.results == null) focus.requestFocus() }
+            // A free search server gets one call when the typing stops, not one for each letter, and none while nobody sees yabrp.
+            val life = LocalLifecycleOwner.current.lifecycle
+            LaunchedEffect(text, state.searchesTyping) {
+                if (!state.searchesTyping || text.trim().length < LEAST_LETTERS) return@LaunchedEffect
+                delay(TYPING_MS)
+                life.withResumed { if (model.state.value.searchText == text.trim()) model.search(text) }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).heightIn(48.dp).background(c.card, RoundedCornerShape(24.dp)).padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     Sign(R.drawable.ic_search, c.muted)
                     BasicTextField(
-                        text, { text = it }, Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = question }, singleLine = true,
+                        text, { text = it; model.type(it) }, Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = question }, singleLine = true,
                         textStyle = Type.text.copy(color = c.text), cursorBrush = SolidColor(c.accent), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        // One search for each tap, because Google counts every search.
                         keyboardActions = KeyboardActions { done(); model.search(text) },
                         decorationBox = { field -> Box { if (text.isEmpty()) Text(question, color = c.muted, style = Type.text); field() } },
                     )
@@ -474,21 +483,26 @@ private fun searchPage(state: AppState, model: Model, instead: (Place) -> Boolea
             }
         },
         summary = {
-            Messages(state, model)
+            // Only a letter changes the rows. The places of the user stay as they are until then, and what comes later goes below them, so
+            // that a tap never lands on another row than the one that the user saw. The keys end a touch on a row that goes away.
+            val own = remember(state.searchText) { ownPlaces(state, state.searchText) }
+            if (own.isNotEmpty()) ListBox(own.map { mine ->
+                { key(mine.place.label) { Item(mine.icon, mine.name, value = mine.sort.takeIf { state.searchText != "" }.orEmpty(), end = null) { if (!instead(mine.place)) model.pick(mine.place) } } }
+            })
             val results = state.results
+            val found = results?.filter { result -> own.none { same(result, it) } }
             when {
-                state.busy != null -> Waiting(state, model)
-                results == null -> {
-                    ListBox((listOf(HERE) + state.places.values + state.recent).distinctBy { it.label }.map { place ->
-                        { Item(if (place == HERE) R.drawable.ic_my_location else if (place in state.places.values) R.drawable.ic_bookmark else R.drawable.ic_history, place.label, end = null) { if (!instead(place)) model.pick(place) } }
-                    })
-                    Note("Google Maps: Share, yabrp", "You can also find the place in Google Maps, tap Share there and choose yabrp.")
+                state.busy != null -> {
+                    Text(state.busy, color = LocalColours.current.muted, style = Type.text)
+                    LinearProgressIndicator(Modifier.fillMaxWidth(), LocalColours.current.accent, LocalColours.current.control)
                 }
+                found == null -> if (state.searchText == "") Note("Google Maps: Share, yabrp", "You can also find the place in Google Maps, tap Share there and choose yabrp.")
                 results.isEmpty() -> Message("Nothing found for \"${state.searchText}\".\nCheck the spelling, or add the city or country.")
-                else -> ListBox(results.map { result ->
-                    { Item(R.drawable.ic_map_pin, result.label.substringBefore(','), second = details(result, away(state, result)), end = R.drawable.ic_info, more = "More about ${result.label.substringBefore(',')}" to { model.openSpot(result) }) { if (!instead(Place(result.label.substringBefore(','), result.lat, result.lon))) model.pick(result) } }
+                found.isNotEmpty() -> ListBox(found.map { result ->
+                    { key(result.label, result.lat, result.lon) { Item(R.drawable.ic_map_pin, result.label.substringBefore(','), second = details(result, away(state, result)), end = R.drawable.ic_info, more = "More about ${result.label.substringBefore(',')}" to { model.openSpot(result) }) { if (!instead(Place(result.label.substringBefore(','), result.lat, result.lon))) model.pick(result) } } }
                 })
             }
+            Messages(state, model)
         },
     )
 }

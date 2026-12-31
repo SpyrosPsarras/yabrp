@@ -173,6 +173,20 @@ class PlanTextTest {
     }
 
     @Test
+    fun `a place of the user fits when each typed word begins one of its words`() {
+        val state = AppState(places = mapOf("Home" to Place("Example Road 1, Midtown", 60.0, 10.0), "Cabin" to Place("Høyfjell", 61.0, 10.0)), recent = listOf(Place("Trondheim", 63.43, 10.4), Place("Αθήνα", 37.98, 23.73)))
+        fun names(typed: String) = ownPlaces(state, typed).map { it.name }
+        assertEquals(listOf("Current position", "Home", "Cabin", "Trondheim", "Αθήνα"), names(""))
+        assertEquals(emptyList<String>(), names("oslo"))
+        assertEquals("the middle of a word is no fit", emptyList<String>(), names("heim"))
+        assertEquals(listOf("Trondheim"), names("TRON"))
+        assertEquals("the address too", listOf("Home"), names("midt exam"))
+        assertEquals(listOf("Cabin"), names("hoyf"))
+        assertEquals(listOf("Αθήνα"), names("αθη"))
+        assertEquals("a drive starts at the car", listOf("Home"), ownPlaces(state.copy(searchFrom = Screen.NAVIGATION), "").map { it.name }.take(1))
+    }
+
+    @Test
     fun `a search result says what sort of place it is`() {
         assertEquals("City · Norway · 12 km", details(SearchResult("Trondheim, Norway", 63.4, 10.4, kind = "city"), "12 km"))
         assertEquals("Norway", details(SearchResult("Trondheim, Norway", 63.4, 10.4), null))
