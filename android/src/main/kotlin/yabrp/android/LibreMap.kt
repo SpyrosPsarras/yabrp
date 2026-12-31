@@ -563,13 +563,15 @@ class LibreMap(private val context: Context, private val density: Float, private
         if (!scene.driving || near.size < 2 || !nearAgain(now - nearDrawnAt, nearFrom, at)) return
         nearDrawnAt = now
         nearFrom = at
-        val (head, ahead) = cut.step(if (scene.estimate) emptyList() else near.under(at, car?.let { LatLon(it.lat, it.lon) } ?: at, anywhere = rushes))
+        // Once for both: the line from the arrow and the road that is left.
+        val on = near.from(at, anywhere = rushes)
+        val (head, ahead) = cut.step(if (scene.estimate) emptyList() else near.under(at, car?.let { LatLon(it.lat, it.lon) } ?: at, anywhere = rushes, on = on))
         // Both in the same frame, so that no piece is missing between them.
         if (ahead != null) source("ahead")?.setGeoJson(lines(listOf(ahead)))
         source("near")?.setGeoJson(lines(listOf(head)))
         // The next scene can be far away, so the line gets shorter here. Only what is next to the car counts, or a car park would cut it at a later corner.
         // A fast demo is some hundred metres further than the last position.
-        near = near.from(at, anywhere = rushes) ?: near
+        near = on ?: near
         if (scene.turn.size > 1) source("turn")?.setGeoJson(lines(listOf(scene.turn.from(at, anywhere = false) ?: scene.turn)))
     }
 
@@ -837,8 +839,7 @@ internal fun List<Pair<Double, Double>>.from(car: LatLon, anywhere: Boolean = tr
  * The road under the [drawn] car. It glides to its [newest] place, where this road begins, so until then it is behind the first point.
  * The nearest piece can then be a much later one, around the corner of a car park.
  */
-internal fun List<Pair<Double, Double>>.under(drawn: LatLon, newest: LatLon, anywhere: Boolean = false): List<Pair<Double, Double>> {
-    val on = from(drawn, anywhere)
+internal fun List<Pair<Double, Double>>.under(drawn: LatLon, newest: LatLon, anywhere: Boolean = false, on: List<Pair<Double, Double>>? = from(drawn, anywhere)): List<Pair<Double, Double>> {
     // On the road the line begins exactly at the arrow, also when the arrow is a few metres beside the line or cuts a corner.
     if (on != null && on.first() != first() && distanceM(drawn, LatLon(on.first().first, on.first().second)) in 0.5..ON_LINE_M) return listOf(drawn.lat to drawn.lon) + on
     val rest = on ?: this
