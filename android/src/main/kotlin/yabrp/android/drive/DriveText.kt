@@ -100,8 +100,7 @@ private const val BACK_M = 3_000.0
 
 /** The next charge stop, on the way there. Null when it is far, and when the car stands there already. */
 fun DriveState.goal(): Goal? {
-    val past = status?.pastChargeStop == true
-    val withinM = if (past) BACK_M else NEAR_M
+    val withinM = if (missed) BACK_M else NEAR_M
     val here = position ?: return null
     val next = ahead.firstOrNull()?.takeIf { chargesAt(it) && it.index == status?.chargeStop } ?: return null
     if (atCharger || arrived || aboard != null) return null
@@ -111,7 +110,7 @@ fun DriveState.goal(): Goal? {
     return Goal(stop, next.index, metres, headingDeg?.let { (Math.toDegrees(atan2(eastM(here, place), northM(here, place))) - it).mod(360.0) })
 }
 
-val DriveState.missed get() = status?.pastChargeStop == true
+val DriveState.missed get() = status?.pastChargeStop == true && !leftBefore
 
 /** "240 m ahead to the right". */
 fun Goal.where(): String {

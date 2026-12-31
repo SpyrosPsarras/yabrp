@@ -367,6 +367,11 @@ internal class ChargeStops(private val plan: Plan, private val line: List<LatLon
         }
     }
 
+    /** Nobody asks about the stop that the car has [passed] any more. It stays [SKIPPED]. */
+    fun forgetPassed() {
+        passed = null
+    }
+
     /** The driver goes on without the next stop, or the car is gone. */
     fun skip() {
         visits[open ?: return] = SKIPPED

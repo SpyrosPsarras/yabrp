@@ -1,6 +1,7 @@
 package yabrp.android.drive
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -33,6 +34,7 @@ import yabrp.shared.geo.eastM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.nearest
 import yabrp.shared.geo.northM
+import yabrp.shared.live.PassedChargers
 import yabrp.shared.live.TripTracker
 import yabrp.shared.plan.EnergyProfile
 import yabrp.shared.plan.Plan
@@ -176,6 +178,8 @@ data class DriveState(
     val noOffer: NoOffer? = null,
     /** The next arrival is below the minimum, and the driver took the plan with it. No question, but nobody may forget it. */
     val tookLow: Boolean = false,
+    /** The next charge stop is one that the driver passed and left. The plan has it only because the car needs it. */
+    val leftBefore: Boolean = false,
 ) {
     val running get() = plan != null
 
@@ -234,6 +238,16 @@ class LiveDrive(
 
     /** The dismissed warnings, with the arrival at that moment. */
     private val ignored = mutableMapOf<Triple<NoticeKind, Int?, Double>, Double>()
+
+    /** Over all plans of this drive. */
+    private var passed = PassedChargers()
+    val passedChargers get() = passed.all
+    private var passedNews = false
+
+    /** True once for each charger that the car drives past, for the voice. */
+    fun takePassed() = passedNews.also { passedNews = false }
+
+    private fun chargerAt(stop: Int?) = stop?.let { state.value.plan?.plan?.stops?.getOrNull(it)?.place }
 
     /** The arrivals below the minimum of the plan that the driver took, or that yabrp took and told him, by the place. */
     private val took = mutableMapOf<String, Double>()
@@ -301,6 +315,8 @@ class LiveDrive(
         tookRoadAt = Double.NEGATIVE_INFINITY
         mayHaveCharged = false
         took.clear()
+        passed = PassedChargers(kept?.passedChargers.orEmpty())
+        passedNews = false
         refused = 0
         wake()
         // In a demo the clock of the car runs faster than that of the server.
@@ -386,6 +402,7 @@ class LiveDrive(
                 arrived = arrivedAt != null,
                 unseenCharge = tracker?.unseenCharge,
                 unseenInstead = tracker?.instead == true,
+                leftBefore = chargerAt(status.chargeStop)?.let(passed::isGone) == true,
                 tookLow = it.copy(status = status).ahead.firstOrNull()?.let { next -> it.plan?.plan?.stops?.getOrNull(next.index)?.place in took } == true,
             )
         }
@@ -413,6 +430,7 @@ class LiveDrive(
             refused = 0
             mutable.update { it.copy(noRoad = 0) }
         }
+        if (status.pastChargeStop && chargerAt(status.chargeStop)?.let(passed::tell) == true) passedNews = true
         // Who drives past the charger looks for it, so the road back comes by itself.
         if (status.offRoute || status.pastChargeStop) return reroute(if (status.offRoute) PlanWhy.OFF_ROAD else PlanWhy.PAST_CHARGER)
         if (now.guess) reroute(PlanWhy.GUESS)
@@ -513,7 +531,7 @@ class LiveDrive(
         key?.let { asked[it] = Double.MAX_VALUE }
         mutable.update { it.copy(seeking = true) }
         val before = networks
-        scope.launch {
+        seeking = scope.launch {
             var message: String? = null
             var failed = false
             var none: NoOffer? = null
@@ -571,11 +589,19 @@ class LiveDrive(
      * begins at the car wherever that is, so it would win against every real road.
      */
     fun reroute(why: PlanWhy = PlanWhy.OFF_ROAD) {
-        val old = state.value
-        val plan = old.plan ?: return
-        if (old.status == null || old.position == null || old.rerouting || old.replanning || old.atPort || time < roadPauses.nextAt(ROAD, situation())) return
+        val now = state.value
+        val plan = now.plan ?: return
+        if (now.status == null || now.position == null || now.rerouting || now.replanning || now.atPort || time < roadPauses.nextAt(ROAD, situation())) return
         if (time < failedUntil) return
-        if (time < tookRoadAt + NEXT_ROAD_S && !turned && old.status.let { it.offRoute || old.guess || it.distanceM < FOLLOWED_M }) return
+        if (time < tookRoadAt + NEXT_ROAD_S && !turned && now.status.let { it.offRoute || now.guess || it.distanceM < FOLLOWED_M }) return
+        // He did not take the way back either, so it goes on without that charger.
+        val next = chargerAt(now.status.chargeStop)
+        if (next != null && !passed.leadsTo(next, now.status.chargeStopM ?: 0.0)) {
+            tracker?.goOn()
+            tracker?.let { gone -> mutable.update { it.copy(status = gone.status()) } }
+        }
+        val old = state.value
+        if (old.status == null) return
         mutable.update { it.copy(rerouting = true) }
         val before = networks
         scope.launch {
@@ -605,6 +631,7 @@ class LiveDrive(
             refused = if (response == null) refused + 1 else 0
             refusedAtM = if (response != null && state.value.plan === plan) 0.0 else old.status.distanceM
             if (response != null && state.value.plan === plan) {
+                next?.let(passed::leadsBack)
                 adopt(response)
                 tookRoadAt = time
                 tookHeading = heading
@@ -632,7 +659,29 @@ class LiveDrive(
     /** Back to the charger that the car has passed. It comes as a question, with the time it costs. */
     fun backToCharger() {
         val now = state.value
-        goTo(charger(now.plan ?: return, now.status?.passedChargeStop ?: return))
+        val stop = now.status?.passedChargeStop ?: return
+        chargerAt(stop)?.let(passed::want)
+        goTo(charger(now.plan ?: return, stop))
+        wayBack = seeking.takeIf { state.value.seeking }
+    }
+
+    /** The answer for a question of the driver or a warning that is on its way, and the one for the way back. */
+    private var seeking: Job? = null
+    private var wayBack: Job? = null
+
+    /**
+     * The driver goes on without the charger that the car has passed, for this drive. Only a car that needs it gets a plan with it again. A
+     * way back that is on its way must not come as a question any more.
+     */
+    fun goOnWithout() {
+        if (state.value.seeking && wayBack != null && wayBack === seeking) {
+            seeking?.cancel()
+            mutable.update { it.copy(seeking = false) }
+        }
+        wayBack = null
+        chargerAt(state.value.status?.passedChargeStop)?.let(passed::leave)
+        tracker?.forgetPassed()
+        refresh()
     }
 
     /** Up to where on the line of the plan the turns may go. */

@@ -36,6 +36,7 @@ import yabrp.shared.api.LiveSample
 import yabrp.shared.api.LiveStatus
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.PlanWhy
+import yabrp.shared.api.StopVisit
 import yabrp.shared.api.ReplanRequest
 import yabrp.shared.geo.distanceM
 import yabrp.shared.live.LiveStep
@@ -85,6 +86,9 @@ private const val AT_STOP_M = 200.0
 private const val SAME_PLACE_M = 30.0
 private val LATER = Duration.ofHours(1)
 
+/** Further away than this a charger that the car passed is one like all others, for example on the way home. */
+private const val FORGETS_M = 20_000.0
+
 /** The old rhythm of the phone, also for a forecast that is due while the car is off the route. */
 private const val SOON_LIVE_S = 30
 
@@ -113,11 +117,19 @@ data class PlanTrace(
     val live: List<LiveStep> = emptyList(),
     /** Null when nobody said it, as the page does. */
     val why: PlanWhy? = null,
+    /** Chargers that the car has driven past or left out. The plan has one only when the car needs it. */
+    val passed: List<PassedPlace> = emptyList(),
 )
+
+@Serializable
+data class PassedPlace(val chargerId: String, val lat: Double, val lon: Double)
 
 /** [result] starts with ok, is an error code, or is "stopped" at the time limit. */
 @Serializable
 data class TracedCall(val source: String, val startMs: Long, val durationMs: Long, val result: String)
+
+/** Every arrival has the least that the driver allows. A plan in need goes below it. */
+private val Plan.works get() = status == PlanStatus.OK && stops.all { (it.arrivalPercent ?: 100.0) >= (it.minimumPercent ?: 0.0) - 0.5 }
 
 /** Live samples came for a plan that cannot be followed. */
 class NoLiveTrip(message: String) : Exception(message)
@@ -298,6 +310,7 @@ class Plans(
         val old = saved(id) ?: return null
         val trip = trip(old)
         val now = clock()
+        var passed = emptyList<PassedPlace>()
         val (rest, replan, start) = trip.lock.withLock {
             val tracker = trip.tracker
             tracker.add(LiveSample(now.seconds(), request.batteryPercent, lat = request.lat, lon = request.lon))
@@ -313,14 +326,26 @@ class Plans(
             val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
             val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
             val via = request.via?.let { place(old, it, request.without, driven) }
-            val ahead = stopsAhead(old, driven, request, tracker::hasLeft) { trip.minutesAt(it, now) }
+            val visits = tracker.status().visits
+            val car = LatLon(request.lat, request.lon)
+            passed = (old.trace.passed + old.response.plan.stops.filterIndexed { i, stop -> visits[i] == StopVisit.SKIPPED && stop.charger != null }.map { PassedPlace(it.charger!!.id, it.lat, it.lon) })
+                .distinctBy { it.chargerId }.filter { place ->
+                    val at = LatLon(place.lat, place.lon)
+                    // Who asks for it wants it again. Who does not want it at all has said so in his wishes.
+                    distanceM(at, car) < FORGETS_M && via?.let { distanceM(at, LatLon(it.lat, it.lon)) < SAME_PLACE_M } != true && place.chargerId !in request.without
+                }
+            val ahead = stopsAhead(old, driven, request, { visits[it] == StopVisit.SKIPPED }, tracker::hasLeft) { trip.minutesAt(it, now) }
             // Going there first is that visit, and not one more. A later visit to the same place stays.
             val meant = via?.let { place -> ahead.filter { distanceM(LatLon(it.lat, it.lon), LatLon(place.lat, place.lon)) < SAME_PLACE_M }.let { same -> same.find { it.label == place.label } ?: same.firstOrNull() } }
             Triple(listOf(here) + listOfNotNull(via) + ahead.filterNot { it === meant } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
         }
-        val wishes = old.trace.request.preferences
+        // What the plan before left out only because the car had passed it.
+        val wishes = old.trace.request.preferences.let { it.copy(excludedChargers = it.excludedChargers - old.trace.passed.map(PassedPlace::chargerId).toSet()) }
         val plan = old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + request.without))
-        val response = create(plan, old.vehicle, replan, id, why)
+        fun leavingOut(ids: Set<String>) = plan.copy(preferences = plan.preferences.copy(excludedChargers = plan.preferences.excludedChargers + ids))
+        val without = create(leavingOut(passed.map { it.chargerId }.toSet()), old.vehicle, replan, id, why, passed)
+        // The charger behind the car can be the only one in reach. Then it is right to go back.
+        val response = if (passed.isEmpty() || without.plan.works) without else create(plan, old.vehicle, replan, id, why, passed).takeIf { it.plan.status == PlanStatus.OK } ?: without
         trip.lock.withLock {
             // Only for the log and the trace. The plan is ready, and a fault here must not cost the driver his new road.
             try {
@@ -360,12 +385,14 @@ class Plans(
      * The user's stops between here and the destination. A charger near a stop that the plan chose stays, so the stop does not jump.
      * Of a stay that has begun only the rest is left. [minutesAt] is how long the car has been at a stop of the plan.
      */
-    private fun stopsAhead(old: Saved, drivenM: Double, request: ReplanRequest, hasLeft: (Int) -> Boolean, minutesAt: (Int) -> Double): List<Stop> {
+    private fun stopsAhead(old: Saved, drivenM: Double, request: ReplanRequest, isSkipped: (Int) -> Boolean, hasLeft: (Int) -> Boolean, minutesAt: (Int) -> Double): List<Stop> {
         val stops = old.trace.request.stops
         val along = old.response.plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
         val planned = old.response.plan.stops.zip(along).withIndex().filter { (_, there) -> there.first.kind == StopKind.STOP }
         return stops.subList(1, stops.lastIndex).zip(planned).filter { (_, there) ->
             val (visit, at) = there.value
+            // Never again as a stop that the trip must have.
+            if (isSkipped(there.index)) return@filter false
             // At a charger it may still have to charge. Who drives on is done there, also when nobody knows the battery.
             val charges = visit.charger != null && !hasLeft(there.index) && request.batteryPercent < (visit.departurePercent ?: 0.0) - 5
             // Without the charger near a place, the place stays.
@@ -391,14 +418,14 @@ class Plans(
     }
 
     @OptIn(ExperimentalUuidApi::class)
-    suspend fun create(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, replanOf: String? = null, why: PlanWhy? = null): PlanResponse {
+    suspend fun create(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, replanOf: String? = null, why: PlanWhy? = null, passed: List<PassedPlace> = emptyList()): PlanResponse {
         val landing = if (replan?.onShip == true) null else landing(request, replan?.headingDeg)
-        if (landing == null) return make(request, vehicle, replan, replanOf, why)
+        if (landing == null) return make(request, vehicle, replan, replanOf, why, passed = passed)
         // The car can only go on from the port. The road of the plan before says nothing about it.
         val port = Stop(landing.port.lat, landing.port.lon, "Ferry port")
         val there = request.copy(stops = listOf(port) + request.stops.drop(1), departure = clock().plusSeconds(landing.seconds.toLong()).toKotlinInstant())
         val note = "You are on ${if (landing.ferry.isBlank()) "a ferry" else "the ferry ${landing.ferry}"}. The plan starts at the port, in about ${(landing.seconds / 60).roundToInt()} minutes"
-        return make(there, vehicle, Replan(replan?.correction ?: Correction.NONE, null, onShip = true), replanOf, why, note)
+        return make(there, vehicle, Replan(replan?.correction ?: Correction.NONE, null, onShip = true), replanOf, why, note, passed)
     }
 
     /** Where a car on board gets off. A trip for later does not start on a ship. */
@@ -412,7 +439,7 @@ class Plans(
         }
     }
 
-    private suspend fun make(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, replanOf: String?, why: PlanWhy?, note: String? = null): PlanResponse {
+    private suspend fun make(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, replanOf: String?, why: PlanWhy?, note: String? = null, passed: List<PassedPlace> = emptyList()): PlanResponse {
         dropOldTrips()
         val id = Uuid.generateV7().toString()
         val created = clock()
@@ -433,7 +460,7 @@ class Plans(
             .let { amenities?.addTo(it) ?: it }
             .let { cameras?.addTo(it) ?: it }
         val durationMs = calls.passedMs()
-        val trace = PlanTrace(id, created.toString(), request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction, why = why)
+        val trace = PlanTrace(id, created.toString(), request, sourcesName, calls.done.toList(), plan.stops, plan.status, plan.code, plan.reason, durationMs, replanOf, plan.correction, why = why, passed = passed)
         // The reason can name a place, so it is only in the trace.
         log.info("plan {} {} {} stops={} calls={} ms={} why={} by={}", id, plan.status.name.lowercase(), plan.code ?: "-", plan.stops.size, trace.calls.size, durationMs, why?.name?.lowercase() ?: "-", why?.run { if (byDriver) "driver" else "yabrp" } ?: "-")
         val trip = planned.drive?.let { Trip(id, plan, it, created, replan != null) }

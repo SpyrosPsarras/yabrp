@@ -242,12 +242,8 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         lost = if (next.turn != null || now.run { atCharger || atPort || (ahead.firstOrNull()?.distanceM ?: 0.0) < 500 && goal() == null || (speedKmh ?: 0.0) < STANDS_KMH }) 0 else lost + 1
         if (lost >= 3) live.reroute(PlanWhy.BESIDE_ROAD)
         // The live drive asks for the way back by itself.
-        val past = now.status?.pastChargeStop == true
-        if (past && !toldPast) say("You passed the charger. Turn back when you can")
-        toldPast = past
+        if (live.takePassed()) say("You passed the charger. Turn back when you can")
     }
-
-    private var toldPast = false
 
     private fun watchCameras() {
         val ahead = if (app.model.state.value.speedCameras) cameras.at(live.state.value, turn.value) else null
@@ -423,7 +419,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             val status = state.status ?: return@collectLatest
             delay(savedAt + KEEP_EVERY_MS - android.os.SystemClock.elapsedRealtime())
             savedAt = android.os.SystemClock.elapsedRealtime()
-            keeper.save(plan, KeptDrive(plan.id, System.currentTimeMillis(), state.passed, status.visits, status.correction, live.typedSample, stops?.map { Position(it.lat, it.lon) }, recorder.record))
+            keeper.save(plan, KeptDrive(plan.id, System.currentTimeMillis(), state.passed, status.visits, status.correction, live.typedSample, stops?.map { Position(it.lat, it.lon) }, recorder.record, live.passedChargers))
         }
     }
 
@@ -712,7 +708,6 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         camera.value = null
         place.value = null
         elsewhere.value = null
-        toldPast = false
         beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)
         beforeDemo = null
         driven = null

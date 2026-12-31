@@ -6,6 +6,7 @@ import yabrp.shared.api.LiveSample
 import yabrp.shared.api.PlanResponse
 import yabrp.shared.api.Position
 import yabrp.shared.api.StopVisit
+import yabrp.shared.live.PassedChargers
 import yabrp.shared.plan.Correction
 import java.io.File
 import java.util.logging.Logger
@@ -30,6 +31,8 @@ data class KeptDrive(
     /** The stops that Google Maps leads to. */
     val handed: List<Position>? = null,
     val record: DriveRecord? = null,
+    /** The chargers that the car has driven past. */
+    val passedChargers: Map<String, PassedChargers.Step> = emptyMap(),
 )
 
 /** The running drive in two files beside the outbox, each written as [replaceWith] does. */

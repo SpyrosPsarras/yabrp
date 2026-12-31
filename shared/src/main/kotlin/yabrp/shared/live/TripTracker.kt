@@ -336,6 +336,9 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
     /** Up to where on the drawn line the car can be, in metres. Null when there is no charge stop ahead. */
     val lineEndM get() = stops.open?.let { lineM[lineEnd(it)] }
 
+    /** The driver goes on without the charger that the car has passed. */
+    fun forgetPassed() = stops.forgetPassed()
+
     /** The driver does not want the next charge stop. */
     fun goOn() {
         val stop = stops.open ?: return
@@ -1043,7 +1046,14 @@ class TripTracker(private val plan: Plan, start: Correction = plan.correction, k
         if (off) return set(active.filter { it.kind == NoticeKind.LOW_ARRIVAL || it.kind == NoticeKind.LOW_ON_THE_WAY } + Notice(NoticeKind.OFF_ROUTE, time, text = "You left the planned road. Replan?"))
         val arrivals = arrivals(road, startWh(), correction)
         val ahead = arrivals.filter { isAhead(it.index) }
+        if (stops.passed != null && works(ahead)) stops.forgetPassed()
         set(listOfNotNull(ahead.firstOrNull()?.let(::low), ahead.firstOrNull { plan.stops[it.index].chargeMinutes > 0 }?.let(::surplus)))
+    }
+
+    /** The car gets to the next place to charge, or to the destination, with the usual reserve. */
+    private fun works(ahead: List<Arrival>): Boolean {
+        val until = ahead.indexOfFirst { stops[it.index] == StopVisit.OPEN }.let { if (it == -1) ahead.lastIndex else it }
+        return ahead.isNotEmpty() && ahead.take(until + 1).all { it.careful >= minimum(plan.stops[it.index]) && it.carefulLowest >= profile.floorPercent }
     }
 
     private fun isOn(kind: NoticeKind, stop: Int) = active.any { it.kind == kind && it.stopIndex == stop }

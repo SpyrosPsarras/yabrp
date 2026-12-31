@@ -103,6 +103,45 @@ class ReplanStopsTest {
         assertEquals(listOf("Your position", "Fast", "End"), left(0, 50.07, 40.0))
     }
 
+    /** The phone says that the driver goes on without it. 1 km is 0.5%. */
+    private fun without(chargers: List<yabrp.server.planner.Charger>, percent: Double, user: Boolean, km: Double = 54.0): List<PlanResponse> {
+        val plans = Plans(
+            ExternalSources(FakeRoutes(), FakeElevations(), FakeWeather(), object : PlaceSearch { override suspend fun search(text: String) = emptyList<Place>() }),
+            "fake", FakeChargers(*chargers.toTypedArray()), 20.seconds, clock = { now },
+        )
+        return runBlocking {
+            val stops = listOfNotNull(stop(0.0, "Home"), stop(50.0, "Fast").copy(chargeHere = true).takeIf { user }, stop(170.0, "End"))
+            val made = plans.create(PlanRequest(stops, if (user) 90.0 else 60.0, car.id), car)
+            assertEquals("There", made.plan.stops[1].charger?.name, "${made.plan.status}")
+            val here = at(km)
+            plans.live(made.id, LiveRequest(listOf(LiveSample(now.seconds(), percent, lat = here.lat, lon = here.lon, speed = 90.0)), visits = mapOf(1 to StopVisit.SKIPPED)))
+            val first = plans.replan(made.id, ReplanRequest(here.lat, here.lon, percent, distanceM = km * 1000))!!
+            // A tracker of its own begins with each plan, and the memory must not begin again.
+            val on = at(km + 0.5)
+            now = now.plusSeconds(120)
+            listOf(first, plans.replan(first.id, ReplanRequest(on.lat, on.lon, percent - 0.25, distanceM = 500.0))!!)
+        }
+    }
+
+    @Test
+    fun `a charger that the driver left out is no stop again while others are in reach`() {
+        val others = listOf(there, charger("Next", 75.0, 50.0), charger("Later", 100.0, 50.0))
+        for (user in listOf(true, false)) for (plan in without(others, percent = 35.0, user)) {
+            assertEquals(PlanStatus.OK, plan.plan.status, plan.plan.reason)
+            assertEquals(emptyList(), plan.plan.stops.filter { it.charger?.name == "There" || it.name == "Fast" }.map { it.name }, "chosen by the user $user")
+        }
+    }
+
+    @Test
+    fun `it is one again when it is the only one in reach`() {
+        for (user in listOf(true, false)) {
+            val (first, second) = without(listOf(there, charger("Far", 150.0, 50.0)), percent = 20.0, user)
+            assertEquals(PlanStatus.OK, first.plan.status, first.plan.reason)
+            assertEquals("There", first.plan.stops[1].charger?.name)
+            assertEquals("There", second.plan.stops[1].charger?.name, "also from the next plan, ${second.plan.reason}")
+        }
+    }
+
     /** From a review: five minutes within a kilometre of the charger looked like having been there. */
     @Test
     fun `a queue before the charge stop does not take it out of the trip`() {

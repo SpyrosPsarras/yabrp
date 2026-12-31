@@ -134,6 +134,28 @@ class ChargeStopRulesTest {
         assertEquals(67.0, t.percentAt(t.distanceM), 0.1)
     }
 
+    /** The question about the way back is only for a trip that needs it. */
+    @Test
+    fun `a passed charger is forgotten when the trip works without it, or when the driver says so`() {
+        fun past(start: Double) = TripTracker(plan(chargerKm = 20, endKm = 60, start = start)).also { t ->
+            for (i in 0..230) t.feed(1_000.0 + i * 4, i * 0.1, start - i * 0.1 * 0.47, 90.0)
+            assertEquals(StopVisit.SKIPPED, t.status().visits[1])
+        }
+        assertEquals(null, past(70.0).status().passedChargeStop)
+        val t = past(35.0)
+        assertEquals(1, t.status().passedChargeStop)
+        t.forgetPassed()
+        for (i in 230..300) {
+            t.feed(1_000.0 + i * 4, i * 0.1, 35 - i * 0.1 * 0.47, 90.0)
+            assertEquals(null, t.status().passedChargeStop)
+        }
+        // Back to the charger, past it, and on again.
+        for (i in 0..100) t.feed(2_300.0 + i * 4, 30 - i * 0.1, 20.0, 90.0)
+        for (i in 0..60) t.feed(2_800.0 + i * 4, 20 + i * 0.1, 15.0, 90.0)
+        assertEquals(null, t.status().passedChargeStop)
+        assertEquals(StopVisit.SKIPPED, t.status().visits[1])
+    }
+
     /** Two hours at one place are no new position either. Everything he drove came after the value. */
     @Test
     fun `a battery typed after a long stop does not make the way after it cheap`() {
