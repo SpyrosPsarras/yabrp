@@ -13,6 +13,7 @@ import kotlinx.serialization.Serializable
 import yabrp.android.drive.DriveRecord
 import yabrp.shared.api.CarNumbers
 import yabrp.shared.api.ChargerSearch
+import yabrp.shared.api.ErrorCode
 import yabrp.shared.api.FoundCharger
 import yabrp.shared.api.Network
 import yabrp.shared.api.OtherRoad
@@ -526,6 +527,15 @@ class Model(
                 reply = client().plan(request)
             }
             return reply
+        } catch (e: ServerException) {
+            if (e.code != ErrorCode.BAD_REQUEST.name) throw e
+            val gone = state.value.vehicle?.name ?: throw e
+            val vehicles = client().vehicles()
+            if (vehicles.any { it.id == request.vehicleId }) throw e
+            // An update of the server can leave out a car whose numbers were wrong.
+            store["vehicle"] = null
+            set { copy(screen = Screen.CAR, vehicles = vehicles, vehicle = null, car = CarSettings()) }
+            throw ServerException(e.code, "The server no longer has the $gone. Choose your car.")
         } finally {
             telling.cancel()
         }

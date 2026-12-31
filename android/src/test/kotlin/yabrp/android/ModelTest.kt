@@ -58,11 +58,14 @@ class ModelTest {
 
     /** The first answers to a plan. */
     private val answers = java.util.concurrent.ConcurrentLinkedDeque<String>()
+    private var cars = """[{"id":"e-golf","name":"e-Golf"}]"""
+    private var refuses = false
     private val server = TinyServer { asked ->
         when {
             asked.headers["authorization"] != "Bearer $good" -> 401 to """{"code":"UNAUTHORIZED","message":"x"}"""
             "/status" in asked.line -> 200 to status
-            "/vehicles" in asked.line -> 200 to """[{"id":"e-golf","name":"e-Golf"}]"""
+            "/vehicles" in asked.line -> 200 to cars
+            refuses && "/plans" in asked.line -> 400 to """{"code":"BAD_REQUEST","message":"The server does not know this car"}"""
             "/search" in asked.line -> 200 to found
             "/road" in asked.line -> 200 to road
             "/chargers" in asked.line -> 200 to chargers
@@ -118,6 +121,25 @@ class ModelTest {
         model.carBattery(CarBattery(72.0, live = true, atMs = 0))
         model.carEstimate(null)
         assertEquals(72.0, model.state.value.carBattery!!.percent, 0.0)
+    }
+
+    @Test
+    fun `a car that the server no longer has is chosen again`() {
+        val model = ready()
+        refuses = true
+        // Something else is wrong with the request, so the car stays.
+        model.plan()
+        assertEquals("e-golf", model.waitFor { it.error != null && it.busy == null }.vehicle?.id)
+        cars = """[{"id":"id3","name":"ID.3"}]"""
+        model.plan()
+        val state = model.waitFor { it.vehicle == null && it.busy == null }
+        assertEquals(Screen.CAR, state.screen)
+        assertEquals("The server no longer has the e-Golf. Choose your car.", state.error)
+        assertEquals(listOf("id3"), state.vehicles.map { it.id })
+        assertNull("not after a restart either", model().state.value.vehicle)
+        refuses = false
+        model.chooseCar(state.vehicles.single())
+        assertEquals("the trip is still there", 2, model.state.value.stops.filterNotNull().size)
     }
 
     @Test
