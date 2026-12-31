@@ -2124,6 +2124,83 @@ def job_leave(w):
     end_drive_step(w)
 
 
+def job_climb(w):
+    """No dongle. On the steepest stretch of the road the phone repeats its position for 5 minutes, then finds the right place again:
+    the battery on the screen may be at most 2 points above what the plan expects there."""
+    w.parked.point = FAR_START
+    w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
+    state = {}
+    w.step("plan over 20 km", plan_step(w, state, shops=False, battery=60))
+    plan = state["plan"]
+    line = decode(plan["polyline"])
+    battery = plan["battery"]
+
+    def planned(m):
+        after = next((i for i, b in enumerate(battery) if b["distanceM"] >= m), len(battery) - 1)
+        a, b = battery[max(0, after - 1)], battery[after]
+        part = 0 if b["distanceM"] == a["distanceM"] else (m - a["distanceM"]) / (b["distanceM"] - a["distanceM"])
+        return a["percent"] + (b["percent"] - a["percent"]) * min(1, max(0, part))
+
+    kmh, stuck_s = 90, 300
+    span = kmh / 3.6 * stuck_s
+    along = [0.0]
+    for a, b in zip(line, line[1:]):
+        along.append(along[-1] + metres(a, b))
+    # The 7.5 km on which the plan uses most.
+    starts = [i for i in range(len(line)) if along[i] + span <= along[-1] - 500]
+    first = max(starts, key=lambda i: planned(along[i]) - planned(along[i] + span))
+    last = next(i for i in range(first, len(line)) if along[i] >= along[first] + span)
+    d = Drive(seed=37)
+    d.put(line[0], 0.0, "start")
+    d.stand(4)
+    d.along(line[:first + 1], kmh, tag="road")
+    began = len(d.rows)
+    d.along(line[first:last + 1], kmh, tag="climb")
+    stuck_rows = range(began, len(d.rows))
+    d.along(line[last:], kmh, slow_end_m=300, tag="found")
+    d.stand(20, "end")
+    d.save(os.path.join(w.out, "positions.csv"))
+    # The phone tells the place where the climb began, again and again, while the car drives up.
+    stuck_at = d.rows[began][1:3]
+    rows = [r[:1] + (stuck_at if i in stuck_rows else r[1:3]) + r[3:] for i, r in enumerate(d.rows)]
+    use = planned(along[first]) - planned(along[last])
+
+    def start():
+        need_tap("Start drive", 20, exact=True)
+        time.sleep(2)
+        if dump().has("Your trip starts where you are"):
+            tap("Continue", True)
+        w.parked.stopped = True
+        state["player"] = Player(rows)
+        state["player"].start()
+        wait_driving(30)
+        return f"the stretch at {along[first] / 1000:.1f} to {along[last] / 1000:.1f} km, where the plan uses {use:.1f} points"
+
+    w.step("start the drive", start)
+    player = state["player"]
+
+    def found():
+        player.wait("found")
+        time.sleep(30)
+        with player.lock:
+            here = player.where
+        at = min(range(len(line)), key=lambda j: metres(line[j], here))
+        model = planned(along[at])
+        worst, shown = None, []
+        for _ in range(6):
+            now = w.battery_now(dump())
+            shown.append(now)
+            if now is not None:
+                worst = now if worst is None else max(worst, now)
+            time.sleep(5)
+        w.check(worst is not None and worst <= model + 2, f"the screen shows {worst}% after the stuck position, the plan expects {model:.1f}% there")
+        return f"shown {shown}, the plan expects {model:.1f}% at {along[at] / 1000:.1f} km"
+
+    w.step("after 5 minutes of a stuck position on the climb", found, stop_on_fail=False)
+    player.stopped = True
+    end_drive_step(w)
+
+
 def wait_quietly(text, seconds):
     try:
         wait_for(text, seconds)
@@ -2155,7 +2232,7 @@ def question(screen):
     return title
 
 
-JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "dongle": job_dongle, "dongle-far": job_dongle_far, "charge-tap": job_charge_tap, "leave": job_leave, "long": job_long}
+JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "dongle": job_dongle, "dongle-far": job_dongle_far, "charge-tap": job_charge_tap, "leave": job_leave, "climb": job_climb, "long": job_long}
 
 
 def main(job, out):
