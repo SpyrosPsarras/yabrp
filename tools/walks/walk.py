@@ -2201,6 +2201,105 @@ def job_climb(w):
     end_drive_step(w)
 
 
+def job_climb_past(w, silent=False):
+    """No dongle. The car passes its charger without charging, is seen 1.2 km past it on the road out, and then the phone has no new
+    position for 13 km of road (a tunnel, a dead GPS), so that the first one after it is 10 km or more from the charger. When the position
+    comes back, and 2 km later, the battery on the screen may be at most 2 points above what the plan's road needs from the charger on,
+    without the charge. With [silent] nothing comes in the gap, else the old place now and then. Run by hand with the input jobs."""
+    # About 6 km south of the made-up charger at 60.0 N 10.8 E, so that the charge stop comes early on the road to Lillehammer.
+    w.parked.point = (59.95, 10.78)
+    w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
+    state = {}
+    w.step("plan to Lillehammer with a charge stop", plan_step(w, state, shops=False, battery=20, to="Lillehammer"))
+    plan = state["plan"]
+    charger = next(s for s in plan["stops"] if s["kind"] == "charger")
+    line = decode(plan["polyline"])
+    battery = plan["battery"]
+    along = [0.0]
+    for a, b in zip(line, line[1:]):
+        along.append(along[-1] + metres(a, b))
+    mark = min(range(len(line)), key=lambda j: metres(line[j], (charger["lat"], charger["lon"])))
+    charge = (charger.get("departurePercent") or 0) - (charger.get("arrivalPercent") or 0)
+
+    def planned(m):
+        """The plan's battery after [m] metres of road, without the charge at the charger."""
+        after = next((i for i, b in enumerate(battery) if b["distanceM"] >= m), len(battery) - 1)
+        a, b = battery[max(0, after - 1)], battery[after]
+        part = 0 if b["distanceM"] == a["distanceM"] else (m - a["distanceM"]) / (b["distanceM"] - a["distanceM"])
+        value = a["percent"] + (b["percent"] - a["percent"]) * min(1, max(0, part))
+        return value - charge if m > along[mark] + 1 else value
+
+    kmh, span = 90, 13_000
+    first = next(i for i in range(mark, len(line)) if along[i] >= along[mark] + 1_200)
+    last = next((i for i in range(first, len(line)) if along[i] >= along[first] + span), None)
+    if last is None:
+        raise Failed("the road after the charger is too short for 13 km without a position")
+    end = next((i for i in range(last, len(line)) if along[i] >= along[last] + 3_000), len(line) - 1)
+    d = Drive(seed=41)
+    d.put(line[0], 0.0, "start")
+    d.stand(4)
+    d.along(line[:mark + 1], kmh, tag="road")
+    d.rows[-1] = d.rows[-1][:4] + ("charger",)
+    d.along(line[mark:first + 1], kmh)
+    began = len(d.rows)
+    d.along(line[first:last + 1], kmh, tag="lost")
+    lost = range(began, len(d.rows))
+    d.along(line[last:end + 1], kmh, tag="found")
+    d.stand(20, "end")
+    d.save(os.path.join(w.out, "positions.csv"))
+    # Without a position the phone sends nothing at all; the walk then gives the old place again only now and then, as Android does.
+    held = d.rows[began][1:3]
+    # The first row of the gap is the last place seen, and carries its tag.
+    rows = [r[:1] + held + r[3:] if i in lost else r for i, r in enumerate(d.rows) if i not in lost or i == began or not silent and (i - began) % 10 == 0]
+    use = planned(along[first]) - planned(along[last])
+
+    def start():
+        need_tap("Start drive", 20, exact=True)
+        time.sleep(2)
+        if dump().has("Your trip starts where you are"):
+            tap("Continue", True)
+        w.parked.stopped = True
+        state["player"] = Player(rows)
+        state["player"].start()
+        wait_driving(30)
+        return f"{charger['name']} at {along[mark] / 1000:.1f} km, no position from {along[first] / 1000:.1f} to {along[last] / 1000:.1f} km ({metres(line[last], (charger['lat'], charger['lon'])) / 1000:.1f} km from the charger in a straight line), where the plan uses {use:.1f} points" + (", nothing in the gap" if silent else ", the old place now and then")
+
+    w.step("start the drive", start)
+    player = state["player"]
+
+    def passed():
+        player.wait("lost")
+        asked = []
+        while "found" not in player.passed:
+            q = question(dump())
+            if q:
+                asked.append(q)
+            time.sleep(5)
+        return "passed the charger without charging, and drove 13 km without a position" + (f"; answered Ignore to: {'; '.join(asked)}" if asked else "")
+
+    w.step("past the charger, then 13 km without a position", passed, stop_on_fail=False)
+
+    def look(label, wait_s):
+        def at_place():
+            time.sleep(wait_s)
+            with player.lock:
+                here = player.where
+            at = min(range(len(line)), key=lambda j: metres(line[j], here))
+            model = planned(along[at])
+            screen = dump()
+            question(screen)
+            now = w.battery_now(screen)
+            w.check(now is not None and now <= model + 2, f"the screen shows {now}% {label}, the plan's road without the charge needs it down to {model:.1f}%")
+            return f"{now}% at {along[at] / 1000:.1f} km, the plan without the charge expects {model:.1f}%"
+        return at_place
+
+    w.step("the battery at the first position after the gap", look("at the first position after the gap", 15), stop_on_fail=False)
+    # 2 km at 90 km/h.
+    w.step("the battery 2 km later", look("2 km after the gap", 65), stop_on_fail=False)
+    player.stopped = True
+    end_drive_step(w)
+
+
 def wait_quietly(text, seconds):
     try:
         wait_for(text, seconds)
@@ -2232,7 +2331,7 @@ def question(screen):
     return title
 
 
-JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "dongle": job_dongle, "dongle-far": job_dongle_far, "charge-tap": job_charge_tap, "leave": job_leave, "climb": job_climb, "long": job_long}
+JOBS = {"update": job_update, "drive": job_drive, "big": job_big, "slow": job_slow, "blind": job_blind, "demo": job_demo, "interrupt": job_interrupt, "narrow": job_drive, "dongle": job_dongle, "dongle-far": job_dongle_far, "charge-tap": job_charge_tap, "leave": job_leave, "climb": job_climb, "climb-past": job_climb_past, "climb-past-silent": lambda w: job_climb_past(w, silent=True), "long": job_long}
 
 
 def main(job, out):
