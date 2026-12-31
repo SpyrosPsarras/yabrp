@@ -294,8 +294,8 @@ class LiveDrive(
         lesson = Lesson()
     }
 
-    /** The battery that the driver typed, while no value of the car came after it. */
-    var typedSample: LiveSample? = null
+    /** The last battery value that the tracker believed, of the car or typed. After a restart of the app the car can be silent. */
+    var batterySample: LiveSample? = null
         private set
 
     /** A [kept] drive goes on where Android ended the app, with what it knew. */
@@ -324,8 +324,9 @@ class LiveDrive(
         fixTime = now()
         follow(response, kept)
         mutable.value = DriveState(response, demo, toRoad = true, passed = kept?.passed ?: 0)
-        typedSample = kept?.typed?.takeIf { it.soc != null && tracker!!.add(it) }
-        if (typedSample != null) mutable.update { it.copy(typed = true) }
+        // It counts as it is, as a typed one does. The tracker would not believe one value of the car that is far from the plan.
+        batterySample = kept?.battery?.takeIf { it.soc != null && tracker!!.add(it.copy(source = "manual")) }
+        if (batterySample?.source == "manual") mutable.update { it.copy(typed = true) }
     }
 
     private fun follow(response: PlanResponse, kept: KeptDrive? = null) {
@@ -366,7 +367,9 @@ class LiveDrive(
         time = sample.utc ?: time
         sample.speed?.let { speed -> mutable.update { it.copy(speedKmh = speed) } }
         if (sample.soc != null) mutable.update { it.copy(typed = sample.source == "manual") }
-        if (sample.soc != null) typedSample = sample.takeIf { it.source == "manual" }
+        if (sample.soc != null) tracker.status().takeIf { it.batteryLive }?.let {
+            batterySample = LiveSample(time, it.batteryPercent, lat = sample.lat ?: state.position?.lat, lon = sample.lon ?: state.position?.lon, source = sample.source)
+        }
         if (sample.soc != null) mayHaveCharged = false else if (state.atCharger) mayHaveCharged = true
         val lowest = min(sample.soc ?: 100.0, if (state.atCharger) lowestSoc else 100.0)
         if (sample.soc != null) lowestSoc = lowest
@@ -750,7 +753,7 @@ class LiveDrive(
         // The plan starts at this battery %. Only a value of the car may count as live.
         val first = LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = here.lat, lon = here.lon, source = if (old.typed) "manual" else null)
         tracker?.add(first)
-        typedSample = first.takeIf { old.typed }
+        batterySample = first
         refresh()
         onPlan(response)
     }

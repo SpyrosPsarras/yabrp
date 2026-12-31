@@ -419,7 +419,7 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
             val status = state.status ?: return@collectLatest
             delay(savedAt + KEEP_EVERY_MS - android.os.SystemClock.elapsedRealtime())
             savedAt = android.os.SystemClock.elapsedRealtime()
-            keeper.save(plan, KeptDrive(plan.id, System.currentTimeMillis(), state.passed, status.visits, status.correction, live.typedSample, stops?.map { Position(it.lat, it.lon) }, recorder.record, live.passedChargers))
+            keeper.save(plan, KeptDrive(plan.id, System.currentTimeMillis(), state.passed, status.visits, status.correction, live.batterySample, stops?.map { Position(it.lat, it.lon) }, recorder.record, live.passedChargers))
         }
     }
 

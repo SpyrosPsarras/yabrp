@@ -156,11 +156,11 @@ class PassedAgainTest {
         assertTrue(d.state.value.status?.chargeStop == 1)
     }
 
-    /** Android ends the app behind a charger where the car stood without a charge. Nobody reads the battery. */
+    /** Android ends the app behind a charger where the car stood without a charge. The driver typed the battery once. */
     @Test
     fun `the app starts again behind a charger and the battery stays`() {
         val bad = mutableListOf<String>()
-        for (typedAt in listOf(null, 10.0, 45.0)) for (visit in listOf("stood", "passed")) {
+        for (typedAt in listOf(10.0, 45.0)) for (visit in listOf("stood", "passed")) {
             utc += 100_000
             answer = { error("no network") }
             val plan = roadPlan(chargerKm = 40, endKm = 100, start = 60.0)
@@ -174,7 +174,7 @@ class PassedAgainTest {
             val real = 60 - km * 0.46875
             val before = d.state.value.status!!.batteryPercent
             val s = d.state.value
-            val kept = KeptDrive(s.plan!!.id, 0, s.passed, s.status!!.visits, s.status!!.correction, d.typedSample, passedChargers = d.passedChargers)
+            val kept = KeptDrive(s.plan!!.id, 0, s.passed, s.status!!.visits, s.status!!.correction, d.batterySample, passedChargers = d.passedChargers)
             val again = drive()
             again.start(s.plan!!, kept = json.decodeFromString<KeptDrive>(json.encodeToString(kept)))
             again.move(52.0)
@@ -183,5 +183,26 @@ class PassedAgainTest {
             if (off > 2) bad += "typed at $typedAt, $visit: %+.1f".format(off)
         }
         assertTrue("$bad", bad.isEmpty())
+    }
+
+    /** The car has 12 points less than its plan. Android ends the app, and the dongle stays silent after that. */
+    @Test
+    fun `the app starts again without the car and still knows its last battery value`() {
+        answer = { error("no network") }
+        val d = drive()
+        d.start(roadPlan(chargerKm = 40, endKm = 100, start = 40.0))
+        for (i in 1..100) d.put(i * 0.1, 28 - i * 0.1 * 0.46875, s = 4.0)
+        // The car tells it without a position.
+        utc += 1; d.add(LiveSample(utc, 28 - 10 * 0.46875)); main.idle()
+        assertTrue("the warning before", d.state.value.low != null)
+        val s = d.state.value
+        val kept = KeptDrive(s.plan!!.id, 0, s.passed, s.status!!.visits, s.status!!.correction, d.batterySample, passedChargers = d.passedChargers)
+        val again = drive()
+        again.start(s.plan!!, kept = json.decodeFromString<KeptDrive>(json.encodeToString(kept)))
+        assertTrue("nobody typed it", !again.state.value.typed)
+        for (i in 101..120) { utc += 4; again.add(at(i * 0.1).let { LiveSample(utc, null, speed = 90.0, lat = it.lat, lon = it.lon) }); main.idle() }
+        val now = again.state.value.status!!
+        assertTrue("${now.batteryPercent}, and the car has 22.4", abs(now.batteryPercent - (28 - 12 * 0.46875)) < 1.5)
+        assertTrue("it arrives with ${now.stops.first().arrivalPercent}", again.state.value.low != null)
     }
 }
