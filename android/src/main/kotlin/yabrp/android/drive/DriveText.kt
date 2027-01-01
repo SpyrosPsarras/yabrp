@@ -22,6 +22,7 @@ import yabrp.shared.plan.EnergyProfile
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanFerry
 import yabrp.shared.plan.StopKind
+import yabrp.shared.plan.skippedAgain
 import kotlin.math.atan2
 import kotlin.math.roundToInt
 import kotlin.math.abs
@@ -305,3 +306,6 @@ private fun otherCharger(plan: Plan, status: LiveStatus, targetM: Double, profil
         if (spot.distanceM < 2_000 && at > status.distanceM + AT_STOP_M && at < targetM - AT_STOP_M && left >= 5) stop.name to at - status.distanceM else null
     }.maxByOrNull { it.second }
 }
+
+/** The charger that [plan] needs although the driver skipped it. Null when there is none, or when the plan [before] had it too and he knows it. */
+fun skippedBefore(plan: Plan, before: Plan?) = plan.skippedAgain?.takeIf { it != before?.skippedAgain }?.substringBefore(',')

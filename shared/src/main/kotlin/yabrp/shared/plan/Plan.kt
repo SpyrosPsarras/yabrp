@@ -241,3 +241,12 @@ data class PlanAlternative(
     /** Replaces the note of the plan when [estimated] is false. */
     val note: String? = null,
 )
+
+private const val SKIPPED = "You skipped "
+private const val NOT_WITHOUT = ", but yabrp found no plan without it"
+
+/** The sentence in [Plan.note] when the plan goes to a charger that the driver skipped. */
+fun skippedNote(charger: String) = "$SKIPPED$charger$NOT_WITHOUT"
+
+/** The charger of [skippedNote], for a screen or a voice with its own, fewer words. */
+val Plan.skippedAgain: String? get() = note?.takeIf { SKIPPED in it && NOT_WITHOUT in it }?.substringAfter(SKIPPED)?.substringBefore(NOT_WITHOUT)

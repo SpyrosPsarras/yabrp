@@ -821,6 +821,12 @@ class LiveDrive(
             if (response != null && state.value.plan === plan) {
                 next?.let(passed::leadsBack)
                 adopt(response)
+                // Nobody asked for this plan, so without a word he would not know why the charger is back.
+                skippedBefore(response.plan, plan.plan)?.let { name ->
+                    val why = "You need $name. You skipped it, but no plan works without it."
+                    mutable.update { it.copy(message = why) }
+                    onTaken(why)
+                }
                 tookRoadAt = time
                 tookHeading = heading
                 turnFrom = null

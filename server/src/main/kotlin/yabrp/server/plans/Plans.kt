@@ -54,6 +54,7 @@ import yabrp.shared.plan.StayCharge
 import yabrp.shared.plan.Stop
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehicleProfile
+import yabrp.shared.plan.skippedNote
 import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
@@ -495,7 +496,7 @@ class Plans(
             log.error("plan {} failed", id, e.withoutMessage())
             throw e
         }
-        val again = planned.plan.stops.mapNotNull { it.charger }.firstOrNull { it.id in skipped }?.let { "You skipped ${it.name}, but yabrp found no plan without it" }
+        val again = planned.plan.stops.mapNotNull { it.charger }.firstOrNull { it.id in skipped }?.let { skippedNote(it.name) }
         val plan = planned.plan.run { copy(startsOnShip = replan?.onShip == true, note = listOfNotNull(note, again, this.note).joinToString(". ").ifEmpty { null }) }
             .let { amenities?.addTo(it) ?: it }
             .let { cameras?.addTo(it) ?: it }

@@ -202,6 +202,8 @@ fun questionText(state: DriveState): String {
     return listOfNotNull(
         offer.stop?.let { offer.costs().joinToString(", ") }, offer.stop?.let { offer.arrival() },
         offer.chargers.takeIf { it.isNotEmpty() }?.let { "Add ${names(it)}, ${duration(it.sumOf { stop -> stop.chargeMinutes })}" }, offer.removed.takeIf { it.isNotEmpty() }?.let { "Leave out ${names(it)}" },
+        // Last, because a car cuts off long lines.
+        skippedBefore(offer.response.plan, state.plan?.plan)?.let { "You skipped $it, but no plan works without it" },
     ).joinToString(". ").ifEmpty { "Charge longer at the same chargers" }
 }
 
