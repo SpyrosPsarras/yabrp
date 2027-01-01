@@ -791,7 +791,7 @@ class Planner(
                 nodes += Node(
                     kind, stop.label, stops[number], to, here, minArrival = stop.minArrivalPercent, chargeTo = stop.chargeToPercent, staySeconds = (stop.stayMinutes ?: 0.0) * 60,
                     leaveSeconds = stop.leaveAt?.let { Duration.between(start, it.toJavaInstant()).toMillis() / 1000.0 } ?: 0.0,
-                    stay = if (kind != StopKind.STOP || stop.chargeHere) null else vehicle.stayCharging(stops[number], stop.chargeNear, near, preferences, stop.stayCharge ?: preferences.stayCharge, ::nearDetour),
+                    stay = if (kind != StopKind.STOP || stop.chargeHere) null else vehicle.stayCharging(stops[number], stop.chargeNear, near, preferences, stop.stayCharge ?: preferences.stayCharge, here = replan != null && number == 1 && distanceM(stops[0], stops[1]) <= NEAR_STOP_M, ::nearDetour),
                 )
                 from = to
             }

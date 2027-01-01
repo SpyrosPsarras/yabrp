@@ -29,6 +29,7 @@ import yabrp.shared.plan.Stop
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toKotlinInstant
 
@@ -291,6 +292,25 @@ class ReplanStopsTest {
         val mall = stop(50.0, "Mall").copy(stayMinutes = 65.0, chargeNear = ChargeNear(walk.id))
         val stop = wish(mall, 50.0, 65.0, minutesThere = 30) { copy(chargeToPercent = 100.0, chargeNear = ChargeNear(walk.id)) }.drop(1).dropLast(1).single()
         assertEquals(mall.copy(stayMinutes = 35.0, chargeToPercent = 100.0), stop)
+    }
+
+    /** "Always" without a stay: the charge is the stay, 20 minutes at least. */
+    @Test
+    fun `a new plan during a charge that the driver waits for goes on with the rest of it`() {
+        fun there(plan: PlanResponse, percent: Double) = runBlocking { at(50.0).let { stays.live(plan.id, LiveRequest(listOf(LiveSample(now.seconds(), percent, lat = it.lat, lon = it.lon)))) } }
+        fun new(plan: PlanResponse, percent: Double, km: Double) = runBlocking { at(50.0).let { stays.replan(plan.id, ReplanRequest(it.lat, it.lon, percent, distanceM = km * 1000))!! } }
+        val made = runBlocking { stays.create(PlanRequest(listOf(stop(0.0, "Home"), stop(50.0, "Mall").copy(stayCharge = StayCharge.ALWAYS), stop(100.0, "End")), 90.0, car.id), car) }
+        val whole = made.plan.stops[1].chargeMinutes
+        assertEquals(20.0, whole, 1.0)
+        there(made, 65.0)
+        now = now.plusSeconds(10 * 60)
+        val first = new(made, 75.0, 50.0)
+        assertEquals(whole - 10, first.plan.stops.single { it.name == "Mall" }.chargeMinutes, 1.5)
+        // And the plan after that one too.
+        now = now.plusSeconds(5 * 60)
+        val second = new(first, 80.0, 0.0)
+        assertEquals(listOf("Your position", "End"), second.plan.stops.map { it.name }.filter { it != "Mall" })
+        assertTrue((second.plan.stops.find { it.name == "Mall" }?.chargeMinutes ?: 0.0) <= 6.5, "${second.plan.stops}")
     }
 
     @Test

@@ -50,6 +50,7 @@ import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
+import yabrp.shared.plan.StayCharge
 import yabrp.shared.plan.Stop
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehicleProfile
@@ -437,7 +438,9 @@ class Plans(
             val (visit, at) = there.value
             val stop = wished?.takeIf { it.index == there.index }?.value ?: own
             val charger = visit.charger?.takeIf { visit.walkM != null && it.id !in request.without && !isSkipped(there.index) }
-            val rest = if (at > drivenM + AT_STOP_M) stop else stop.copy(stayMinutes = stop.stayMinutes?.let { (it - minutesAt(there.index)).coerceAtLeast(0.0) })
+            // Without a stay the driver waits for the charge. So what is left of it is the stay, and a new plan does not begin it again.
+            val charge = visit.chargeMinutes.takeIf { stop.stayMinutes == null && stop.leaveAt == null && visit.walkM != null && (stop.stayCharge ?: old.trace.request.preferences.stayCharge) == StayCharge.ALWAYS }
+            val rest = if (at > drivenM + AT_STOP_M) stop else stop.copy(stayMinutes = stop.stayMinutes?.let { (it - minutesAt(there.index)).coerceAtLeast(0.0) } ?: charge?.let { (it - minutesAt(there.index)).coerceAtLeast(1.0) })
             IndexedValue(there.index, if (charger == null || stop !== own) rest else rest.copy(chargeNear = ChargeNear(charger.id, charger.plug)))
         }
     }
