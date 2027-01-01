@@ -194,7 +194,7 @@ def type_text(text):
 def scroll_to(text, seconds=40, up=True, find=None):
     """Swipes the sheet, its list and the rows in it until the text shows: down the list, then back. [find] can pick another node."""
     end = time.time() + seconds
-    last, rows_tried, raised = None, set(), None
+    last, rows_tried, raised, stuck = None, set(), None, 0
     find = find or (lambda screen: screen.find(text))
     while time.time() < end:
         screen = dump()
@@ -213,6 +213,17 @@ def scroll_to(text, seconds=40, up=True, find=None):
             if down_ok:
                 swipe_row(row)
                 continue
+            if node.box and node.box[3] - node.box[1] > 60:
+                # In sight but over the edge of a small list: just as far as it needs to the middle, slowly.
+                middle = (box[1] + box[3]) // 2
+                # A drag moves the list only after the touch slop of 8 dp, so the finger goes that much farther.
+                slop = 8 * int(os.environ.get("WALK_DENSITY", "320")) // 160
+                need = y - middle + (slop if y > middle else -slop)
+                need = max(-(box[3] - box[1] - 20), min(box[3] - box[1] - 20, need))
+                start = box[3] - 10 if need > 0 else box[1] + 10
+                sh("input", "swipe", str(x), str(start), str(x), str(start - need), "1000")
+                time.sleep(1)
+                continue
         # A row that scrolls to the side shows only what fits. Once each.
         rows = [n for n in screen.nodes if n.kind == "HorizontalScrollView" and n.box and n.box[1] <= n.bounds[1] and n.bounds[3] <= n.box[3]]
         fresh = [r for r in rows if tuple(m.words for m in screen.nodes if m.row == r.bounds) not in rows_tried]
@@ -229,14 +240,17 @@ def scroll_to(text, seconds=40, up=True, find=None):
             x, y = raised = handle.centre
             sh("input", "swipe", str(x), str(y), str(x), str(int(size[1] * 0.08)), "900")
         else:
-            if screen.xml == last:
-                up = not up
             b = (node.box if node and node.box else None) or (lists[-1].bounds if lists else [0, int(size[1] * 0.2), size[0], int(size[1] * 0.9)])
+            # The end of the list: what it shows stays the same. Once can be a swipe that did not take, so twice.
+            seen = tuple(n.words for n in screen.nodes if n.words and b[1] <= n.bounds[1] and n.bounds[3] <= b[3])
+            stuck = stuck + 1 if seen == last else 0
+            if stuck >= 2:
+                up, stuck = not up, 0
+            last = seen
             x = (b[0] + b[2]) // 2
             # Most of the list in one swipe, slowly, so that it does not fling. A small list in landscape needs it.
             top, bottom = b[1] + (b[3] - b[1]) // 8, b[3] - (b[3] - b[1]) // 8
             sh("input", "swipe", str(x), str(bottom if up else top), str(x), str(top if up else bottom), "1000")
-        last = screen.xml
         time.sleep(1)
     raise Failed(f"not found by scrolling: {text}")
 
@@ -830,7 +844,8 @@ class Walk:
 def job_update(w):
     old = os.environ["WALK_OLD_APK"]
     new = os.environ["WALK_NEW_APK"]
-    w.step("install the last version given to users", lambda: (w.install(old), "installed " + version())[1])
+    # With the fake dongle of debug builds, so that the choices on the dongle's card are there to keep.
+    w.step("install the last version given to users", lambda: (w.install(old), fake_car(car_line(1, START_BATTERY, 20)), "installed " + version())[2])
     w.step("set up the server and the car", w.setup)
 
     def look():
@@ -869,18 +884,47 @@ def job_update(w):
 
     w.step("save Home", save_home)
 
+    def read_while_charging():
+        need_tap("Settings", 10, exact=True)
+        need_tap("Vehicle", 10)
+        screen = scroll_to("Read battery while charging", 30)
+        w.check(screen.has(FAKE_DONGLE), f"{FAKE_DONGLE} is not the dongle on Vehicle")
+        tap("Read battery while charging", screen=screen)
+        time.sleep(1)
+        w.check(switched(dump(), "Read battery while charging"), "the switch Read battery while charging did not turn on")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        return f"{FAKE_DONGLE}, Read battery while charging on"
+
+    w.step("the fake dongle: Read battery while charging on", read_while_charging)
+    old_trip = {}
+
     def save_trip():
-        tap("Where to?")
-        w.search("Trondheim", "Trondheim (fake)")
-        w.plan()
-        scroll_to("Save", 90)
+        # The battery is the one that the fake dongle tells.
+        text = plan_step(w, old_trip, battery=None)()
+        stay = next((s.get("stayMinutes") for s in old_trip["plan"]["stops"] if "Shopping" in s["name"]), None)
+        w.check(stay, "the plan has no stay at the shops")
+        old_trip["stay"] = stay
+        scroll_to("Save", 90, find=lambda screen: screen.find("Save", exact=True))
         tap("Save", True)
         time.sleep(2)
-        return "saved"
+        return f"saved with a stay of {stay} min at the shops; {text}"
 
-    w.step("plan a trip and save it", save_trip)
-    sh("input", "keyevent", "KEYCODE_BACK")
-    sh("input", "keyevent", "KEYCODE_BACK")
+    w.step("plan a trip with a stay and save it", save_trip)
+
+    def exclude():
+        name = next(s["name"] for s in old_trip["plan"]["stops"] if s["kind"] == "charger").split(",")[0]
+        tap(name, False, scroll_to(name, 40))
+        screen = scroll_to("Never use this charger", 30, find=lambda screen: screen.find("Never use this charger", exact=True))
+        tap("Never use this charger", True, screen)
+        time.sleep(2)
+        old_trip["excluded"] = name
+        return f"{name}: Never use this charger"
+
+    w.step("exclude the charger of the plan", exclude)
+    for _ in range(3):
+        sh("input", "keyevent", "KEYCODE_BACK")
+        time.sleep(0.5)
     w.step("update to this build", lambda: (w.install(new, fresh=False), w.open_app(), "now " + version())[2])
 
     def kept():
@@ -898,18 +942,52 @@ def job_update(w):
         screen = scroll_to("Server", 30, find=lambda screen: screen.find("Server", exact=True))
         w.check(screen.has(f"10.0.2.2:{PORT}"), "the server address is gone")
         sh("input", "keyevent", "KEYCODE_BACK")
-        return "car, Home, saved trip, look and server kept"
+        time.sleep(1)
+        need_tap("Settings", 10, exact=True)
+        tap("Charging", True, scroll_to("Charging", 30, find=lambda screen: screen.find("Charging", exact=True)))
+        tap("Excluded chargers", True, scroll_to("Excluded chargers", 30, find=lambda screen: screen.find("Excluded chargers", exact=True)))
+        time.sleep(1)
+        screen = dump()
+        name = old_trip.get("excluded")
+        w.check(name and screen.find(name), f"{name} is not among the excluded chargers: {', '.join(screen.all_words()[:12])}")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        time.sleep(1)
+        need_tap("Vehicle", 10)
+        # The dongle has a page of its own now, behind the row Dongle.
+        screen = scroll_to("Dongle", 30)
+        w.check(screen.has(FAKE_DONGLE), f"{FAKE_DONGLE} is not the dongle any more")
+        tap("Dongle", False, screen)
+        screen = scroll_to("Read battery while charging", 30)
+        w.check(switched(screen, "Read battery while charging"), "Read battery while charging is off after the update")
+        for _ in range(3):
+            sh("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(0.5)
+        return f"car, Home, saved trip, look, server, excluded {name}, {FAKE_DONGLE} with Read battery while charging kept"
 
-    w.step("server, car, settings, Home and saved trip are kept", kept)
+    w.step("server, car, settings, Home, saved trip, excluded charger and dongle are kept", kept)
 
     def plans_again():
         screen = w.home(20)
         tap("Saved trips", screen=screen)
         need_tap("Trondheim", 10)
+        before = w.server.plan_ids()
         w.plan()
-        return "the saved trip plans with the new app"
+        new = [i for i in w.server.plan_ids() if i not in before]
+        stops = w.server.call(f"/plans/{new[-1]}")["plan"]["stops"] if new else []
+        stay = next((s.get("stayMinutes") for s in stops if "Shopping" in s["name"]), None)
+        w.check(stay == old_trip.get("stay"), f"the stay at the shops is {stay} min, it was {old_trip.get('stay')} min")
+        name = old_trip.get("excluded")
+        w.check(not any(s["kind"] == "charger" and s["name"].split(",")[0] == name for s in stops), f"the plan uses {name}, which was excluded")
+        return f"the saved trip plans with the new app: {', '.join(s['name'] for s in stops)}; stay {stay} min"
 
     w.step("the saved trip plans again", plans_again)
+
+
+def switched(screen, label):
+    """Whether the switch in the row with [label] is on."""
+    text = screen.find(label)
+    return text is not None and any(n.checked and n.bounds[1] <= text.bounds[1] and text.bounds[3] <= n.bounds[3] for n in screen.nodes)
 
 
 def version():
@@ -1576,10 +1654,10 @@ def list_pins_step(w):
     state = {}
 
     def tap_pin():
+        # The map logs where the pins are when it stops moving, so the last log is where they are now.
         top = lower_sheet()
-        mark = uptime()
         time.sleep(2)
-        near = pins_now(mark) or state["near"]
+        near = pins_now() or state["near"]
         room = 40 * int(os.environ.get("WALK_DENSITY", "320")) // 160
         every = list(near.get("pins", {}).items()) + list(near.get("dots", {}).items())
         pins = isolated([(i, p) for i, p in near.get("pins", {}).items() if 0 < p[0] < screen_size()[0] and 150 < p[1] < top - 20], every, room)
@@ -1608,9 +1686,8 @@ def list_pins_step(w):
     def tap_dot():
         # A chosen card goes into sight with a higher sheet, which covers the map.
         top = lower_sheet()
-        mark = uptime()
         time.sleep(2)
-        after = pins_now(mark) or state.get("after") or state["near"]
+        after = pins_now() or state.get("after") or state["near"]
         size = screen_size()
         icon = 32 * int(os.environ.get("WALK_DENSITY", "320")) // 160
         drawn = after.get("pins", {})
@@ -1629,7 +1706,7 @@ def list_pins_step(w):
         time.sleep(3)
         chosen = pins_now(mark).get("chosen", (None, ""))
         w.shot("list-dot-tapped")
-        w.check(chosen[0] == i, f"the tap on dot {i} chose {chosen[0]}")
+        w.check(chosen[0] == i, f"the tap on dot {i} at ({x},{y}) chose {chosen[0]}; the dots then: {after.get('dots')}, the pins: {drawn}")
         w.check(chosen[1] and dump().has(chosen[1]), f"the card of {chosen[1]} is not in sight")
         return f"dot {i} chosen, its card {chosen[1]} in sight"
 
@@ -2894,6 +2971,7 @@ def job_maps(w):
                 continue
             if screen.has("New stops") and screen.find("Send", exact=True):
                 node = screen.find("Send", exact=True)
+                mark = uptime()
                 tap_xy(*node.centre)
                 trace("send-tapped", screen)
                 got = maps.got(10)
@@ -2903,6 +2981,11 @@ def job_maps(w):
                 # The tap did nothing: keep what the screen showed, and look again as a person would.
                 after = dump()
                 trace("send-did-nothing", after)
+                # The finger and the question around the tap (F15), from the log of a debug build.
+                around = [l.split("yabrpArrow", 1)[1] for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines()
+                          if re.search(r"yabrpArrow: (finger|question|sheet \d+ stand)", l) and int(re.search(r": \w+ (\d+)", l)[1]) >= mark - 5000]
+                with open(os.path.join(w.out, "send-did-nothing.txt"), "a") as f:
+                    f.write(f"tap at {mark}\n" + "\n".join(around) + "\n")
                 asked.append(f"Send at {node.bounds} gave no link, then the screen had: {', '.join(t[:30] for t in after.all_words()[:12])}")
             time.sleep(2)
         if not sent:
@@ -2946,12 +3029,17 @@ def job_maps(w):
         screen = card_after_questions()
         if not tap("Use yabrp", True, screen):
             raise Failed("no Use yabrp on the screen")
-        time.sleep(4)
-        screen = dump()
+        tapped = time.time()
+        # The turn card can wait for the next position. How long it took is in the result.
+        while True:
+            time.sleep(2)
+            screen = dump()
+            turns = turn_words(screen)
+            if turns or time.time() - tapped > 15:
+                break
         w.check(not leads(screen), "the card stays after Use yabrp")
-        turns = turn_words(screen)
-        w.check(turns, "no turn card after Use yabrp")
-        return "yabrp leads again: " + ", ".join(sorted(turns))
+        w.check(turns, "no turn card in 15 s after Use yabrp")
+        return f"yabrp leads again after {time.time() - tapped:.0f} s: " + ", ".join(sorted(turns))
 
     def add_stop():
         """While the car stands: Add stop, the first letters of a place that is not among the last places, only fitting rows, the place, and
@@ -2964,7 +3052,17 @@ def job_maps(w):
             if not q:
                 break
             asked.append(q)
+        # The driver says the battery is 20 points higher, so that it can go 14 lower after Accept.
+        screen = scroll_to("Battery one higher", 40)
+        start = w.battery_now(screen)
+        x, y = screen.find("Battery one higher").centre
+        for _ in range(20):
+            tap_xy(x, y)
+        time.sleep(4)
+        ctx["raised"] = w.battery_now(dump())
+        w.check(start is not None and ctx["raised"] == min(100, start + 20), f"the battery went from {start}% to {ctx['raised']}%, not 20 more")
         screen = scroll_to("Add stop", 40, find=lambda screen: screen.find("Add stop", exact=True))
+        ctx["before_add"] = w.server.plan_ids()
         tap("Add stop", True, screen)
         screen = wait_for("Close the search", 20)
         recent = [n.words for n in screen.nodes if n.words.startswith(("Trondheim", "Shopping"))]
@@ -2985,35 +3083,81 @@ def job_maps(w):
         w.check(cost, "the question does not say what the stop costs")
         return f"last places before typing: {', '.join(recent)}; after Loo only fitting rows; the question: + Lookout, {cost}" + (f"; Ignore before it to: {'; '.join(asked)}" if asked else "")
 
+    def undo_seen():
+        """Undo in sight, after the questions that come with a lower battery are answered Ignore."""
+        asked, end = [], time.time() + 60
+        while time.time() < end:
+            screen = dump()
+            if screen.find("Undo", exact=True):
+                return screen, asked
+            q = question(screen)
+            if q:
+                asked.append(q)
+                continue
+            try:
+                return scroll_to("Undo", 10, find=lambda screen: screen.find("Undo", exact=True)), asked
+            except Failed:
+                pass
+        raise Failed("no Undo after Accept" + (f"; Ignore to: {'; '.join(asked)}" if asked else ""))
+
     def accept_and_undo():
-        try:
-            before = w.server.plan_ids()
-            need_tap("Accept", 20, exact=True)
-            # With the stop the battery is lower: the warning that may follow is answered Ignore, and then Undo is in sight.
-            asked, end, screen = [], time.time() + 60, None
-            while time.time() < end:
-                screen = dump()
-                if screen.find("Undo", exact=True):
-                    break
-                q = question(screen)
-                if q:
-                    asked.append(q)
-                    continue
-                time.sleep(2)
-            else:
-                raise Failed("no Undo after Accept" + (f"; Ignore to: {'; '.join(asked)}" if asked else ""))
-            new = [i for i in w.server.plan_ids() if i not in before]
-            stops = [s["name"] for s in w.server.call(f"/plans/{new[-1]}")["plan"]["stops"]] if new else []
-            w.check(any("Lookout" in s for s in stops), f"the new plan has no Lookout: {stops}")
-            w.shot("add-stop-accepted")
-            node = screen.find("Undo", exact=True)
-            tap_xy(*node.centre)
+        before = ctx.get("before_add") or w.server.plan_ids()
+        need_tap("Accept", 20, exact=True)
+        # With the stop the battery is lower: the warning that may follow is answered Ignore, and then Undo is in sight.
+        screen, asked = undo_seen()
+        new = [i for i in w.server.plan_ids() if i not in before]
+        stops = [s["name"] for s in w.server.call(f"/plans/{new[-1]}")["plan"]["stops"]] if new else []
+        w.check(any("Lookout" in s for s in stops), f"the new plan has no Lookout: {stops}")
+        w.shot("add-stop-accepted")
+        # Between Accept and Undo the driver types the battery 14 points lower. Undo may not bring the old number back.
+        screen = scroll_to("Battery one lower", 40)
+        high = w.battery_now(screen)
+        x, y = screen.find("Battery one lower").centre
+        for _ in range(14):
+            tap_xy(x, y)
+        time.sleep(4)
+        typed = w.battery_now(dump())
+        w.check(high is not None and typed == max(0, high - 14), f"the battery went from {high}% to {typed}%, not 14 lower")
+        ctx["typed"] = typed
+        screen, more = undo_seen()
+        asked += more
+        tap_xy(*screen.find("Undo", exact=True).centre)
+        # The number may also jump a little later, with the next look at the battery.
+        shown = []
+        for _ in range(8):
             time.sleep(3)
             screen = dump()
-            w.shot("add-stop-undone")
-            w.check(not screen.has("Lookout"), "after Undo the drive still has Lookout")
-            w.check(not screen.find("Undo", exact=True), "Undo is still there after Undo")
-            return "Accept: the plan goes by Lookout; Undo: the old plan is back"
+            shown.append(w.battery_now(screen))
+        w.shot("add-stop-undone")
+        after = max((b for b in shown if b is not None), default=None)
+        w.check(not screen.has("Lookout"), "after Undo the drive still has Lookout")
+        w.check(not screen.find("Undo", exact=True), "Undo is still there after Undo")
+        w.check(after is not None and typed is not None and after <= typed, f"the battery typed between Accept and Undo was {typed}%, in the 24 s after Undo it showed {shown}")
+        return f"Accept: the plan goes by Lookout; typed {high}% - 14 = {typed}%; Undo: the old plan is back with {after}%" + (f"; Ignore to: {'; '.join(asked)}" if asked else "")
+
+    def replan_after_skip():
+        """The charger skipped 500 m before it is no stop of a later plan either, unless no plan works without it, and then the plan says so."""
+        try:
+            before = w.server.plan_ids()
+            screen = scroll_to("Plan again from here", 40, find=lambda screen: screen.find("Plan again from here", exact=True))
+            tap("Plan again from here", True, screen)
+            end, new = time.time() + 90, []
+            while time.time() < end and not new:
+                time.sleep(3)
+                question(dump())
+                new = [i for i in w.server.plan_ids() if i not in before]
+            if not new:
+                raise Failed("no new plan after Plan again from here")
+            latest = w.server.call(f"/plans/{new[-1]}")["plan"]
+            gone = charger["charger"]["id"]
+            back = [s["name"] for s in latest["stops"] if (s.get("charger") or {}).get("id") == gone]
+            w.shot("replan-after-skip")
+            w.check(not back or "You skipped" in (latest.get("note") or ""), f"the new plan has the skipped charger again: {back}, note {latest.get('note')}")
+            # The battery typed before Undo is where the new plan starts, as the car has stood since.
+            start = latest["stops"][0].get("departurePercent")
+            typed = ctx.get("typed")
+            w.check(start is None or typed is None or start <= typed + 1, f"the new plan starts with {start:.0f}%, the battery typed before Undo was {typed}%")
+            return f"the new plan starts with {start if start is None else round(start)}% and goes by {', '.join(s['name'] for s in latest['stops'][1:])}" + (f"; the skipped charger is back, as the note says: {latest.get('note')}" if back else "; the skipped charger stays out")
         finally:
             player.release("add")
 
@@ -3026,7 +3170,8 @@ def job_maps(w):
         ("the app killed: Google Maps still leads", killed),
         ("Use yabrp", use_yabrp),
         ("Add stop while the car stands: search, the question", add_stop),
-        ("Accept, then Undo", accept_and_undo),
+        ("Accept, the battery typed 14 lower, then Undo", accept_and_undo),
+        ("Plan again: the skipped charger stays out", replan_after_skip),
     ]:
         w.step(name, step, stop_on_fail=False)
     player.stopped = True
