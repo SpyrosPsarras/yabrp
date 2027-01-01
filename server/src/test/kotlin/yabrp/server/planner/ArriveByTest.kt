@@ -58,7 +58,22 @@ class ArriveByTest {
         assertTrue(easy.arrival <= mill.plusSeconds(45 * 60) && easy.arrival > mill.plusSeconds(43 * 60), "arrives ${easy.arrival}")
         val hard = plan(*stops, by = mill.plusSeconds(15 * 60))
         assertEquals(10.0, hard.lateMinutes!!, 1.0)
-        assertTrue(hard.leave.plusSeconds(55 * 33) <= mill, "leaves ${hard.leave}")
+        // 55 km at 110 km/h are 30 minutes.
+        assertTrue(hard.leave.plusSeconds(30 * 60) <= mill, "leaves ${hard.leave}")
+    }
+
+    @Test
+    fun `nobody leaves early to wait at a stop that has a time`() {
+        val mill = Instant.parse("2026-06-01T12:00:00Z")
+        for (late in listOf(20L, -60L, -180L)) for (charges in listOf(false, true)) {
+            // With the charge the way to the mill is longer than the battery.
+            val km = if (charges) 200.0 else 55.0
+            val plan = plan(start, stop(km, "Mill").copy(leaveAt = mill.toKotlinInstant()), stop(km + 45, "End"), by = mill.plusSeconds(late * 60))
+            assertEquals(PlanStatus.OK, plan.status, plan.reason)
+            val wait = plan.stops.single { it.name == "Mill" }.waitMinutes
+            assertTrue(wait < 3, "waits $wait minutes at the mill, by $late")
+            assertEquals(25.0 - late, plan.lateMinutes!!, 3.0)
+        }
     }
 
     @Test

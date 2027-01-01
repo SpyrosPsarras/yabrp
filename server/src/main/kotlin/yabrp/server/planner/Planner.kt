@@ -171,10 +171,21 @@ class Planner(
             last = planned to round
             val minutes = planned.plan.totals?.totalMinutes?.takeIf { planned.plan.status == PlanStatus.OK } ?: return planned.leaving(round, request, now)
             leave = maxOf(by.minusMillis((minutes * 60_000).toLong()), now)
-            if (Duration.between(leave, round).abs() < CLOSE) return planned.leaving(round, request, now)
+            if (Duration.between(leave, round).abs() < CLOSE) return rounds.later(planned.leaving(round, request, now), request, vehicle, now, onValid)
         }
         // Leaving earlier did not help, for example because a stop has a time to leave. Then it is late by as much.
-        return last!!.let { (planned, round) -> planned.leaving(round, request, now, earlier = false) }
+        return last!!.let { (planned, round) -> rounds.later(planned.leaving(round, request, now, earlier = false), request, vehicle, now, onValid) }
+    }
+
+    /** Nobody has to leave home early to wait at a stop that has a time to leave. So it leaves later by that wait, when it still arrives as early. */
+    private suspend fun later(found: Planned, request: PlanRequest, vehicle: VehicleProfile, now: Instant, onValid: (Planned) -> Unit): Planned {
+        fun Planned.arrives() = plan.leaveAt!!.toJavaInstant().plusMillis((plan.totals!!.totalMinutes * 60_000).toLong())
+        if (found.plan.status != PlanStatus.OK) return found
+        val wait = request.stops.subList(1, request.stops.lastIndex).zip(found.plan.stops.filter { it.kind == StopKind.STOP })
+            .firstOrNull { (stop, visit) -> stop.leaveAt != null && visit.waitMinutes >= 1 }?.second?.waitMinutes ?: return found
+        val leave = found.plan.leaveAt!!.toJavaInstant().plusMillis((wait * 60_000).toLong())
+        val planned = fromStart(request.copy(departure = leave.toKotlinInstant(), arriveBy = null), vehicle, null) {}.leaving(leave, request, now, earlier = false)
+        return planned.takeIf { it.plan.status == PlanStatus.OK && it.arrives() <= found.arrives().plusSeconds(60) }?.also(onValid) ?: found
     }
 
     /**
