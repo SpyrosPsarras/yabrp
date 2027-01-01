@@ -203,6 +203,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             // of 700 KB at z2 under the overview of a long trip. They are no part of the picture, and on a road driven before the cache has the right ones.
             ready.prefetchZoomDelta = 0
             ready.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) moved() }
+            ready.addOnCameraIdleListener { if (logsArrow() && (scene.pins.any { it.list != null || it.other != null } || scene.otherIds.isNotEmpty())) logPins(ready) }
             ready.addOnMapClickListener { place ->
                 val at = ready.projection.toScreenLocation(place)
                 val box = 12 * density
@@ -369,6 +370,36 @@ class LibreMap(private val context: Context, private val density: Float, private
             if (!listed(pin)) null else Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addNumberProperty("i", i); addStringProperty("color", "#%06x".format((if (pin.failed) c.bad else c.charge).toArgb() and 0xffffff)) }
         }))
         drawCar()
+        if (scene.pins.any { it.list != null || it.other != null } || scene.otherIds.isNotEmpty()) map?.takeIf { logsArrow() }?.let { ready -> shown.post { logPins(ready) } }
+    }
+
+    /** For the walks: where the pins of a list stand on the screen now, which are pins and which dots, the chosen one, and the labels and pale roads of other plans. */
+    private fun logPins(ready: MapLibreMap) {
+        fun at(features: List<Feature>) = features.mapNotNull { f ->
+            val i = f.getNumberProperty("i")?.toInt() ?: return@mapNotNull null
+            val p = (f.geometry() as? Point)?.let { ready.projection.toScreenLocation(LatLng(it.latitude(), it.longitude())) } ?: return@mapNotNull null
+            "$i:${p.x.toInt()}:${p.y.toInt()}"
+        }.distinct().joinToString(" ")
+        val all = RectF(0f, 0f, shown.width.toFloat(), shown.height.toFloat())
+        val now = SystemClock.uptimeMillis()
+        Log.v(ARROW_LOG, "pins $now ${at(ready.queryRenderedFeatures(all, "chargers"))}")
+        Log.v(ARROW_LOG, "dots $now ${at(ready.queryRenderedFeatures(all, "dots"))}")
+        val chosen = scene.pins.indexOfFirst { it.list != null && it.chosen }
+        Log.v(ARROW_LOG, "chosen $now $chosen zoom ${"%.2f".format(java.util.Locale.ROOT, ready.cameraPosition.zoom)} ${scene.pins.getOrNull(chosen)?.name.orEmpty()}")
+        // The labels and the pale roads of other plans, each with the plan that a tap on it shows.
+        val labels = ready.queryRenderedFeatures(all, "pins").mapNotNull { f ->
+            val i = f.getNumberProperty("i")?.toInt() ?: return@mapNotNull null
+            val plan = scene.pins.getOrNull(i)?.other ?: return@mapNotNull null
+            val p = (f.geometry() as? Point)?.let { ready.projection.toScreenLocation(LatLng(it.latitude(), it.longitude())) } ?: return@mapNotNull null
+            "$i:${p.x.toInt()}:${p.y.toInt()}:$plan"
+        }
+        Log.v(ARROW_LOG, "labels $now ${labels.distinct().joinToString(" ")}")
+        val roads = scene.otherIds.indices.mapNotNull { n ->
+            // The middle of the part of the road that is on the screen.
+            val seen = scene.others.getOrNull(n).orEmpty().map { ready.projection.toScreenLocation(LatLng(it.first, it.second)) }.filter { all.contains(it.x, it.y) }
+            seen.getOrNull(seen.size / 2)?.let { "${scene.pins.size + n}:${it.x.toInt()}:${it.y.toInt()}:${scene.otherIds[n]}" }
+        }
+        Log.v(ARROW_LOG, "roads $now ${roads.joinToString(" ")}")
     }
 
     private val images = PinImages()

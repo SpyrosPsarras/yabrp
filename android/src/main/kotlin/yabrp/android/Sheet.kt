@@ -321,21 +321,28 @@ private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, sett
     val drag = rememberDraggableState { move(it) }
     // Compose says "UserInput" too when it only brings something into view, and then the sheet would take that way for itself.
     val finger = remember { booleanArrayOf(false) }
+    // For the walks of tools/walks: in a debug build with log.tag.yabrpArrow on, each scroll that reaches the sheet, and what the guard did with it.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val logs = remember { context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 && android.util.Log.isLoggable("yabrpArrow", android.util.Log.VERBOSE) }
+    fun log(what: String, available: Offset, source: NestedScrollSource, took: Float) {
+        if (logs) android.util.Log.v("yabrpArrow", "sheet ${android.os.SystemClock.uptimeMillis()} $what finger=${finger[0]} source=$source y=${available.y} took=$took height=${height.value} stand=$stand")
+    }
+    LaunchedEffect(stand) { if (logs) android.util.Log.v("yabrpArrow", "sheet ${android.os.SystemClock.uptimeMillis()} stand=$stand height=${height.value}") }
     val ready = takesTaps(page)
     // A finger on the list first opens the sheet, and at the top of the list it closes it again.
     val nested = remember {
         object : NestedScrollConnection {
             private var moved = false
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (!finger[0] || source != NestedScrollSource.UserInput || available.y >= 0 || height.value >= now.getValue(Stand.HIGH) - 1) return Offset.Zero
+                if (!finger[0] || source != NestedScrollSource.UserInput || available.y >= 0 || height.value >= now.getValue(Stand.HIGH) - 1) return Offset.Zero.also { if (available.y != 0f) log("pre-left", available, source, 0f) }
                 moved = true
-                return Offset(0f, move(available.y))
+                return Offset(0f, move(available.y)).also { log("pre-took", available, source, it.y) }
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (!finger[0] || source != NestedScrollSource.UserInput || available.y <= 0) return Offset.Zero
+                if (!finger[0] || source != NestedScrollSource.UserInput || available.y <= 0) return Offset.Zero.also { if (available.y != 0f) log("post-left", available, source, 0f) }
                 moved = true
-                return Offset(0f, move(available.y))
+                return Offset(0f, move(available.y)).also { log("post-took", available, source, it.y) }
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
