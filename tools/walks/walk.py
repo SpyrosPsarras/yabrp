@@ -68,6 +68,8 @@ class Node:
         self.bounds = b if len(b) == 4 else [0, 0, 0, 0]
         self.scrollable = attrs.get("scrollable") == "true"
         self.checked = attrs.get("checked") == "true"
+        self.selected = attrs.get("selected") == "true"
+        self.clickable = attrs.get("clickable") == "true"
 
     @property
     def words(self):
@@ -192,7 +194,7 @@ def type_text(text):
 def scroll_to(text, seconds=40, up=True, find=None):
     """Swipes the sheet, its list and the rows in it until the text shows: down the list, then back. [find] can pick another node."""
     end = time.time() + seconds
-    last, rows_tried = None, set()
+    last, rows_tried, raised = None, set(), None
     find = find or (lambda screen: screen.find(text))
     while time.time() < end:
         screen = dump()
@@ -221,9 +223,10 @@ def scroll_to(text, seconds=40, up=True, find=None):
             continue
         handle = screen.find("Height of the panel", exact=True)
         lists = sorted((n for n in screen.nodes if n.scrollable and n.kind != "HorizontalScrollView"), key=lambda n: (n.bounds[3] - n.bounds[1]) * (n.bounds[2] - n.bounds[0]))
-        if handle and handle.centre[1] > size[1] * 0.3:
+        # Beside the map in landscape the sheet stops below the turn card, so once it stayed put the list scrolls.
+        if handle and handle.centre[1] > size[1] * 0.3 and handle.centre != raised:
             # The sheet first goes up to its full height, slowly, so that it stays there.
-            x, y = handle.centre
+            x, y = raised = handle.centre
             sh("input", "swipe", str(x), str(y), str(x), str(int(size[1] * 0.08)), "900")
         else:
             if screen.xml == last:
@@ -1446,13 +1449,348 @@ PACES = ["1x", "5x", "20x", "100x"]
 DEMO_START = (62.9, 10.5)
 
 
+def fake_road(a, b, share):
+    """The place on the made-up road from [a] to [b] at [share] of it (FakeRoutes.between in FakeSources.kt)."""
+    side = 0.1 * math.sin(math.pi * share) + 0.01 * math.sin(20 * math.pi * share)
+    narrow = math.cos(math.radians(a[0]))
+    north, east = b[0] - a[0], b[1] - a[1]
+    return a[0] + north * share - east * narrow * side, a[1] + east * share + north / narrow * side
+
+
+def cluster():
+    """14 chargers close together beside the road of the walk demo, at 40% of it, with powers that differ, and two farther away."""
+    lat, lon = fake_road(DEMO_START, (63.4305, 10.3951), 0.4)
+    rng = random.Random(5)
+    powers = [350, 150, 50, 22, 150, 75, 11, 300, 50, 100, 22, 150, 50, 200]
+    close = [f"{lat + rng.uniform(-0.004, 0.004):.6f},{lon + rng.uniform(-0.008, 0.008):.6f},{kw}" for kw in powers]
+    # And one charger 12 km before and one 12 km after them, so that Alternatives has ways with room for their labels on the map.
+    apart = [f"{a:.6f},{b:.6f},{kw}" for (a, b), kw in ((fake_road(DEMO_START, (63.4305, 10.3951), 0.2), 150), (fake_road(DEMO_START, (63.4305, 10.3951), 0.6), 100))]
+    return ";".join(close + apart)
+
+
+def pins_now(since=0):
+    """The last log of the pins of a list after uptime [since]: {"pins": {i: (x, y)}, "dots": {...}, "chosen": (i, name), "zoom": z}."""
+    out = {}
+    for line in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines():
+        hit = re.search(r"yabrpArrow\s*:\s*(pins|dots|chosen|labels|roads) (\d+) ?(.*)", line)
+        if not hit or int(hit[2]) < since:
+            continue
+        if hit[1] == "chosen":
+            m = re.match(r"(-?\d+) zoom ([\d.]+) ?(.*)", hit[3])
+            out["chosen"], out["zoom"], out["at"] = (int(m[1]), m[3]), float(m[2]), int(hit[2])
+        elif hit[1] in ("labels", "roads"):
+            # Each with the plan that a tap on it shows: {i: (x, y, plan)}.
+            out[hit[1]] = {int(i): (int(x), int(y), int(p)) for i, x, y, p in re.findall(r"(\d+):(-?\d+):(-?\d+):(\d+)", hit[3])}
+        else:
+            out[hit[1]] = {int(i): (int(x), int(y)) for i, x, y in re.findall(r"(\d+):(-?\d+):(-?\d+)", hit[3])}
+    return out
+
+
+def uptime():
+    return int(float(sh("cat", "/proc/uptime").split()[0]) * 1000)
+
+
+def double_tap(x, y):
+    """Two taps within the time of a double tap: two input processes that start together, the second a little later."""
+    sh("sh", "-c", f"'input tap {x} {y} & sleep 0.12; input tap {x} {y}; wait'")
+
+
+def sheet_top():
+    """Where the sheet begins on the screen now. The map is free above it."""
+    handle = dump().find("Height of the panel", exact=True)
+    return handle.bounds[1] if handle else screen_size()[1]
+
+
+def lower_sheet():
+    """The sheet down as far as it goes, so that the map shows: its handle pulled down slowly, as a finger does."""
+    for _ in range(2):
+        handle = dump().find("Height of the panel", exact=True)
+        if not handle or handle.bounds[1] > screen_size()[1] * 0.55:
+            break
+        x, y = handle.centre
+        sh("input", "swipe", str(x), str(y), str(x), str(int(screen_size()[1] * 0.95)), "900")
+        time.sleep(1.5)
+    return sheet_top()
+
+
+def duration_text(minutes):
+    """As duration() of PlanText.kt."""
+    m = round(minutes)
+    return f"{m} min" if m < 60 else f"{m // 60} h" if m % 60 == 0 else f"{m // 60} h {m % 60} min"
+
+
+def isolated(points, others, room):
+    """The points of [points] without another of [others] nearer than [room] pixels."""
+    return [(i, p) for i, p in points if all(j == i or abs(p[0] - q[0]) > room or abs(p[1] - q[1]) > room for j, q in others)]
+
+
+def list_pins_step(w):
+    """The chargers of a list are pins on the map: the strongest of close ones a pin, the others dots, and a tap chooses the right card."""
+    def pins():
+        screen = scroll_to("Chargers on the way", 40, find=lambda screen: screen.find("Chargers on the way", exact=True))
+        tap("Chargers on the way", True, screen)
+        wait_for("kW", 60)
+        time.sleep(4)
+        seen = first = pins_now()
+        w.shot("list-pins")
+        w.check(len(seen.get("dots", {})) >= 10, f"only {len(seen.get('dots', {}))} dots of the list on the map")
+        w.check(seen.get("pins"), "no charger of the list is a pin")
+        # Close together, the strongest wins: fewer pins than dots.
+        w.check(len(seen.get("pins", {})) < len(seen.get("dots", {})), f"{len(seen.get('pins', {}))} pins for {len(seen.get('dots', {}))} dots: none gives way")
+        size = screen_size()
+        frames_before = len([l for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines() if "frame " in l])
+        # Zoom in on the cluster: the dots there, with a little room so that the taps do not hit one.
+        top = lower_sheet()
+        seen = pins_now() or seen
+        dots = [d for d in seen.get("dots", {}).values() if 0 < d[1] < top] or list(seen["dots"].values())
+        cx, cy = sorted(d[0] for d in dots)[len(dots) // 2], sorted(d[1] for d in dots)[len(dots) // 2]
+        taps = 0
+        # The 14 chargers lie within about 800 m: close to zoom 15 they come apart.
+        def apart(seen):
+            room = 40 * int(os.environ.get("WALK_DENSITY", "320")) // 160
+            every = list(seen.get("pins", {}).items()) + list(seen.get("dots", {}).items())
+            return isolated([(i, p) for i, p in seen.get("pins", {}).items() if 150 < p[1] < top - 20], every, room)
+        while taps < 9 and seen.get("zoom", 0) < 15.5 and (len(seen.get("pins", {})) < 4 or not apart(seen) or seen.get("zoom", 0) < 12.5):
+            mark = uptime()
+            # At the middle of the dots, a little below it: the pictures of pins stand above their places. The middle stays where it is.
+            double_tap(cx, min(cy + 30, top - 40))
+            taps += 1
+            time.sleep(3)
+            seen = pins_now(mark) or seen
+            dots = [d for d in seen.get("dots", {}).values() if 0 < d[0] < size[0] and 0 < d[1] < top]
+            state.setdefault("taps", []).append(f"({cx},{cy}) zoom {seen.get('zoom')} {len(seen.get('pins', {}))} pins {len(dots)} dots in sight")
+            if not dots:
+                break
+            cx, cy = sorted(d[0] for d in dots)[len(dots) // 2], sorted(d[1] for d in dots)[len(dots) // 2]
+        near = pins_now()
+        w.shot("list-pins-near")
+        with open(os.path.join(w.out, "list-taps.txt"), "w") as f:
+            f.write(f"sheet top {top}\n" + "\n".join(state.get("taps", [])) + "\n")
+        frames = len([l for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines() if "frame " in l]) - frames_before
+        w.check(frames > 10, f"only {frames} frames while the map zoomed in")
+        w.check(near.get("zoom", 0) > first.get("zoom", 99) + 1, f"the zoom went from {first.get('zoom')} to {near.get('zoom')} after {taps} double taps")
+        w.check(len(near.get("pins", {})) > len(first.get("pins", {})), f"zoomed in, {len(near.get('pins', {}))} pins against {len(first.get('pins', {}))} before: close ones did not come apart")
+        state["near"] = near
+        return f"{len(first.get('pins', {}))} pins for {len(first.get('dots', {}))} dots at zoom {first.get('zoom')}; after {taps} double taps {len(near.get('pins', {}))} pins at zoom {near.get('zoom')}, {frames} frames while zooming"
+
+    state = {}
+
+    def tap_pin():
+        top = lower_sheet()
+        mark = uptime()
+        time.sleep(2)
+        near = pins_now(mark) or state["near"]
+        room = 40 * int(os.environ.get("WALK_DENSITY", "320")) // 160
+        every = list(near.get("pins", {}).items()) + list(near.get("dots", {}).items())
+        pins = isolated([(i, p) for i, p in near.get("pins", {}).items() if 0 < p[0] < screen_size()[0] and 150 < p[1] < top - 20], every, room)
+        if not pins:
+            raise Failed("no pin of the list to tap in the free part of the map")
+        i, (x, y) = pins[len(pins) // 2]
+        mark = uptime()
+        # The icon stands on its place, so the tap goes a little above it.
+        tap_xy(x, y - int(14 * int(os.environ.get("WALK_DENSITY", "320")) / 160))
+        time.sleep(3)
+        after = pins_now(mark)
+        chosen = after.get("chosen", (None, ""))
+        w.shot("list-pin-tapped")
+        # The card comes into sight, but the sheet may not climb over the map with the pin that was tapped.
+        climbed = sheet_top()
+        sheet_lines = [l.split("yabrpArrow", 1)[1] for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines() if "yabrpArrow: sheet" in l and int(re.search(r"sheet (\d+)", l)[1]) >= mark]
+        with open(os.path.join(w.out, "sheet-after-pin.txt"), "w") as f:
+            f.write("\n".join(sheet_lines) + "\n")
+        w.check(climbed >= top - 60, f"after the tap on a pin the sheet climbed from {top} to {climbed} px; the sheet log: {'; '.join(sheet_lines[:4])}")
+        w.check(chosen[0] == i, f"the tap on pin {i} chose {chosen[0]}")
+        screen = dump()
+        w.check(chosen[1] and screen.has(chosen[1]), f"the card of {chosen[1]} is not in sight")
+        state["after"] = after
+        return f"pin {i} chosen, its card {chosen[1]} in sight; the sheet top {top} px before the tap, {climbed} px after"
+
+    def tap_dot():
+        # A chosen card goes into sight with a higher sheet, which covers the map.
+        top = lower_sheet()
+        mark = uptime()
+        time.sleep(2)
+        after = pins_now(mark) or state.get("after") or state["near"]
+        size = screen_size()
+        icon = 32 * int(os.environ.get("WALK_DENSITY", "320")) // 160
+        drawn = after.get("pins", {})
+        chosen = after.get("chosen", (None,))[0]
+
+        def covered(p):
+            # A pin's picture stands above its place, so a dot just below or beside it is free.
+            return any(abs(p[0] - q[0]) < icon and q[1] - 2 * icon < p[1] < q[1] + 8 for q in drawn.values())
+        every = list(after.get("dots", {}).items())
+        dots = isolated([(i, p) for i, p in after.get("dots", {}).items() if i not in drawn and i != chosen and not covered(p) and 0 < p[0] < size[0] and 150 < p[1] < top - 20], every, icon // 2)
+        if not dots:
+            return "every charger near is a pin at this zoom, no dot to tap"
+        i, (x, y) = dots[0]
+        mark = uptime()
+        tap_xy(x, y)
+        time.sleep(3)
+        chosen = pins_now(mark).get("chosen", (None, ""))
+        w.shot("list-dot-tapped")
+        w.check(chosen[0] == i, f"the tap on dot {i} chose {chosen[0]}")
+        w.check(chosen[1] and dump().has(chosen[1]), f"the card of {chosen[1]} is not in sight")
+        return f"dot {i} chosen, its card {chosen[1]} in sight"
+
+    def zoom_out():
+        try:
+            return zoom_out_inside()
+        finally:
+            # The demo empties the log, so the lines of the list go into a file first.
+            with open(os.path.join(w.out, "list-log.txt"), "w") as f:
+                f.write(adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=60))
+            # Back to the plan for the demo, also when a check failed.
+            for _ in range(3):
+                if dump().find("Demo", exact=True):
+                    break
+                sh("input", "keyevent", "KEYCODE_BACK")
+                time.sleep(1.5)
+
+    def zoom_out_inside():
+        lower_sheet()
+        screen = dump()
+        node = screen.find("Show the whole trip", exact=True)
+        if not node:
+            raise Failed("no Show the whole trip after zooming in")
+        mark = uptime()
+        tap_xy(*node.centre)
+        time.sleep(4)
+        far = pins_now(mark)
+        w.shot("list-pins-far")
+        w.check(far.get("zoom", 99) < state["near"].get("zoom", 0), f"the zoom did not go out: {far.get('zoom')} after {state['near'].get('zoom')}")
+        return f"zoom {far.get('zoom')}, {len(far.get('pins', {}))} pins, {len(far.get('dots', {}))} dots"
+
+    return [("Chargers on the way: pins and dots, zoom in", pins), ("tap a pin: its card", tap_pin), ("tap a dot: its card", tap_dot), ("zoom out", zoom_out)]
+
+
+def cards(screen):
+    """The cards of the page of Alternatives, in their order: wide clickable boxes in the sheet."""
+    width = screen_size()[0]
+    return sorted((n for n in screen.nodes if n.clickable and n.bounds[2] - n.bounds[0] > width * 0.75 and n.bounds[3] - n.bounds[1] > 150 and n.bounds[1] > sheet_top_of(screen)), key=lambda n: n.bounds[1])
+
+
+def sheet_top_of(screen):
+    handle = screen.find("Height of the panel", exact=True)
+    return handle.bounds[1] if handle else 0
+
+
+def shown_card(screen, plan=None):
+    """The plan whose card has the border, which alone has Use: 0 for the best, k for alternative k, known by the time on the card. The
+    sheet goes up and the list scrolls until Use is in sight."""
+    try:
+        screen = scroll_to("Use this way", 30, find=lambda screen: screen.find("Use this way", exact=True))
+    except Failed:
+        return None
+    use = screen.find("Use this way", exact=True)
+    card = next((n for n in cards(screen) if n.bounds[1] <= use.bounds[1] and use.bounds[3] <= n.bounds[3]), None)
+    if card is None or plan is None:
+        return None
+    inside = [n.words for n in screen.nodes if n.words and card.bounds[1] <= n.bounds[1] and n.bounds[3] <= card.bounds[3]]
+    times = [duration_text(t["totals"]["totalMinutes"]) for t in [plan] + plan.get("alternatives", [])]
+    first = next((w.lstrip("~") for w in inside if re.fullmatch(r"~?(\d+ h )?\d+ (min|h)|~?\d+ h", w)), None)
+    hits = [k for k, t in enumerate(times) if t == first]
+    if len(hits) > 1:
+        # The same time: the name on the card tells them apart, Best plan or that of the alternative.
+        names = ["Best plan"] + [a.get("name") for a in plan.get("alternatives", [])]
+        named = [k for k in hits if names[k] and names[k] in inside]
+        hits = named or hits
+    return hits[0] if len(hits) == 1 else (tuple(hits) if hits else None)
+
+
+def alternatives_steps(w, state):
+    """Alternatives on the real map: the pale road of another plan and its label show it, the right card gets the border, Back leaves the
+    plan as it was, and Use takes the way that is shown. One way takes the made-up ferry and one goes round it."""
+    def open_them():
+        screen = dump()
+        if not screen.has("Back to the trip"):
+            sh("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(1)
+        need_tap("Back to the trip", 20)
+        time.sleep(1)
+        # Little battery, so that the plan needs a charge and the chargers beside the road give other ways.
+        state["battery"] = w.set_battery(25)
+        w.plan()
+        state["best"] = w.server.call(f"/plans/{w.server.plan_ids()[-1]}")["plan"]
+        screen = scroll_to("Alternatives", 40, find=lambda screen: screen.find("Alternatives", exact=True))
+        tap("Alternatives", True, screen)
+        screen = wait_for("Back to the plan", 20)
+        time.sleep(3)
+        w.shot("alternatives")
+        found = cards(screen)
+        w.check(len(found) >= 2, f"{len(found)} cards on the page of Alternatives")
+        first = shown_card(screen, state["best"])
+        w.check(first == 0 or isinstance(first, tuple) and 0 in first, f"the card with the border is {first}, not the best plan")
+        ways = [state["best"]] + state["best"].get("alternatives", [])
+        ferry = [any(s.get("ferries") for s in way["stops"]) for way in ways]
+        w.check(any(ferry) and not all(ferry), f"no pair of ways with and without the ferry: {ferry}")
+        w.check(sum(1 for way in ways if way.get("polyline")) >= 2, "fewer than two ways with a road of their own")
+        return f"{len(found)} ways in sight; the best plan has the border; ferry on each way: {ferry}; names: {[way.get('name', 'best') for way in ways]}"
+
+    def tap_map(kind):
+        def do():
+            top = lower_sheet()
+            mark = uptime()
+            time.sleep(2)
+            seen = pins_now(mark) or pins_now()
+            shown = state.get("shown", 0)
+            places = [(i, p) for i, p in seen.get(kind, {}).items() if p[2] != shown and 0 < p[0] < screen_size()[0] and 150 < p[1] < top - 20]
+            if not places:
+                raise Failed(f"no {kind[:-1]} of another plan in the free part of the map: {seen.get(kind)}")
+            i, (x, y, plan) = places[0]
+            # A label stands above its place, a road is where it is.
+            tap_xy(x, y - (14 * int(os.environ.get("WALK_DENSITY", "320")) // 160 if kind == "labels" else 0))
+            time.sleep(3)
+            w.shot(f"alternatives-{kind}")
+            now = shown_card(dump(), state["best"])
+            w.check(now == plan or isinstance(now, tuple) and plan in now, f"the tap on the {kind[:-1]} of plan {plan} gave the border to card {now}")
+            lower_sheet()
+            state["shown"] = plan
+            return f"the {kind[:-1]} of plan {plan} tapped, card {now} has the border"
+        return do
+
+    def back():
+        state["shown"] = 0
+        need_tap("Back to the plan", 10)
+        time.sleep(2)
+        screen = dump()
+        names = [s["name"] for s in state["best"]["stops"] if s.get("charger")]
+        w.check(all(screen.has(n.split(",")[0]) for n in names[:1]) or screen.has("Best plan"), f"after Back the plan is not the best one with {names}")
+        w.check(screen.has("Best plan"), "after Back the plan page does not show Best plan")
+        return "Back: the plan is as before (" + ", ".join(names) + ")"
+
+    def use():
+        state["shown"] = 0
+        screen = scroll_to("Alternatives", 40, find=lambda screen: screen.find("Alternatives", exact=True))
+        tap("Alternatives", True, screen)
+        wait_for("Back to the plan", 20)
+        tap_map("labels")()
+        k = state.get("shown")
+        screen = scroll_to("Use this way", 30, find=lambda screen: screen.find("Use this way", exact=True))
+        tap_desc(screen, "Use this way")
+        screen = wait_for("Start drive", 40)
+        w.shot("alternative-used")
+        alt = state["best"]["alternatives"][k - 1] if k else None
+        names = [s["name"].split(",")[0] for s in (alt or state["best"])["stops"] if s.get("charger")]
+        w.check(names and all(scroll_to(n, 20, find=lambda screen, n=n: screen.find(n)) for n in names[:1]), f"the plan does not have the chargers of way {k}: {names}")
+        return f"Use took way {k} with {', '.join(names)}"
+
+    # The label of another way shows it. While a way that nobody has checked is shown, the road of the best plan is pale below it.
+    return [("Alternatives: the best plan has the border", open_them), ("tap the label of another way", tap_map("labels")),
+            ("tap the pale road of the best plan", tap_map("roads")), ("Back: the plan as before", back), ("Use the way that is shown", use)]
+
+
 def job_demo(w):
     w.parked.point = DEMO_START
     w.step("install and set up", lambda: (w.install(os.environ["WALK_NEW_APK"]), w.setup())[1])
     state = {}
     w.step("plan 60 km", plan_step(w, state, shops=False, battery=None))
+    for name, step in list_pins_step(w):
+        w.step(name, step, stop_on_fail=False)
     for pace in PACES:
         w.step(f"demo at {pace}", demo_step(w, pace), stop_on_fail=False)
+    for name, step in alternatives_steps(w, state):
+        w.step(name, step, stop_on_fail=False)
 
 
 def demo_step(w, pace):
@@ -1897,6 +2235,8 @@ def job_dongle(w):
     def switch_on():
         need_tap("Settings", 10, exact=True)
         need_tap("Vehicle", 10)
+        # The dongle has a page of its own, behind the row Dongle.
+        tap("Dongle", False, scroll_to("Dongle", 30))
         screen = scroll_to("Read battery while charging", 30)
         label = screen.find("Read battery while charging")
         row = next((n for n in screen.nodes if n.checked and n.bounds[1] <= label.bounds[1] and label.bounds[3] <= n.bounds[3]), None)
@@ -2471,7 +2811,11 @@ def job_maps(w):
     d.rows[-1] = d.rows[-1][:4] + ("back",)
     d.along(line[off:near + 1], 40)
     d.put(line[near], 0.0, "hold:near")
-    d.along(line[near:], 50, slow_end_m=300, tag="on")
+    # The car stands once more near the end, because a stop can only be added while it stands.
+    late = near + (len(line) - near) * 3 // 4
+    d.along(line[near:late + 1], 50, tag="on")
+    d.put(line[late], 0.0, "hold:add")
+    d.along(line[late:], 50, slow_end_m=300, tag="last")
     d.stand(30, "end")
     d.save(os.path.join(w.out, "positions.csv"))
     w.step("start the drive", start_step(w, state, d))
@@ -2529,6 +2873,13 @@ def job_maps(w):
 
     def skip_inside():
         player.wait("hold:near")
+        # A car that stands beside the road draws no frames (F12): none from 20 s after it stopped, while nothing moves.
+        stood = uptime()
+        time.sleep(35)
+        frames = [int(re.search(r"frame (\d+)", l)[1]) for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines() if "yabrpArrow: frame" in l]
+        still = [f for f in frames if stood + 20_000 <= f <= stood + 35_000]
+        w.check(len(still) <= 3, f"{len(still)} frames in the 15 s from 20 s after the car stopped near the charger")
+        ctx["still"] = len(still)
         # Near the charger the map draws all the time, also while the car stands, and uiautomator then waits long for a quiet screen.
         screen = wait_for("Skip this stop and leave without a charge", 120)
         tap_desc(screen, "Skip this stop and leave without a charge")
@@ -2566,7 +2917,7 @@ def job_maps(w):
         w.check(len(stops) == len(left) and all(metres(a, (b["lat"], b["lon"])) < 50 for a, b in zip(stops, left)), f"the new link has {stops}, the stops left without the charger are {[(s['lat'], s['lon']) for s in left]}")
         back_to_yabrp()
         w.check(not any("gave no link" in a for a in asked), "a tap on Send did nothing: " + "; ".join(a for a in asked if "gave no link" in a))
-        return "Skip, then New stops, Send: " + ", ".join(s["name"] for s in left) + (f"; on the way: {'; '.join(asked)}" if asked else "")
+        return f"{ctx.get('still')} frames while it stood; Skip, then New stops, Send: " + ", ".join(s["name"] for s in left) + (f"; on the way: {'; '.join(asked)}" if asked else "")
 
     def killed():
         player.wait("on")
@@ -2602,7 +2953,71 @@ def job_maps(w):
         w.check(turns, "no turn card after Use yabrp")
         return "yabrp leads again: " + ", ".join(sorted(turns))
 
-    # More of his remarks come here, one step each: Alternatives, a stop with a stay, Add stop, Exclude.
+    def add_stop():
+        """While the car stands: Add stop, the first letters of a place that is not among the last places, only fitting rows, the place, and
+        the question with its name and what it costs, over the whole new way."""
+        player.wait("hold:add")
+        # The battery is low by now: a driver who goes on answers Ignore first.
+        asked = []
+        for _ in range(4):
+            q = question(dump())
+            if not q:
+                break
+            asked.append(q)
+        screen = scroll_to("Add stop", 40, find=lambda screen: screen.find("Add stop", exact=True))
+        tap("Add stop", True, screen)
+        screen = wait_for("Close the search", 20)
+        recent = [n.words for n in screen.nodes if n.words.startswith(("Trondheim", "Shopping"))]
+        w.check(recent, "no last places in the search before typing")
+        tap_xy(*screen.fields()[0].centre)
+        type_text("Loo")
+        time.sleep(1.5)
+        screen = dump()
+        w.check(not any(n.words.startswith(("Trondheim", "Shopping")) for n in screen.nodes), "last places that do not fit Loo are still in the list")
+        screen = wait_for("Lookout", 30)
+        w.shot("add-stop-search")
+        tap("Lookout", screen=screen)
+        screen = wait_for("+ Lookout", 60)
+        time.sleep(3)
+        screen = dump()
+        w.shot("add-stop-question")
+        cost = next((n.words for n in screen.nodes if re.search(r"(longer|shorter|Same time)$", n.words)), None)
+        w.check(cost, "the question does not say what the stop costs")
+        return f"last places before typing: {', '.join(recent)}; after Loo only fitting rows; the question: + Lookout, {cost}" + (f"; Ignore before it to: {'; '.join(asked)}" if asked else "")
+
+    def accept_and_undo():
+        try:
+            before = w.server.plan_ids()
+            need_tap("Accept", 20, exact=True)
+            # With the stop the battery is lower: the warning that may follow is answered Ignore, and then Undo is in sight.
+            asked, end, screen = [], time.time() + 60, None
+            while time.time() < end:
+                screen = dump()
+                if screen.find("Undo", exact=True):
+                    break
+                q = question(screen)
+                if q:
+                    asked.append(q)
+                    continue
+                time.sleep(2)
+            else:
+                raise Failed("no Undo after Accept" + (f"; Ignore to: {'; '.join(asked)}" if asked else ""))
+            new = [i for i in w.server.plan_ids() if i not in before]
+            stops = [s["name"] for s in w.server.call(f"/plans/{new[-1]}")["plan"]["stops"]] if new else []
+            w.check(any("Lookout" in s for s in stops), f"the new plan has no Lookout: {stops}")
+            w.shot("add-stop-accepted")
+            node = screen.find("Undo", exact=True)
+            tap_xy(*node.centre)
+            time.sleep(3)
+            screen = dump()
+            w.shot("add-stop-undone")
+            w.check(not screen.has("Lookout"), "after Undo the drive still has Lookout")
+            w.check(not screen.find("Undo", exact=True), "Undo is still there after Undo")
+            return "Accept: the plan goes by Lookout; Undo: the old plan is back"
+        finally:
+            player.release("add")
+
+    # More of his remarks come here, one step each: a stop with a stay, Exclude.
     for name, step in [
         ("hand the way to Google Maps", hand_over),
         ("back in yabrp: Google Maps leads, Open", card),
@@ -2610,6 +3025,8 @@ def job_maps(w):
         ("Skip the charger: New stops, Send", skip_charger),
         ("the app killed: Google Maps still leads", killed),
         ("Use yabrp", use_yabrp),
+        ("Add stop while the car stands: search, the question", add_stop),
+        ("Accept, then Undo", accept_and_undo),
     ]:
         w.step(name, step, stop_on_fail=False)
     player.stopped = True
@@ -2632,7 +3049,7 @@ def wait_quietly(text, seconds):
 
 def turn_words(screen):
     """The texts of the turn card on the screen."""
-    return {n.desc for n in screen.nodes if re.match(r"(Turn (left|right)|At the roundabout|Arrive at|Drive$)", n.desc)}
+    return {n.words for n in screen.nodes if re.match(r"(Turn (left|right)|At the roundabout|Arrive at|Drive$)", n.words)}
 
 
 def charged_question(state, screen):
@@ -2661,6 +3078,11 @@ def main(job, out):
     size, density = os.environ.get("WALK_SIZE"), os.environ.get("WALK_DENSITY")
     w = Walk(f"{job}, {size} at {density} dpi ({int(size.split('x')[0]) * 160 // int(density)} dp)" if size and density else job, out)
     code = 1
+    if job == "demo":
+        os.environ["WALK_CLUSTER"] = cluster()
+        # The made-up ferry of FakeSources.kt, on the last part of the road of the demo: a way with and one without it.
+        ports = [fake_road(DEMO_START, (63.4305, 10.3951), share) for share in (0.7, 0.88)]
+        os.environ["YABRP_FAKE_FERRY"] = ",".join(f"{v:.6f}" for port in ports for v in port)
     try:
         w.server.start()
         w.line = Line(out)

@@ -117,6 +117,8 @@ object FakePlaces : PlaceSearch {
         Place("Bergen (fake)", LatLon(60.3913, 5.3221), null),
         // A stop of the emulator walks (tools/walks), 3 km from the nearest charger of webtest/server.js.
         Place("Shopping centre (fake)", LatLon(63.415, 10.45), null),
+        // A stop to add during a drive of the walk maps, beside the road to Trondheim (fake), and not among the last places there.
+        Place("Lookout (fake)", LatLon(63.422, 10.425), null),
     )
 
     override suspend fun search(text: String) = places.filter { it.address.contains(text.trim(), ignoreCase = true) }
