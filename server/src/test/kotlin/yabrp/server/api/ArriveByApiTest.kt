@@ -67,4 +67,14 @@ class ArriveByApiTest {
         assertEquals(plan.arriveBy, replan.arriveBy)
         assertNull(replan.leaveAt)
     }
+
+    @Test
+    fun `a time far in the past or the future is a wrong request, not an error of the server`() = server {
+        val trip = """"stops":[{"lat":59.9111,"lon":10.7528,"label":"Oslo"},{"lat":61.1151,"lon":10.4663,"label":"Lillehammer"}],"startBatteryPercent":90,"vehicleId":"vw-e-golf-2019""""
+        for (field in listOf("arriveBy", "departure")) for (time in listOf("+1000000000-12-31T23:59:59Z", "-1000000000-01-01T00:00:00Z", "1969-12-31T23:59:59Z")) {
+            val reply = post("/plans", """{$trip,"$field":"$time"}""")
+            assertEquals(400, reply.status.value, "$field $time: ${reply.bodyAsText()}")
+        }
+        assertEquals(200, post("/plans", """{$trip,"arriveBy":"9999-12-31T00:00:00Z"}""").status.value)
+    }
 }

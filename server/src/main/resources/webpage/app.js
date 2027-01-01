@@ -354,7 +354,11 @@ function openDialog(page) {
 let switching = 0
 /** A list of chargers beside the map leaves the map free, so that its pins can be tapped. On a phone the list covers the map. */
 const freeMap = () => !!pages.at(-1)?.chargers && !phone.matches
+/** The page that is drawn now, so that drawing it again keeps its scroll place. */
+let drawn = null
 function drawDialog() {
+  // An answer can come after the page closed.
+  if (!pages.length) return
   // The pins of a list of chargers belong to that list.
   const free = freeMap()
   if (!pages.at(-1)?.chargers) clearListPins()
@@ -366,10 +370,14 @@ function drawDialog() {
   const { title, content, side } = pages.at(-1)()
   const heading = h('h1', { id: 'dialog-title', tabindex: -1 }, title)
   $('dialog').classList.toggle('side', !!side)
+  const top = drawn === pages.at(-1) ? $('dialog').querySelector('.content')?.scrollTop ?? 0 : 0
   $('dialog').replaceChildren(
     h('header', {}, pages.length > 1 ? round('arrow-left', 'Back', () => { pages.pop(); drawDialog(); $('dialog').querySelector('.content').scrollTop = pages.at(-1).top ?? 0 }) : h('span'), heading, round('x', 'Close', closeDialog)),
     h('div', { class: 'content' }, content))
+  // A tap on a card or a button draws the page again, and the list stays where it was.
+  $('dialog').querySelector('.content').scrollTop = top
   if ($('dialog').open) heading.focus()
+  drawn = pages.at(-1)
 }
 function closeDialog() { $('dialog').close() }
 $('dialog').addEventListener('close', () => {
@@ -377,6 +385,7 @@ $('dialog').addEventListener('close', () => {
   clearListPins()
   const closed = pages.at(-1)?.().closed
   pages = []
+  drawn = null
   closed?.()
   render()
   document.querySelector(`[data-key="${CSS.escape(opener ?? '')}"]`)?.focus()
@@ -606,7 +615,8 @@ function weatherCards() {
 }
 const EXCLUDED = 'No plan uses an excluded charger, also not in a replan. Search a place or the name of a charger, or tap Never use this charger on a charger of a plan or of a list. A second tap takes it back.'
 /** The search of Excluded chargers: places for a text, then the chargers at one of them, the nearest first. */
-let excludeFind = null // { text, places, place, chargers, failed }
+let excludeFind = null // { text, typed, places, failed }
+let excludeAsks = 0
 const isExcluded = id => kept.settings.excludedChargers.includes(id)
 function allow(id) {
   kept.settings.excludedChargers = kept.settings.excludedChargers.filter(other => other !== id)
@@ -620,15 +630,22 @@ function toggleExcluded(charger) {
   drawDialog()
 }
 const excludedPage = () => {
-  const input = h('input', { class: 'box', type: 'search', 'aria-label': 'Place or charger', placeholder: 'Gardermoen, Mer Hamar', maxlength: 200, value: excludeFind?.text ?? '' })
+  const input = h('input', { class: 'box', type: 'search', 'aria-label': 'Place or charger', placeholder: 'Gardermoen, Mer Hamar', maxlength: 200, value: excludeFind?.typed ?? '' })
+  // What is typed stays when an answer draws the page again.
+  input.addEventListener('input', () => { excludeFind = { ...excludeFind, typed: input.value } })
   const find = async event => {
     event.preventDefault()
     const text = input.value.trim()
     if (!text) return
-    excludeFind = { text }
+    const mine = ++excludeAsks
+    excludeFind = { text, typed: input.value }
     drawDialog()
-    try { excludeFind = { text, places: await api('/destinations/search', { text }) } } catch (error) { excludeFind = { text, failed: error.message } }
-    drawDialog()
+    let answer
+    try { answer = { places: await api('/destinations/search', { text }) } } catch (error) { answer = { failed: error.message } }
+    // Only the last search counts, also when it failed, and the page may be closed by now.
+    if (mine !== excludeAsks) return
+    excludeFind = { ...excludeFind, ...answer }
+    if (pages.at(-1) === excludedPage) drawDialog()
   }
   const list = kept.settings.excludedChargers
   return {
@@ -645,7 +662,7 @@ const excludedPage = () => {
 /** The places of the search. A tap lists the chargers of one, the nearest first, with their pins. */
 function excludeResults() {
   const find = excludeFind
-  if (!find) return null
+  if (!find?.text) return null
   if (find.failed) return message({ text: find.failed })
   const wait = text => h('p', { class: 'note' }, text)
   return !find.places ? wait('Searching…') : !find.places.length ? wait(`No place found for "${find.text}".`)
@@ -906,7 +923,14 @@ const hasNear = found => (found ?? []).some(one => one.charger.near?.length)
 /** A list of chargers near [line]. [take] gets the chosen one. */
 /** The pins of the open list of chargers, and how to draw them again. */
 let listPins = null, drawListPins = null, zoomWatched = false
-function clearListPins() { listPins?.remove(); listPins = drawListPins = null }
+/** A list moved the map to its chargers. With the list the map shows the trip again. */
+let listMoved = false
+function clearListPins() {
+  listPins?.remove()
+  listPins = drawListPins = null
+  if (listMoved) fit()
+  listMoved = false
+}
 
 /** Without [take] the list is for leaving chargers out, from Excluded chargers. */
 function openChargers(title, line, withinM, take, minKw = 50, not = null) {
@@ -916,11 +940,14 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
    * closer than a pin, the strongest is a pin and the others are dots, until a zoom gives them room. A tap chooses the card.
    */
   const pins = () => {
+    // A timer of the page can come after it closed.
+    if (pages.at(-1) !== page) return
     if (!zoomWatched) { zoomWatched = true; map.on('zoomend', () => drawListPins?.()) }
     drawListPins = pins
     const shown = found?.slice(0, 80) ?? [], style = getComputedStyle(document.documentElement), colour = name => style.getPropertyValue(name).trim()
-    // First, because a zoom without animation draws the pins at once, in the middle of this.
-    if (shown.length && !fitted) { fitted = true; map.fitBounds(L.latLngBounds(shown.map(one => [one.lat, one.lon])), { maxZoom: 13, padding: [40, 40] }) }
+    // First, because a zoom without animation draws the pins at once, in the middle of this. Without one, because a close in the middle
+    // of the animation would end at the chargers and not at the trip.
+    if (shown.length && !fitted) { fitted = listMoved = true; map.fitBounds(L.latLngBounds(shown.map(one => [one.lat, one.lon])), { maxZoom: 13, padding: [40, 40], animate: false }) }
     listPins?.remove()
     const group = listPins = L.layerGroup().addTo(map)
     const placed = []
@@ -936,6 +963,7 @@ function openChargers(title, line, withinM, take, minKw = 50, not = null) {
   }
   /** From the map the list goes to its card. From the card the map goes to its pin, and a second tap lets go. */
   const choose = (id, fromMap) => {
+    if (pages.at(-1) !== page) return
     const one = found?.find(other => other.charger.id === id)
     chosen = chosen === id && !fromMap ? null : id
     drawDialog()
@@ -1549,8 +1577,12 @@ function enter() {
   drawMap()
 }
 // A dialog that leaves the map free does not close with Escape by itself.
-addEventListener('keydown', event => { if (event.key === 'Escape' && $('dialog').open && !$('dialog').matches(':modal')) closeDialog() })
-addEventListener('keydown', event => { if (event.key === 'Escape' && !$('dialog').open && !$('info').open && !planning && view !== 'home') back() })
+// One Escape does one thing: it closes that list, or it goes back.
+addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return
+  if ($('dialog').open && !$('dialog').matches(':modal')) closeDialog()
+  else if (!$('dialog').open && !$('info').open && !planning && view !== 'home') back()
+})
 $('info').addEventListener('click', event => { if (event.target === $('info')) $('info').close() })
 
 /** The sheet of the phone: low, high, or as tall as its content when [low] is not set. */

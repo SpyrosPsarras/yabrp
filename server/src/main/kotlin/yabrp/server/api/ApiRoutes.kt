@@ -123,6 +123,9 @@ private const val SAME_PLACE_M = 50.0
 
 private class RequestException(val status: HttpStatusCode, val error: ApiError) : Exception(error.message)
 
+/** Times that the clocks of the planner can count with. A year far away broke them with an error of the server. */
+private val TIMES = kotlin.time.Instant.parse("1970-01-01T00:00:00Z")..kotlin.time.Instant.parse("9999-12-31T23:59:59Z")
+
 private fun badRequest(message: String) = RequestException(HttpStatusCode.BadRequest, ApiError("BAD_REQUEST", message))
 
 private fun notFound(what: String) = RequestException(HttpStatusCode.NotFound, ApiError("NOT_FOUND", "$what does not exist"))
@@ -235,6 +238,7 @@ fun Route.apiRoutes(plans: Plans, cars: CarSettingsStore, own: OwnCars, telemetr
         }
         post("/plans") {
             val request = read<PlanRequest>()
+            if (listOfNotNull(request.departure, request.arriveBy).any { it !in TIMES }) throw badRequest("The time must be in the years 1970 to 9999")
             val vehicle = find(request.vehicleId) ?: throw badRequest("The server does not know this car")
             vehicle.facts.problem(request.car)?.let { throw badRequest(it) }
             call.respond(plans.create(request, vehicle.with(request.car), why = why()))
