@@ -58,7 +58,7 @@ private const val MIN_GZIP_BYTES = 1_000
 val json = Json { ignoreUnknownKeys = true }
 
 /** The fields of a plan request or a replan that came after version 9, with the [Status.api] that takes them first. */
-private val SINCE = mapOf("avoidSinglePlug" to 10, "month" to 10, "arriveBy" to 11, "leaveOut" to 11, "stayCharge" to 12)
+private val SINCE = mapOf("avoidSinglePlug" to 10, "month" to 10, "arriveBy" to 11, "leaveOut" to 11, "stayCharge" to 12, "skipped" to 13)
 
 /** An older server refuses a field that it does not know. Without it, it plans as it always did. */
 fun Status.takes(field: String) = (SINCE[field] ?: 0) <= api
@@ -169,7 +169,11 @@ class YabrpClient(
 
     /** [gzip] only to a server that said it takes it, with [LiveReply.nextS]. */
     suspend fun live(planId: String, request: LiveRequest, gzip: Boolean = false): LiveReply = call("plans/$planId/live", json.encodeToString(request), gzip = gzip)
-    suspend fun replan(planId: String, request: ReplanRequest, why: PlanWhy): PlanResponse = call("plans/$planId/replan?why=${why.name.lowercase()}", json.encodeToString(request), timeoutMs = 180_000)
+    suspend fun replan(planId: String, request: ReplanRequest, why: PlanWhy): PlanResponse {
+        // On the road a refused call costs a plan, so a server that nobody knows yet does not get the field.
+        val sent = if (known()?.takes("skipped") == true) request else request.copy(skipped = emptySet())
+        return call("plans/$planId/replan?why=${why.name.lowercase()}", json.encodeToString(sent), timeoutMs = 180_000)
+    }
 
     /** The saved places and trips of the phone, for those of the server. In gzip: a first join can have 200 entries, and a server with them takes it. */
     suspend fun syncSaved(sync: SavedSync): SavedSyncReply = call("saved/sync", json.encodeToString(sync), gzip = true)

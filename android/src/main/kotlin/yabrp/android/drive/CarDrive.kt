@@ -132,7 +132,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         // The strip has room for four, and Charging can come below.
         else if (passed && !state.mayCharge) actions.addAction(button("Skip") { driving.live.goOnWithout() })
         if (arrived) Unit
-        else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn(state.ahead.firstOrNull()?.index) })
+        else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn(state.ahead.firstOrNull()?.index, skips = false) })
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
         else if (state.status?.passedChargeStop != null && !state.asks) actions.addAction(button("Way back") { driving.live.backToCharger() })
         else if (goal != null) actions.addAction(button("Others") { driving.notHere(goal.stop); screenManager.push(ElsewhereScreen(carContext)) })

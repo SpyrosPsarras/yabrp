@@ -44,6 +44,7 @@ import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
+import yabrp.shared.plan.StopKind
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -259,7 +260,7 @@ class LiveDrive(
     private var passed = PassedChargers()
     val passedChargers get() = passed.all
 
-    /** Those that the driver skipped with a tap. For them the card never comes back in this drive, also when a new plan has one because the battery is low. */
+    /** Those that the driver skipped with a tap, before the car was there or after it. No plan of this drive has one again when another plan works, and the card never comes back. */
     var skippedChargers = emptySet<String>()
         private set
     private var passedNews = false
@@ -750,10 +751,15 @@ class LiveDrive(
 
     private fun charger(plan: PlanResponse, index: Int) = plan.plan.stops[index].asStop()
 
-    /** The driver leaves stop number [index] without a charge, or has charged there. Only that one: another plan can have come meanwhile. */
-    fun goOn(index: Int) {
+    /**
+     * The driver leaves stop number [index] without a charge, or has charged there and does not [skips] it. Only that one: another plan can
+     * have come meanwhile.
+     */
+    fun goOn(index: Int, skips: Boolean = true) {
         if (state.value.ahead.firstOrNull()?.index != index) return
         if (state.value.status?.chargeStop == index) tracker?.goOn()
+        val stop = state.value.plan!!.plan.stops[index]
+        if (skips && stop.charger != null && tracker?.status()?.visits?.get(index) != StopVisit.CHARGED) skippedChargers += stop.place
         mutable.update { it.copy(passed = index) }
         refresh()
     }
@@ -840,6 +846,8 @@ class LiveDrive(
         val status = old.status ?: return
         val here = old.position ?: return
         keepLesson()
+        // The driver asked for this one after all, and where he asked to go is the first stop.
+        response.plan.stops.getOrNull(1)?.takeIf { it.kind == StopKind.STOP }?.let { skippedChargers -= it.place }
         follow(response)
         mutable.update { DriveState(response, it.demo, position = it.position, typed = it.typed, speedKmh = it.speedKmh, replanning = it.replanning, rerouting = it.rerouting, headingDeg = it.headingDeg, toRoad = !response.plan.startsOnShip && !onRoad(response.plan, here)) }
         // The plan starts at this battery %. Only a value of the car may count as live.
@@ -1043,7 +1051,7 @@ class LiveDrive(
         ask(old, status, here, why, wish).withMeals(old.plan.meals(from = state.value.passed + 1))
 
     private suspend fun ask(old: PlanResponse, status: LiveStatus, here: LatLon, why: PlanWhy, wish: (ReplanRequest) -> ReplanRequest): PlanResponse {
-        val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM))
+        val asked = wish(ReplanRequest(here.lat, here.lon, status.batteryPercent, status.correction, profileVersion, status.distanceM, skipped = skippedChargers))
         // The samples that wait go first, or the server's trip, which is at the replan then, drops them from its history. A forecast in
         // the answer comes again with the next call.
         withTimeoutOrNull(SAMPLES_FIRST_MS) { outbox.send(client(), profileVersion, now(), force = true, ::visits) }
@@ -1060,14 +1068,17 @@ class LiveDrive(
                 .filter { (_, stop) -> !stop.chargesNear || asked.via?.chargeNear?.chargerId != stop.charger!!.id }
             val (preferences, car) = wishes()
             // What the driver just chose is in the new plan too: the place to go to first, and the chargers to leave out.
-            return client().plan(
+            val fresh = client().plan(
                 PlanRequest(
-                    listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(asked.via) + rest.map { (_, stop) -> if (stop.chargesNear && stop.charger!!.id !in asked.without) stop.asStop() else Stop(stop.lat, stop.lon, stop.name, stayMinutes = stop.stayMinutes) }, status.batteryPercent, vehicle,
+                    listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(asked.via) + rest.map { (_, stop) -> if (stop.chargesNear && stop.charger!!.id !in asked.without + asked.skipped) stop.asStop() else Stop(stop.lat, stop.lon, stop.name, stayMinutes = stop.stayMinutes) }, status.batteryPercent, vehicle,
                     // On the road the forecast counts, never weather to try.
                     preferences = preferences.copy(excludedChargers = preferences.excludedChargers + asked.without, weather = null, month = null), car = car,
                 ),
                 why,
             )
+            if (fresh.plan.stops.none { it.kind == StopKind.CHARGER && it.charger?.id in asked.skipped }) return fresh
+            // Only a replan can leave a charger out and still take it when no other plan works.
+            return try { client().replan(fresh.id, asked.copy(leaveOut = null, distanceM = 0.0, profileVersion = 0), why) } catch (_: ServerException) { fresh }
         }
     }
 

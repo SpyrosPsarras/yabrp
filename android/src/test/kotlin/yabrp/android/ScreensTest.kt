@@ -177,7 +177,7 @@ class ScreensTest {
     private val server = TinyServer { asked ->
         when {
             code != 200 -> code to """{"code":"UNAUTHORIZED","message":"x"}"""
-            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000,"api":12$cameras}"""
+            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000,"api":13$cameras}"""
             "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
             "/search" in asked.line && "hama" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
             "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""

@@ -142,6 +142,54 @@ class ReplanStopsTest {
         }
     }
 
+    /** The phone names the charger that the driver skipped with a tap in each replan. */
+    private fun skipped(chargers: List<yabrp.server.planner.Charger>, percent: Double, vararg km: Double, user: Boolean = false, via: Stop? = null): List<PlanResponse> {
+        val plans = Plans(
+            ExternalSources(FakeRoutes(), FakeElevations(), FakeWeather(), object : PlaceSearch { override suspend fun search(text: String) = emptyList<Place>() }),
+            "fake", FakeChargers(*chargers.toTypedArray()), 20.seconds, clock = { now },
+        )
+        return runBlocking {
+            val stops = listOfNotNull(stop(0.0, "Home"), stop(50.0, "Fast").copy(chargeHere = true).takeIf { user }, stop(170.0, "End"))
+            var plan = plans.create(PlanRequest(stops, if (user) 90.0 else 60.0, car.id), car)
+            assertEquals("There", plan.plan.stops[1].charger?.name, "${plan.plan.status}")
+            var before = 0.0
+            km.mapIndexed { i, at ->
+                now = now.plusSeconds(120)
+                val here = at(at)
+                plan = plans.replan(plan.id, ReplanRequest(here.lat, here.lon, percent - (at - km[0]) / 2, distanceM = (at - before) * 1000, via = via.takeIf { i == 0 }, skipped = setOf(there.id)))!!
+                before = at
+                plan
+            }
+        }
+    }
+
+    @Test
+    fun `a charger that the driver skipped long before it is no stop again, in no later plan`() {
+        val others = listOf(there, charger("Next", 75.0, 50.0), charger("Later", 100.0, 50.0))
+        for (user in listOf(true, false)) for (plan in skipped(others, 55.0, 10.0, 15.0, 45.0, user = user)) {
+            assertEquals(PlanStatus.OK, plan.plan.status, plan.plan.reason)
+            assertEquals(emptyList(), plan.plan.stops.filter { it.charger?.name == "There" || it.name == "Fast" }.map { it.name }, "chosen by the user $user")
+            assertEquals(null, plan.plan.note)
+        }
+    }
+
+    @Test
+    fun `a skipped charger comes back when no plan works without it, and the plan says so`() {
+        for (user in listOf(true, false)) for (plan in skipped(listOf(there, charger("Far", 150.0, 50.0)), 40.0, 10.0, 12.0, user = user)) {
+            assertEquals(PlanStatus.OK, plan.plan.status, plan.plan.reason)
+            assertEquals("There", plan.plan.stops[1].charger?.name)
+            assertEquals("You skipped There, but yabrp found no plan without it", plan.plan.note)
+        }
+    }
+
+    @Test
+    fun `who asks for a skipped charger gets it`() {
+        val others = listOf(there, charger("Next", 75.0, 50.0), charger("Later", 100.0, 50.0))
+        val plan = skipped(others, 55.0, 10.0, via = stop(50.0, "There").copy(chargeHere = true)).single()
+        assertEquals("There", plan.plan.stops[1].charger?.name)
+        assertEquals(null, plan.plan.note)
+    }
+
     /** From a review: the place of the user has a charger near it, and the driver goes on without that charge. */
     @Test
     fun `a place stays when only its charger is left out`() {
