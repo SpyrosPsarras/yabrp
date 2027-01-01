@@ -892,13 +892,19 @@ def job_update(w):
     def read_while_charging():
         need_tap("Settings", 10, exact=True)
         need_tap("Vehicle", 10)
-        screen = scroll_to("Read battery while charging", 30)
+        # Up to v0.10.0 the switch is on Vehicle, from v0.11.0 on the page behind the row Dongle.
+        screen = scroll_to("Dongle", 30, find=lambda screen: screen.find("Read battery while charging") or screen.find("Dongle", exact=True))
         w.check(screen.has(FAKE_DONGLE), f"{FAKE_DONGLE} is not the dongle on Vehicle")
+        page = not screen.find("Read battery while charging")
+        if page:
+            tap("Dongle", True, screen)
+        screen = scroll_to("Read battery while charging", 30)
         tap("Read battery while charging", screen=screen)
         time.sleep(1)
         w.check(switched(dump(), "Read battery while charging"), "the switch Read battery while charging did not turn on")
-        sh("input", "keyevent", "KEYCODE_BACK")
-        sh("input", "keyevent", "KEYCODE_BACK")
+        for _ in range(3 if page else 2):
+            sh("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(0.5)
         return f"{FAKE_DONGLE}, Read battery while charging on"
 
     w.step("the fake dongle: Read battery while charging on", read_while_charging)
@@ -2154,9 +2160,24 @@ def job_interrupt(w):
         else:
             w.shot("no-skip")
             raise Failed(f"no Skip (go on without the charger) after the car left it; the screen showed: {', '.join(sorted(seen)) or 'nothing that leads back'}")
-        tap_xy(*node.centre)
+        notes = []
+        for _ in range(3):
+            mark = uptime()
+            tap_xy(*node.centre)
+            time.sleep(2)
+            # A question that opened just before the finger takes the tap in its first half second, on purpose: Skip was never pressed.
+            taken = [l for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines()
+                     if "taken by a sheet that has just opened" in l and int(re.search(r"finger (\d+)", l)[1]) >= mark - 100]
+            if not taken:
+                break
+            screen = dump()
+            notes.append(f"the tap on Skip was taken by a question that had just opened ({question(screen) or 'gone'}), so Skip again")
+            screen = dump()
+            node = screen.find("Skip this charger and go on without it", exact=True) or screen.find("Skip this stop and leave without a charge", exact=True)
+            if not node:
+                break
         tapped, since = time.time(), w.server.plan_ids()
-        time.sleep(5)
+        time.sleep(3)
         still = [t for t in BACK_WORDS if dump().has(t)]
         w.check(not still, f"5 s after Skip the screen still leads back: {', '.join(still)}")
         said = set()
@@ -2170,7 +2191,7 @@ def job_interrupt(w):
         wrong = [b for b in back if not b.endswith(" low")]
         w.check(not said, f"after Skip the screen led back again: {', '.join(sorted(said))}")
         w.check(not wrong, f"{len(wrong)} of {len(new)} new plan(s) after Skip lead back to {charger['name']} without a low battery: {', '.join(wrong)}")
-        return f"Skip ended Way back; {len(new)} new plan(s) after it" + (f", {len(back)} back to {charger['name']} for a low battery" if back else "")
+        return f"Skip ended Way back; {len(new)} new plan(s) after it" + (f", {len(back)} back to {charger['name']} for a low battery" if back else "") + (f"; {'; '.join(notes)}" if notes else "")
 
     w.step("leave the charger early, then Skip on Way back", go_on, stop_on_fail=False)
     player.stopped = True
