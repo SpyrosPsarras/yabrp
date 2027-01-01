@@ -31,7 +31,7 @@ The sheet of the page has two heights, and the one of the app three. Low shows t
 
 Back, the back gesture and Escape go one step back.
 
-**A new trip.** Where to?, Home, Work and bookmarks on the first screen, a saved place or trip, a place shared from Google Maps, a trip link, and Go here after a long press on the first screen begin one. It has nothing of the trip before: no stops, times, weather to try or speed limit. In the app it starts at the current position. The page asks for the start, because a browser does not know it. Back from the search leaves the old trip as it was. The first screen has this trip and the one before, each with a clock and "via Hamar" or "3 stops", and a tap makes the one before this one again. So there is no Undo. Choosing another place in Your trip changes only that place. During a drive a new trip changes nothing of the drive.
+**A new trip.** Where to?, Home, Work and bookmarks on the first screen, a saved place or trip, a place shared from Google Maps, a trip link, and Go here after a long press on the first screen begin one. It has nothing of the trip before: no stops, times, weather to try or speed limit. In the app it starts at the current position. The page does not know the position, so it keeps the start of the trip before, only the place. Without one, or on the way to that place, it asks for a start. Back from the search leaves the old trip as it was. The first screen has this trip and the one before, each with a clock and "via Hamar" or "3 stops", and a tap makes the one before this one again. So there is no Undo. Choosing another place in Your trip changes only that place. During a drive a new trip changes nothing of the drive.
 
 ## Reading a plan
 

@@ -1246,8 +1246,15 @@ function openBefore() {
 }
 /** "Where to?": until a place is chosen the old trip stays as it is. */
 const newTrip = () => go('search', kept.trip.length - 1, false, true)
-/** From where is for the user to say: a browser does not know where the car is. */
-const tripTo = place => { begin([null, bare(place)]); go('edit') }
+/**
+ * A new trip to [place]. A browser does not know where the car is, so it starts where the last one did: people at a desk mostly leave from
+ * the same place. The way back to that place needs another start.
+ */
+function beginTo(place) {
+  const start = kept.trip[0]
+  begin([start && !(start.lat === place.lat && start.lon === place.lon) ? bare(start) : null, bare(place)])
+}
+const tripTo = place => { beginTo(place); go('edit') }
 /** A place of another trip without what was wished for it there. */
 const bare = ({ wish, ...place }) => place
 /** A position from Google goes after 29 days. Then the user searches for it again. */
@@ -1327,7 +1334,7 @@ const views = {
   search: () => {
     const input = h('input', { value: '', maxlength: 200, placeholder: target === 0 ? 'Where do you start?' : 'Where to?', 'aria-label': target === 0 ? 'Search a start' : 'Search a place', enterkeyhint: 'search', autocomplete: 'off' })
     const list = h('div', {})
-    const pick = found => { const place = { ...bare(found), ...(server?.sources === 'google' && !found.googleMs && { googleMs: Date.now() }) }; begins ? begin([null, place]) : kept.trip[target] = place; kept.recent = [{ ...place }, ...kept.recent.filter(old => old.label !== place.label)].slice(0, 6); keep(); go('edit', 0, true) }
+    const pick = found => { const place = { ...bare(found), ...(server?.sources === 'google' && !found.googleMs && { googleMs: Date.now() }) }; begins ? beginTo(place) : kept.trip[target] = place; kept.recent = [{ ...place }, ...kept.recent.filter(old => old.label !== place.label)].slice(0, 6); keep(); go('edit', 0, true) }
     const show = (places, name) => list.replaceChildren(h('div', { class: 'list' }, places.map(place => button('item', place.label, () => pick(place), icon(name),
       h('span', { class: 'grow' }, shortName(place.label), h('span', { class: 'muted small', style: 'display: block' }, place.label.split(', ').slice(1).join(', ')))))))
     const recent = () => kept.recent.length ? show(kept.recent, 'history') : list.replaceChildren(h('p', { class: 'note', style: 'text-align: center; padding: 16px' }, 'Your last places appear here.'))
