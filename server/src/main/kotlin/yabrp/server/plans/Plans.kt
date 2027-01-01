@@ -359,9 +359,12 @@ class Plans(
             asks = listOf(null) + listOfNotNull(first).map { it.asks } + others.map { it.asks } + null
             Triple(listOf(here) + listOfNotNull(first).map { it.stop } + others.map { it.stop } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
         }
+        // The app waits for one plan. So all of them share its time, and a slow first one leaves some for the others.
+        val end = TimeSource.Monotonic.markNow() + timeLimit
+        var plansLeft = 1 + (if (passed.isNotEmpty() && skipped.isNotEmpty()) 1 else 0) + (if (passed.isNotEmpty() || skipped.isNotEmpty()) 1 else 0)
         suspend fun make(leftOut: Set<String>, searchesAround: Boolean = true) = create(
             old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + leftOut)),
-            old.vehicle, if (searchesAround) replan else replan.run { Replan(correction, road, distanceM, aheadM, headingDeg, onShip, searchesAround = false) }, id, why, passed, skipped, asks,
+            old.vehicle, if (searchesAround) replan else replan.run { Replan(correction, road, distanceM, aheadM, headingDeg, onShip, searchesAround = false) }, id, why, passed, skipped, asks, limit = -end.elapsedNow() / plansLeft--,
         )
         var response = make(skipped + passed.map { it.chargerId }, searchesAround = passed.isEmpty())
         // The charger behind the car can be the only one in reach. Then it is right to go back, before one far away. One that the driver skipped comes last.
@@ -478,14 +481,14 @@ class Plans(
     }
 
     @OptIn(ExperimentalUuidApi::class)
-    suspend fun create(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, replanOf: String? = null, why: PlanWhy? = null, passed: List<PassedPlace> = emptyList(), skipped: Set<String> = emptySet(), asks: List<StopAsks?> = emptyList()): PlanResponse {
+    suspend fun create(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, replanOf: String? = null, why: PlanWhy? = null, passed: List<PassedPlace> = emptyList(), skipped: Set<String> = emptySet(), asks: List<StopAsks?> = emptyList(), limit: kotlin.time.Duration = timeLimit): PlanResponse {
         val landing = if (replan?.onShip == true) null else landing(request, replan?.headingDeg)
-        if (landing == null) return make(request, vehicle, replan, replanOf, why, passed = passed, skipped = skipped, asks = asks)
+        if (landing == null) return make(request, vehicle, replan, replanOf, why, passed = passed, skipped = skipped, asks = asks, limit = limit)
         // The car can only go on from the port. The road of the plan before says nothing about it.
         val port = Stop(landing.port.lat, landing.port.lon, "Ferry port")
         val there = request.copy(stops = listOf(port) + request.stops.drop(1), departure = clock().plusSeconds(landing.seconds.toLong()).toKotlinInstant())
         val note = "You are on ${if (landing.ferry.isBlank()) "a ferry" else "the ferry ${landing.ferry}"}. The plan starts at the port, in about ${(landing.seconds / 60).roundToInt()} minutes"
-        return make(there, vehicle, Replan(replan?.correction ?: Correction.NONE, null, onShip = true), replanOf, why, note, passed, skipped, asks)
+        return make(there, vehicle, Replan(replan?.correction ?: Correction.NONE, null, onShip = true), replanOf, why, note, passed, skipped, asks, limit)
     }
 
     /** Where a car on board gets off. A trip for later does not start on a ship. */
@@ -505,7 +508,7 @@ class Plans(
         return map { if (it.kind != StopKind.STOP) it else it.copy(wishes = (++number).let { i -> if (asks.isEmpty()) request.stops[i].asks else asks[i] }) }
     }
 
-    private suspend fun make(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, replanOf: String?, why: PlanWhy?, note: String? = null, passed: List<PassedPlace> = emptyList(), skipped: Set<String> = emptySet(), asks: List<StopAsks?> = emptyList()): PlanResponse {
+    private suspend fun make(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, replanOf: String?, why: PlanWhy?, note: String? = null, passed: List<PassedPlace> = emptyList(), skipped: Set<String> = emptySet(), asks: List<StopAsks?> = emptyList(), limit: kotlin.time.Duration = timeLimit): PlanResponse {
         dropOldTrips()
         val id = Uuid.generateV7().toString()
         val created = clock()
@@ -513,9 +516,9 @@ class Plans(
         val planner = Planner(calls.Routes(), calls.Elevation(), calls.Weather(), calls.Chargers(), clock)
         val bestSoFar = AtomicReference<Planned>()
         val planned = try {
-            withTimeoutOrNull(timeLimit) { withContext(Dispatchers.Default) { planner.planned(request, vehicle, replan, bestSoFar::set) } }
+            withTimeoutOrNull(limit) { withContext(Dispatchers.Default) { planner.planned(request, vehicle, replan, bestSoFar::set) } }
                 ?: bestSoFar.get()
-                ?: Planned(Plan(PlanStatus.ERROR, code = SOURCE_UNAVAILABLE, reason = "Planning took too long, more than $timeLimit. Try again later"), null)
+                ?: Planned(Plan(PlanStatus.ERROR, code = SOURCE_UNAVAILABLE, reason = "Planning took too long, more than ${limit.inWholeSeconds} s. Try again later"), null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

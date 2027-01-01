@@ -326,6 +326,26 @@ class ReplanStopsTest {
         assertTrue("wishes" !in Json { encodeDefaults = true }.encodeToString(none))
     }
 
+    /** A road source that answers the first plan and then no more. The app waits only a little longer than the limit of one plan. */
+    @Test
+    fun `the plans of one replan share the time limit of one`() = runBlocking {
+        var hangs = false
+        val roads = FakeRoutes()
+        val slow = object : RouteSource by roads {
+            override suspend fun route(points: List<LatLon>, options: RouteOptions) = if (hangs) kotlinx.coroutines.awaitCancellation() else roads.route(points, options)
+        }
+        val plans = Plans(
+            ExternalSources(slow, FakeElevations(), FakeWeather(), object : PlaceSearch { override suspend fun search(text: String) = emptyList<Place>() }),
+            "fake", FakeChargers(there, charger("Next", 75.0, 50.0), charger("Later", 100.0, 50.0)), 3.seconds, clock = { now },
+        )
+        val made = plans.create(PlanRequest(listOf(stop(0.0, "Home"), stop(170.0, "End")), 60.0, car.id), car)
+        val here = at(53.0)
+        plans.live(made.id, LiveRequest(listOf(LiveSample(now.seconds(), 34.0, lat = here.lat, lon = here.lon, speed = 90.0)), visits = mapOf(1 to StopVisit.SKIPPED)))
+        hangs = true
+        val took = kotlin.time.measureTime { plans.replan(made.id, ReplanRequest(here.lat, here.lon, 34.0, distanceM = 53_000.0, skipped = setOf("test:Next"))) }
+        assertTrue(took < 4.seconds, "$took")
+    }
+
     /** "Always" without a stay: the charge is the stay, 20 minutes at least. */
     @Test
     fun `a new plan during a charge that the driver waits for goes on with the rest of it`() {
