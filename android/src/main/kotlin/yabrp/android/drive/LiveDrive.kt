@@ -385,16 +385,14 @@ class LiveDrive(
         val tracker = tracker ?: return
         if (!tracker.add(sample)) return
         time = sample.utc ?: time
+        before?.add(sample)
         sample.speed?.let { speed -> mutable.update { it.copy(speedKmh = speed) } }
         if (sample.soc != null) mutable.update { it.copy(typed = sample.source == "manual") }
-        if (sample.soc != null) tracker.status().takeIf { it.batteryLive }?.let {
-            batterySample = LiveSample(time, it.batteryPercent, lat = sample.lat ?: state.position?.lat, lon = sample.lon ?: state.position?.lon, source = sample.source)
-        }
+        if (sample.soc != null) tracker.believed(sample)?.let { batterySample = it }
         if (sample.soc != null) mayHaveCharged = false else if (state.atCharger) mayHaveCharged = true
-        val lowest = min(sample.soc ?: 100.0, if (state.atCharger) lowestSoc else 100.0)
+        val lowest = state.lowest(sample, lowestSoc)
         if (sample.soc != null) lowestSoc = lowest
-        val rose = state.atCharger && sample.soc.let { it != null && it >= lowest + FILLS_POINTS }
-        mutable.update { it.copy(filling = state.atCharger && sample.isCharging != 0 && (it.filling || rose || sample.isCharging == 1)) }
+        mutable.update { it.copy(filling = state.fills(sample, lowest)) }
         val (lat, lon) = sample.lat to sample.lon
         if (lat != null && lon != null) {
             fixTime = time
@@ -405,6 +403,16 @@ class LiveDrive(
         }
         refresh()
     }
+
+    /** The battery that the tracker believes after a value of the car or of the driver. */
+    private fun TripTracker.believed(sample: LiveSample) = status().takeIf { it.batteryLive }?.let {
+        LiveSample(time, it.batteryPercent, lat = sample.lat ?: state.value.position?.lat, lon = sample.lon ?: state.value.position?.lon, source = sample.source)
+    }
+
+    private fun DriveState.lowest(sample: LiveSample, before: Double) = min(sample.soc ?: 100.0, if (atCharger) before else 100.0)
+
+    private fun DriveState.fills(sample: LiveSample, lowest: Double) =
+        atCharger && sample.isCharging != 0 && (filling || sample.isCharging == 1 || sample.soc.let { it != null && it >= lowest + FILLS_POINTS })
 
     private fun refresh() {
         var status = tracker?.status() ?: return
@@ -439,7 +447,10 @@ class LiveDrive(
                 leftBefore = chargerAt(status.chargeStop)?.let(passed::isGone) == true,
             )
         }
-        leave(status)
+        state.value.left(status, stoodAt).let { (left, stood) ->
+            stoodAt = stood
+            mutable.value = left
+        }
         late(status)
         if (hurry(status)) return refresh()
         val now = state.value
@@ -503,19 +514,20 @@ class LiveDrive(
     private fun LiveStatus.arrival(notice: Notice) =
         (if (notice.kind == NoticeKind.LOW_ON_THE_WAY) notice.percent else stops.find { it.index == notice.stopIndex }?.let { it.arrivalPercent - it.missingPercent }) ?: 100.0
 
-    /** Charging ends when the car drives away, not with a tap. */
-    private fun leave(status: LiveStatus) {
-        val now = state.value
-        val stop = status.stops.firstOrNull() ?: return
-        if (now.copy(passed = 0).atCharger) {
-            stoodAt = stop.index
-            val target = now.plan?.plan?.stops?.getOrNull(stop.index)?.departurePercent ?: 0.0
+    /** Charging ends when the car drives away, not with a tap. Also gives the stop where the car stands or [stood] last. */
+    private fun DriveState.left(status: LiveStatus, stood: Int): Pair<DriveState, Int> {
+        val stop = status.stops.firstOrNull() ?: return this to stood
+        val stands = copy(passed = 0).atCharger
+        val target = plan?.plan?.stops?.getOrNull(stop.index)?.departurePercent ?: 0.0
+        val next = when {
             // It only changed the place, or it came back.
-            if (now.passed == stop.index && status.batteryPercent < target - WORSE_POINTS && now.speedKmh == 0.0) mutable.update { it.copy(passed = 0) }
-        } else if (stoodAt == stop.index && now.passed != stop.index && stop.distanceM < AT_STOP_M) mutable.update { it.copy(passed = stop.index) }
+            stands && passed == stop.index && status.batteryPercent < target - WORSE_POINTS && speedKmh == 0.0 -> copy(passed = 0)
+            !stands && stood == stop.index && passed != stop.index && stop.distanceM < AT_STOP_M -> copy(passed = stop.index)
+            else -> this
+        }
         // A place without a charge is behind the car as soon as it drives past. Nobody may drive on without a line until the tracker is sure.
-        state.value.run { ahead.firstOrNull()?.takeIf { ahead.size > 1 && it.distanceM == 0.0 && plan!!.plan.stops[it.index].chargeMinutes == 0.0 && (speedKmh ?: 0.0) >= STANDS_KMH } }
-            ?.let { place -> mutable.update { it.copy(passed = place.index) } }
+        val place = next.ahead.firstOrNull()?.takeIf { next.ahead.size > 1 && it.distanceM == 0.0 && plan!!.plan.stops[it.index].chargeMinutes == 0.0 && (speedKmh ?: 0.0) >= STANDS_KMH }
+        return (if (place == null) next else next.copy(passed = place.index)) to if (stands) stop.index else stood
     }
 
     private val Notice.key get() = Triple(kind, stopIndex, sinceUtc)
@@ -544,23 +556,93 @@ class LiveDrive(
         accept(state.value.offer ?: return)
     }
 
-    /** The drive as it was before an added stop, with its tracker, so that Undo needs no server and forgets nothing. */
-    private class Before(val plan: PlanResponse, val tracker: TripTracker, val profile: EnergyProfile?, val version: Int, val forecast: String, val lesson: Lesson, val passed: Int, val untilS: Double)
+    /**
+     * The drive without the stop that the driver has just added. It goes on behind the one that he sees: its tracker gets each sample and each
+     * tap too. So Undo needs no server, and only changes which of the two he sees.
+     */
+    private inner class Before(val plan: PlanResponse, val tracker: TripTracker) {
+        val profile = this@LiveDrive.profile
+        val version = profileVersion
+        val forecast = this@LiveDrive.forecast
+        val lesson = this@LiveDrive.lesson
+        val untilS = now() + UNDO_S
+        val ignored = this@LiveDrive.ignored.toMutableMap()
+        var ignoredLow = this@LiveDrive.ignoredLow
+        val known = this@LiveDrive.known.toMutableSet()
+        val skipped = skippedChargers
+        var state = this@LiveDrive.state.value
+        var stoodAt = this@LiveDrive.stoodAt
+        var lowestSoc = this@LiveDrive.lowestSoc
+        var batterySample = this@LiveDrive.batterySample
+
+        fun add(sample: LiveSample) {
+            if (!tracker.add(sample)) return
+            if (sample.soc != null) tracker.believed(sample)?.let { batterySample = it }
+            val lowest = state.lowest(sample, lowestSoc)
+            if (sample.soc != null) lowestSoc = lowest
+            val (lat, lon) = sample.lat to sample.lon
+            state = state.copy(
+                speedKmh = sample.speed ?: state.speedKmh, filling = state.fills(sample, lowest),
+                toRoad = state.toRoad && (lat == null || lon == null || !onRoad(plan.plan, LatLon(lat, lon))),
+            )
+            look()
+        }
+
+        /** The driver goes on without the charger at [place]. */
+        fun goOn(place: String) {
+            if (chargerAt(tracker.status().chargeStop) == place) tracker.goOn()
+            state.ahead.firstOrNull()?.index?.takeIf { chargerAt(it) == place }?.let { state = state.copy(passed = it) }
+            look()
+        }
+
+        /** The driver says whether it charged at [place]. */
+        fun answer(place: String?, charged: Boolean) {
+            if (place != null && chargerAt(tracker.unseenCharge) == place) tracker.answer(charged)
+            look()
+        }
+
+        private fun chargerAt(stop: Int?) = stop?.let { plan.plan.stops.getOrNull(it)?.place }
+
+        private fun look() {
+            val status = tracker.status()
+            state = state.copy(status = status)
+            // It got worse, so the old answer does not count, also when it gets better again.
+            for (notice in status.notices) {
+                val arrival = status.arrival(notice)
+                if (ignored[notice.key].let { it != null && arrival < it - WORSE_POINTS }) ignored -= notice.key
+                if (notice.kind in LOW && ignoredLow.let { it != null && it.first == chargerAt(notice.stopIndex) && arrival < it.second - LOW_WORSE_POINTS }) ignoredLow = null
+            }
+            if (state.justCharged) status.notices.filter { it.kind == NoticeKind.SURPLUS }.mapTo(known) { it.key }
+            val (left, stood) = state.left(status, stoodAt)
+            state = left
+            stoodAt = stood
+        }
+    }
     private var before: Before? = null
 
     /** Takes the stop out that the driver has just added. When the car has left the old road meanwhile, a new one comes as always. */
     fun undo() {
         val back = before ?: return
         val old = state.value
-        val status = old.status ?: return
+        // Who charged at a charger has not skipped it, also when only the plan that ends has it.
+        val charged = old.status?.visits.orEmpty().filterValues { it == StopVisit.CHARGED }.keys.mapNotNull(::chargerAt)
         follow(back.plan)
         tracker = back.tracker
         profile = back.profile
         profileVersion = back.version
         forecast = back.forecast
         lesson = back.lesson
-        mutable.value = DriveState(back.plan, old.demo, position = old.position, typed = old.typed, speedKmh = old.speedKmh, replanning = old.replanning, rerouting = old.rerouting, headingDeg = old.headingDeg, passed = back.passed)
-        back.tracker.add(LiveSample(time, status.batteryPercent.takeIf { status.batteryLive }, lat = old.position?.lat, lon = old.position?.lon, source = if (old.typed) "manual" else null))
+        ignored += back.ignored
+        ignoredLow = back.ignoredLow
+        known += back.known
+        skippedChargers += back.skipped - charged.toSet()
+        stoodAt = back.stoodAt
+        lowestSoc = back.lowestSoc
+        batterySample = back.batterySample
+        mutable.value = DriveState(
+            back.plan, old.demo, position = old.position, typed = old.typed, speedKmh = old.speedKmh, replanning = old.replanning, rerouting = old.rerouting, headingDeg = old.headingDeg, noGps = old.noGps,
+            passed = back.state.passed, filling = back.state.filling, toRoad = back.state.toRoad, urgency = back.state.urgency,
+        )
         refresh()
         onPlan(back.plan)
     }
@@ -573,7 +655,7 @@ class LiveDrive(
             asked.clear()
             return if (offer.kind == null) seek(null, PlanWhy.LATE, adds = offer.stop, near = offer.near, wish = offer.wish) else refresh()
         }
-        val undo = offer.stop?.let { tracker?.let { tracker -> Before(old, tracker, profile, profileVersion, forecast, lesson, state.value.passed, now() + UNDO_S) } }
+        val undo = offer.stop?.let { tracker?.let { tracker -> Before(old, tracker) } }
         // The driver chose this plan, so a low battery in it is news again.
         ignoredLow = null
         adopt(offer.response)
@@ -701,6 +783,7 @@ class LiveDrive(
         val next = chargerAt(now.status.chargeStop)
         if (next != null && !passed.leadsTo(next, now.status.chargeStopM ?: 0.0, now.status.pastChargeStop)) {
             tracker?.goOn()
+            before?.goOn(next)
             tracker?.let { gone -> mutable.update { it.copy(status = gone.status()) } }
         }
         val old = state.value
@@ -761,6 +844,7 @@ class LiveDrive(
         val stop = state.value.plan!!.plan.stops[index]
         if (skips && stop.charger != null && tracker?.status()?.visits?.get(index) != StopVisit.CHARGED) skippedChargers += stop.place
         mutable.update { it.copy(passed = index) }
+        before?.goOn(stop.place)
         refresh()
     }
 
@@ -867,12 +951,14 @@ class LiveDrive(
     /** The car left the stop of [DriveState.unseenCharge] with this much, and has driven on since. */
     fun charged(percent: Int) {
         val now = tracker?.afterCharge(percent.toDouble()) ?: percent.toDouble()
+        before?.answer(chargerAt(tracker?.unseenCharge), charged = true)
         tracker?.answer(charged = true)
         type(now.roundToInt())
     }
 
     /** It did not charge at the stop of [DriveState.unseenCharge]. */
     fun notCharged() {
+        before?.answer(chargerAt(tracker?.unseenCharge), charged = false)
         tracker?.answer(charged = false)
         mayHaveCharged = false
         refresh()
