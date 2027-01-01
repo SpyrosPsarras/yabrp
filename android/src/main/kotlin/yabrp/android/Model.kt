@@ -988,7 +988,8 @@ class Model(
         if (text.isBlank()) return
         set { copy(excludeFind = ExcludeFind(text)) }
         scope.launch {
-            val found = try { client().search(text.trim()) } catch (e: ServerException) { return@launch set { copy(excludeFind = excludeFind?.copy(problem = e.message)) } }
+            // Only the answer for the last search counts, also when it failed.
+            val found = try { client().search(text.trim()) } catch (e: ServerException) { return@launch set { copy(excludeFind = excludeFind?.takeIf { it.text == text }?.copy(problem = e.message) ?: excludeFind) } }
             set { copy(excludeFind = excludeFind?.takeIf { it.text == text }?.copy(places = found) ?: excludeFind) }
         }
     }
@@ -1337,7 +1338,7 @@ class Model(
                 copy(
                     screen = Screen.FORM, error = null, notice = "A trip from a link. Check the battery, then tap Plan.",
                     stops = trip.stops.mapIndexed { i, stop -> stop.place(inside = i in 1 until trip.stops.lastIndex, now()) },
-                    battery = trip.battery ?: battery, batteryTyped = trip.battery != null || batteryTyped, leaveAt = trip.leaveAt,
+                    battery = trip.battery ?: battery, batteryTyped = trip.battery != null || batteryTyped, leaveAt = trip.leaveAt, tripArrival = null,
                 )
             }
         }

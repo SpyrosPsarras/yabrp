@@ -688,6 +688,11 @@ class ScreensTest {
         picture("85-excluded-chargers")
         button("Never use Hamar Torg").performClick()
         assertEquals(setOf("near:1"), model.state.value.excluded.keys)
+        app.waitForIdle()
+        fun sketch(view: android.view.View): RouteSketch? = view as? RouteSketch ?: (view as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { sketch(g.getChildAt(it)) } }
+        val drawn = sketch(app.activity.window.decorView)!!.scene.pins.filter { it.list != null }
+        assertEquals("the excluded charger is red on the map", finderPins(model.state.value, driving = false).filter { it.list != null }.map { it.name to it.failed }, drawn.map { it.name to it.failed })
+        assertTrue(drawn.single { it.name == "Hamar Torg" }.failed)
         tap("Hamar Lund")
         assertEquals("near:2", model.state.value.finder!!.chosen)
         picture("86-excluded-one")
@@ -872,6 +877,8 @@ class ScreensTest {
         model.tripWeather(null, null)
         val by = System.currentTimeMillis() + 5 * 3_600_000L
         model.setArriveBy(by)
+        app.waitForIdle()
+        assertEquals("the list of the trip shows that it is set", "Changed", button("More for the destination").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
         button("More for the destination").performClick()
         text("Arrive by").assertIsDisplayed()
         picture("81-arrive-by")

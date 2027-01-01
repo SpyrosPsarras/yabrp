@@ -69,6 +69,7 @@ class ModelTest {
             "/status" in asked.line -> 200 to status
             "/vehicles" in asked.line -> 200 to cars
             refuses && "/plans" in asked.line -> 400 to """{"code":"BAD_REQUEST","message":"The server does not know this car"}"""
+            "/search" in asked.line && "nowhere" in asked.body -> 503 to """{"code":"SOURCE_UNAVAILABLE","message":"The search does not answer"}"""
             "/search" in asked.line -> 200 to found
             "/road" in asked.line -> 200 to road
             "/chargers" in asked.line -> 200 to chargers
@@ -479,6 +480,31 @@ class ModelTest {
         assertEquals(-5.0, request().preferences.weather!!.temperatureC, 0.0)
         assertTrue(model.state.value.plan!!.plan.weatherToTry)
         assertEquals("-5 °C", triedWeather(model.state.value))
+    }
+
+    @Test
+    fun `the search for excluded chargers shows the last answer, also when an older one failed`() {
+        val model = connected()
+        model.findToExclude("nowhere")
+        model.findToExclude("trondheim")
+        // Both answers are there.
+        model.waitFor()
+        val find = model.state.value.excludeFind!!
+        assertEquals("trondheim", find.text)
+        assertNull(find.problem)
+        assertEquals("Trondheim, Norway", find.places!!.single().label)
+    }
+
+    @Test
+    fun `a trip link ends Arrive by`() {
+        status = """{"version":"11","sources":"dev","chargers":10,"api":12}"""
+        val model = connected()
+        val link = TripLink(listOf(LinkStop("Oslo", 59.9, 10.7), LinkStop("Trondheim", 63.43, 10.4)), 80, clock + 3_600_000).address(server.url)
+        model.share(link)
+        model.setArriveBy(clock + 72_000_000)
+        model.share(link)
+        assertNull(model.state.value.arriveBy)
+        assertEquals(clock + 3_600_000, model.state.value.leaveAt)
     }
 
     @Test

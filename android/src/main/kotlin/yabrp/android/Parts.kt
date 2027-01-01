@@ -74,7 +74,8 @@ fun Sign(@DrawableRes icon: Int, color: Color = LocalColours.current.text, size:
 
 @Composable
 fun RoundButton(@DrawableRes icon: Int, label: String, modifier: Modifier = Modifier, color: Color = LocalColours.current.control, dot: Boolean = false, tap: () -> Unit) =
-    Box(modifier.size(48.dp).clip(CircleShape).background(color).clickable(onClickLabel = label, role = Role.Button, onClick = tap), Alignment.Center) {
+    // The dot says that something is set there, also to TalkBack.
+    Box(modifier.size(48.dp).clip(CircleShape).background(color).clickable(onClickLabel = label, role = Role.Button, onClick = tap).then(if (dot) Modifier.semantics { stateDescription = "Changed" } else Modifier), Alignment.Center) {
         Sign(icon, description = label)
         if (dot) Box(Modifier.align(Alignment.TopEnd).padding(top = 11.dp, end = 12.dp).size(8.dp).background(LocalColours.current.accent, CircleShape))
     }

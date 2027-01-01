@@ -231,7 +231,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     var overview by rememberSaveable { mutableStateOf(false) }
     val turning = turn?.takeIf { it.metres < 1_500 }?.turn?.lineM
     val camera = app.driving.camera.collectAsState().value?.camera
-    val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, state.road, if (drives) listOf(live.sceneKey(), roads, turning, overview, camera) else null) {
+    val scene = remember(state.screen, state.plan, state.shown, state.chosenStop, state.stops, state.map, state.finder, state.spot, state.road, state.excluded, if (drives) listOf(live.sceneKey(), roads, turning, overview, camera) else null) {
         when {
             drives -> driveScene(live, roads = roads, next = turn, whole = overview, camera = camera)
             state.screen == Screen.CHARGERS -> Scene(finderPins(state, listsDriving(state, live)), state.finder?.line?.takeIf { it.size > 1 }.orEmpty())
@@ -599,7 +599,7 @@ private fun TripList(state: AppState, model: Model, pages: PageStack) {
                     Text(place?.label ?: if (i == 0) "Choose a start" else "Choose a place", color = if (place == null) c.muted else c.text, style = Type.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val name = when (i) { 0 -> "the start"; last -> "the destination"; else -> "stop $i" }
-                RoundButton(R.drawable.ic_ellipsis_vertical, "More for $name", color = androidx.compose.ui.graphics.Color.Transparent, dot = i == 0 && state.leaveAt != null || place?.wish?.empty == false) { pages.open(Page.PLACE, i) }
+                RoundButton(R.drawable.ic_ellipsis_vertical, "More for $name", color = androidx.compose.ui.graphics.Color.Transparent, dot = i == 0 && state.leaveAt != null || i == last && state.arriveBy != null || place?.wish?.empty == false) { pages.open(Page.PLACE, i) }
             }
         }
     }
