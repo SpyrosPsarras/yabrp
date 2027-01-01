@@ -1,5 +1,8 @@
 package yabrp.android
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
@@ -127,15 +130,64 @@ private const val HELD_MS = 3_000L
 @Composable
 private fun takesTaps(page: SheetPage): Boolean {
     var ready by remember { mutableStateOf(!page.byItself) }
-    if (!ready) LaunchedEffect(Unit) {
-        settle()
-        ready = true
+    val finger = LocalFinger.current
+    if (!ready) {
+        LaunchedEffect(Unit) {
+            settle()
+            ready = true
+        }
+        DisposableEffect(finger) {
+            finger.opening++
+            onDispose { finger.opening-- }
+        }
     }
     return ready
 }
 
-/** Whether a finger is on the screen or has just left it. [watch] goes on the whole screen and takes nothing away. */
-class Finger(private val log: (String) -> Unit = {}) {
+/** Where a button that hands over to Google Maps was drawn last, and what it does. */
+class HandOver {
+    var place = androidx.compose.ui.geometry.Rect.Zero
+    var tap = {}
+}
+
+/** The [Finger] of the whole screen. */
+val LocalFinger = androidx.compose.runtime.staticCompositionLocalOf { Finger() }
+
+/**
+ * For a button that hands over to Google Maps, and for no other. A sheet that opens by itself can take it away in the moment of the tap,
+ * and then the tap still does [tap], see [Finger.watch].
+ */
+@Composable
+fun Modifier.handsOver(tap: () -> Unit): Modifier {
+    val finger = LocalFinger.current
+    val aim = remember { HandOver() }
+    SideEffect { aim.tap = tap }
+    DisposableEffect(finger) { onDispose { finger.gone(aim) } }
+    return onGloballyPositioned { aim.place = it.boundsInRoot() }
+}
+
+/**
+ * Whether a finger is on the screen or has just left it. [watch] goes on the whole screen and takes nothing away, but for one case: a sheet
+ * has just opened by itself and takes no tap yet, and the finger comes down and up where a button of [handsOver] was until then. That tap
+ * is for the button (F15). Not where the new page has a button of its own, which [control] tells: a tap must never answer a question that
+ * the driver did not aim at.
+ */
+class Finger(private val log: (String) -> Unit = {}, private val control: (Offset) -> Boolean = { false }) {
+    /** How many sheets take no tap yet. */
+    internal var opening = 0
+    private val gone = mutableListOf<HandOver>()
+    var leaves by mutableIntStateOf(0)
+        private set
+
+    internal fun gone(aim: HandOver) {
+        gone += aim
+        leaves++
+    }
+
+    internal fun forget() = gone.clear()
+
+    private fun aimed(at: Offset) = gone.lastOrNull { at in it.place }?.takeIf { opening > 0 && !control(at) }
+
     var down by mutableStateOf(false)
         private set
 
@@ -146,10 +198,26 @@ class Finger(private val log: (String) -> Unit = {}) {
         private set
     val watch = Modifier.pointerInput(Unit) {
         awaitPointerEventScope {
+            var aim: HandOver? = null
             try {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val now = event.changes.any { it.pressed }
+                    val at = event.changes.first().position
+                    if (now && !down) aim = aimed(at)
+                    // A second finger is no tap.
+                    if (event.changes.size > 1) aim = null
+                    aim?.let { button ->
+                        // Compose tells a touch that Android took away as one that lifts and is used up already.
+                        val lost = event.changes.any { it.isConsumed }
+                        event.changes.forEach { it.consume() }
+                        if (now && !lost) return@let
+                        aim = null
+                        if (lost || at !in button.place || control(at)) return@let
+                        log("finger ${event.changes.first().uptimeMillis} tap for the button that was here")
+                        forget()
+                        button.tap()
+                    }
                     if (now == down) continue
                     // The time of Android, when the finger touched the glass, and not when yabrp heard of it.
                     event.changes.first().let { log("finger ${it.uptimeMillis} ${if (now) "down" else "up"} ${it.position.x.toInt()},${it.position.y.toInt()}") }
@@ -186,6 +254,11 @@ fun DriveState.afterFinger(finger: Finger): DriveState {
         if (!finger.settling) return@LaunchedEffect
         settle()
         finger.settled()
+    }
+    // Longer than the sheet takes no tap, which is the limit that counts.
+    LaunchedEffect(finger.leaves) {
+        settle(2 * SETTLE_MS)
+        finger.forget()
     }
     var held by remember { mutableStateOf(false) }
     LaunchedEffect(finger.down, asks) {

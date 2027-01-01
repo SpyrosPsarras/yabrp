@@ -1,5 +1,10 @@
 package yabrp.android
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getAllSemanticsNodes
 import android.os.SystemClock
 import androidx.compose.runtime.DisposableEffect
 import android.view.WindowManager
@@ -137,7 +142,12 @@ fun YabrpApp(model: Model) {
     val drive by Guidance.state.collectAsState()
     val raw by LocalContext.current.driving.live.state.collectAsState()
     val context = LocalContext.current
-    val finger = remember { Finger { context.walkLog { it } } }
+    val root = LocalView.current as? RootForTest
+    val finger = remember(root) {
+        Finger({ context.walkLog { it } }) { at ->
+            root?.semanticsOwner?.getAllSemanticsNodes(mergingEnabled = false).orEmpty().any { SemanticsActions.OnClick in it.config && at in it.boundsInRoot }
+        }
+    }
     val live = raw.afterFinger(finger)
     val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme(); Look.HOUR -> nightNow(state) }
     val activity = LocalActivity.current as ComponentActivity
@@ -174,7 +184,7 @@ fun YabrpApp(model: Model) {
         }
         // The question about the battery comes first, whatever is open.
         LaunchedEffect(live.running && live.notice != null && live.low != null) { if (live.running && live.notice != null && live.low != null) { pages.close(); model.openNavigation() } }
-        Column(Modifier.fillMaxSize().background(LocalColours.current.panel).then(finger.watch)) {
+        CompositionLocalProvider(LocalFinger provides finger) { Column(Modifier.fillMaxSize().background(LocalColours.current.panel).then(finger.watch)) {
             if (strip) DriveStrip(live) { pages.close(); model.openNavigation() }
             Box(Modifier.weight(1f).then(if (strip) Modifier.consumeWindowInsets(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)) else Modifier)) {
                 when (state.screen) {
@@ -185,7 +195,7 @@ fun YabrpApp(model: Model) {
                 }
                 if (!locked && state.screen != Screen.SETUP && state.screen != Screen.CAR) Pages(pages, state, model)
             }
-        }
+        } }
         if (asksLocation(state, live.running || drive.running)) LocationQuestion(model)
         app.keptTo.collectAsState().value?.let { KeptQuestion(it, app::goOnWithKept) }
         if (app.canDemo) BatteryCover(app.batteryTest)

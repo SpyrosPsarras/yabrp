@@ -1,5 +1,7 @@
 package yabrp.android.drive
 
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -191,6 +193,116 @@ class FingerTest {
         compose.onRoot().performTouchInput { up(1) }
         assertTrue(after(700))
         compose.mainClock.autoAdvance = true
+    }
+
+    private fun place(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
+    private fun link() = shadowOf(app).nextStartedActivity?.dataString
+
+    /** The question opens, and [ms] later the finger comes down at [down] and up at [up]. */
+    private fun late(ms: Long, down: androidx.compose.ui.geometry.Offset, up: androidx.compose.ui.geometry.Offset = down) {
+        quietClock()
+        comes()
+        assertTrue("the question is there", after(ms))
+        compose.onRoot().performTouchInput { down(down); if (up != down) moveTo(up); up() }
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        compose.mainClock.advanceTimeBy(100)
+    }
+
+    private fun sends() {
+        newStops()
+        late(50, place("Send").center)
+        assertTrue("Google Maps got the stops", link().orEmpty().startsWith("https://www.google.com/maps/dir/"))
+        assertTrue("the question stays for when he comes back", asked() && live.value.notice != null)
+        compose.mainClock.advanceTimeBy(1_000)
+        assertTrue(asked())
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test fun `a tap on Send just after the question opened still sends`() = sends()
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `a tap on Send just after the question opened still sends in landscape`() = sends()
+
+    @Test
+    fun `the button Google Maps of the sheet too, unless a button of the question lies there`() {
+        newStops()
+        // In a demo the button is below the edge.
+        compose.runOnUiThread { app.driving.yielded.value = false; app.driving.handed.value = null; live.value = live.value.copy(demo = false) }
+        wait(1.0)
+        compose.waitForIdle()
+        assertTrue("in sight", place("Google Maps").height > 0f)
+        val at = place("Google Maps").center
+        late(50, at)
+        val covered = listOf("Accept", "Ignore").any { at in place(it) }
+        println("The button of the sheet, covered by the question: $covered")
+        assertEquals("covered=$covered", !covered, link() != null)
+        assertTrue("and never answers it", asked() && live.value.notice != null)
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun `half a second later it is a tap on what is there now`() {
+        newStops()
+        late(700, place("Send").center)
+        assertEquals(null, link())
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun `a finger that leaves the place of Send sends nothing`() {
+        newStops()
+        val send = place("Send")
+        late(50, send.center, send.center.copy(y = send.bottom + 200f))
+        assertEquals(null, link())
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun `a touch on Send that Android takes away sends nothing`() {
+        newStops()
+        val send = place("Send").center
+        quietClock()
+        comes()
+        assertTrue(after(50))
+        compose.onRoot().performTouchInput { down(send); cancel() }
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        compose.mainClock.advanceTimeBy(100)
+        assertEquals(null, link())
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun `no other button works after it has gone, and the question is not answered`() {
+        newStops()
+        val own = place("Use yabrp").center
+        late(50, own)
+        assertEquals(null, link())
+        assertTrue("Google Maps still leads", app.driving.yielded.value)
+        for (answer in listOf("Accept", "Ignore")) {
+            compose.onRoot().performTouchInput { down(place(answer).center); up() }
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue("$answer in the first half second", asked() && live.value.notice != null)
+        }
+        compose.mainClock.autoAdvance = true
+    }
+
+    /** The same place on both pages, which no screen has today. */
+    @Test
+    fun `where the new page has a button the tap does nothing`() {
+        for (covered in listOf(false, true)) {
+            var sent = 0
+            val finger = yabrp.android.Finger(control = { covered })
+            finger.gone(yabrp.android.HandOver().apply { place = androidx.compose.ui.geometry.Rect(0f, 0f, 400f, 400f); tap = { sent++ } })
+            compose.runOnUiThread { compose.activity.setContent { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().then(finger.watch)) } }
+            compose.waitForIdle()
+            compose.onRoot().performTouchInput { down(androidx.compose.ui.geometry.Offset(50f, 50f)); up() }
+            assertEquals("no sheet has just opened", 0, sent)
+            finger.opening = 1
+            compose.onRoot().performTouchInput { down(androidx.compose.ui.geometry.Offset(50f, 50f)); up() }
+            assertEquals(if (covered) 0 else 1, sent)
+            compose.onRoot().performTouchInput { down(androidx.compose.ui.geometry.Offset(50f, 50f)); up() }
+            assertEquals("once", if (covered) 0 else 1, sent)
+        }
     }
 
     @Test

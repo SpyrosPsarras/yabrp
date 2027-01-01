@@ -249,7 +249,7 @@ fun MapsButton(live: DriveState) {
     val stale = handed?.let(live::leavesMaps) == true
     WideButton(
         if (stale) "Google Maps · new stops" else if (handed != null) "Google Maps · again" else "Google Maps",
-        Modifier.heightIn(56.dp).semantics { contentDescription = if (stale) "The stops changed. Send them to Google Maps" else "Google Maps leads to the stops that are left" },
+        Modifier.handsOver { context.leadWithMaps("button") }.heightIn(56.dp).semantics { contentDescription = if (stale) "The stops changed. Send them to Google Maps" else "Google Maps leads to the stops that are left" },
         main = stale, icon = R.drawable.ic_navigate, oneLine = true, tap = { context.leadWithMaps("button") },
     )
 }
@@ -282,7 +282,8 @@ fun OtherLeads(google: Boolean, stale: Boolean, send: () -> Unit, show: () -> Un
             Text(if (stale) "New stops" else if (google) "Google Maps leads" else "Another app leads", Modifier.weight(1f), c.text, style = Type.title)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (google) WideButton(if (stale) "Send" else "Open", Modifier.weight(1f), main = true, oneLine = true, tap = if (stale) send else show)
+            val tap = if (stale) send else show
+            if (google) WideButton(if (stale) "Send" else "Open", Modifier.weight(1f).handsOver(tap), main = true, oneLine = true, tap = tap)
             WideButton("Use yabrp", Modifier.weight(1f), oneLine = true, tap = own)
         }
     }
