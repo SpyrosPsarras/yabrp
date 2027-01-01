@@ -1,5 +1,7 @@
 package yabrp.android
 
+import android.os.SystemClock
+import androidx.compose.runtime.DisposableEffect
 import android.view.WindowManager
 import android.graphics.Color.TRANSPARENT as Transparent
 import androidx.activity.ComponentActivity
@@ -134,7 +136,8 @@ fun YabrpApp(model: Model) {
     val state = if (locked) asked.copy(screen = Screen.NAVIGATION) else asked
     val drive by Guidance.state.collectAsState()
     val raw by LocalContext.current.driving.live.state.collectAsState()
-    val finger = remember { Finger() }
+    val context = LocalContext.current
+    val finger = remember { Finger { context.walkLog { it } } }
     val live = raw.afterFinger(finger)
     val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme(); Look.HOUR -> nightNow(state) }
     val activity = LocalActivity.current as ComponentActivity
@@ -320,7 +323,14 @@ private fun DriveCard(live: DriveState, turn: NextTurn?, compact: Boolean, modif
         val goal = live.goal().takeUnless { google || live.asks }?.takeIf { turn?.turn == null || turn.turn.type == "arrive" }
         if (goal != null) GoalCard(goal, live.missed, compact)
         else if (turn != null) TurnCard(turn, live, Modifier, compact)
-        else if (leads) OtherLeads(handed != null, handed?.let(live::leavesMaps) == true, context::leadWithMaps, context::showMaps, driving::takeTurns)
+        else if (leads) {
+            val stale = handed?.let(live::leavesMaps) == true
+            DisposableEffect(stale) {
+                context.walkLog { "card ${SystemClock.uptimeMillis()} ${if (stale) "New stops, Send" else "Open"}" }
+                onDispose { context.walkLog { "card ${SystemClock.uptimeMillis()} gone" } }
+            }
+            OtherLeads(handed != null, stale, { context.leadWithMaps("card") }, context::showMaps, driving::takeTurns)
+        }
         else if (live.guess && !google && !live.asks && !live.atCharger && !live.atPort && !live.arrived) GuessCard()
     }
 

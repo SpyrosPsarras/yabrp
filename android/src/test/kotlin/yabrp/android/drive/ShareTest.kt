@@ -91,7 +91,7 @@ class ShareTest {
     fun `Google Maps leads and the drive goes on without turns`() {
         start()
         assertEquals(listOf("Charger A", "End"), state.stopsLeft.map { it.name })
-        app.leadWithMaps()
+        app.leadWithMaps("button")
         wait(1.0)
         val sent = shadowOf(app).nextStartedActivity
         assertEquals(Intent.ACTION_VIEW, sent.action)
@@ -115,7 +115,7 @@ class ShareTest {
         app.model.setLocation(true)
         driving.begin(roadPlan(), activity = null)
         assertNull(state.status)
-        app.leadWithMaps()
+        app.leadWithMaps("button")
         assertEquals(2, driving.handed.value!!.size)
         goTo(0.0)
         goTo(1.0)
@@ -132,7 +132,7 @@ class ShareTest {
         assertTrue("one stop more in yabrp", state.leavesMaps(given.drop(1)))
         assertTrue("a stop that is gone in yabrp", state.leavesMaps(given + at(190.0)))
         assertFalse("Google took only the first ones", state.leavesMaps(given.take(1)))
-        app.leadWithMaps()
+        app.leadWithMaps("button")
         driving.goOn(1)
         assertTrue("a skipped charger", state.leavesMaps(driving.handed.value!!))
     }
@@ -146,7 +146,7 @@ class ShareTest {
         assertTrue("$state", state.atCharger)
         assertEquals(listOf("Charger A", "End"), state.stopsLeft.map { it.name })
         assertTrue("Charger A" in shareText(state, Preferences(), 1_798_000_000_000))
-        app.leadWithMaps()
+        app.leadWithMaps("button")
         assertEquals(2, driving.handed.value!!.size)
         stand(100.0)
         driving.dongle.show(LiveSample(System.currentTimeMillis() / 1000.0, 50.0, power = -38.0, isCharging = 1, isDcfc = 1, source = "obd"))
