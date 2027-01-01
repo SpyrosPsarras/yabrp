@@ -128,6 +128,7 @@ Pulled up, the sheet has the stops, the battery with - and +, Add stop, Settings
 - It never puts an advertisement, a login or a request for a rating over the drive.
 - It warns again after Ignore when the arrival at the same stop gets 2 points worse, or the last charger in reach comes near. A new road or Skip does not bring the same warning back. ABRP kept silent.
 - An answer that comes after Ignore waits behind "New plan" and opens no sheet. A sheet that opens by itself takes no tap in its first half second, because a finger may be on its way to what was there before.
+- A question waits while a finger is on the screen and half a second after it, so that a tap goes where it was aimed. A finger or a holder that rests on the glass holds it back 3 seconds at most. The voice does not wait.
 - It ends charging when the car moves. ABRP waited for a tap.
 - It asks for the permission for notifications before the first drive.
 - It says where the battery number comes from.

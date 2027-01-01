@@ -94,11 +94,14 @@ private const val SETTLE_MS = 500L
 /** Takes every touch before the page sees it. */
 private val NO_TAPS = Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } } }
 
-/** Half a second, by the frames, so a test moves it with its clock. */
-private suspend fun settle() {
+/** Half a second or [ms], by the frames, so a test moves it with its clock. */
+private suspend fun settle(ms: Long = SETTLE_MS) {
     val start = withFrameMillis { it }
-    do { val now = withFrameMillis { it } } while (now - start < SETTLE_MS)
+    do { val now = withFrameMillis { it } } while (now - start < ms)
 }
+
+/** A finger, a cable or a phone holder that rests on the glass holds a question back no longer than this. */
+private const val HELD_MS = 3_000L
 
 /** Whether the page takes taps yet. Under a key of the page, so each new page starts again. */
 @Composable
@@ -140,7 +143,8 @@ class Finger {
 
 /**
  * A question opens only when no finger is on the screen, and half a second after the last one, so that a tap goes where the driver
- * aimed (F15). One that is open stays. The voice and the notification do not wait for it.
+ * aimed (F15). One that is open stays. A finger that stays down holds it back for [HELD_MS] at most. The voice and the notification do not
+ * wait for it.
  */
 @Composable
 fun DriveState.afterFinger(finger: Finger): DriveState {
@@ -149,8 +153,15 @@ fun DriveState.afterFinger(finger: Finger): DriveState {
         settle()
         finger.settled()
     }
+    var held by remember { mutableStateOf(false) }
+    LaunchedEffect(finger.down, asks) {
+        held = false
+        if (!finger.down || !asks) return@LaunchedEffect
+        settle(HELD_MS)
+        held = true
+    }
     var open by remember { mutableStateOf(false) }
-    val shows = asks && (open || !finger.down && !finger.settling)
+    val shows = asks && (open || held || !finger.down && !finger.settling)
     SideEffect { open = shows }
     return if (asks && !shows) copy(notice = null, offer = null) else this
 }

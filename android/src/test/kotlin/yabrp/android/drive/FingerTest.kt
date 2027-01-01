@@ -78,12 +78,17 @@ class FingerTest {
     fun `a tap on Send is carried out when the question comes while the finger is down`() {
         newStops()
         val send = compose.onNodeWithText("Send").fetchSemanticsNode().boundsInRoot.center
+        // The clock of the frames stands still, or the limit for a finger that rests on the glass comes first.
+        compose.mainClock.autoAdvance = false
         compose.onRoot().performTouchInput { down(send) }
         question()
-        frames()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        compose.mainClock.advanceTimeBy(1_000)
         assertTrue("no question under the finger", !asked())
         compose.onNodeWithText("Send").assertExists()
         compose.onRoot().performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
         compose.waitForIdle()
         val opened = shadowOf(app).nextStartedActivity
         assertTrue("Google Maps got the stops: ${opened?.dataString}", opened?.dataString.orEmpty().startsWith("https://www.google.com/maps/dir/"))
@@ -121,6 +126,25 @@ class FingerTest {
         shadowOf(android.os.Looper.getMainLooper()).idle()
         compose.mainClock.advanceTimeByFrame()
         assertTrue("half a second later", asked())
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun `something that rests on the glass holds a question back for 3 seconds at most`() {
+        newStops()
+        val map = compose.onRoot().fetchSemanticsNode().boundsInRoot.run { androidx.compose.ui.geometry.Offset(center.x, height * 0.3f) }
+        compose.mainClock.autoAdvance = false
+        compose.onRoot().performTouchInput { down(map) }
+        question()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        compose.mainClock.advanceTimeBy(2_000)
+        assertTrue("not after 2 s", !asked())
+        compose.mainClock.advanceTimeBy(1_200)
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        compose.mainClock.advanceTimeByFrame()
+        assertTrue("after 3 s", asked())
+        compose.onRoot().performTouchInput { up() }
         compose.mainClock.autoAdvance = true
     }
 
