@@ -73,15 +73,18 @@ fun stopsText(count: Int, most: Int) = if (count > most) "First $most of $count 
 /** The stops that are left. A charger stays until its charge is known or the driver goes on, because a red light can be near it too. */
 val DriveState.stopsLeft: List<PlanStop> get() = plan?.plan?.stops.orEmpty().let { stops -> ahead.filter { status?.visits?.get(it.index) != StopVisit.CHARGED }.mapNotNull { stops.getOrNull(it.index) } }
 
-/** What goes to Google Maps. Before the first position nothing is behind the car yet, so it is the whole plan. Off the road the tracker has no arrivals, and then it is what the plan has after the place where the car left it. */
+/**
+ * What goes to Google Maps: nothing that is behind the car. Before the first position, also after a restart of the app, and off the road the
+ * tracker has no arrivals. Then it is what the plan has after the last stop that is done, and after the place where the car left the road.
+ */
 val DriveState.stopsToGo: List<PlanStop> get() {
+    val now = status
+    if (now != null && !now.offRoute) return stopsLeft
     val stops = plan?.plan?.stops.orEmpty()
-    val now = status ?: return stops.drop(1)
-    if (!now.offRoute) return stopsLeft
     val metres = stops.runningFold(0.0) { passed, stop -> passed + stop.distanceM }.drop(1)
-    val done = now.visits.filterValues { it == StopVisit.CHARGED || it == StopVisit.SKIPPED }.keys.maxOrNull() ?: 0
+    val done = (now?.visits ?: keptVisits).filterValues { it == StopVisit.CHARGED || it == StopVisit.SKIPPED }.keys.maxOrNull() ?: 0
     // A charge stop stays open when the car has driven past it without a charge.
-    return stops.filterIndexed { i, _ -> i > maxOf(passed, done) && (metres[i] >= now.distanceM || i >= (now.chargeStop ?: Int.MAX_VALUE)) }
+    return stops.filterIndexed { i, _ -> i > maxOf(passed, done) && (now == null || metres[i] >= now.distanceM || i >= (now.chargeStop ?: Int.MAX_VALUE)) }
 }
 
 /** Google Maps leads to other stops than yabrp counts with: the plan changed, or the last one that Google took is reached. */

@@ -165,6 +165,8 @@ data class DriveState(
     val speedKmh: Double? = null,
     /** The charger that the car has left, by its place in the stops of the plan. */
     val passed: Int = 0,
+    /** What the phone kept about the charge stops when Android ended the app. It counts until the first [status]. */
+    val keptVisits: Map<Int, StopVisit> = emptyMap(),
     /** What came out of a replan, or what to do without one. */
     val message: String? = null,
     val replanning: Boolean = false,
@@ -340,7 +342,7 @@ class LiveDrive(
         arriveBy = null
         toldLate = false
         follow(response, kept)
-        mutable.value = DriveState(response, demo, toRoad = true, passed = kept?.passed ?: 0)
+        mutable.value = DriveState(response, demo, toRoad = true, passed = kept?.passed ?: 0, keptVisits = kept?.visits.orEmpty())
         // It counts as it is, as a typed one does. The tracker would not believe one value of the car that is far from the plan.
         batterySample = kept?.battery?.takeIf { it.soc != null && tracker!!.add(it.copy(source = "manual")) }
         if (batterySample?.source == "manual") mutable.update { it.copy(typed = true) }

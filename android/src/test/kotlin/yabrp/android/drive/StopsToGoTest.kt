@@ -11,6 +11,7 @@ import yabrp.android.TinyServer
 import yabrp.android.YabrpClient
 import yabrp.android.stopsToGo
 import yabrp.shared.api.LiveSample
+import yabrp.shared.api.StopVisit
 
 /** The stops that the button sends to Google Maps. None of them may be behind the car, and on a drive there is always one. */
 class StopsToGoTest {
@@ -41,6 +42,30 @@ class StopsToGoTest {
         assertEquals(listOf("Charger A", "End"), before)
         leavesTheRoad(20.0, 80.0)
         assertEquals(before, names)
+    }
+
+    /** The app starts again, and there is no position yet. */
+    private fun restarted(kept: KeptDrive) {
+        drive.start(roadPlan(), kept = kept)
+        assertEquals("before the first position", null, drive.state.value.status)
+    }
+
+    @Test
+    fun `after a restart the charger that the car has left is not one of them`() {
+        restarted(KeptDrive("p1", 0, passed = 1, visits = mapOf(1 to StopVisit.CHARGED)))
+        assertEquals(listOf("End"), names)
+    }
+
+    @Test
+    fun `nor one where it has charged and still stands`() {
+        restarted(KeptDrive("p1", 0, visits = mapOf(1 to StopVisit.CHARGED)))
+        assertEquals(listOf("End"), names)
+    }
+
+    @Test
+    fun `after a restart before the charger it is still there`() {
+        restarted(KeptDrive("p1", 0, visits = mapOf(1 to StopVisit.OPEN)))
+        assertEquals(listOf("Charger A", "End"), names)
     }
 
     @Test
