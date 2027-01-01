@@ -1,5 +1,6 @@
 package yabrp.android
 
+import android.os.SystemClock
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
@@ -108,21 +109,27 @@ private fun Context.openMaps(link: String, navigate: Boolean): Boolean {
     val view = Intent(Intent.ACTION_VIEW, Uri.parse(link + if (navigate) "&dir_action=navigate" else "")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     for (intent in listOf(Intent(view).setPackage(MAPS), view)) try {
         startActivity(intent)
+        walkLog { "maps ${SystemClock.uptimeMillis()} link sent to ${intent.`package` ?: "any app"}" }
         return true
-    } catch (_: ActivityNotFoundException) {
+    } catch (e: ActivityNotFoundException) {
+        walkLog { "maps ${SystemClock.uptimeMillis()} no app for ${intent.`package` ?: "the link"}" }
     }
     Toast.makeText(this, "No app for maps", Toast.LENGTH_LONG).show()
     return false
 }
 
 /** Google Maps leads from here on. The drive with its battery, warnings and charging goes on in yabrp. */
-fun Context.leadWithMaps() {
-    val stops = driving.live.state.value.stopsToGo.take(if (hasMaps) MAPS_STOPS else BROWSER_STOPS).ifEmpty { return }
+fun Context.leadWithMaps(from: String) {
+    val live = driving.live.state.value
+    val stops = live.stopsToGo.take(if (hasMaps) MAPS_STOPS else BROWSER_STOPS)
+    walkLog { "maps ${SystemClock.uptimeMillis()} tap from=$from stops=${stops.size} plan=${live.plan?.id} offRoute=${live.status?.offRoute} handed=${driving.handed.value?.size}" }
+    // A tap never does nothing without a word.
+    if (stops.isEmpty()) return Toast.makeText(this, "No stops left", Toast.LENGTH_LONG).show()
     if (openMaps(mapsLink(stops, model.state.value.wishes), navigate = true)) driving.handOver(stops.map { LatLon(it.lat, it.lon) })
 }
 
 /** Back to Google Maps, which still guides. */
-fun Context.showMaps() = packageManager.getLaunchIntentForPackage(MAPS)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } ?: leadWithMaps()
+fun Context.showMaps() = packageManager.getLaunchIntentForPackage(MAPS)?.let { walkLog { "maps ${SystemClock.uptimeMillis()} opened, no link" }; startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } ?: leadWithMaps("open")
 
 /** Every app but yabrp itself, which takes shared places. */
 private fun send(context: Context, text: String) = context.startActivity(
@@ -243,7 +250,7 @@ fun MapsButton(live: DriveState) {
     WideButton(
         if (stale) "Google Maps · new stops" else if (handed != null) "Google Maps · again" else "Google Maps",
         Modifier.heightIn(56.dp).semantics { contentDescription = if (stale) "The stops changed. Send them to Google Maps" else "Google Maps leads to the stops that are left" },
-        main = stale, icon = R.drawable.ic_navigate, oneLine = true, tap = context::leadWithMaps,
+        main = stale, icon = R.drawable.ic_navigate, oneLine = true, tap = { context.leadWithMaps("button") },
     )
 }
 
@@ -259,7 +266,7 @@ fun askShareDrive(live: DriveState): (() -> Unit)? {
     var open by remember { mutableStateOf(false) }
     if (live.arrived || live.stopsLeft.isEmpty()) return null
     if (open) ShareSheet(
-        listOf(Way("Google Maps", stopsText(live.stopsLeft.size, if (context.hasMaps) MAPS_STOPS else BROWSER_STOPS)) { context.leadWithMaps() }), live.plan?.id,
+        listOf(Way("Google Maps", stopsText(live.stopsLeft.size, if (context.hasMaps) MAPS_STOPS else BROWSER_STOPS)) { context.leadWithMaps("share") }), live.plan?.id,
         { context.driving.live.state.value.let { now -> if (now.running && now.status != null) shareText(now, context.model.state.value.wishes, System.currentTimeMillis()) else "" } },
     ) { open = false }
     return { open = true }

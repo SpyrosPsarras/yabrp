@@ -1,5 +1,9 @@
 package yabrp.android
 
+import android.content.Context
+import android.os.SystemClock
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.platform.LocalContext
 import android.graphics.Rect
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ScrollState
@@ -91,8 +95,24 @@ class SheetPage(
 
 private const val SETTLE_MS = 500L
 
+/** Debug builds tell the walks (tools/walks) what a tap did. Off until `setprop log.tag.yabrpArrow VERBOSE`. */
+fun Context.walkLog(text: () -> String) {
+    if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 && android.util.Log.isLoggable("yabrpArrow", android.util.Log.VERBOSE)) android.util.Log.v("yabrpArrow", text())
+}
+
 /** Takes every touch before the page sees it. */
-private val NO_TAPS = Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } } }
+@Composable
+private fun noTaps(): Modifier {
+    val context = LocalContext.current
+    return Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach {
+                if (it.changedToDownIgnoreConsumed()) context.walkLog { "finger ${it.uptimeMillis} taken by a sheet that has just opened" }
+                it.consume()
+            }
+        }
+    }
+}
 
 /** Half a second or [ms], by the frames, so a test moves it with its clock. */
 private suspend fun settle(ms: Long = SETTLE_MS) {
@@ -115,7 +135,7 @@ private fun takesTaps(page: SheetPage): Boolean {
 }
 
 /** Whether a finger is on the screen or has just left it. [watch] goes on the whole screen and takes nothing away. */
-class Finger {
+class Finger(private val log: (String) -> Unit = {}) {
     var down by mutableStateOf(false)
         private set
 
@@ -128,14 +148,18 @@ class Finger {
         awaitPointerEventScope {
             try {
                 while (true) {
-                    val now = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val now = event.changes.any { it.pressed }
                     if (now == down) continue
+                    // The time of Android, when the finger touched the glass, and not when yabrp heard of it.
+                    event.changes.first().let { log("finger ${it.uptimeMillis} ${if (now) "down" else "up"} ${it.position.x.toInt()},${it.position.y.toInt()}") }
                     if (!now) left()
                     down = now
                 }
             } finally {
                 // Android took the touch away, for a notification shade, a gesture or another window: it counts as a finger that left.
                 if (down) {
+                    log("finger ${SystemClock.uptimeMillis()} taken away by Android")
                     left()
                     down = false
                 }
@@ -173,13 +197,8 @@ fun DriveState.afterFinger(finger: Finger): DriveState {
     var open by remember { mutableStateOf(false) }
     val shows = asks && (open || held || !finger.down && !finger.settling)
     SideEffect { open = shows }
-    // For the walks of tools/walks: in a debug build with log.tag.yabrpArrow on, the finger and whether a question waits for it.
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val logs = remember { context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 && android.util.Log.isLoggable("yabrpArrow", android.util.Log.VERBOSE) }
-    if (logs) {
-        LaunchedEffect(finger.down) { android.util.Log.v("yabrpArrow", "finger ${android.os.SystemClock.uptimeMillis()} ${if (finger.down) "down" else "up"}") }
-        LaunchedEffect(asks, shows) { if (asks) android.util.Log.v("yabrpArrow", "question ${android.os.SystemClock.uptimeMillis()} ${if (shows) "shows" else "waits"}") }
-    }
+    val context = LocalContext.current
+    LaunchedEffect(asks, shows) { if (asks) context.walkLog { "question ${SystemClock.uptimeMillis()} ${if (shows) "shows" else "waits for the finger"}" } }
     return if (asks && !shows) copy(notice = null, offer = null) else this
 }
 
@@ -385,7 +404,7 @@ private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, sett
         Modifier.align(Alignment.BottomStart).then(modifier).alpha(if (placed) 1f else 0f).height(with(density) { minOf(height.value, room.toFloat()).toDp() }).shadow(16.dp, shape).clip(shape)
             .background(LocalColours.current.panel).then(if (page.full) Modifier else Modifier.nestedScroll(nested).pointerInput(Unit) {
                 awaitPointerEventScope { while (true) finger[0] = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed } }
-            }).then(if (ready) Modifier else NO_TAPS),
+            }).then(if (ready) Modifier else noTaps()),
     ) {
         Column(
             Modifier.onSizeChanged { head = it.height }.then(
