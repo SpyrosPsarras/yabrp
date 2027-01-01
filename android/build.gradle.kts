@@ -18,8 +18,8 @@ android {
         manifestPlaceholders["appName"] = providers.gradleProperty("appName").getOrElse("@string/app_name")
         minSdk = 24
         targetSdk = 36
-        versionCode = 12
-        versionName = "10"
+        versionCode = 13
+        versionName = "11"
     }
 
     compileOptions {
