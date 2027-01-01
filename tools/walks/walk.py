@@ -988,6 +988,58 @@ def job_update(w):
 
     w.step("the saved trip plans again", plans_again)
 
+    def to_home():
+        for _ in range(4):
+            screen = dump()
+            if screen.has("Where to?"):
+                return screen
+            sh("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(1)
+        return w.home(20)
+
+    def new_trip():
+        """Where to? on the first screen begins a new trip from here: nothing of the trip with the stop at the shops is left."""
+        screen = to_home()
+        tap("Where to?", screen=screen)
+        w.search("Bergen", "Bergen (fake)")
+        time.sleep(2)
+        screen = dump()
+        w.shot("new-trip")
+        w.check(screen.has("Bergen (fake)"), "the new trip does not go to Bergen (fake)")
+        w.check(screen.has("Current position"), "the new trip does not start at the current position")
+        left = [t for t in ("Shopping", "Trondheim", "More for stop 1") if screen.has(t)]
+        w.check(not left, f"the new trip still has {left}")
+        return "Where to? Bergen (fake): Current position to Bergen (fake), nothing of the trip before"
+
+    w.step("Where to? another place: a new trip without the stop", new_trip, stop_on_fail=False)
+
+    def trip_before():
+        """The trip before is on the first screen with its stop, and one tap brings it back whole: the stop with its stay, and its plan."""
+        to_home()
+        # The saved trip of the old app names its places short: "Shopping", "Trondheim". The rows are below the car, lower in the sheet.
+        try:
+            screen = scroll_to("to Trondheim", 40)
+        except Failed:
+            raise Failed(f"no trip to Trondheim on the first screen: {', '.join(dump().all_words()[:30])}")
+        w.shot("trip-before-on-home")
+        row = screen.find("to Trondheim")
+        w.check(screen.has("via Shopping"), "the trip before does not say via Shopping")
+        tap_xy(*row.centre)
+        time.sleep(3)
+        screen = dump()
+        w.check(not screen.has("Bergen (fake)"), "Bergen (fake) is still in the trip")
+        # Its plan, as it was: with the charger excluded and the battery of the fake dongle it does not work, and says so.
+        w.check(screen.has("Back to the trip") and screen.has("Best plan", "This plan does not work"), "the trip before comes back without its plan")
+        tap("Shopping", False, scroll_to("Shopping", 40))
+        screen = scroll_to("Stay for", 30, find=lambda screen: screen.find("Stay for", exact=True))
+        stay = duration_text(old_trip.get("stay") or 0)
+        w.shot("trip-before-stop")
+        w.check(screen.has(stay), f"the stop at the shops has no stay of {stay} any more: {', '.join(screen.all_words()[:25])}")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        return f"one tap on the trip to Trondheim via Shopping: its plan, and the stay of {stay} at the shops"
+
+    w.step("the trip before comes back whole with one tap", trip_before, stop_on_fail=False)
+
 
 def switched(screen, label):
     """Whether the switch in the row with [label] is on."""
