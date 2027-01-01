@@ -941,7 +941,7 @@ class RandomDrivesTest {
         val counts = Counts()
         val wanted = System.getProperty("drives") ?: if (silent) "1..40" else "1..300"
         val seeds = wanted.split(",").flatMap { part -> part.split("..").let { it.first().toInt()..it.last().toInt() } }
-        val broken = seeds.stream().let { if (System.getProperty("drives") != null) it.parallel() else it }.map { seed ->
+        val broken = seeds.parallelStream().map { seed ->
             val own = Counts()
             val message = try {
                 Drive(seed, own, trace = seeds.size == 1, few = seeds.size <= 30, silent = silent, hilly = hilly).run()
