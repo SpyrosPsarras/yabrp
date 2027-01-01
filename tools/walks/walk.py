@@ -830,7 +830,8 @@ class Walk:
 def job_update(w):
     old = os.environ["WALK_OLD_APK"]
     new = os.environ["WALK_NEW_APK"]
-    w.step("install the last version given to users", lambda: (w.install(old), "installed " + version())[1])
+    # With the fake dongle of debug builds, so that the choices on the dongle's card are there to keep.
+    w.step("install the last version given to users", lambda: (w.install(old), fake_car(car_line(1, START_BATTERY, 20)), "installed " + version())[2])
     w.step("set up the server and the car", w.setup)
 
     def look():
@@ -869,18 +870,47 @@ def job_update(w):
 
     w.step("save Home", save_home)
 
+    def read_while_charging():
+        need_tap("Settings", 10, exact=True)
+        need_tap("Vehicle", 10)
+        screen = scroll_to("Read battery while charging", 30)
+        w.check(screen.has(FAKE_DONGLE), f"{FAKE_DONGLE} is not the dongle on Vehicle")
+        tap("Read battery while charging", screen=screen)
+        time.sleep(1)
+        w.check(switched(dump(), "Read battery while charging"), "the switch Read battery while charging did not turn on")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        return f"{FAKE_DONGLE}, Read battery while charging on"
+
+    w.step("the fake dongle: Read battery while charging on", read_while_charging)
+    old_trip = {}
+
     def save_trip():
-        tap("Where to?")
-        w.search("Trondheim", "Trondheim (fake)")
-        w.plan()
-        scroll_to("Save", 90)
+        # The battery is the one that the fake dongle tells.
+        text = plan_step(w, old_trip, battery=None)()
+        stay = next((s.get("stayMinutes") for s in old_trip["plan"]["stops"] if "Shopping" in s["name"]), None)
+        w.check(stay, "the plan has no stay at the shops")
+        old_trip["stay"] = stay
+        scroll_to("Save", 90, find=lambda screen: screen.find("Save", exact=True))
         tap("Save", True)
         time.sleep(2)
-        return "saved"
+        return f"saved with a stay of {stay} min at the shops; {text}"
 
-    w.step("plan a trip and save it", save_trip)
-    sh("input", "keyevent", "KEYCODE_BACK")
-    sh("input", "keyevent", "KEYCODE_BACK")
+    w.step("plan a trip with a stay and save it", save_trip)
+
+    def exclude():
+        name = next(s["name"] for s in old_trip["plan"]["stops"] if s["kind"] == "charger").split(",")[0]
+        tap(name, False, scroll_to(name, 40))
+        screen = scroll_to("Never use this charger", 30, find=lambda screen: screen.find("Never use this charger", exact=True))
+        tap("Never use this charger", True, screen)
+        time.sleep(2)
+        old_trip["excluded"] = name
+        return f"{name}: Never use this charger"
+
+    w.step("exclude the charger of the plan", exclude)
+    for _ in range(3):
+        sh("input", "keyevent", "KEYCODE_BACK")
+        time.sleep(0.5)
     w.step("update to this build", lambda: (w.install(new, fresh=False), w.open_app(), "now " + version())[2])
 
     def kept():
@@ -898,18 +928,52 @@ def job_update(w):
         screen = scroll_to("Server", 30, find=lambda screen: screen.find("Server", exact=True))
         w.check(screen.has(f"10.0.2.2:{PORT}"), "the server address is gone")
         sh("input", "keyevent", "KEYCODE_BACK")
-        return "car, Home, saved trip, look and server kept"
+        time.sleep(1)
+        need_tap("Settings", 10, exact=True)
+        tap("Charging", True, scroll_to("Charging", 30, find=lambda screen: screen.find("Charging", exact=True)))
+        tap("Excluded chargers", True, scroll_to("Excluded chargers", 30, find=lambda screen: screen.find("Excluded chargers", exact=True)))
+        time.sleep(1)
+        screen = dump()
+        name = old_trip.get("excluded")
+        w.check(name and screen.find(name), f"{name} is not among the excluded chargers: {', '.join(screen.all_words()[:12])}")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        time.sleep(1)
+        need_tap("Vehicle", 10)
+        # The dongle has a page of its own now, behind the row Dongle.
+        screen = scroll_to("Dongle", 30)
+        w.check(screen.has(FAKE_DONGLE), f"{FAKE_DONGLE} is not the dongle any more")
+        tap("Dongle", False, screen)
+        screen = scroll_to("Read battery while charging", 30)
+        w.check(switched(screen, "Read battery while charging"), "Read battery while charging is off after the update")
+        for _ in range(3):
+            sh("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(0.5)
+        return f"car, Home, saved trip, look, server, excluded {name}, {FAKE_DONGLE} with Read battery while charging kept"
 
-    w.step("server, car, settings, Home and saved trip are kept", kept)
+    w.step("server, car, settings, Home, saved trip, excluded charger and dongle are kept", kept)
 
     def plans_again():
         screen = w.home(20)
         tap("Saved trips", screen=screen)
         need_tap("Trondheim", 10)
+        before = w.server.plan_ids()
         w.plan()
-        return "the saved trip plans with the new app"
+        new = [i for i in w.server.plan_ids() if i not in before]
+        stops = w.server.call(f"/plans/{new[-1]}")["plan"]["stops"] if new else []
+        stay = next((s.get("stayMinutes") for s in stops if "Shopping" in s["name"]), None)
+        w.check(stay == old_trip.get("stay"), f"the stay at the shops is {stay} min, it was {old_trip.get('stay')} min")
+        name = old_trip.get("excluded")
+        w.check(not any(s["kind"] == "charger" and s["name"].split(",")[0] == name for s in stops), f"the plan uses {name}, which was excluded")
+        return f"the saved trip plans with the new app: {', '.join(s['name'] for s in stops)}; stay {stay} min"
 
     w.step("the saved trip plans again", plans_again)
+
+
+def switched(screen, label):
+    """Whether the switch in the row with [label] is on."""
+    text = screen.find(label)
+    return text is not None and any(n.checked and n.bounds[1] <= text.bounds[1] and text.bounds[3] <= n.bounds[3] for n in screen.nodes)
 
 
 def version():
@@ -2964,6 +3028,15 @@ def job_maps(w):
             if not q:
                 break
             asked.append(q)
+        # The driver says the battery is 20 points higher, so that it can go 14 lower after Accept.
+        screen = scroll_to("Battery one higher", 40)
+        start = w.battery_now(screen)
+        x, y = screen.find("Battery one higher").centre
+        for _ in range(20):
+            tap_xy(x, y)
+        time.sleep(4)
+        ctx["raised"] = w.battery_now(dump())
+        w.check(start is not None and ctx["raised"] == min(100, start + 20), f"the battery went from {start}% to {ctx['raised']}%, not 20 more")
         screen = scroll_to("Add stop", 40, find=lambda screen: screen.find("Add stop", exact=True))
         tap("Add stop", True, screen)
         screen = wait_for("Close the search", 20)
@@ -2985,35 +3058,72 @@ def job_maps(w):
         w.check(cost, "the question does not say what the stop costs")
         return f"last places before typing: {', '.join(recent)}; after Loo only fitting rows; the question: + Lookout, {cost}" + (f"; Ignore before it to: {'; '.join(asked)}" if asked else "")
 
+    def undo_seen():
+        """Undo in sight, after the questions that come with a lower battery are answered Ignore."""
+        asked, end = [], time.time() + 60
+        while time.time() < end:
+            screen = dump()
+            if screen.find("Undo", exact=True):
+                return screen, asked
+            q = question(screen)
+            if q:
+                asked.append(q)
+                continue
+            try:
+                return scroll_to("Undo", 10, find=lambda screen: screen.find("Undo", exact=True)), asked
+            except Failed:
+                pass
+        raise Failed("no Undo after Accept" + (f"; Ignore to: {'; '.join(asked)}" if asked else ""))
+
     def accept_and_undo():
+        before = w.server.plan_ids()
+        need_tap("Accept", 20, exact=True)
+        # With the stop the battery is lower: the warning that may follow is answered Ignore, and then Undo is in sight.
+        screen, asked = undo_seen()
+        new = [i for i in w.server.plan_ids() if i not in before]
+        stops = [s["name"] for s in w.server.call(f"/plans/{new[-1]}")["plan"]["stops"]] if new else []
+        w.check(any("Lookout" in s for s in stops), f"the new plan has no Lookout: {stops}")
+        w.shot("add-stop-accepted")
+        # Between Accept and Undo the driver types the battery 14 points lower. Undo may not bring the old number back.
+        screen = scroll_to("Battery one lower", 40)
+        high = w.battery_now(screen)
+        x, y = screen.find("Battery one lower").centre
+        for _ in range(14):
+            tap_xy(x, y)
+        time.sleep(4)
+        typed = w.battery_now(dump())
+        w.check(high is not None and typed == max(0, high - 14), f"the battery went from {high}% to {typed}%, not 14 lower")
+        screen, more = undo_seen()
+        asked += more
+        tap_xy(*screen.find("Undo", exact=True).centre)
+        time.sleep(3)
+        screen = dump()
+        w.shot("add-stop-undone")
+        after = w.battery_now(screen)
+        w.check(not screen.has("Lookout"), "after Undo the drive still has Lookout")
+        w.check(not screen.find("Undo", exact=True), "Undo is still there after Undo")
+        w.check(after is not None and typed is not None and after <= typed, f"the battery typed between Accept and Undo was {typed}%, after Undo it shows {after}%")
+        return f"Accept: the plan goes by Lookout; typed {high}% - 14 = {typed}%; Undo: the old plan is back with {after}%" + (f"; Ignore to: {'; '.join(asked)}" if asked else "")
+
+    def replan_after_skip():
+        """The charger skipped 500 m before it is no stop of a later plan either, unless no plan works without it, and then the plan says so."""
         try:
             before = w.server.plan_ids()
-            need_tap("Accept", 20, exact=True)
-            # With the stop the battery is lower: the warning that may follow is answered Ignore, and then Undo is in sight.
-            asked, end, screen = [], time.time() + 60, None
-            while time.time() < end:
-                screen = dump()
-                if screen.find("Undo", exact=True):
-                    break
-                q = question(screen)
-                if q:
-                    asked.append(q)
-                    continue
-                time.sleep(2)
-            else:
-                raise Failed("no Undo after Accept" + (f"; Ignore to: {'; '.join(asked)}" if asked else ""))
-            new = [i for i in w.server.plan_ids() if i not in before]
-            stops = [s["name"] for s in w.server.call(f"/plans/{new[-1]}")["plan"]["stops"]] if new else []
-            w.check(any("Lookout" in s for s in stops), f"the new plan has no Lookout: {stops}")
-            w.shot("add-stop-accepted")
-            node = screen.find("Undo", exact=True)
-            tap_xy(*node.centre)
-            time.sleep(3)
-            screen = dump()
-            w.shot("add-stop-undone")
-            w.check(not screen.has("Lookout"), "after Undo the drive still has Lookout")
-            w.check(not screen.find("Undo", exact=True), "Undo is still there after Undo")
-            return "Accept: the plan goes by Lookout; Undo: the old plan is back"
+            screen = scroll_to("Plan again from here", 40, find=lambda screen: screen.find("Plan again from here", exact=True))
+            tap("Plan again from here", True, screen)
+            end, new = time.time() + 90, []
+            while time.time() < end and not new:
+                time.sleep(3)
+                question(dump())
+                new = [i for i in w.server.plan_ids() if i not in before]
+            if not new:
+                raise Failed("no new plan after Plan again from here")
+            latest = w.server.call(f"/plans/{new[-1]}")["plan"]
+            gone = charger["charger"]["id"]
+            back = [s["name"] for s in latest["stops"] if (s.get("charger") or {}).get("id") == gone]
+            w.shot("replan-after-skip")
+            w.check(not back or "You skipped" in (latest.get("note") or ""), f"the new plan has the skipped charger again: {back}, note {latest.get('note')}")
+            return f"the new plan goes by {', '.join(s['name'] for s in latest['stops'][1:])}" + (f"; the skipped charger is back, as the note says: {latest.get('note')}" if back else "; the skipped charger stays out")
         finally:
             player.release("add")
 
@@ -3026,7 +3136,8 @@ def job_maps(w):
         ("the app killed: Google Maps still leads", killed),
         ("Use yabrp", use_yabrp),
         ("Add stop while the car stands: search, the question", add_stop),
-        ("Accept, then Undo", accept_and_undo),
+        ("Accept, the battery typed 14 lower, then Undo", accept_and_undo),
+        ("Plan again: the skipped charger stays out", replan_after_skip),
     ]:
         w.step(name, step, stop_on_fail=False)
     player.stopped = True
