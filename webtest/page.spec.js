@@ -962,6 +962,103 @@ test('the chargers of a list are pins: a tap on a card chooses its pin, a tap on
   await expect(cards.nth(1)).not.toHaveClass(/chosen/)
 })
 
+/** A plan from Oslo to Lillehammer on the page. */
+async function planned(page) {
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
+}
+const mapView = page => page.evaluate(() => { const c = map.getCenter(); return [c.lat, c.lng, map.getZoom()] })
+/** The same view of the map, but for a pixel. */
+const sameView = (now, then) => { expect(now[2]).toBe(then[2]); expect(Math.abs(now[0] - then[0]) + Math.abs(now[1] - then[1])).toBeLessThan(0.02) }
+async function excludedSearch(page) {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Charging' }).click()
+  await dialog.getByRole('button', { name: /^Excluded chargers/ }).click()
+  return dialog
+}
+
+test('a list of chargers takes its pins with it when it closes, and the map shows the trip again', async ({ page }) => {
+  await planned(page)
+  const trip = await mapView(page)
+  await page.getByRole('button', { name: 'Chargers on the way' }).click()
+  const list = page.getByRole('dialog', { name: 'Chargers along the road' })
+  await expect(list.locator('[data-charger]').first()).toBeVisible()
+  await expect(page.locator('#map [data-pin]').first()).toBeAttached()
+  await list.getByRole('button', { name: 'Close' }).click()
+  // Its timer came after the close, and drew them again.
+  await page.waitForTimeout(1000)
+  await expect(page.locator('#map [data-pin]')).toHaveCount(0)
+  sameView(await mapView(page), trip)
+  // The same after a list from Excluded chargers.
+  const dialog = await excludedSearch(page)
+  await dialog.getByLabel('Place or charger').fill('Trondheim')
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await dialog.getByRole('button', { name: /Trondheim \(fake\)/ }).click()
+  await expect(page.locator('#map [data-pin]').first()).toBeAttached()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await page.waitForTimeout(1000)
+  await expect(page.locator('#map [data-pin]')).toHaveCount(0)
+  sameView(await mapView(page), trip)
+})
+
+test('Escape closes a list of chargers and stays on the plan', async ({ page }, { project }) => {
+  test.skip(project.name === 'phone', 'A phone has no Escape key')
+  await planned(page)
+  await page.getByRole('button', { name: 'Chargers on the way' }).click()
+  await expect(page.getByRole('dialog', { name: 'Chargers along the road' }).locator('[data-charger]').first()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)')
+  expect(await page.evaluate(() => view)).toBe('plan')
+})
+
+test('a tap on a card or on Never leaves the list where it is', async ({ page }) => {
+  await planned(page)
+  await page.getByRole('button', { name: 'Chargers on the way' }).click()
+  const list = page.getByRole('dialog', { name: 'Chargers along the road' })
+  const cards = list.locator('[data-charger]')
+  await expect(cards.first()).toBeVisible()
+  const last = cards.last(), scroll = () => page.evaluate(() => document.querySelector('#dialog .content').scrollTop)
+  await last.scrollIntoViewIfNeeded()
+  const before = await scroll()
+  expect(before).toBeGreaterThan(0)
+  await last.getByRole('button', { name: /^Never use / }).click()
+  await expect(last.getByRole('button', { name: /^Use .* again$/ })).toBeVisible()
+  expect(await scroll()).toBe(before)
+  await last.locator('b').click()
+  await expect(last).toHaveClass(/chosen/)
+  expect(await scroll()).toBe(before)
+})
+
+test('the search of Excluded chargers shows the last answer, keeps what is typed, and an answer after Close changes nothing', async ({ page }) => {
+  await page.route('**/destinations/search', async route => { await new Promise(done => setTimeout(done, /Trond/.test(route.request().postData()) ? 2000 : 200)); await route.continue() })
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  const dialog = await excludedSearch(page)
+  const input = dialog.getByLabel('Place or charger')
+  await input.fill('Trondheim')
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await input.fill('Bergen')
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: /Bergen \(fake\)/ })).toBeVisible()
+  await input.fill('Stavang')
+  // The slow answer for Trondheim comes now.
+  await page.waitForTimeout(2500)
+  await expect(input).toHaveValue('Stavang')
+  await expect(dialog.getByRole('button', { name: /Bergen \(fake\)/ })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: /Trondheim \(fake\)/ })).toHaveCount(0)
+  // An answer after the page closed: no error (the fixture checks the console).
+  await input.fill('Trondheim')
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await page.waitForTimeout(2500)
+  await expect(page.getByRole('dialog')).toBeHidden()
+})
+
 test('empty Saved and Your drives lead to a trip', async ({ page }) => {
   await before(page, [places.oslo, places.lillehammer])
   await page.route('**/api/v1/drives', route => route.fulfill({ json: [] }))
