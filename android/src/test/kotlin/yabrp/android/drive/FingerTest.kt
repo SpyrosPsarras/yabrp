@@ -148,6 +148,51 @@ class FingerTest {
         compose.mainClock.autoAdvance = true
     }
 
+    /** The clock of the frames stands still from here, and [question] comes at once. */
+    private fun quietClock() {
+        compose.mainClock.autoAdvance = false
+    }
+
+    private fun comes() {
+        question()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
+
+    private fun after(ms: Long): Boolean {
+        compose.mainClock.advanceTimeBy(ms)
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        compose.mainClock.advanceTimeByFrame()
+        return asked()
+    }
+
+    @Test
+    fun `a touch that Android takes away counts as a finger that left`() {
+        newStops()
+        val map = compose.onRoot().fetchSemanticsNode().boundsInRoot.run { androidx.compose.ui.geometry.Offset(center.x, height * 0.3f) }
+        quietClock()
+        compose.onRoot().performTouchInput { down(map) }
+        comes()
+        assertTrue("not under the finger", !after(1_000))
+        compose.onRoot().performTouchInput { cancel() }
+        assertTrue("half a second after, not 3 seconds", after(700))
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun `with two fingers it waits for the second one`() {
+        newStops()
+        val map = compose.onRoot().fetchSemanticsNode().boundsInRoot.run { androidx.compose.ui.geometry.Offset(center.x, height * 0.3f) }
+        quietClock()
+        compose.onRoot().performTouchInput { down(0, map); down(1, map.copy(y = map.y / 2)) }
+        comes()
+        compose.onRoot().performTouchInput { up(0) }
+        assertTrue("one is still there", !after(1_000))
+        compose.onRoot().performTouchInput { up(1) }
+        assertTrue(after(700))
+        compose.mainClock.autoAdvance = true
+    }
+
     @Test
     fun `without a finger the question opens at once`() {
         newStops()

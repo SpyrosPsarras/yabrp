@@ -126,16 +126,26 @@ class Finger {
         private set
     val watch = Modifier.pointerInput(Unit) {
         awaitPointerEventScope {
-            while (true) {
-                val now = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
-                if (now == down) continue
-                if (!now) {
-                    settling = true
-                    ups++
+            try {
+                while (true) {
+                    val now = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
+                    if (now == down) continue
+                    if (!now) left()
+                    down = now
                 }
-                down = now
+            } finally {
+                // Android took the touch away, for a notification shade, a gesture or another window: it counts as a finger that left.
+                if (down) {
+                    left()
+                    down = false
+                }
             }
         }
+    }
+
+    private fun left() {
+        settling = true
+        ups++
     }
 
     fun settled() { settling = false }
