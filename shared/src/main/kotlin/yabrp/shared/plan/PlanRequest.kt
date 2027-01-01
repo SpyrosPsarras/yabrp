@@ -16,6 +16,8 @@ data class PlanRequest(
     val preferences: Preferences = Preferences(),
     /** The user's own numbers for the car. Empty means the profile of [vehicleId]. */
     val car: CarValues = CarValues(),
+    /** Arrive at the destination by then. The plan says when to leave, and [departure] does not count. A replan keeps it only as a wish. */
+    val arriveBy: Instant? = null,
 ) {
     init {
         require(stops.size in 2..MAX_USER_STOPS + 2) { "A plan needs an origin, a destination and at most $MAX_USER_STOPS stops between them" }
@@ -38,7 +40,7 @@ data class Stop(
     val chargeHere: Boolean = false,
     /** The battery % to arrive with, at least. Null is the one of the [Preferences]. */
     val minArrivalPercent: Double? = null,
-    /** Charge to exactly this. Null lets the planner choose. */
+    /** Charge to exactly this. Null lets the planner choose. Near a stop it is the most, also above [Preferences.maxChargePercent]. */
     val chargeToPercent: Double? = null,
     /** Not before this time. */
     val leaveAt: Instant? = null,
@@ -46,6 +48,8 @@ data class Stop(
     val stayMinutes: Double? = null,
     /** Charging a short walk away while the user stays. Null lets the planner choose. */
     val chargeNear: ChargeNear? = null,
+    /** Whether the car charges near this stop. Null is the one of the [Preferences]. A charger in [chargeNear] counts more. */
+    val stayCharge: StayCharge? = null,
 ) {
     init {
         require(lat in -90.0..90.0 && lon in -180.0..180.0) { "The stop has no valid position" }
@@ -56,6 +60,16 @@ data class Stop(
     private companion object {
         const val MAX_STAY_MINUTES = 14 * 24 * 60.0
     }
+}
+
+/** Charging near a stop while the user is there. */
+@Serializable
+enum class StayCharge {
+    /** When it makes the trip faster. */
+    @SerialName("helps") HELPS,
+    /** Whenever a charger is near, as full as the stay allows. Without a stay the charge is the stay. */
+    @SerialName("always") ALWAYS,
+    @SerialName("never") NEVER,
 }
 
 /** What the user wants near a stop without [Stop.chargeHere]. Without a [chargerId] the car does not charge there. */
@@ -100,6 +114,8 @@ data class Preferences(
     /** A station with one plug costs some minutes in the search, because the plug can be taken or broken. False looks at the time alone. */
     val avoidSinglePlug: Boolean = true,
     val stopOverheadMinutes: Double = 5.0,
+    /** For every stop that does not say it itself. */
+    val stayCharge: StayCharge = StayCharge.HELPS,
     /** 100 is the speed of the traffic. */
     val speedPercent: Double = 100.0,
     val maxSpeedKmh: Double? = null,

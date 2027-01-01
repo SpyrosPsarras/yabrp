@@ -1,7 +1,5 @@
 package yabrp.android.drive
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,12 +46,7 @@ import kotlinx.coroutines.delay
 import yabrp.android.Badge
 import yabrp.android.AppState
 import yabrp.android.CarBattery
-import yabrp.android.CardBox
-import yabrp.android.Heading
-import yabrp.android.Item
-import yabrp.android.ListBox
 import yabrp.android.LocalColours
-import yabrp.android.Message
 import yabrp.android.Model
 import yabrp.android.Note
 import yabrp.android.R
@@ -64,8 +57,6 @@ import yabrp.android.TopRow
 import yabrp.android.Type
 import yabrp.android.WideButton
 import yabrp.android.duration
-import yabrp.android.obd.Dongle
-import yabrp.android.obd.DongleState
 import yabrp.android.percent
 import yabrp.shared.api.PlanResponse
 import kotlin.math.roundToInt
@@ -124,67 +115,6 @@ fun StartBattery(state: AppState, model: Model) {
             }
         }
     }
-}
-
-/** Chooses the dongle, on the page of the car. */
-@Composable
-fun DongleSettings() {
-    val c = LocalColours.current
-    val context = LocalContext.current
-    val dongle = context.driving.dongle
-    var refused by remember { mutableStateOf(false) }
-    val state by dongle.state.collectAsState()
-    val whileCharging by dongle.readWhileCharging.collectAsState()
-    var allowed by remember { mutableStateOf(dongle.mayConnect) }
-    var chosen by remember { mutableStateOf(dongle.chosen) }
-    var paired by remember { mutableStateOf(dongle.paired()) }
-    val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
-        allowed = dongle.mayConnect
-        refused = !allowed
-        paired = dongle.paired()
-    }
-    Heading("Dongle in the car")
-    val name = chosen
-    if (name != null) return CardBox {
-        Text(name, color = c.text, style = Type.strong)
-        val sample by dongle.sample.collectAsState()
-        // Without a drive this is where a charge shows: "72% · 38 kW", or its age.
-        val charge = chargeLine(sample, nowS()).takeIf { state == DongleState.Reading }
-        val text = when (val now = state) {
-            DongleState.Checking -> "Asking the car"
-            DongleState.Reading -> "Reads the battery"
-            is DongleState.Stopped -> now.reason.short
-            DongleState.Idle -> "Not tried yet"
-        }
-        when {
-            state.asksToReadCharge -> ReadCharge(dongle::readCharge)
-            charge != null -> Row(Modifier.padding(vertical = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Sign(R.drawable.ic_battery_charging, c.charge, 28.dp)
-                Text(charge, color = c.text, style = Type.title)
-            }
-            state is DongleState.Stopped -> Row(Modifier.padding(top = 4.dp, bottom = 6.dp)) { Note(text, (state as DongleState.Stopped).reason.text) }
-            else -> Text(text, Modifier.padding(top = 4.dp, bottom = 6.dp), c.muted, style = Type.small)
-        }
-        ReadWhileCharging()
-        if (!whileCharging && !state.asksToReadCharge && charge == null) Note("Unplug while charging", UNPLUG)
-        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WideButton("Try now", Modifier.weight(1f), enabled = state != DongleState.Checking && state != DongleState.Reading) { dongle.retry() }
-            WideButton("Remove", Modifier.weight(1f)) { dongle.choose(null); chosen = null }
-        }
-    }
-    CardBox {
-        Text("A Vgate vLinker MC+ reads the battery while the car is on.", Modifier.padding(bottom = 6.dp), c.text, style = Type.text)
-        if (!whileCharging) Note("Unplug while charging", UNPLUG)
-        // Vgate's guide: vLinker MC-Android is the Classic side, vLinker MC-IOS the Low Energy side.
-        if (allowed) Note("Pair it in Android's Bluetooth settings first: \"vLinker MC-Android\" or \"vLinker MC\", code 1234.")
-    }
-    if (!allowed) {
-        if (refused) Message("Without Bluetooth yabrp cannot read the dongle. Everything else works. To change it, open the settings of yabrp, then Permissions, Nearby devices.") { WideButton("Open settings", tap = context::openSettings) }
-        else Note("Android calls the permission \"Nearby devices\". yabrp uses it only for the dongle that you choose.")
-        return WideButton("Allow Bluetooth") { ask.launch(Dongle.PERMISSIONS) }
-    }
-    if (paired.isNotEmpty()) ListBox(paired.map { device -> { Item(null, device.name, end = null) { dongle.choose(device); chosen = device.name; dongle.retry() } } })
-    WideButton(if (paired.isEmpty()) "No paired device. Look again" else "Look again") { paired = dongle.paired() }
 }
 
 /** Where the drive goes. */

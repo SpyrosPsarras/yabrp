@@ -215,7 +215,7 @@ class WebMap(context: Context, private val density: Float) : FrameLayout(context
                 scene.crossings.forEach { line(listOf(it.from, it.to), hex(c.route), 4, 9) }
             }
             putJsonArray("pins") {
-                scene.pins.forEach { pin ->
+                scene.flat().forEach { pin ->
                     val picture = pinBitmap(context, density, pin, c)
                     val png = ByteArrayOutputStream().also { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
                     addJsonObject {

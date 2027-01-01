@@ -43,6 +43,24 @@ val FERRY = Plan(
 
 class PlanTextTest {
     @Test
+    fun `where the ways are compared, a way without a road shows only its stops, and a tap on a pale road chooses its plan`() {
+        val checked = FERRY.alternatives.single()
+        val guess = checked.copy(estimated = true, polyline = null, name = null, stops = listOf(checked.stops[0], TRIP[1].copy(lat = 59.6, lon = 10.5), checked.stops[1]))
+        val plan = FERRY.copy(alternatives = listOf(checked, guess))
+        val shown = scene(plan, guess, others = true, compares = true)
+        assertTrue("no road that nobody worked out", shown.road.isEmpty() && shown.parts.isEmpty())
+        assertEquals("~28 min", shown.pins[1].text)
+        assertEquals("the best way and the checked one are pale", listOf(0, 1), shown.otherIds)
+        assertEquals(1, shown.planAt(shown.pins.size + 1))
+        assertEquals(null, shown.planAt(0))
+        assertEquals(null, shown.planAt(99))
+        val known = scene(plan, guess.copy(polyline = checked.polyline), others = true, compares = true)
+        assertTrue("with its road it still has the numbers of an estimate", known.road.size > 2 && known.pins[1].text == "~28 min")
+        val around = scene(plan, checked, others = true, compares = true)
+        assertTrue(around.road.size > 2 && around.pins.none { it.text.startsWith("~") } && 0 in around.otherIds)
+    }
+
+    @Test
     fun `a plan says which weather it tries, and a plan with the forecast says nothing`() {
         fun state(tries: Boolean, wishes: yabrp.shared.plan.Preferences?) = AppState(
             plan = yabrp.shared.api.PlanResponse("p", yabrp.shared.plan.Plan(yabrp.shared.plan.PlanStatus.OK, weatherToTry = tries)), planned = wishes?.let { Trip(emptyList(), 80, null, it, null) },
@@ -79,6 +97,21 @@ class PlanTextTest {
         // After the first stop, the meal is the first of the stops of that name ahead.
         assertEquals(emptySet<StopKey>(), first.plan.meals(from = 3))
         assertEquals(setOf("Mall, Town" to 1), first.plan.meals(from = 2))
+    }
+
+    @Test
+    fun `a plan that arrives by a time says when to leave, or how late it is`() {
+        val now = java.time.LocalDateTime.of(2026, 12, 31, 9, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        fun at(minutes: Int) = kotlin.time.Instant.fromEpochMilliseconds(now + minutes * 60_000L)
+        val plan = FERRY.copy(arriveBy = at(300))
+        assertEquals("Leave 14:20" to false, leaveText(plan.copy(leaveAt = at(320)), plan.totals!!.totalMinutes, now, own = true))
+        assertEquals("Leave now · 25 min late" to true, leaveText(plan.copy(leaveAt = at(0), lateMinutes = 25.0), plan.totals!!.totalMinutes, now, own = true))
+        // An alternative of 4 hours: leave 4 hours before the time.
+        assertEquals("Leave 10:00" to false, leaveText(plan.copy(leaveAt = at(320)), 240.0, now, own = false))
+        assertEquals("Leave now · 60 min late" to true, leaveText(plan.copy(leaveAt = at(320)), 360.0, now, own = false))
+        // A plan of the drive keeps the time as a wish, and has nothing to say before.
+        assertEquals(null, leaveText(plan, plan.totals!!.totalMinutes, now, own = true))
+        assertEquals(null, leaveText(FERRY, 100.0, now, own = true))
     }
 
     @Test
@@ -139,6 +172,20 @@ class PlanTextTest {
         assertTrue("log" in problem(Plan(PlanStatus.ERROR, code = "INTERNAL"))!!.second)
         assertTrue("did not answer" in problem(Plan(PlanStatus.ERROR, code = "SOURCE_UNAVAILABLE"))!!.second)
         assertTrue("SOMETHING_NEW" in problem(Plan(PlanStatus.ERROR, code = "SOMETHING_NEW"))!!.second)
+    }
+
+    @Test
+    fun `a place of the user fits when each typed word begins one of its words`() {
+        val state = AppState(places = mapOf("Home" to Place("Example Road 1, Midtown", 60.0, 10.0), "Cabin" to Place("Høyfjell", 61.0, 10.0)), recent = listOf(Place("Trondheim", 63.43, 10.4), Place("Αθήνα", 37.98, 23.73)))
+        fun names(typed: String) = ownPlaces(state, typed).map { it.name }
+        assertEquals(listOf("Current position", "Home", "Cabin", "Trondheim", "Αθήνα"), names(""))
+        assertEquals(emptyList<String>(), names("oslo"))
+        assertEquals("the middle of a word is no fit", emptyList<String>(), names("heim"))
+        assertEquals(listOf("Trondheim"), names("TRON"))
+        assertEquals("the address too", listOf("Home"), names("midt exam"))
+        assertEquals(listOf("Cabin"), names("hoyf"))
+        assertEquals(listOf("Αθήνα"), names("αθη"))
+        assertEquals("a drive starts at the car", listOf("Home"), ownPlaces(state.copy(searchFrom = Screen.NAVIGATION), "").map { it.name }.take(1))
     }
 
     @Test

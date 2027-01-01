@@ -74,7 +74,8 @@ fun Sign(@DrawableRes icon: Int, color: Color = LocalColours.current.text, size:
 
 @Composable
 fun RoundButton(@DrawableRes icon: Int, label: String, modifier: Modifier = Modifier, color: Color = LocalColours.current.control, dot: Boolean = false, tap: () -> Unit) =
-    Box(modifier.size(48.dp).clip(CircleShape).background(color).clickable(onClickLabel = label, role = Role.Button, onClick = tap), Alignment.Center) {
+    // The dot says that something is set there, also to TalkBack.
+    Box(modifier.size(48.dp).clip(CircleShape).background(color).clickable(onClickLabel = label, role = Role.Button, onClick = tap).then(if (dot) Modifier.semantics { stateDescription = "Changed" } else Modifier), Alignment.Center) {
         Sign(icon, description = label)
         if (dot) Box(Modifier.align(Alignment.TopEnd).padding(top = 11.dp, end = 12.dp).size(8.dp).background(LocalColours.current.accent, CircleShape))
     }
@@ -231,11 +232,12 @@ fun SignChip(@DrawableRes icon: Int, text: String, on: Boolean = false, label: S
     val c = LocalColours.current
     Row(
         Modifier.heightIn(44.dp).clip(PILL).background(if (on) c.accent else c.control).clickable(role = Role.Button, onClick = tap)
-            .then(if (label == null) Modifier else Modifier.semantics(mergeDescendants = true) { contentDescription = label }).padding(horizontal = 14.dp),
+            .then(if (label == null) Modifier else Modifier.semantics(mergeDescendants = true) { contentDescription = label }).padding(14.dp, 6.dp),
         Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
     ) {
         Sign(icon, if (on) c.onAccent else c.text, 18.dp)
-        Text(text, color = if (on) c.onAccent else c.text, style = Type.text, maxLines = 1)
+        // Large text takes a second line where the chip is as wide as the page.
+        Text(text, color = if (on) c.onAccent else c.text, style = Type.text)
     }
 }
 

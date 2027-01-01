@@ -43,6 +43,9 @@ internal class Glide {
     var heading = 0.0
         private set
 
+    /** The newest position says that the car stands. */
+    val stands get() = seen?.speed == 0.0
+
     /** Nothing moves: no frame is needed until the next position. */
     var still = true
         private set

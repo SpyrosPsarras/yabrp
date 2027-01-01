@@ -80,10 +80,11 @@ class Outbox(private val file: File? = null) {
 
     /**
      * The last answer for a trip, or null. [force] sends also what could wait, for example before a replan or at the end of a trip.
-     * [visits] is what the phone knows about the charge stops of the plan [of]. One send at a time: a forced one waits for the one on its
-     * way and then sends the rest, another one does nothing.
+     * [visits] is what the phone knows about the charge stops of a plan. It is asked for each call: a sample that comes during one goes with
+     * the next, and with older knowledge the server would open a charge stop again that this sample has closed. One send at a time: a forced
+     * one waits for the one on its way and then sends the rest, another one does nothing.
      */
-    suspend fun send(client: YabrpClient, profileVersion: Int, now: Double, force: Boolean = false, visits: Map<Int, StopVisit> = emptyMap(), of: String? = null): LiveReply? {
+    suspend fun send(client: YabrpClient, profileVersion: Int, now: Double, force: Boolean = false, visits: (planId: String) -> Map<Int, StopVisit> = { emptyMap() }): LiveReply? {
         if (force) sending.lock() else if (!sending.tryLock()) return null
         var reply: LiveReply? = null
         // Halves after each call that was too large.
@@ -102,7 +103,7 @@ class Outbox(private val file: File? = null) {
                 val packed = dueAt != null && !telemetry
                 try {
                     if (planId == null || telemetry) client.telemetry(samples)
-                    else client.live(planId, LiveRequest(samples, profileVersion, if (planId == of) visits else emptyMap(), status = false), gzip = packed).let { answer ->
+                    else client.live(planId, LiveRequest(samples, profileVersion, visits(planId), status = false), gzip = packed).let { answer ->
                         reply = answer
                         dueAt = answer.nextS?.let { now + it }
                         duePlan = planId
