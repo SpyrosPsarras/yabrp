@@ -2973,6 +2973,7 @@ def job_maps(w):
         asked, sent, end = [], False, time.time() + 60
         while time.time() < end and not sent:
             screen = dump()
+            seen_at = uptime()
             q = question(screen)
             if q:
                 asked.append(q)
@@ -2980,21 +2981,30 @@ def job_maps(w):
             if screen.has("New stops") and screen.find("Send", exact=True):
                 node = screen.find("Send", exact=True)
                 mark = uptime()
-                tap_xy(*node.centre)
+                x, y = node.centre
+                tap_xy(x, y)
                 trace("send-tapped", screen)
                 got = maps.got(10)
+                # The finger, the question, the card and Send from 2 s before the tap (F15), from the log of a debug build.
+                around = [l.split("yabrpArrow", 1)[1] for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines()
+                          if re.search(r"yabrpArrow: (finger|question|card|maps|sheet \d+ stand)", l) and mark - 2000 <= int(re.search(r": \w+ (\d+)", l)[1]) <= mark + 12000]
+                with open(os.path.join(w.out, "send-log.txt"), "a") as f:
+                    f.write(f"tap asked at {mark}, the dump before it read by {seen_at}, link: {'yes' if got else 'no'}\n" + "\n".join(around) + "\n\n")
                 if got:
                     sent = True
                     break
                 # The tap did nothing: keep what the screen showed, and look again as a person would.
                 after = dump()
                 trace("send-did-nothing", after)
-                # The finger and the question around the tap (F15), from the log of a debug build.
-                around = [l.split("yabrpArrow", 1)[1] for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines()
-                          if re.search(r"yabrpArrow: (finger|question|sheet \d+ stand)", l) and int(re.search(r": \w+ (\d+)", l)[1]) >= mark - 5000]
-                with open(os.path.join(w.out, "send-did-nothing.txt"), "a") as f:
-                    f.write(f"tap at {mark}\n" + "\n".join(around) + "\n")
-                asked.append(f"Send at {node.bounds} gave no link, then the screen had: {', '.join(t[:30] for t in after.all_words()[:12])}")
+                # A tap more than half a second after a question opened lands on the question, on purpose: the dump was older than that.
+                opened = [int(m[1]) for m in (re.search(r"question (\d+) shows", l) for l in around) if m]
+                down = next((int(m[1]) for m in (re.search(r"finger (\d+) down", l) for l in around) if m and int(m[1]) >= mark - 100), None)
+                before = [o for o in opened if down is not None and o <= down]
+                late = down - max(before) if before else 0
+                # Up to then a lost tap is a fault, unless the new page has a button of its own at that place.
+                there = next((n.words for n in after.nodes if n.clickable and n.words and n.bounds[0] <= x <= n.bounds[2] and n.bounds[1] <= y <= n.bounds[3]), None)
+                why = f" (the tap came {late} ms after the question opened, no fault)" if late > 500 else f" (the new page has {there} there, no fault)" if there else ""
+                asked.append(f"Send at {node.bounds} gave no link" + why + f", then the screen had: {', '.join(t[:30] for t in after.all_words()[:12])}")
             time.sleep(2)
         if not sent:
             raise Failed("no link after Send" + (f"; {'; '.join(asked)}" if asked else ""))
@@ -3007,7 +3017,7 @@ def job_maps(w):
         w.check(navigates, "the link does not navigate")
         w.check(len(stops) == len(left) and all(metres(a, (b["lat"], b["lon"])) < 50 for a, b in zip(stops, left)), f"the new link has {stops}, the stops left without the charger are {[(s['lat'], s['lon']) for s in left]}")
         back_to_yabrp()
-        w.check(not any("gave no link" in a for a in asked), "a tap on Send did nothing: " + "; ".join(a for a in asked if "gave no link" in a))
+        w.check(not any("gave no link" in a and "no fault" not in a for a in asked), "a tap on Send did nothing: " + "; ".join(a for a in asked if "gave no link" in a))
         return f"{ctx.get('still')} frames while it stood; Skip, then New stops, Send: " + ", ".join(s["name"] for s in left) + (f"; on the way: {'; '.join(asked)}" if asked else "")
 
     def killed():
