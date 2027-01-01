@@ -848,7 +848,7 @@ test('arrive by: the plan says when to leave, Leave at ends it, and too late say
   const dialog = page.getByRole('dialog', { name: 'Destination' })
   await dialog.getByRole('button', { name: 'Arrive by', exact: true }).click()
   const by = await page.evaluate(() => local(Date.now() + 5 * 3600000))
-  await dialog.getByLabel('Arrive by').fill(by)
+  await dialog.getByLabel('Arrive by', { exact: true }).fill(by)
   await expect(dialog.getByRole('button', { name: 'Arrive by', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await picture(page, 'arrive-by')
   await dialog.getByRole('button', { name: 'Close' }).click()
@@ -880,7 +880,7 @@ test('arrive by: the plan says when to leave, Leave at ends it, and too late say
 
   // Too late: it leaves now.
   await dialog.getByRole('button', { name: 'Arrive by', exact: true }).click()
-  await dialog.getByLabel('Arrive by').fill(await page.evaluate(() => local(Date.now() + 10 * 60000)))
+  await dialog.getByLabel('Arrive by', { exact: true }).fill(await page.evaluate(() => local(Date.now() + 10 * 60000)))
   await dialog.getByRole('button', { name: 'Close' }).click()
   await planButton(page).click()
   await expect(leave).toHaveText(/^Leave now · \d+ min late$/, { timeout: 45_000 })
