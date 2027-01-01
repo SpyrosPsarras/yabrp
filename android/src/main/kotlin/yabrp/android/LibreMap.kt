@@ -203,11 +203,16 @@ class LibreMap(private val context: Context, private val density: Float, private
             // of 700 KB at z2 under the overview of a long trip. They are no part of the picture, and on a road driven before the cache has the right ones.
             ready.prefetchZoomDelta = 0
             ready.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) moved() }
+            ready.addOnCameraIdleListener { if (logsArrow() && (scene.pins.any { it.list != null || it.other != null } || scene.otherIds.isNotEmpty())) logPins(ready) }
             ready.addOnMapClickListener { place ->
                 val at = ready.projection.toScreenLocation(place)
-                val hit = ready.queryRenderedFeatures(PointF(at.x, at.y), "pins").firstOrNull()?.getNumberProperty("i")
-                hit?.let { onTap?.invoke(it.toInt()) }
-                hit != null
+                val box = 12 * density
+                val hit = (ready.queryRenderedFeatures(PointF(at.x, at.y), "pins", "chargers").firstOrNull() ?: ready.queryRenderedFeatures(RectF(at.x - box, at.y - box, at.x + box, at.y + box), "dots").firstOrNull())
+                    ?.getNumberProperty("i")
+                // A finger is wider than the pale road of another plan.
+                val road = if (hit != null) null else (14 * density).let { ready.queryRenderedFeatures(RectF(at.x - it, at.y - it, at.x + it, at.y + it), "others") }.firstOrNull()?.takeIf { it.hasProperty("i") }?.getNumberProperty("i")
+                (hit ?: road)?.let { onTap?.invoke(it.toInt()) }
+                hit != null || road != null
             }
             ready.addOnMapLongClickListener { place ->
                 val at = ready.projection.toScreenLocation(place)
@@ -274,7 +279,7 @@ class LibreMap(private val context: Context, private val density: Float, private
             // The mark of the car moves at once. What belongs to it must not come later, or the line hangs behind the car.
             val withCar = setOf("near", "ahead", "turn", "turn-head", "car")
             // Not simplified: with less data the map takes tiles of a lower level, and our lines must still lie on the road.
-            for (name in listOf("others", "walk", "end", "rest", "road", "near", "ahead", "next", "failed", "sea", "turn", "turn-head", "held", "car", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in withCar).withTolerance(0f)))
+            for (name in listOf("others", "walk", "end", "rest", "road", "near", "ahead", "next", "failed", "sea", "turn", "turn-head", "held", "car", "dots", "chargers", "pins")) style.addSource(GeoJsonSource(name, GeoJsonOptions().withSynchronousUpdate(name in withCar).withTolerance(0f)))
             // Below the first label, so that the line never cuts a road sign.
             val labels = style.layers.firstOrNull { it is SymbolLayer }?.id
             fun add(layer: Layer) = if (labels != null) style.addLayerBelow(layer, labels) else style.addLayer(layer)
@@ -303,6 +308,13 @@ class LibreMap(private val context: Context, private val density: Float, private
             add(SymbolLayer("turn-head", "turn-head").withProperties(iconImage("turn-head"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
             style.addLayer(CircleLayer("held", "held").withProperties(circleRadius(12f), circleColor(c.accent.toArgb()), circleStrokeColor(c.routeEdge.toArgb()), circleStrokeWidth(3f)))
             style.addLayer(SymbolLayer("car", "car").withProperties(iconImage("own-car"), iconRotate(Expression.get("heading")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)))
+            // Every charger of a list is a dot. Its pin shows where it covers no stronger one, so zooming in shows more of them.
+            style.addLayer(CircleLayer("dots", "dots").withProperties(circleRadius(DOT - 1), circleColor(Expression.toColor(Expression.get("color"))), circleStrokeColor(c.panel.toArgb()), circleStrokeWidth(2f)))
+            style.addLayer(
+                SymbolLayer("chargers", "chargers").withProperties(
+                    iconImage("{image}"), iconAnchor(Property.ICON_ANCHOR_BOTTOM), iconAllowOverlap(false), iconIgnorePlacement(false), symbolSortKey(Expression.get("rank")),
+                ),
+            )
             style.addLayer(
                 SymbolLayer("pins", "pins").withProperties(
                     iconImage("{image}"), iconOffset(Expression.get("offset")), iconAnchor(Property.ICON_ANCHOR_BOTTOM), iconAllowOverlap(true), iconIgnorePlacement(true), symbolSortKey(Expression.get("i")),
@@ -318,7 +330,7 @@ class LibreMap(private val context: Context, private val density: Float, private
 
     private fun fill() {
         val style = map?.style?.takeIf { it.isFullyLoaded } ?: return
-        source("others")?.setGeoJson(lines(scene.others))
+        source("others")?.setGeoJson(FeatureCollection.fromFeatures(scene.others.withIndex().filter { it.value.size > 1 }.map { (i, road) -> Feature.fromGeometry(LineString.fromLngLats(road.map(::point))).apply { if (i in scene.otherIds.indices) addNumberProperty("i", scene.pins.size + i) } }))
         source("rest")?.setGeoJson(lines(listOf(scene.rest)))
         // An estimate is no road, so it is dashed like a crossing.
         scene.road.splitAt(NEAR_ROAD_M).let { (first, rest) -> near = first; far = rest }
@@ -342,12 +354,52 @@ class LibreMap(private val context: Context, private val density: Float, private
         source("end")?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(scene.end?.let { Feature.fromGeometry(point(it)) })))
         source("failed")?.setGeoJson(lines(scene.failed))
         source("sea")?.setGeoJson(lines(scene.crossings.map { it.line } + listOf(scene.road.takeIf { scene.estimate }.orEmpty())))
-        val names = images.show(scene.pins, dark == true, { name, pin -> style.addImage(name, pinBitmap(context, density, pin, colours(dark == true)).apply { density = (160 * this@LibreMap.density).toInt() }) }, style::removeImage)
-        val pins = scene.pins.mapIndexed { i, pin ->
-            Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addStringProperty("image", names[i]); addNumberProperty("i", i); addProperty("offset", JsonArray().apply { add(if (pin.beside) 46 else 0); add(if (pin.beside) 22 else 0) }) }
+        val c = colours(dark == true)
+        val names = images.show(scene.pins, dark == true, { name, pin -> style.addImage(name, pinBitmap(context, density, pin, c).apply { density = (160 * this@LibreMap.density).toInt() }) }, style::removeImage)
+        // A charger of a list that is not chosen gives way to a stronger one. The others always show.
+        fun listed(pin: Pin) = pin.list != null && !pin.chosen
+        val features = scene.pins.mapIndexed { i, pin ->
+            Feature.fromGeometry(point(pin.lat to pin.lon)).apply {
+                addStringProperty("image", names[i]); addNumberProperty("i", i); addNumberProperty("rank", -pin.rank)
+                addProperty("offset", JsonArray().apply { add(if (pin.beside) 46 else 0); add(if (pin.beside) 22 else 0) })
+            }
         }
-        source("pins")?.setGeoJson(FeatureCollection.fromFeatures(pins))
+        source("pins")?.setGeoJson(FeatureCollection.fromFeatures(features.filterIndexed { i, _ -> !listed(scene.pins[i]) }))
+        source("chargers")?.setGeoJson(FeatureCollection.fromFeatures(features.filterIndexed { i, _ -> listed(scene.pins[i]) }))
+        source("dots")?.setGeoJson(FeatureCollection.fromFeatures(scene.pins.mapIndexedNotNull { i, pin ->
+            if (!listed(pin)) null else Feature.fromGeometry(point(pin.lat to pin.lon)).apply { addNumberProperty("i", i); addStringProperty("color", "#%06x".format((if (pin.failed) c.bad else c.charge).toArgb() and 0xffffff)) }
+        }))
         drawCar()
+        if (scene.pins.any { it.list != null || it.other != null } || scene.otherIds.isNotEmpty()) map?.takeIf { logsArrow() }?.let { ready -> shown.post { logPins(ready) } }
+    }
+
+    /** For the walks: where the pins of a list stand on the screen now, which are pins and which dots, the chosen one, and the labels and pale roads of other plans. */
+    private fun logPins(ready: MapLibreMap) {
+        fun at(features: List<Feature>) = features.mapNotNull { f ->
+            val i = f.getNumberProperty("i")?.toInt() ?: return@mapNotNull null
+            val p = (f.geometry() as? Point)?.let { ready.projection.toScreenLocation(LatLng(it.latitude(), it.longitude())) } ?: return@mapNotNull null
+            "$i:${p.x.toInt()}:${p.y.toInt()}"
+        }.distinct().joinToString(" ")
+        val all = RectF(0f, 0f, shown.width.toFloat(), shown.height.toFloat())
+        val now = SystemClock.uptimeMillis()
+        Log.v(ARROW_LOG, "pins $now ${at(ready.queryRenderedFeatures(all, "chargers"))}")
+        Log.v(ARROW_LOG, "dots $now ${at(ready.queryRenderedFeatures(all, "dots"))}")
+        val chosen = scene.pins.indexOfFirst { it.list != null && it.chosen }
+        Log.v(ARROW_LOG, "chosen $now $chosen zoom ${"%.2f".format(java.util.Locale.ROOT, ready.cameraPosition.zoom)} ${scene.pins.getOrNull(chosen)?.name.orEmpty()}")
+        // The labels and the pale roads of other plans, each with the plan that a tap on it shows.
+        val labels = ready.queryRenderedFeatures(all, "pins").mapNotNull { f ->
+            val i = f.getNumberProperty("i")?.toInt() ?: return@mapNotNull null
+            val plan = scene.pins.getOrNull(i)?.other ?: return@mapNotNull null
+            val p = (f.geometry() as? Point)?.let { ready.projection.toScreenLocation(LatLng(it.latitude(), it.longitude())) } ?: return@mapNotNull null
+            "$i:${p.x.toInt()}:${p.y.toInt()}:$plan"
+        }
+        Log.v(ARROW_LOG, "labels $now ${labels.distinct().joinToString(" ")}")
+        val roads = scene.otherIds.indices.mapNotNull { n ->
+            // The middle of the part of the road that is on the screen.
+            val seen = scene.others.getOrNull(n).orEmpty().map { ready.projection.toScreenLocation(LatLng(it.first, it.second)) }.filter { all.contains(it.x, it.y) }
+            seen.getOrNull(seen.size / 2)?.let { "${scene.pins.size + n}:${it.x.toInt()}:${it.y.toInt()}:${scene.otherIds[n]}" }
+        }
+        Log.v(ARROW_LOG, "roads $now ${roads.joinToString(" ")}")
     }
 
     private val images = PinImages()
@@ -487,7 +539,7 @@ class LibreMap(private val context: Context, private val density: Float, private
         val zoomBy = if (following && goal == null) ease(closeness, zoomGoal(), (now - zoomAt).toDouble()) - closeness else 0.0
         val settled = (track?.still ?: glide.still) && abs(zoomBy) < 0.001
         val frameMs = if (MapThrift.calmFrames && calm(pace?.second, turned)) CALM_FRAME_MS else FRAME_MS
-        if (drawsFrame(now - frameAt, shiftPx(from, place, closeness, turned, zoomBy, density, corner), settled, frameMs)) {
+        if (drawsFrame(now - frameAt, shiftPx(from, place, closeness, turned, zoomBy, density, corner), settled, frameMs, stands = track == null && glide.stands)) {
             drawn = place
             drawnHeading = heading
             drawCar((now - zoomAt).toDouble())
@@ -658,7 +710,7 @@ internal class PinImages(private val most: Int = 60) {
 
     /** The name for each of the [pins]. A new image is added once. Old ones stay for a while, because the map can still draw the scene before. */
     fun show(pins: List<Pin>, dark: Boolean, add: (String, Pin) -> Unit, remove: (String) -> Unit): List<String> {
-        val used = pins.map { "$dark ${it.copy(lat = 0.0, lon = 0.0)}" }
+        val used = pins.map { "$dark ${it.look}" }
         for ((name, pin) in used.zip(pins)) {
             if (!names.remove(name)) add(name, pin)
             names += name
@@ -762,7 +814,15 @@ internal fun shiftPx(a: Pair<Double, Double>, b: Pair<Double, Double>, zoom: Dou
 }
 
 /** A frame when the picture has moved by a pixel, at most one in [FRAME_MS], and the last one of a movement when it moves at all. */
-internal fun drawsFrame(sinceMs: Long, shiftPx: Double, last: Boolean, frameMs: Long = FRAME_MS) = if (last) shiftPx > 0 else sinceMs >= frameMs && shiftPx >= MIN_SHIFT_PX
+internal fun drawsFrame(sinceMs: Long, shiftPx: Double, last: Boolean, frameMs: Long = FRAME_MS, stands: Boolean = false) =
+    if (last) shiftPx >= (if (stands) LAST_SHIFT_PX else 0.0) && shiftPx > 0 else sinceMs >= frameMs && shiftPx >= MIN_SHIFT_PX
+
+/**
+ * While the car stands, the last frame of a movement only for a shift that the eye can see. A car that stands more than 12 m beside the
+ * road, at a charger for one, gets a position each second, and the arrow turns and moves by a fraction of a pixel each time: each such
+ * frame cost MapLibre some frames more, 8 a second in the walk "maps".
+ */
+internal const val LAST_SHIFT_PX = 0.5
 
 /** At most one frame in this time on a straight road without a turn near, when [MapThrift.calmFrames] is on: 20 frames a second. */
 internal const val CALM_FRAME_MS = 50L

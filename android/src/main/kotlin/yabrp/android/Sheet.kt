@@ -1,5 +1,12 @@
 package yabrp.android
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import android.content.Context
+import android.os.SystemClock
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.platform.LocalContext
 import android.graphics.Rect
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ScrollState
@@ -31,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,6 +48,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -49,6 +58,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -60,6 +71,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
+import yabrp.android.drive.DriveState
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -80,7 +92,188 @@ class SheetPage(
     val body: @Composable ColumnScope.() -> Unit = {},
     /** Stays at the bottom, for the one main button. */
     val foot: (@Composable ColumnScope.() -> Unit)? = null,
+    /** It opens without a tap, so a finger can be on its way to what was there before. Its first half second takes no tap. */
+    val byItself: Boolean = false,
 )
+
+private const val SETTLE_MS = 500L
+
+/** Debug builds tell the walks (tools/walks) what a tap did. Off until `setprop log.tag.yabrpArrow VERBOSE`. */
+fun Context.walkLog(text: () -> String) {
+    if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 && android.util.Log.isLoggable("yabrpArrow", android.util.Log.VERBOSE)) android.util.Log.v("yabrpArrow", text())
+}
+
+/** Takes every touch before the page sees it. */
+@Composable
+private fun noTaps(): Modifier {
+    val context = LocalContext.current
+    return Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach {
+                if (it.changedToDownIgnoreConsumed()) context.walkLog { "finger ${it.uptimeMillis} taken by a sheet that has just opened" }
+                it.consume()
+            }
+        }
+    }
+}
+
+/** Half a second or [ms], by the frames, so a test moves it with its clock. */
+private suspend fun settle(ms: Long = SETTLE_MS) {
+    val start = withFrameMillis { it }
+    do { val now = withFrameMillis { it } } while (now - start < ms)
+}
+
+/** A finger, a cable or a phone holder that rests on the glass holds a question back no longer than this. */
+private const val HELD_MS = 3_000L
+
+/** Whether the page takes taps yet. Under a key of the page, so each new page starts again. */
+@Composable
+private fun takesTaps(page: SheetPage): Boolean {
+    var ready by remember { mutableStateOf(!page.byItself) }
+    val finger = LocalFinger.current
+    if (!ready) {
+        LaunchedEffect(Unit) {
+            settle()
+            ready = true
+        }
+        DisposableEffect(finger) {
+            finger.opening++
+            onDispose { finger.opening-- }
+        }
+    }
+    return ready
+}
+
+/** Where a button that hands over to Google Maps was drawn last, and what it does. */
+class HandOver {
+    var place = androidx.compose.ui.geometry.Rect.Zero
+    var tap = {}
+}
+
+/** The [Finger] of the whole screen. */
+val LocalFinger = androidx.compose.runtime.staticCompositionLocalOf { Finger() }
+
+/**
+ * For a button that hands over to Google Maps, and for no other. A sheet that opens by itself can take it away in the moment of the tap,
+ * and then the tap still does [tap], see [Finger.watch].
+ */
+@Composable
+fun Modifier.handsOver(tap: () -> Unit): Modifier {
+    val finger = LocalFinger.current
+    val aim = remember { HandOver() }
+    SideEffect { aim.tap = tap }
+    DisposableEffect(finger) { onDispose { finger.gone(aim) } }
+    return onGloballyPositioned { aim.place = it.boundsInRoot() }
+}
+
+/**
+ * Whether a finger is on the screen or has just left it. [watch] goes on the whole screen and takes nothing away, but for one case: a sheet
+ * has just opened by itself and takes no tap yet, and the finger comes down and up where a button of [handsOver] was until then. That tap
+ * is for the button (F15). Not where the new page has a button of its own, which [control] tells: a tap must never answer a question that
+ * the driver did not aim at.
+ */
+class Finger(private val log: (String) -> Unit = {}, private val control: (Offset) -> Boolean = { false }) {
+    /** How many sheets take no tap yet. */
+    internal var opening = 0
+    private val gone = mutableListOf<HandOver>()
+    var leaves by mutableIntStateOf(0)
+        private set
+
+    internal fun gone(aim: HandOver) {
+        gone += aim
+        leaves++
+    }
+
+    internal fun forget() = gone.clear()
+
+    private fun aimed(at: Offset) = gone.lastOrNull { at in it.place }?.takeIf { opening > 0 && !control(at) }
+
+    var down by mutableStateOf(false)
+        private set
+
+    /** Set at once when a finger leaves, so that no frame comes between. */
+    var settling by mutableStateOf(false)
+        private set
+    var ups by mutableIntStateOf(0)
+        private set
+    val watch = Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            var aim: HandOver? = null
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val now = event.changes.any { it.pressed }
+                    val at = event.changes.first().position
+                    if (now && !down) aim = aimed(at)
+                    // A second finger is no tap.
+                    if (event.changes.size > 1) aim = null
+                    aim?.let { button ->
+                        // Compose tells a touch that Android took away as one that lifts and is used up already.
+                        val lost = event.changes.any { it.isConsumed }
+                        event.changes.forEach { it.consume() }
+                        if (now && !lost) return@let
+                        aim = null
+                        if (lost || at !in button.place || control(at)) return@let
+                        log("finger ${event.changes.first().uptimeMillis} tap for the button that was here")
+                        forget()
+                        button.tap()
+                    }
+                    if (now == down) continue
+                    // The time of Android, when the finger touched the glass, and not when yabrp heard of it.
+                    event.changes.first().let { log("finger ${it.uptimeMillis} ${if (now) "down" else "up"} ${it.position.x.toInt()},${it.position.y.toInt()}") }
+                    if (!now) left()
+                    down = now
+                }
+            } finally {
+                // Android took the touch away, for a notification shade, a gesture or another window: it counts as a finger that left.
+                if (down) {
+                    log("finger ${SystemClock.uptimeMillis()} taken away by Android")
+                    left()
+                    down = false
+                }
+            }
+        }
+    }
+
+    private fun left() {
+        settling = true
+        ups++
+    }
+
+    fun settled() { settling = false }
+}
+
+/**
+ * A question opens only when no finger is on the screen, and half a second after the last one, so that a tap goes where the driver
+ * aimed (F15). One that is open stays. A finger that stays down holds it back for [HELD_MS] at most. The voice and the notification do not
+ * wait for it.
+ */
+@Composable
+fun DriveState.afterFinger(finger: Finger): DriveState {
+    LaunchedEffect(finger.ups) {
+        if (!finger.settling) return@LaunchedEffect
+        settle()
+        finger.settled()
+    }
+    // Longer than the sheet takes no tap, which is the limit that counts.
+    LaunchedEffect(finger.leaves) {
+        settle(2 * SETTLE_MS)
+        finger.forget()
+    }
+    var held by remember { mutableStateOf(false) }
+    LaunchedEffect(finger.down, asks) {
+        held = false
+        if (!finger.down || !asks) return@LaunchedEffect
+        settle(HELD_MS)
+        held = true
+    }
+    var open by remember { mutableStateOf(false) }
+    val shows = asks && (open || held || !finger.down && !finger.settling)
+    SideEffect { open = shows }
+    val context = LocalContext.current
+    LaunchedEffect(asks, shows) { if (asks) context.walkLog { "question ${SystemClock.uptimeMillis()} ${if (shows) "shows" else "waits for the finger"}" } }
+    return if (asks && !shows) copy(notice = null, offer = null) else this
+}
 
 private val EDGE = 16.dp
 
@@ -246,20 +439,30 @@ private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, sett
     }
 
     val drag = rememberDraggableState { move(it) }
+    // Compose says "UserInput" too when it only brings something into view, and then the sheet would take that way for itself.
+    val finger = remember { booleanArrayOf(false) }
+    // For the walks of tools/walks: in a debug build with log.tag.yabrpArrow on, each scroll that reaches the sheet, and what the guard did with it.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val logs = remember { context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 && android.util.Log.isLoggable("yabrpArrow", android.util.Log.VERBOSE) }
+    fun log(what: String, available: Offset, source: NestedScrollSource, took: Float) {
+        if (logs) android.util.Log.v("yabrpArrow", "sheet ${android.os.SystemClock.uptimeMillis()} $what finger=${finger[0]} source=$source y=${available.y} took=$took height=${height.value} stand=$stand")
+    }
+    LaunchedEffect(stand) { if (logs) android.util.Log.v("yabrpArrow", "sheet ${android.os.SystemClock.uptimeMillis()} stand=$stand height=${height.value}") }
+    val ready = takesTaps(page)
     // A finger on the list first opens the sheet, and at the top of the list it closes it again.
     val nested = remember {
         object : NestedScrollConnection {
             private var moved = false
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput || available.y >= 0 || height.value >= now.getValue(Stand.HIGH) - 1) return Offset.Zero
+                if (!finger[0] || source != NestedScrollSource.UserInput || available.y >= 0 || height.value >= now.getValue(Stand.HIGH) - 1) return Offset.Zero.also { if (available.y != 0f) log("pre-left", available, source, 0f) }
                 moved = true
-                return Offset(0f, move(available.y))
+                return Offset(0f, move(available.y)).also { log("pre-took", available, source, it.y) }
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput || available.y <= 0) return Offset.Zero
+                if (!finger[0] || source != NestedScrollSource.UserInput || available.y <= 0) return Offset.Zero.also { if (available.y != 0f) log("post-left", available, source, 0f) }
                 moved = true
-                return Offset(0f, move(available.y))
+                return Offset(0f, move(available.y)).also { log("post-took", available, source, it.y) }
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
@@ -272,7 +475,9 @@ private fun MovingSheet(page: SheetPage, room: Int, whole: Int, below: Int, sett
     }
     Column(
         Modifier.align(Alignment.BottomStart).then(modifier).alpha(if (placed) 1f else 0f).height(with(density) { minOf(height.value, room.toFloat()).toDp() }).shadow(16.dp, shape).clip(shape)
-            .background(LocalColours.current.panel).then(if (page.full) Modifier else Modifier.nestedScroll(nested)),
+            .background(LocalColours.current.panel).then(if (page.full) Modifier else Modifier.nestedScroll(nested).pointerInput(Unit) {
+                awaitPointerEventScope { while (true) finger[0] = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed } }
+            }).then(if (ready) Modifier else noTaps()),
     ) {
         Column(
             Modifier.onSizeChanged { head = it.height }.then(

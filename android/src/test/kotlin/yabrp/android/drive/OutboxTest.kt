@@ -18,6 +18,7 @@ import yabrp.android.YabrpClient
 import yabrp.android.json
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
+import yabrp.shared.api.StopVisit
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -268,6 +269,25 @@ class OutboxTest {
                 answer.countDown()
             }
             assertEquals(listOf(2_000.0), json.decodeFromString<LiveRequest>(server.asked.last().body).samples.map { it.utc })
+        }
+    }
+
+    /** From a walk: the car passed its charger with the sample that came during a call, and the server opened the stop again. */
+    @Test
+    fun `a sample that comes during a call goes with what the phone knows by then`() {
+        val outbox = Outbox()
+        var known = StopVisit.OPEN
+        TinyServer { asked ->
+            // During the first call the next position comes, and with it the car is past the charger.
+            if (known == StopVisit.OPEN) {
+                known = StopVisit.SKIPPED
+                outbox.fill(1)
+            }
+            200 to new
+        }.use { server ->
+            outbox.fill(1)
+            runBlocking { outbox.send(YabrpClient(server.url, ""), 0, now = 0.0, force = true, visits = { mapOf(1 to known) }) }
+            assertEquals(listOf(StopVisit.OPEN, StopVisit.SKIPPED), server.asked.map { json.decodeFromString<LiveRequest>(it.body).visits[1] })
         }
     }
 }

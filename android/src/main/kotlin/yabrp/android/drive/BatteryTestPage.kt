@@ -46,10 +46,13 @@ fun BatteryTestPage() {
     val result by test.result.collectAsState()
     if (!remember { test.drive() != null }) return Message("This build has no standard drive.")
     Note("Measures what yabrp costs the battery, with Android's own counter. Unplug the phone, switch off automatic brightness, and leave it lying still near you: it tells you when to switch the screen off and on. It plays the standard drive on your server and takes about 1 h 40 min. Your server keeps no drive of it.")
+    // Both drive, so they ask first for the location and the notifications, as Start drive does.
+    val startTest = askThenDrive { test.start(zeroMinutes = 10, backgroundMinutes = 10) }
+    val compare = askThenDrive(test::compare)
     if (status == null || !test.running) {
-        WideButton("Start the test", main = true) { test.start(zeroMinutes = 10, backgroundMinutes = 10) }
-        Note("Or compare the map settings: 16 minutes on the screen. Every minute it changes between as now, less map data, less data with 20 frames a second on straight roads, and as now again, which shows how large the noise is.")
-        WideButton("Compare the map settings", tap = test::compare)
+        WideButton("Start the test", main = true, tap = startTest)
+        Note("Or compare the map settings: 17 minutes on the screen. Every minute it changes between as now, less map data, less data with 20 frames a second on straight roads, and as now again, which shows how large the noise is.")
+        WideButton("Compare the map settings", tap = compare)
     } else WideButton("Stop the test", danger = true, tap = test::stop)
     status?.let { Note(it) }
     result?.let { text ->
@@ -73,8 +76,9 @@ fun BatteryCover(test: BatteryTest) {
     }
     Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) {}) {
         if (now is Cover.Picture) Image(now.bitmap.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-        // Small and dim, so that the zero line stays almost black or the picture of the drive.
-        note?.let { Text(it, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 24.dp).background(Color.Black).padding(horizontal = 12.dp, vertical = 6.dp), color = Color.Gray, style = Type.small) }
+        // Small and dim, so that the zero line stays almost black or the picture of the drive. In the middle, over the map, and not over the
+        // turn card or the sheet of the picture.
+        note?.let { Text(it, Modifier.align(Alignment.Center).background(Color.Black).padding(horizontal = 12.dp, vertical = 6.dp), color = Color.Gray, style = Type.small) }
     }
 }
 

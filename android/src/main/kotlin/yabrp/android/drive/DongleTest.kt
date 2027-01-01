@@ -25,7 +25,7 @@ fun DongleTest() {
     val context = LocalContext.current
     val dongle = context.driving.dongle
     val state by dongle.state.collectAsState()
-    if (dongle.chosen == null) return Message("First choose the dongle: Settings, Vehicle, Dongle in the car.")
+    if (dongle.chosen == null) return Message("First choose the dongle: Settings, Vehicle, Dongle.")
     val busy = state == DongleState.Checking || state == DongleState.Reading
     Note("Try the three steps in this order. After each one, copy the text. It has no position and no device address.")
     WideButton("1. Connect. Asks the car nothing", main = true, enabled = !busy) { dongle.retry(Extent.VOLTAGE) }

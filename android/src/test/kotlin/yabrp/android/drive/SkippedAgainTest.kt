@@ -101,4 +101,52 @@ class SkippedAgainTest {
 
     @Test
     fun `without a tap on Skip it comes for the new plan too`() = assertEquals(true, again(skips = false))
+
+    /** The next exit is 4 km further on, so the car is on this road for some time, also when the answer comes late. */
+    private fun overTheExit(km: Double, percent: Double) = back(km, percent).run { copy(plan = plan.copy(polyline = encodePolyline(listOf(at(km), at(km + 4)) + (0..80).map { at(40.0 + it) }))) }
+
+    /**
+     * The server answers the question for a way back only when [late] says so. True when the phone drives back to the charger at 40 km then.
+     * What the phone asks after that is in [next].
+     */
+    private fun backAfter(toKm: Double, next: MutableList<ReplanRequest>): Boolean {
+        val answers = CountDownLatch(1)
+        val late = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = threads
+            createContext("/") { call ->
+                val body = call.requestBody.readBytes().decodeToString()
+                val request = if ("why=past_charger" in call.requestURI.query.orEmpty()) json.decodeFromString<ReplanRequest>(body) else null
+                val first = request != null && next.isEmpty()
+                request?.let(next::add)
+                if (first) answers.await(20, TimeUnit.SECONDS)
+                val plan = if (request == null) null else if (first) overTheExit(kmOf(request.lat), request.batteryPercent) else roadPlan(chargerKm = 20, endKm = 77, start = request.batteryPercent, fromKm = kmOf(request.lat)).copy(id = "on")
+                val text = (plan?.let { json.encodeToString(it) } ?: """{"code":"SOURCE_UNAVAILABLE","message":"x"}""").toByteArray()
+                call.sendResponseHeaders(if (plan == null) 503 else 200, text.size.toLong())
+                call.responseBody.use { it.write(text) }
+            }
+            start()
+        }
+        try {
+            val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient("http://127.0.0.1:${late.address.port}", "") }, { "e-golf" }, {}) { utc }
+            drive.start(roadPlan(chargerKm = 40, endKm = 120, start = 80.0))
+            drive.go(35.0, toKm)
+            assertTrue("the way back is asked for", drive.state.value.rerouting)
+            answers.countDown()
+            main.until({ !drive.state.value.rerouting && drive.state.value.plan!!.id != "p1" }) { drive.state.value.copy(plan = null) }
+            return drive.state.value.plan!!.id == "again"
+        } finally {
+            answers.countDown()
+            late.stop(0)
+        }
+    }
+
+    @Test
+    fun `a way back that comes when the car is far past the charger is not taken, and the trip goes on without it`() {
+        val asked = mutableListOf<ReplanRequest>()
+        assertEquals(false, backAfter(42.9, asked))
+        assertNull("nothing leads back any more", asked.last().via)
+    }
+
+    @Test
+    fun `one that comes in time is taken`() = assertEquals(true, backAfter(40.9, mutableListOf()))
 }

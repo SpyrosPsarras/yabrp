@@ -115,7 +115,7 @@ class ApiTest {
     /** An app sends month and avoidSinglePlug only to a server that says that it takes them. */
     @Test
     fun `the status tells which fields of a plan request the server takes`() = server {
-        assertEquals(10, client.get("/api/v1/status").read<Status>().api)
+        assertEquals(14, client.get("/api/v1/status").read<Status>().api)
     }
 
     @Test

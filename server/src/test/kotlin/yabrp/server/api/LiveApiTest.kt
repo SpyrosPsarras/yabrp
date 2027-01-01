@@ -208,6 +208,20 @@ class LiveApiTest {
     }
 
     @Test
+    fun `a replan leaves out the stop that the driver took out, and no other`() = server {
+        val made = post(
+            "/plans",
+            """{"stops":[{"lat":59.9111,"lon":10.7528,"label":"Oslo"},{"lat":60.3,"lon":10.8,"label":"Shop"},{"lat":60.5,"lon":10.9,"label":"Lunch"},{"lat":61.1151,"lon":10.4663,"label":"Lillehammer"}],
+                "startBatteryPercent":90,"vehicleId":"vw-e-golf-2019"}""",
+        ).read<PlanResponse>()
+        val here = decodePolyline(made.plan.polyline).let { it[it.size / 20] }
+        suspend fun without(name: String) = post("/plans/${made.id}/replan", """{"lat":${here.lat},"lon":${here.lon},"batteryPercent":85,"leaveOut":${made.plan.stops.indexOfFirst { it.name == name }}}""").read<PlanResponse>()
+        assertEquals(listOf("Shop", "Lillehammer"), without("Lunch").plan.stops.drop(1).filter { it.charger == null }.map { it.name })
+        assertEquals(listOf("Lunch", "Lillehammer"), without("Shop").plan.stops.drop(1).filter { it.charger == null }.map { it.name })
+        assertEquals(listOf("Shop", "Lunch", "Lillehammer"), without("Lillehammer").plan.stops.drop(1).filter { it.charger == null }.map { it.name }, "the destination stays")
+    }
+
+    @Test
     fun `back to a stop of the trip is that stop, and not one more`() = server {
         val made = plan()
         val here = decodePolyline(made.plan.polyline).let { it[it.size / 5] }

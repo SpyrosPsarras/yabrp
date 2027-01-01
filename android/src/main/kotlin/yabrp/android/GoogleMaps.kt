@@ -42,7 +42,7 @@ fun GoogleMap.show(context: Context, scene: Scene, density: Float, dark: Boolean
                 .icon(BitmapDescriptorFactory.fromBitmap(pinBitmap(context, density, sea.pin, c))),
         )
     }
-    scene.pins.forEachIndexed { i, pin ->
+    scene.flat().forEachIndexed { i, pin ->
         addMarker(
             MarkerOptions().position(LatLng(pin.lat, pin.lon)).contentDescription("${pin.name}, ${pin.text}").anchor(0.5f, 1f).zIndex(if (pin.chosen) 1000f else i.toFloat())
                 .icon(BitmapDescriptorFactory.fromBitmap(pinBitmap(context, density, pin, c))),

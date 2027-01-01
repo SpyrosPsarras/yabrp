@@ -112,6 +112,15 @@ class AnswersTest {
         settle()
         val rows = (screen.onGetTemplate() as SearchTemplate).itemList!!.items
         assertEquals("Hamar", (rows.single() as Row).title.toString())
+        // Another text: what was found for the old one goes, and one search comes after a moment.
+        val before = server.asked.count { "/search" in it.line }
+        fun type(text: String) = (screen.onGetTemplate() as SearchTemplate).searchCallbackDelegate.sendSearchTextChanged(text, object : androidx.car.app.OnDoneCallback { })
+        type("osl")
+        type("oslo")
+        assertTrue("results of another text", (screen.onGetTemplate() as SearchTemplate).itemList!!.items.isEmpty())
+        wait(2.0)
+        assertEquals(before + 1, server.asked.count { "/search" in it.line })
+        assertEquals(1, (screen.onGetTemplate() as SearchTemplate).itemList!!.items.size)
     }
 
     @Test

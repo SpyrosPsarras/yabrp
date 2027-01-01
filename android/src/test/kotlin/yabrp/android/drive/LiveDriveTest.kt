@@ -15,6 +15,7 @@ import org.junit.Test
 import yabrp.android.MainThread
 import yabrp.android.TinyServer
 import yabrp.android.YabrpClient
+import yabrp.android.asStop
 import yabrp.shared.api.LiveReply
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
@@ -117,6 +118,33 @@ class LiveDriveTest {
         drive.start(plan)
         assertFalse(state.running)
         assertTrue("Plan the trip again" in state.message!!)
+    }
+
+    @Test
+    fun `a drive says once when it arrives more than 10 minutes after the time`() {
+        val taken = mutableListOf<String>()
+        val drive = LiveDrive(CoroutineScope(SupervisorJob() + main), { YabrpClient(url, "") }, { "e-golf" }, shown::add, onTaken = taken::add) { 5_000.0 }
+        // It has to be there 5 minutes after the arrival of the plan.
+        val road = roadPlan()
+        this.drive.start(road)
+        this.drive.add(DemoDrive(road.plan, DemoKind.NORMAL, 1_000.0).next()!!)
+        val planned = this.drive.state.value.status!!.let { it.utc + minutesLeft(road.plan, it) * 60 }
+        this.drive.stop()
+        val plan = road.copy(plan = road.plan.copy(arriveBy = kotlin.time.Instant.fromEpochSeconds((planned + 5 * 60).toLong())))
+        drive.start(plan)
+        var utc = 1_000.0
+        val car = DemoDrive(plan.plan, DemoKind.NORMAL, utc)
+        while ((drive.state.value.status?.distanceM ?: 0.0) < 30_000) drive.add(car.next()!!.also { utc = it.utc!! })
+        assertEquals(emptyList<String>(), taken)
+        // 20 minutes in a queue.
+        val here = drive.state.value.position!!
+        for (s in 60..1_200 step 60) drive.add(LiveSample(utc + s, lat = here.lat, lon = here.lon, speed = 0.0))
+        assertEquals(1, taken.size)
+        assertTrue(taken.single(), taken.single().endsWith("min late."))
+        assertEquals(taken.single(), drive.state.value.message)
+        // Later still: it said so already.
+        for (s in 1_260..2_400 step 60) drive.add(LiveSample(utc + s, lat = here.lat, lon = here.lon, speed = 0.0))
+        assertEquals(1, taken.size)
     }
 
     @Test
@@ -338,6 +366,43 @@ class LiveDriveTest {
         drive.add(place.copy(soc = now.batteryPercent - 12, source = "manual"))
         assertEquals(NoticeKind.LOW_ARRIVAL, state.notice?.kind)
         waitFor { it.offer != null }
+    }
+
+    /** The driver types what the dashboard shows after Ignore: [less] points below the battery now. */
+    private fun ignoredThenLess(less: Double) {
+        demo(roadPlan(chargerKm = 150, endKm = 200), DemoKind.MORE_USE, 60.0)
+        waitFor { it.offer != null }
+        drive.ignore()
+        val now = state.status!!
+        drive.add(at(60.5).let { LiveSample(now.utc + 5, now.batteryPercent - less, lat = it.lat, lon = it.lon, source = "manual") })
+    }
+
+    @Test
+    fun `after Ignore 1 point worse is still quiet`() {
+        ignoredThenLess(1.0)
+        assertFalse("${state.copy(plan = null)}", state.asks)
+    }
+
+    @Test
+    fun `an answer that comes after Ignore waits behind a button and opens no sheet`() {
+        // Above 3% at the charger, or "no charger in reach" is news of its own.
+        val plan = roadPlan(chargerKm = 140, endKm = 200)
+        drive.start(plan, demo = true)
+        val car = DemoDrive(plan.plan, DemoKind.MORE_USE, 1_000.0)
+        // The question is on its way when the driver taps Ignore.
+        while (!state.seeking) { drive.add(car.next()!!); if (!state.seeking) main.idle() }
+        drive.ignore()
+        main.idle()
+        assertFalse("${state.copy(plan = null)}", state.asks)
+        assertNull(state.offer)
+        val later = state.later!!
+        // Before the car is past its first new turn.
+        car.driveTo(state.status!!.distanceM / 1000 + 0.5) { assertFalse(state.asks) }
+        assertEquals(later, state.later)
+        drive.showLater()
+        assertTrue(state.asks)
+        assertEquals(later.response.id, state.offer?.response?.id)
+        assertEquals(NoticeKind.LOW_ARRIVAL, state.notice?.kind)
     }
 
     @Test
@@ -742,6 +807,106 @@ class LiveDriveTest {
         assertTrue("Charger A" in json.decodeFromString<PlanRequest>(server.asked.last { "/plans?" in it.line }.body).preferences.excludedChargers)
     }
 
+    private fun askForFarville(): Offer {
+        replan = { 200 to json.encodeToString(farPlan(kmOf(it.lat), it.batteryPercent)) }
+        demo(roadPlan(), DemoKind.NORMAL, 20.0)
+        drive.goTo(yabrp.shared.plan.Stop(at(60.0, 500.0).lat, at(60.0, 500.0).lon, "Farville, Nowhere"))
+        return waitFor { it.offer != null }.offer!!
+    }
+
+    @Test
+    fun `the question after Add stop begins with the new place, and says what it costs`() {
+        askForFarville()
+        assertEquals("+ Farville", questionTitle(state))
+        assertTrue(questionText(state), Regex("\\d+ h( \\d+ min)? longer, 11 more charge stops\\. Arrive (\\w{3} )?\\d\\d:\\d\\d with 20%\\. Add Charger E1 and 11 more, 9 h\\. Leave out Charger A").matches(questionText(state)))
+        drive.ignore()
+        drive.without("Charger A")
+        waitFor { it.offer != null }
+        assertTrue("nothing was added", questionTitle(state).endsWith("longer"))
+    }
+
+    @Test
+    fun `the map of a question has the whole new way, the old one pale, and the new place by its name`() {
+        val offer = askForFarville()
+        val scene = driveScene(state)
+        fun near(a: Pair<Double, Double>, km: Double, east: Double = 0.0) = yabrp.shared.geo.distanceM(yabrp.shared.geo.LatLon(a.first, a.second), at(km, east)) < 1_000
+        assertTrue("to the destination and not only to the first charger", near(scene.road.last(), 180.0) && scene.road.any { near(it, 60.0, 500.0) })
+        assertTrue("the old way", scene.others.single().let { near(it.first(), 20.0) && near(it.last(), 180.0) })
+        assertEquals("Farville", scene.pins.single { near(it.lat to it.lon, 60.0, 500.0) }.text)
+        // Twelve chargers side by side hide each other.
+        assertTrue("${scene.pins.map { it.name }}", scene.pins.size in 4..11 && scene.pins.any { it.name == "Charger A" && it.failed })
+        // A low battery is about the way to the first charger.
+        val low = state.copy(offer = offer.copy(kind = NoticeKind.LOW_ARRIVAL))
+        assertTrue(near(driveScene(low).road.last(), 60.0, 500.0 / 7))
+        // The way back to a charger, or another road, is about the next turn.
+        assertTrue(near(driveScene(state.copy(offer = offer.copy(stop = null, near = true))).road.last(), 60.0, 500.0 / 7))
+    }
+
+    @Test
+    fun `Undo brings the old plan back as it was, without a call`() {
+        val offer = askForFarville()
+        val old = state
+        drive.accept()
+        assertEquals("far", state.plan!!.id)
+        assertEquals(offer.stop, state.undo)
+        val calls = server.asked.size
+        // The car drives on for 2 km before the driver sees it.
+        for (i in 1..8) drive.add(at(kmOf(old.position!!.lat) + 0.25).let { LiveSample(old.status!!.utc + i * 10, old.status!!.batteryPercent - i * 0.1, speed = 90.0, lat = it.lat + (i - 1) * 0.25 / 111.19, lon = it.lon) })
+        drive.undo()
+        assertEquals("p1", state.plan!!.id)
+        assertEquals("p1", shown.last().id)
+        assertNull(state.undo)
+        assertEquals(calls, server.asked.size)
+        assertEquals(old.status!!.distanceM + 2_000, state.status!!.distanceM, 100.0)
+        assertEquals(old.status!!.stops.map { it.index }, state.status!!.stops.map { it.index })
+        assertEquals(old.status!!.stops.first().arrivalPercent, state.status!!.stops.first().arrivalPercent, 1.0)
+        assertFalse(state.asks || state.status!!.offRoute)
+        drive.undo()
+        assertEquals("only once", "p1", state.plan!!.id)
+    }
+
+    @Test
+    fun `the pins of the chargers that go away hide no other`() {
+        askForFarville()
+        drive.accept()
+        replan = { 200 to json.encodeToString(newPlan(it)) }
+        drive.leaveOut(7)
+        waitFor { it.offer != null }
+        assertEquals(12, state.offer!!.removed.size)
+        val scene = driveScene(state)
+        assertTrue("${scene.pins.map { it.name }}", scene.pins.size in 3..6)
+        assertTrue("the old way", scene.others.single().any { it.second > 18 })
+    }
+
+    @Test
+    fun `Undo goes away after 5 minutes, and with another new plan`() {
+        askForFarville()
+        drive.accept()
+        drive.tick(5_299.0)
+        assertNotNull(state.undo)
+        drive.tick(5_301.0)
+        assertNull(state.undo)
+        drive.undo()
+        assertEquals("far", state.plan!!.id)
+        drive.goTo(yabrp.shared.plan.Stop(at(60.0, 500.0).lat, at(60.0, 500.0).lon, "Farville, Nowhere"))
+        waitFor { it.offer != null }
+        drive.accept()
+        assertNotNull(state.undo)
+        drive.replan()
+        waitFor { !it.replanning }
+        assertNull(state.undo)
+    }
+
+    @Test
+    fun `after a restart of the server the stop that goes out is out of the new plan too`() {
+        askForFarville()
+        drive.accept()
+        replan = { 404 to """{"code":"NOT_FOUND","message":"x"}""" }
+        drive.leaveOut(state.plan!!.plan.stops.indexOfFirst { it.name == "Farville" })
+        waitFor { !it.seeking }
+        assertEquals(listOf("Your position", "End"), json.decodeFromString<PlanRequest>(server.asked.last { "/plans?" in it.line }.body).stops.map { it.label })
+    }
+
     @Test
     fun `charging ends when the car drives away`() {
         val plan = roadPlan()
@@ -861,6 +1026,39 @@ class LiveDriveTest {
         assertEquals(yabrp.shared.plan.ChargeNear(charger.id, charger.plug), stop.chargeNear)
         assertEquals(65.0, stop.stayMinutes!!, 0.0)
         assertFalse("else the stay and the walk are lost", stop.chargeHere)
+    }
+
+    @Test
+    fun `a wish for the next stop does not double it when the server forgot the plan`() {
+        replan = { 409 to """{"code":"NO_LIVE","message":"older than 24 hours"}""" }
+        val plan = nearPlan()
+        val place = plan.copy(plan = plan.plan.copy(stops = plan.plan.stops.mapIndexed { i, it -> if (i == 1) it.copy(charger = null, walkM = null, chargeMinutes = 0.0) else it }))
+        // With a charger near it, without one after "No", and a place where nothing charges.
+        for ((trip, near) in listOf(plan to plan.plan.stops[1].asStop().chargeNear, plan to yabrp.shared.plan.ChargeNear(), place to null)) {
+            demo(trip, DemoKind.NORMAL, 50.0)
+            val mall = trip.plan.stops[1]
+            val before = server.asked.size
+            drive.via(yabrp.shared.plan.Stop(mall.lat, mall.lon, mall.name, minArrivalPercent = 30.0, chargeNear = near))
+            main.idle()
+            val stops = json.decodeFromString<PlanRequest>(server.asked.drop(before).last { "/plans?" in it.line }.body).stops
+            assertEquals(listOf("Your position", "Mall, Town", "End"), stops.map { it.label })
+            assertEquals(30.0, stops[1].minArrivalPercent!!, 0.0)
+            assertEquals("the stay stays", 65.0, stops[1].stayMinutes!!, 0.0)
+            assertEquals(near, stops[1].chargeNear)
+            drive.stop()
+        }
+    }
+
+    @Test
+    fun `a server that forgot the plan hears the wishes for the stops again`() {
+        replan = { 409 to """{"code":"NO_LIVE","message":"older than 24 hours"}""" }
+        val asks = yabrp.shared.plan.StopAsks(minArrivalPercent = 30.0, chargeToPercent = 100.0, stayMinutes = 65.0)
+        val plan = nearPlan().run { copy(plan = plan.copy(stops = plan.stops.mapIndexed { i, it -> if (i == 1) it.copy(wishes = asks) else it })) }
+        demo(plan, DemoKind.NORMAL, 50.0)
+        drive.replan()
+        waitFor { it.plan?.id == "p3" }
+        val stop = json.decodeFromString<PlanRequest>(server.asked.last().body).stops[1]
+        assertEquals(asks.copy(chargeNear = plan.plan.stops[1].asStop().chargeNear), yabrp.shared.plan.StopAsks(stop.minArrivalPercent, stop.chargeToPercent, stop.leaveAt, stop.stayMinutes, stop.chargeNear, stop.stayCharge))
     }
 
     @Test

@@ -45,6 +45,8 @@ private fun plainScene(state: DriveState, numbers: Boolean, roads: List<RoadAhea
     val offer = state.offer
     val low = state.low
     val left by lazy { road.part(status.distanceM, Double.MAX_VALUE) }
+    // For a new trip the driver judges all of it. A low battery is about the way to the next charger, and some questions are about the next turn.
+    if (offer != null && !offer.lowBattery && !offer.near) return newWay(offer, left, listOfNotNull(state.position?.let { it.lat to it.lon }))
     if (state.asks) {
         val bad = low?.stopIndex
         val warned = if (bad == null) emptyList() else listOf(pins[bad].copy(icon = R.drawable.ic_triangle_alert, text = percent(status.stops.find { it.index == bad }?.arrivalPercent ?: 0.0), failed = true, charge = false))
@@ -78,6 +80,21 @@ private fun plainScene(state: DriveState, numbers: Boolean, roads: List<RoadAhea
         walk = if (beside in 15.0..500.0) listOf(end!!, place!!) else emptyList(),
         others = if (goal == null) choices.map { decodePolyline(it.value.other.polyline) } else emptyList(), road = way, failed = if (low == null || state.guess) emptyList() else listOf(way),
     )
+}
+
+/** The whole way of an [offer], with the [old] one pale below it. The new place has its name, and a charger has a pin where it hides no other. */
+private fun newWay(offer: Offer, old: List<Pair<Double, Double>>, car: List<Pair<Double, Double>>): Scene {
+    val new = scene(offer.response.plan)
+    val end = new.pins.takeLast(1)
+    val place = listOfNotNull(offer.stop?.run { Pin(lat, lon, if (chargeHere) R.drawable.ic_zap else R.drawable.ic_map_pin, label.substringBefore(',').take(24), label, charge = chargeHere) })
+    // The shorter list first, or its one charger finds no room among twelve others.
+    val changed = listOf(offer.chargers.map { it.pin(R.drawable.ic_circle_plus, duration(it.chargeMinutes), good = true) }, offer.removed.map { it.pin(R.drawable.ic_circle_minus, "", good = false) }).sortedBy { it.size }.flatten()
+    val fixed = car + (end + place).map { it.lat to it.lon }
+    val seen = fixed + offer.response.plan.stops.map { it.lat to it.lon } + changed.map { it.lat to it.lon }
+    val room = Room(fixed, listOf(seen.minOf { it.first } to seen.minOf { it.second }, seen.maxOf { it.first } to seen.maxOf { it.second }))
+    val chargers = changed.filter { room.take(it.lat to it.lon) }
+    // The last ones lie on top.
+    return new.copy(pins = chargers + place + end, others = listOf(old))
 }
 
 private fun distanceM(a: Pair<Double, Double>, b: Pair<Double, Double>) = distanceM(a.latLon, b.latLon)

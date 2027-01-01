@@ -7,6 +7,7 @@ import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.PlanCharger
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.VehiclePlug
+import yabrp.shared.plan.StayCharge
 import java.util.Base64
 
 /**
@@ -25,6 +26,8 @@ data class LinkStop(
     /** When Google gave the position, so that it does not stay longer on another phone. */
     val googleMs: Long? = null,
     val chargeNear: ChargeNear? = null,
+    /** As text: a word that this app does not know must not break the link. */
+    val stayCharge: String? = null,
 )
 
 private const val MARK = "#trip="
@@ -54,7 +57,7 @@ fun tripLink(state: AppState): TripLink? {
     val stops = state.stops.mapIndexed { i, place ->
         val at = if (place?.lat != null) null else state.shownStops.getOrNull(if (i == 0) 0 else return null)
         val wish = place?.wish ?: StopWish()
-        LinkStop(at?.name ?: place!!.label, at?.lat ?: place?.lat ?: return null, at?.lon ?: place?.lon ?: return null, place?.charger?.id, wish.arrive, wish.chargeTo, wish.leaveAt, wish.stay, place?.googleMs, wish.chargeNear)
+        LinkStop(at?.name ?: place!!.label, at?.lat ?: place?.lat ?: return null, at?.lon ?: place?.lon ?: return null, place?.charger?.id, wish.arrive, wish.chargeTo, wish.leaveAt, wish.stay, place?.googleMs, wish.chargeNear, wish.stayCharge?.name?.lowercase())
     }
     return TripLink(stops, state.battery, state.leaveAt)
 }
@@ -63,7 +66,7 @@ fun LinkStop.place(inside: Boolean, now: Long = System.currentTimeMillis()) = Pl
     label.take(200).ifBlank { "Place" }, lat, lon,
     // The plan brings the rest of the charger.
     charger = charger?.takeIf { inside }?.let { PlanCharger(it.take(200), label.take(200), null, VehiclePlug.CCS2, 0.0, "") },
-    wish = if (inside) StopWish(arrive?.coerceIn(0, 100), chargeTo?.coerceIn(0, 100), leaveAt, stay?.coerceIn(0, 14 * 24 * 60), chargeNear?.let { ChargeNear(it.chargerId?.take(200), it.plug) }) else StopWish(),
+    wish = if (inside) StopWish(arrive?.coerceIn(0, 100), chargeTo?.coerceIn(0, 100), leaveAt, stay?.coerceIn(0, 14 * 24 * 60), chargeNear?.let { ChargeNear(it.chargerId?.take(200), it.plug) }, StayCharge.entries.find { it.name.lowercase() == stayCharge }) else StopWish(),
     // A date in the future would make it stay longer.
     googleMs = googleMs?.coerceIn(0, now),
 )

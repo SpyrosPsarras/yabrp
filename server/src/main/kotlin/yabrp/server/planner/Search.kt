@@ -85,7 +85,7 @@ internal class Node(
     var detour: Detour = Detour.NONE,
     /** What the user wants at this stop. Seconds count from the start of the trip. */
     val minArrival: Double? = null,
-    val chargeTo: Double? = null,
+    var chargeTo: Double? = null,
     val staySeconds: Double = 0.0,
     val leaveSeconds: Double = 0.0,
     /** For a charger without a free plug, see [wait]. */
@@ -135,8 +135,8 @@ internal class Search(
      */
     private class Departure(val state: State, val battery: Double, val cost: Double, val time: Double, val chargedTo: Double?, val via: Node? = null)
 
-    private val chargeLevels = (CHARGE_STEP_PERCENT..100 step CHARGE_STEP_PERCENT).map { it.toDouble() }
-        .filter { it < preferences.maxChargePercent } + preferences.maxChargePercent
+    private val grid = (CHARGE_STEP_PERCENT..100 step CHARGE_STEP_PERCENT).map { it.toDouble() }
+    private val chargeLevels = grid.filter { it < preferences.maxChargePercent } + preferences.maxChargePercent
     private val overhead = preferences.stopOverheadMinutes * 60
 
     /** What a stop costs in seconds, without the charging. */
@@ -181,9 +181,9 @@ internal class Search(
 
     /**
      * With [careful] above 0, after that many plans that failed on the real road, it keeps more in the battery on legs that are only
-     * an estimate and prefers the checked ones. Else a long plan gets as many new surprises as the one before.
+     * an estimate and prefers the checked ones. Else a long plan gets as many new surprises as the one before. [reserve] is that much, in points.
      */
-    suspend fun best(careful: Int = 0, allowed: (Plugged) -> Boolean = { true }): Found {
+    suspend fun best(careful: Int = 0, reserve: Double = RESERVE_PERCENT[minOf(careful, RESERVE_PERCENT.lastIndex)], allowed: (Plugged) -> Boolean = { true }): Found {
         val states = Array(nodes.size) { arrayOfNulls<State>(101) }
         states[0][start.toInt()] = State(0, start, 0.0, 0.0, null, null, null)
         for (from in nodes.indices) {
@@ -201,7 +201,7 @@ internal class Search(
                 val isCharger = target.kind == StopKind.CHARGER
                 if (isCharger && !allowed(target.plugged!!)) continue
                 val leg = leg(node, target)
-                val spare = if (leg.measured) 0.0 else RESERVE_PERCENT[minOf(careful, RESERVE_PERCENT.lastIndex)]
+                val spare = if (leg.measured) 0.0 else reserve
                 val doubt = if (leg.measured) 0.0 else careful * DOUBT_SECONDS
                 for (departure in departures) {
                     val walk = leg.walk(departure.battery)
@@ -251,8 +251,10 @@ internal class Search(
     /** Charging near a stop of the user: the best way to leave with each battery %. A charger the user chose replaces the stop. */
     private fun stay(node: Node, stay: StayCharging, arrivals: List<State>): List<Departure> {
         val floor = node.minArrival ?: preferences.minArrivalChargerPercent
+        // The limit of the stop can be above the one of the road, because the time there costs nothing.
+        val levels = node.chargeTo?.let { most -> grid.filter { it < most } + most } ?: chargeLevels
         val charged = arrivals.flatMap { state ->
-            stay.options(node, state.battery, state.time, node.leave(state.time, state.time), floor, chargeLevels)
+            stay.options(node, state.battery, state.time, node.leave(state.time, state.time), floor, levels)
                 .map { Departure(state, it.battery, state.cost + it.left - state.time + it.cost, it.left, it.level, it.twin) }
         }
         val plain = arrivals.filter { state -> !stay.forced || charged.none { it.state === state } }.map { plain(node, it) }

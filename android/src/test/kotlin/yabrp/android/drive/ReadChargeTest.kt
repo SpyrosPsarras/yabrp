@@ -98,7 +98,7 @@ class ReadChargeTest {
         fun picture(step: String, state: DongleState) {
             app.runOnUiThread {
                 dongle.show(state)
-                app.activity.setContent { YabrpTheme(dark = true) { Column(androidx.compose.ui.Modifier.fillMaxSize().background(yabrp.android.LocalColours.current.panel).verticalScroll(rememberScrollState()).padding(16.dp)) { DongleSettings() } } }
+                app.activity.setContent { YabrpTheme(dark = true) { Column(androidx.compose.ui.Modifier.fillMaxSize().background(yabrp.android.LocalColours.current.panel).verticalScroll(rememberScrollState()).padding(16.dp)) { DonglePage() } } }
             }
             app.waitForIdle()
             val view = app.activity.window.decorView
@@ -131,7 +131,7 @@ class ReadChargeTest {
     fun `the switch with the largest text`() = switchFits()
 
     @Test
-    fun `the switch is off by default and kept over a restart`() {
+    fun `the switch is off by default, and it and the chosen dongle are kept over a restart`() {
         // A new Dongle reads its settings again, as after a restart of the app.
         fun restart(): Dongle {
             Dongle::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
@@ -142,6 +142,10 @@ class ReadChargeTest {
         assertTrue(restart().readWhileCharging.value)
         restart().readWhileCharging(false)
         assertFalse(restart().readWhileCharging.value)
+        restart().choose(yabrp.android.obd.PairedDongle("vLinker MC", "00:00:00:00:00:01"))
+        assertEquals("vLinker MC", restart().name.value)
+        restart().choose(null)
+        assertEquals(null, restart().name.value)
     }
 
     @Test

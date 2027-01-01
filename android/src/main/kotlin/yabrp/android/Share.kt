@@ -1,5 +1,6 @@
 package yabrp.android
 
+import android.os.SystemClock
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
@@ -32,6 +33,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
@@ -71,6 +74,20 @@ fun stopsText(count: Int, most: Int) = if (count > most) "First $most of $count 
 /** The stops that are left. A charger stays until its charge is known or the driver goes on, because a red light can be near it too. */
 val DriveState.stopsLeft: List<PlanStop> get() = plan?.plan?.stops.orEmpty().let { stops -> ahead.filter { status?.visits?.get(it.index) != StopVisit.CHARGED }.mapNotNull { stops.getOrNull(it.index) } }
 
+/**
+ * What goes to Google Maps: nothing that is behind the car. Before the first position, also after a restart of the app, and off the road the
+ * tracker has no arrivals. Then it is what the plan has after the last stop that is done, and after the place where the car left the road.
+ */
+val DriveState.stopsToGo: List<PlanStop> get() {
+    val now = status
+    if (now != null && !now.offRoute) return stopsLeft
+    val stops = plan?.plan?.stops.orEmpty()
+    val metres = stops.runningFold(0.0) { passed, stop -> passed + stop.distanceM }.drop(1)
+    val done = (now?.visits ?: keptVisits).filterValues { it == StopVisit.CHARGED || it == StopVisit.SKIPPED }.keys.maxOrNull() ?: 0
+    // A charge stop stays open when the car has driven past it without a charge.
+    return stops.filterIndexed { i, _ -> i > maxOf(passed, done) && (now == null || metres[i] >= now.distanceM || i >= (now.chargeStop ?: Int.MAX_VALUE)) }
+}
+
 /** Google Maps leads to other stops than yabrp counts with: the plan changed, or the last one that Google took is reached. */
 fun DriveState.leavesMaps(handed: List<LatLon>): Boolean {
     fun other(left: List<PlanStop>): Boolean {
@@ -92,21 +109,27 @@ private fun Context.openMaps(link: String, navigate: Boolean): Boolean {
     val view = Intent(Intent.ACTION_VIEW, Uri.parse(link + if (navigate) "&dir_action=navigate" else "")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     for (intent in listOf(Intent(view).setPackage(MAPS), view)) try {
         startActivity(intent)
+        walkLog { "maps ${SystemClock.uptimeMillis()} link sent to ${intent.`package` ?: "any app"}" }
         return true
-    } catch (_: ActivityNotFoundException) {
+    } catch (e: ActivityNotFoundException) {
+        walkLog { "maps ${SystemClock.uptimeMillis()} no app for ${intent.`package` ?: "the link"}" }
     }
     Toast.makeText(this, "No app for maps", Toast.LENGTH_LONG).show()
     return false
 }
 
 /** Google Maps leads from here on. The drive with its battery, warnings and charging goes on in yabrp. */
-fun Context.leadWithMaps() {
-    val stops = driving.live.state.value.stopsLeft.take(if (hasMaps) MAPS_STOPS else BROWSER_STOPS).ifEmpty { return }
+fun Context.leadWithMaps(from: String) {
+    val live = driving.live.state.value
+    val stops = live.stopsToGo.take(if (hasMaps) MAPS_STOPS else BROWSER_STOPS)
+    walkLog { "maps ${SystemClock.uptimeMillis()} tap from=$from stops=${stops.size} plan=${live.plan?.id} offRoute=${live.status?.offRoute} handed=${driving.handed.value?.size}" }
+    // A tap never does nothing without a word.
+    if (stops.isEmpty()) return Toast.makeText(this, "No stops left", Toast.LENGTH_LONG).show()
     if (openMaps(mapsLink(stops, model.state.value.wishes), navigate = true)) driving.handOver(stops.map { LatLon(it.lat, it.lon) })
 }
 
 /** Back to Google Maps, which still guides. */
-fun Context.showMaps() = packageManager.getLaunchIntentForPackage(MAPS)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } ?: leadWithMaps()
+fun Context.showMaps() = packageManager.getLaunchIntentForPackage(MAPS)?.let { walkLog { "maps ${SystemClock.uptimeMillis()} opened, no link" }; startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } ?: leadWithMaps("open")
 
 /** Every app but yabrp itself, which takes shared places. */
 private fun send(context: Context, text: String) = context.startActivity(
@@ -217,17 +240,36 @@ fun askShare(state: AppState): () -> Unit {
     return { open = true }
 }
 
-/** Share during a drive: one tap, and one choice. */
+/** One tap, and Google Maps leads to the stops that are left. On every page of the drive, because on the map there is not always room. */
+@Composable
+fun MapsButton(live: DriveState) {
+    val context = LocalContext.current
+    val handed by context.driving.handed.collectAsState()
+    if (live.arrived || live.stopsToGo.isEmpty()) return
+    val stale = handed?.let(live::leavesMaps) == true
+    WideButton(
+        if (stale) "Google Maps · new stops" else if (handed != null) "Google Maps · again" else "Google Maps",
+        Modifier.handsOver { context.leadWithMaps("button") }.heightIn(56.dp).semantics { contentDescription = if (stale) "The stops changed. Send them to Google Maps" else "Google Maps leads to the stops that are left" },
+        main = stale, icon = R.drawable.ic_navigate, oneLine = true, tap = { context.leadWithMaps("button") },
+    )
+}
+
 @Composable
 fun ShareDrive(live: DriveState) {
+    MapButton(R.drawable.ic_share_2, "Share", tap = askShareDrive(live) ?: return)
+}
+
+/** Share during a drive: one tap, and one choice. Null when nothing is left. */
+@Composable
+fun askShareDrive(live: DriveState): (() -> Unit)? {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
-    if (live.arrived || live.stopsLeft.isEmpty()) return
-    MapButton(R.drawable.ic_share_2, "Share") { open = true }
+    if (live.arrived || live.stopsLeft.isEmpty()) return null
     if (open) ShareSheet(
-        listOf(Way("Google Maps", stopsText(live.stopsLeft.size, if (context.hasMaps) MAPS_STOPS else BROWSER_STOPS)) { context.leadWithMaps() }), live.plan?.id,
+        listOf(Way("Google Maps", stopsText(live.stopsLeft.size, if (context.hasMaps) MAPS_STOPS else BROWSER_STOPS)) { context.leadWithMaps("share") }), live.plan?.id,
         { context.driving.live.state.value.let { now -> if (now.running && now.status != null) shareText(now, context.model.state.value.wishes, System.currentTimeMillis()) else "" } },
     ) { open = false }
+    return { open = true }
 }
 
 /** Why there is no turn on the screen, and the way back. */
@@ -240,8 +282,9 @@ fun OtherLeads(google: Boolean, stale: Boolean, send: () -> Unit, show: () -> Un
             Text(if (stale) "New stops" else if (google) "Google Maps leads" else "Another app leads", Modifier.weight(1f), c.text, style = Type.title)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (google) WideButton(if (stale) "Send" else "Open", Modifier.weight(1f), main = true, tap = if (stale) send else show)
-            WideButton("Use yabrp", Modifier.weight(1f), tap = own)
+            val tap = if (stale) send else show
+            if (google) WideButton(if (stale) "Send" else "Open", Modifier.weight(1f).handsOver(tap), main = true, oneLine = true, tap = tap)
+            WideButton("Use yabrp", Modifier.weight(1f), oneLine = true, tap = own)
         }
     }
 }

@@ -22,6 +22,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
@@ -39,6 +41,7 @@ import yabrp.android.MainActivity
 import yabrp.android.RouteSketch
 import yabrp.android.percent
 import yabrp.shared.api.LiveSample
+import yabrp.shared.api.NoticeKind
 import yabrp.shared.geo.LatLon
 import yabrp.shared.plan.Turn
 import yabrp.shared.plan.TurnLane
@@ -271,6 +274,13 @@ class LayoutPicturesTest {
             // The sheet of the question needs some frames in this test.
             repeat(3) { page() }
             picture("8-warning")
+            // After Ignore an answer that comes waits behind a button.
+            driving.live.ignore()
+            val offer = Offer(plan, plan.plan.stops.filter { it.charger != null }, emptyList(), 0.0, Double.MAX_VALUE, 5_000.0, 0.0, NoticeKind.LOW_ARRIVAL)
+            (driving.live.state as MutableStateFlow<DriveState>).update { it.copy(later = offer) }
+            repeat(3) { page() }
+            picture("8b-new-plan")
+            inSight("New plan")
             driving.end()
             wait(1.0)
         }
@@ -421,6 +431,94 @@ class LayoutPicturesTest {
 
     @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi", fontScale = 2.0f)
     fun `a passed charger in landscape with the largest letters`() { prefix = "land-800x360-largest-"; passed() }
+
+    private fun nodes() = roots(activity.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
+    private fun SemanticsNode.words() = config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString(" ") { it.text }
+    private fun SemanticsNode.whole() = kotlin.math.abs(boundsInRoot.height - size.height) <= 1 && size.height > 0
+
+    /** The button of Google Maps with the text [says] is in sight, or after one tap on the handle of the sheet. True when nobody has to pull. */
+    private fun mapsInReach(name: String, says: String = "Google Maps"): Boolean {
+        repeat(3) { page() }
+        picture("20-$name")
+        fun button() = nodes().firstOrNull { it.words() == says }
+        if (button()?.whole() == true) return true
+        nodes().first { "Height of the panel" in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }.config.getOrNull(SemanticsActions.OnClick)!!.action!!()
+        repeat(4) { page() }
+        picture("20-$name-up")
+        assertTrue("$prefix$name: no whole \"$says\" in ${nodes().map { it.words() }.filter { it != "" }}", button()?.whole() == true)
+        while (stand() != "low") { nodes().first { "Height of the panel" in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }.config.getOrNull(SemanticsActions.OnClick)!!.action!!(); repeat(3) { page() } }
+        return false
+    }
+
+    /** Every moment of a drive has the way to Google Maps, with at most one other tap. */
+    private fun maps(inSight: Boolean, look: yabrp.android.Look = yabrp.android.Look.DARK) {
+        open()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        app.model.setLook(look)
+        driving.begin(plan, activity = null)
+        app.model.openNavigation()
+        mapsInReach("start-no-position")
+        for (km in listOf(3.0, 4.0, 5.0)) goTo(km)
+        turn(far, 9_000.0, follow = "E 6")
+        assertEquals("$prefix in sight on the way", inSight, mapsInReach("on-the-way"))
+        nodes().first { it.words() == "Google Maps" }.config.getOrNull(SemanticsActions.OnClick)!!.action!!()
+        assertEquals("one tap hands over the stops that are left", 2, driving.handed.value!!.size)
+        val sent = shadowOf(app).nextStartedActivity.data.toString()
+        assertTrue(sent, "dir_action=navigate" in sent && "waypoints=" in sent)
+        // One tap opens it from the card, and one more tap away the stops go there again.
+        fun card(vararg says: String) = says.forEach { word -> assertTrue("$prefix $word", nodes().any { it.words() == word && it.whole() }) }
+        repeat(3) { page() }
+        card("Google Maps leads", "Open", "Use yabrp")
+        mapsInReach("maps-leads", "Google Maps · again")
+        driving.handed.value = emptyList()
+        repeat(3) { page() }
+        card("New stops", "Send", "Use yabrp")
+        mapsInReach("new-stops", "Google Maps · new stops")
+        driving.takeTurns()
+        turn(null, 0.0)
+        for (km in listOf(15.0, 18.0, 19.0, 19.4)) goTo(km)
+        assertTrue(state.goal() != null)
+        mapsInReach("near-charger")
+        inSight("Others", "Skip")
+        repeat(60) { if (!state.atCharger) goTo(CHARGER_KM, 0f, 5.0) }
+        mapsInReach("at-charger")
+        driving.end()
+        wait(1.0)
+        driving.begin(plan, activity = null)
+        for (km in listOf(2.9, 3.0, 4.0, 5.0)) goTo(km)
+        driving.live.type(8)
+        repeat(20) { if (state.notice == null || state.seeking) goTo(5.5) }
+        assertTrue(state.asks)
+        // In landscape Accept and Ignore take the page, and after Ignore the button is in sight.
+        if (activity.resources.displayMetrics.run { heightPixels > widthPixels }) mapsInReach("warning")
+        driving.live.ignore()
+        mapsInReach("after-ignore")
+        // While the car moves there is only the drive.
+        repeat(2) { goTo(5.5, 0f) }
+        app.model.openPlan()
+        repeat(3) { page() }
+        assertEquals(yabrp.android.Screen.PLAN, app.model.state.value.screen)
+        assertTrue("Share stays on the page of the plan", nodes().any { "Share" in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() })
+        picture("20-plan-page")
+    }
+
+    @Test @Config(qualifiers = "w411dp-h914dp-xhdpi")
+    fun `Google Maps in every moment`() { prefix = "port-411x914-"; bars = true; maps(inSight = true) }
+
+    @Test @Config(qualifiers = "w411dp-h914dp-xhdpi")
+    fun `Google Maps in every moment by day`() { prefix = "port-411x914-light-"; bars = true; maps(inSight = true, yabrp.android.Look.LIGHT) }
+
+    @Test @Config(qualifiers = "w411dp-h914dp-xhdpi", fontScale = 2.0f)
+    fun `Google Maps in every moment with the largest letters`() { prefix = "port-411x914-largest-"; bars = true; maps(inSight = true) }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `Google Maps in every moment on a small phone with the largest letters`() { prefix = "port-360x640-largest-"; bars = true; maps(inSight = false) }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `Google Maps in every moment in landscape`() { prefix = "land-640x360-"; maps(inSight = true) }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land-xhdpi", fontScale = 2.0f)
+    fun `Google Maps in every moment in landscape with the largest letters`() { prefix = "land-640x360-largest-"; maps(inSight = true) }
 
     /** A speed camera 400 m ahead, on a road without a turn and with one far away. */
     private fun camera(look: yabrp.android.Look = yabrp.android.Look.DARK) {

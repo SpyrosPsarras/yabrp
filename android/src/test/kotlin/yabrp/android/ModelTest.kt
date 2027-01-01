@@ -17,6 +17,9 @@ import yabrp.shared.geo.LatLon
 import yabrp.shared.geo.distanceM
 import yabrp.shared.geo.encodePolyline
 import yabrp.shared.geo.decodePolyline
+import yabrp.shared.plan.StayCharge
+import yabrp.shared.plan.StayHint
+import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.Amenity
 import yabrp.shared.plan.ChargeStops
 import yabrp.shared.plan.Preferences
@@ -58,11 +61,15 @@ class ModelTest {
 
     /** The first answers to a plan. */
     private val answers = java.util.concurrent.ConcurrentLinkedDeque<String>()
+    private var cars = """[{"id":"e-golf","name":"e-Golf"}]"""
+    private var refuses = false
     private val server = TinyServer { asked ->
         when {
             asked.headers["authorization"] != "Bearer $good" -> 401 to """{"code":"UNAUTHORIZED","message":"x"}"""
             "/status" in asked.line -> 200 to status
-            "/vehicles" in asked.line -> 200 to """[{"id":"e-golf","name":"e-Golf"}]"""
+            "/vehicles" in asked.line -> 200 to cars
+            refuses && "/plans" in asked.line -> 400 to """{"code":"BAD_REQUEST","message":"The server does not know this car"}"""
+            "/search" in asked.line && "nowhere" in asked.body -> 503 to """{"code":"SOURCE_UNAVAILABLE","message":"The search does not answer"}"""
             "/search" in asked.line -> 200 to found
             "/road" in asked.line -> 200 to road
             "/chargers" in asked.line -> 200 to chargers
@@ -118,6 +125,25 @@ class ModelTest {
         model.carBattery(CarBattery(72.0, live = true, atMs = 0))
         model.carEstimate(null)
         assertEquals(72.0, model.state.value.carBattery!!.percent, 0.0)
+    }
+
+    @Test
+    fun `a car that the server no longer has is chosen again`() {
+        val model = ready()
+        refuses = true
+        // Something else is wrong with the request, so the car stays.
+        model.plan()
+        assertEquals("e-golf", model.waitFor { it.error != null && it.busy == null }.vehicle?.id)
+        cars = """[{"id":"id3","name":"ID.3"}]"""
+        model.plan()
+        val state = model.waitFor { it.vehicle == null && it.busy == null }
+        assertEquals(Screen.CAR, state.screen)
+        assertEquals("The server no longer has the e-Golf. Choose your car.", state.error)
+        assertEquals(listOf("id3"), state.vehicles.map { it.id })
+        assertNull("not after a restart either", model().state.value.vehicle)
+        refuses = false
+        model.chooseCar(state.vehicles.single())
+        assertEquals("the trip is still there", 2, model.state.value.stops.filterNotNull().size)
     }
 
     @Test
@@ -357,6 +383,94 @@ class ModelTest {
     }
 
     @Test
+    fun `charging during a stay goes to the server that knows it, and an older one still gets a no`() {
+        val model = ready()
+        model.planTrip(model.state.value.stops.let { listOf(it[0], Place("Hotel", 60.5, 10.5), Place("Museum", 60.6, 10.6), it[1]) })
+        model.waitFor()
+        model.wishAt(1) { staying(StayCharge.ALWAYS, StayCharge.HELPS).copy(chargeTo = 100) }
+        model.wishAt(2) { staying(StayCharge.NEVER, StayCharge.HELPS) }
+        assertFalse(model.state.value.staying.known)
+        model.plan()
+        model.waitFor()
+        assertFalse("stayCharge" in server.asked.last { "/plans" in it.line }.body)
+        assertEquals(listOf(null, ChargeNear()), request().stops.subList(1, 3).map { it.chargeNear })
+
+        status = """{"version":"11","sources":"dev","chargers":10,"api":12}"""
+        model.refresh()
+        model.waitFor()
+        model.prefer { copy(stayCharge = StayCharge.NEVER) }
+        model.plan()
+        model.waitFor()
+        assertEquals(listOf(StayCharge.ALWAYS to 100.0, null to null), request().stops.subList(1, 3).map { it.stayCharge to it.chargeToPercent })
+        assertEquals(StayCharge.NEVER, request().preferences.stayCharge)
+    }
+
+    @Test
+    fun `a hint is one tap for its stop only, more charge or a charge without a time`() {
+        status = """{"version":"11","sources":"dev","chargers":10,"api":12}"""
+        val model = ready()
+        model.planTrip(model.state.value.stops.let { listOf(it[0], Place("Lillehammer", 61.11, 10.46), it[1]) })
+        model.waitFor()
+        val at = model.state.value.shownStops.indexOfFirst { it.name == "Lillehammer" }
+        model.takeHint(at, StayHint(100.0, 1, 14.0))
+        model.waitFor()
+        assertEquals(StopWish(chargeTo = 100), model.state.value.stops[1]!!.wish)
+        assertEquals(100.0, request().stops[1].chargeToPercent)
+        model.wishAt(1) { StopWish() }
+        model.takeHint(at, StayHint(63.0, 1, 9.0, stayMinutes = 32.0))
+        model.waitFor()
+        assertEquals("no time, and no limit of 63%", StopWish(stayCharge = StayCharge.ALWAYS), model.state.value.stops[1]!!.wish)
+        assertEquals(StayCharge.ALWAYS to null, request().stops[1].run { stayCharge to stayMinutes })
+        assertEquals("Stay 32 min to save a stop", StayHint(63.0, 1, 9.0, stayMinutes = 32.0).words)
+    }
+
+    @Test
+    fun `the usual choice is no wish, and a charger chosen by hand is none of the three`() {
+        for (usual in StayCharge.entries) for (how in StayCharge.entries) {
+            val wish = StopWish(stay = 600).staying(how, usual)
+            assertEquals("$how with $usual", how, wish.staying(usual))
+            assertEquals("$how with $usual", how == usual, wish == StopWish(stay = 600))
+        }
+        val chosen = StopWish(chargeNear = ChargeNear("a"))
+        assertNull(chosen.staying(StayCharge.HELPS))
+        assertNull(chosen.staying(StayCharge.ALWAYS, StayCharge.HELPS).chargeNear)
+    }
+
+    @Test
+    fun `arrive by goes to the server, ends leave at, and the plan starts when it says`() {
+        status = """{"version":"11","sources":"dev","chargers":10,"api":11}"""
+        val model = ready()
+        model.setLeaveAt(clock + 3_600_000)
+        model.setArriveBy(clock + 7_200_000)
+        assertNull(model.state.value.leaveAt)
+        val leave = clock + 1_800_000
+        plan = plan.copy(arriveBy = kotlin.time.Instant.fromEpochMilliseconds(clock + 7_200_000), leaveAt = kotlin.time.Instant.fromEpochMilliseconds(leave))
+        model.plan()
+        model.waitFor()
+        assertEquals(clock + 7_200_000, request().arriveBy!!.toEpochMilliseconds())
+        assertNull(request().departure)
+        assertEquals(leave, model.state.value.planStart)
+        // Leave at ends it again.
+        model.setLeaveAt(clock + 3_600_000)
+        assertNull(model.state.value.arriveBy)
+        // It belongs to this trip: another destination does not have it.
+        model.setArriveBy(clock + 7_200_000)
+        model.openSearch(1)
+        model.pick(Place("Bergen", 60.39, 5.32))
+        assertNull(model.state.value.arriveBy)
+    }
+
+    @Test
+    fun `a server before version 11 gets no arrival time`() {
+        status = """{"version":"10","sources":"dev","chargers":10,"api":10}"""
+        val model = ready()
+        model.setArriveBy(clock + 7_200_000)
+        model.plan()
+        model.waitFor()
+        assertFalse("arriveBy" in server.asked.last { "/plans" in it.line }.body)
+    }
+
+    @Test
     fun `own weather from a server of 9_1 is still for trying`() {
         // It takes own weather, but its answer does not say that it is to try.
         val model = ready()
@@ -366,6 +480,64 @@ class ModelTest {
         assertEquals(-5.0, request().preferences.weather!!.temperatureC, 0.0)
         assertTrue(model.state.value.plan!!.plan.weatherToTry)
         assertEquals("-5 °C", triedWeather(model.state.value))
+    }
+
+    @Test
+    fun `the search for excluded chargers shows the last answer, also when an older one failed`() {
+        val model = connected()
+        model.findToExclude("nowhere")
+        model.findToExclude("trondheim")
+        // Both answers are there.
+        model.waitFor()
+        val find = model.state.value.excludeFind!!
+        assertEquals("trondheim", find.text)
+        assertNull(find.problem)
+        assertEquals("Trondheim, Norway", find.places!!.single().label)
+    }
+
+    @Test
+    fun `a trip link ends Arrive by`() {
+        status = """{"version":"11","sources":"dev","chargers":10,"api":12}"""
+        val model = connected()
+        val link = TripLink(listOf(LinkStop("Oslo", 59.9, 10.7), LinkStop("Trondheim", 63.43, 10.4)), 80, clock + 3_600_000).address(server.url)
+        model.share(link)
+        model.setArriveBy(clock + 72_000_000)
+        model.share(link)
+        assertNull(model.state.value.arriveBy)
+        assertEquals(clock + 3_600_000, model.state.value.leaveAt)
+    }
+
+    @Test
+    fun `a charger is excluded from the chargers of a searched place, nearest first, and a second tap takes it back`() {
+        val model = connected()
+        model.findToExclude("trondheim")
+        val places = model.waitFor { it.excludeFind?.places != null }.excludeFind!!.places!!
+        assertEquals("Trondheim, Norway", places.single().label)
+        model.openNear(Place(places.single().label, places.single().lat, places.single().lon), excluding = true)
+        val finder = model.waitFor { it.finder?.found != null }.finder!!
+        assertEquals("Chargers near Trondheim", finder.title)
+        assertTrue(finder.excluding)
+        val asked = Json.decodeFromString<ChargerSearch>(server.asked.last { "/chargers" in it.line }.body)
+        assertEquals(0.0, asked.minKw, 0.0)
+        assertTrue(asked.unknownPower)
+        val found = finder.found!!
+        assertEquals(found.sortedBy { it.besideM }, found)
+        model.chooseFound(found[1].charger.id)
+        assertEquals(found[1].charger.id, model.state.value.finder!!.chosen)
+        model.toggleExclude(found[1].charger)
+        assertEquals(setOf("c90"), model.state.value.excluded.keys)
+        assertEquals(setOf("c90"), model.state.value.preferences.excludedChargers)
+        assertEquals(setOf("c90"), model().state.value.excluded.keys)
+        model.toggleExclude(found[1].charger)
+        assertTrue(model.state.value.excluded.isEmpty())
+        // Closing the list leads back to Excluded chargers, and only from there.
+        model.back()
+        assertTrue(model.state.value.backToExcluded)
+        model.backedToExcluded()
+        model.openNear(Place("Trondheim", 63.43, 10.4))
+        model.waitFor()
+        model.back()
+        assertFalse(model.state.value.backToExcluded)
     }
 
     @Test
@@ -443,6 +615,46 @@ class ModelTest {
         assertNull(waits.error)
         assertEquals("p1", model.waitFor { it.busy == null }.plan!!.id)
         assertEquals(2, server.asked.count { "/plans" in it.line })
+    }
+
+    @Test
+    fun `the road of an estimate comes once, and never from Google or for a way that has gone`() {
+        fun roads() = server.asked.count { "/road" in it.line }
+        fun shown(): Model = ready().apply { plan(); waitFor(); showPlan(1) }
+        plan = plan.copy(alternatives = plan.alternatives.map { it.copy(estimated = true) })
+        val model = shown()
+        val wish = model.state.value.wayWish!!
+        assertEquals(3, wish.places.size)
+        model.showPlan(0)
+        model.loadWay(wish)
+        model.waitFor()
+        assertEquals("he went on to the next card", 0, roads())
+        model.showPlan(1)
+        model.loadWay(wish)
+        model.loadWay(wish)
+        val way = model.waitFor { it.alternative?.polyline != null }.alternative!!
+        assertTrue("time and battery stay estimates", way.estimated)
+        assertNull(model.state.value.wayWish)
+        assertEquals(1, roads())
+
+        status = status.replace("dev", "google")
+        assertNull(shown().state.value.wayWish)
+    }
+
+    @Test
+    fun `an estimate over a long ferry takes no road around the sea, and asks only once`() {
+        val ferry = yabrp.shared.plan.PlanFerry("Northport–Southport", 25.0, 15.0, 9_000.0, 60_000.0, 50.0, 60.0, 61.0, 11.35, 61.1, 11.1)
+        val sea = plan.alternatives[0].let { it.copy(estimated = true, stops = it.stops.mapIndexed { i, stop -> if (i == 1) stop.copy(ferries = listOf(ferry)) else stop }, totals = it.totals.copy(distanceM = 120_000.0)) }
+        plan = plan.copy(alternatives = listOf(sea))
+        val model = ready().apply { plan(); waitFor(); showPlan(1) }
+        val wish = model.state.value.wayWish!!
+        model.loadWay(wish)
+        model.waitFor()
+        assertEquals(1, server.asked.count { "/road" in it.line })
+        assertNull("254 km is not this way of 120 km", model.state.value.alternative!!.polyline)
+        model.loadWay(wish)
+        model.waitFor()
+        assertEquals(1, server.asked.count { "/road" in it.line })
     }
 
     @Test

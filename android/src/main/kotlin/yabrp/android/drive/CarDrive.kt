@@ -56,7 +56,7 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
     init {
         lifecycleScope.launch {
             // The car counts how often a screen changes, so it changes only when the text does.
-            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning, state.rerouting, state.arrived, state.goal()?.let { goal -> goal.where() }, state.missed, state.status?.passedChargeStop) } } }
+            combine(Guidance.state, driving.live.state) { turns, state -> turns to state.takeIf { it.running }?.let { state -> carText(state).run { listOf(title, text, next, state.replanning, state.rerouting, state.arrived, state.goal()?.let { goal -> goal.where() }, state.missed, state.status?.passedChargeStop, state.undo) } } }
                 .distinctUntilChanged().collect { invalidate() }
         }
         // shortcut: a new screen for each 10 m near a turn. A real car counts them, so that needs a look.
@@ -132,10 +132,11 @@ class DriveScreen(carContext: CarContext, private val map: CarMap) : Screen(carC
         // The strip has room for four, and Charging can come below.
         else if (passed && !state.mayCharge) actions.addAction(button("Skip") { driving.live.goOnWithout() })
         if (arrived) Unit
-        else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn(state.ahead.firstOrNull()?.index) })
+        else if (atStop && state.offer == null) actions.addAction(button("Continue") { driving.goOn(state.ahead.firstOrNull()?.index, skips = false) })
         else if (state.offer != null) actions.addAction(button("Accept") { driving.live.accept() })
         else if (state.status?.passedChargeStop != null && !state.asks) actions.addAction(button("Way back") { driving.live.backToCharger() })
         else if (goal != null) actions.addAction(button("Others") { driving.notHere(goal.stop); screenManager.push(ElsewhereScreen(carContext)) })
+        else if (state.undo != null) actions.addAction(button("Undo") { driving.live.undo() })
         else if (state.running && state.aboard == null) actions.addAction(button(if (state.replanning) "Planning" else "Replan") { driving.live.replan() })
         // The strip has room for four. At a charger there are no turns to give back.
         if (state.mayCharge) actions.addAction(button("Charging") { driving.live.charges() })
@@ -196,9 +197,13 @@ fun questionText(state: DriveState): String {
         }
     }
     val offer = state.offer ?: return if (state.seeking) "Looking for a charger" else state.noOffer?.let(::noOfferText) ?: state.slowerText() ?: "No other plan found"
-    fun names(all: List<yabrp.shared.plan.PlanStop>) = all.joinToString(", ") { it.name.substringBefore(',') }
+    // More than two do not fit into a glance.
+    fun names(all: List<yabrp.shared.plan.PlanStop>) = all.take(if (all.size > 2) 1 else 2).joinToString(", ") { it.name.substringBefore(',') } + if (all.size > 2) " and ${all.size - 1} more" else ""
     return listOfNotNull(
-        offer.added.takeIf { it.isNotEmpty() }?.let { "Add ${names(it)}, ${duration(it.sumOf { stop -> stop.chargeMinutes })}" }, offer.removed.takeIf { it.isNotEmpty() }?.let { "Leave out ${names(it)}" },
+        offer.stop?.let { offer.costs().joinToString(", ") }, offer.stop?.let { offer.arrival() },
+        offer.chargers.takeIf { it.isNotEmpty() }?.let { "Add ${names(it)}, ${duration(it.sumOf { stop -> stop.chargeMinutes })}" }, offer.removed.takeIf { it.isNotEmpty() }?.let { "Leave out ${names(it)}" },
+        // Last, because a car cuts off long lines.
+        skippedBefore(offer.response.plan, state.plan?.plan)?.let { "You skipped $it, but no plan works without it" },
     ).joinToString(". ").ifEmpty { "Charge longer at the same chargers" }
 }
 

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -65,7 +66,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
-import yabrp.android.drive.DongleSettings
+import yabrp.android.drive.DonglePage
+import yabrp.android.drive.DongleRow
 import yabrp.android.drive.BatteryTestPage
 import yabrp.android.drive.DongleTest
 import yabrp.android.drive.LOCATION_CONSENT
@@ -76,7 +78,7 @@ import yabrp.shared.plan.FixedWeather
 
 /** Pages above the map. OPTIONS and PLACE come from the bottom, the others fill the screen. */
 enum class Page(val title: String) {
-    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CARS("Choose car"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE_TEST("Dongle test"), BATTERY_TEST("Battery test"), OWN_CAR("Own car"),
+    OPTIONS("Plan options"), PLACE("Place"), SETTINGS("Settings"), VEHICLE("Vehicle"), CARS("Choose car"), CHARGING("Charging"), NETWORKS("Charging networks"), ROUTING("Routing"), LOOK("Appearance"), EXCLUDED("Excluded chargers"), SAVED("Saved"), DRIVES("Your drives"), DRIVE("Drive"), ABOUT("About and data"), DONGLE("Dongle"), DONGLE_TEST("Dongle test"), BATTERY_TEST("Battery test"), OWN_CAR("Own car"),
 }
 
 /** The open pages, so that Back goes to the page before. */
@@ -171,7 +173,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         Page.VEHICLE -> {
             state.error?.let { Message(it, bad = true) }
             ListBox(listOf({ Item(R.drawable.ic_car, state.vehicle?.name ?: "Choose car", value = if (state.vehicle?.own == true) "Own" else "") { pages.open(Page.CARS) } }))
-            DongleSettings()
+            DongleRow { pages.open(Page.DONGLE) }
             Loads(state, model)
             CarNumbers(state, model)
             Heading("How you drive")
@@ -190,7 +192,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             Heading("Chargers")
             ListBox(listOf(
                 { Item(null, "Charging networks", value = networks(state)) { pages.open(Page.NETWORKS) } },
-                { Item(null, "Excluded chargers", value = if (state.excluded.isEmpty()) "None" else "${state.excluded.size}") { pages.open(Page.EXCLUDED) } },
+                { Item(null, "Excluded chargers", value = if (state.excluded.isEmpty()) "None" else "${state.excluded.size}") { model.closeExcludeFind(); pages.open(Page.EXCLUDED) } },
             ))
             CardBox {
                 SlideRow("Plugs at a station", wishes.minPlugs, 1..12, text = { if (it == 1) "Any number" else "$it or more" }) { model.prefer { copy(minPlugs = it) } }
@@ -202,6 +204,10 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             if (state.status?.takes("avoidSinglePlug") != false) {
                 Heading("Stations with one plug", "One plug can be taken or broken, so yabrp counts 3 to 6 minutes more when it chooses. That is a guess, and not in the times of the plan.")
                 Segments("Stations with one plug", listOf(true to "Avoid", false to "Allow"), wishes.avoidSinglePlug) { model.prefer { copy(avoidSinglePlug = it) } }
+            }
+            if (state.staying.known) {
+                Heading("Charge at my stops", NEAR_INFO)
+                StayChoice(wishes.stayCharge) { model.prefer { copy(stayCharge = it) } }
             }
             Heading("Lowest battery on arrival")
             CardBox {
@@ -248,12 +254,25 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
         }
 
         Page.EXCLUDED -> {
-            if (state.excluded.isEmpty()) Note("None", "To leave out a charger, open it in a plan and tap \"Never use this charger\".")
+            if (state.excluded.isEmpty()) Note("No plan leaves out a charger yet.", EXCLUDED)
             else ListBox(state.excluded.map { (id, name) -> { Item(R.drawable.ic_ban, name, end = R.drawable.ic_close) { model.allow(id) } } })
+            Heading("Add charger")
+            // Back from the chargers of a place, its search is still there.
+            var text by rememberSaveable { mutableStateOf(state.excludeFind?.text.orEmpty()) }
+            val find = { model.findToExclude(text) }
+            OutlinedTextField(
+                text, { text = it.take(200) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Place or charger") }, placeholder = { Text("Gardermoen, Mer Hamar") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions { find() },
+            )
+            WideButton("Search", icon = R.drawable.ic_search, enabled = text.isNotBlank(), tap = find)
+            ExcludeResults(state, model, pages)
         }
 
         Page.SAVED -> {
-            if (state.places.isEmpty() && state.trips.isEmpty()) Note("None yet", "Press long on the map to save a place, or tap Save under a plan.")
+            if (state.places.isEmpty() && state.trips.isEmpty()) {
+                Note("None yet", "Press long on the map to save a place, or tap Save under a plan.")
+                PlanATrip(state, model, pages)
+            }
             // The server refused these, for example at 200 entries: the page does not have them.
             if (state.onlyHere.isNotEmpty()) Note("${state.onlyHere.size} only on this phone", state.onlyHere.entries.joinToString("\n") { (key, why) -> "${key.substringAfter('/')}: $why" })
             if (state.trips.isNotEmpty()) {
@@ -268,10 +287,14 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             }
         }
 
-        Page.DRIVES -> Drives(state) { pages.open(Page.DRIVE, it) }
+        Page.DRIVES -> {
+            Drives(state) { pages.open(Page.DRIVE, it) }
+            if (state.drives.isEmpty()) PlanATrip(state, model, pages)
+        }
 
         Page.DRIVE -> state.drives.getOrNull(pages.place)?.let { record -> OneDrive(record) { pages.back(); model.forgetDrive(record) } }
 
+        Page.DONGLE -> DonglePage()
         Page.DONGLE_TEST -> DongleTest()
 
         Page.BATTERY_TEST -> BatteryTestPage()
@@ -343,7 +366,7 @@ private fun Ferries(state: AppState, model: Model) =
     Segments("Ferries", listOf(false to "When faster", true to "Avoid ferries"), state.preferences.avoidFerries) { model.prefer { copy(avoidFerries = it) } }
 
 @Composable
-private fun Avoid(state: AppState, model: Model) = Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun Avoid(state: AppState, model: Model) = FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     val wishes = state.preferences
     Chip("Tolls", wishes.avoidTolls) { model.prefer { copy(avoidTolls = !avoidTolls) } }
     Chip("Motorways", wishes.avoidHighways) { model.prefer { copy(avoidHighways = !avoidHighways) } }
@@ -357,6 +380,27 @@ fun NetworkChoice(name: String, state: AppState, model: Model) {
 }
 
 private const val ONLY_HERE = "Only on this phone"
+
+/** The way out of an empty page: a trip, which brings drives and things to save. */
+@Composable
+private fun PlanATrip(state: AppState, model: Model, pages: PageStack) = WideButton("Plan a trip", main = true, icon = R.drawable.ic_search) { pages.close(); model.openSearch(state.stops.lastIndex) }
+
+private const val EXCLUDED = "No plan uses an excluded charger, also not in a replan. Search a place or the name of a charger, or tap Never use this charger on a charger of a plan or of a list. A second tap takes it back."
+
+/** The places of the search. A tap lists the chargers of one over the map, the nearest first, where one tap leaves a charger out. */
+@Composable
+private fun ExcludeResults(state: AppState, model: Model, pages: PageStack) {
+    val find = state.excludeFind ?: return
+    find.problem?.let { Message(it, bad = true) }
+    val places = find.places
+    when {
+        places == null -> if (find.problem == null) Note("Searching")
+        places.isEmpty() -> Note("No place found for \"${find.text}\"")
+        else -> ListBox(places.map { found ->
+            { Item(R.drawable.ic_map_pin, found.label.substringBefore(','), second = found.label.substringAfter(", ", "").ifEmpty { null }) { pages.close(); model.openNear(Place(found.label, found.lat, found.lon), excluding = true) } }
+        })
+    }
+}
 
 private const val WEATHER = "Month is the usual temperature of that month along the road, from 30 years of weather, without wind and on dry roads. Own is weather to try out. Both are only for planning this trip: a drive and a new trip use the forecast."
 
@@ -406,19 +450,27 @@ private fun ColumnScope.PlaceMenu(pages: PageStack, state: AppState, model: Mode
     if (i == 0) {
         CardBox {
             SlideRow("Battery when you leave", state.battery, 0..100, icon = R.drawable.ic_battery_medium, change = model::setBattery)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(80, 90, 100).forEach { Chip("$it%", state.battery == it) { model.setBattery(it) } } }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { listOf(80, 90, 100).forEach { Chip("$it%", state.battery == it) { model.setBattery(it) } } }
         }
         Heading("Departure")
         val context = LocalContext.current
         val choose = { chooseTime(context, c.dark, state.leaveAt, model::setLeaveAt) }
-        Segments("Departure", listOf(false to "Leave now", true to "Leave at"), state.leaveAt != null) { if (it) choose() else model.setLeaveAt(null) }
-        state.leaveAt?.let { time ->
-            val text = DateTimeFormatter.ofPattern("EEEE d MMMM, HH:mm", Locale.ENGLISH).format(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()))
-            WideButton(text, icon = R.drawable.ic_history, tap = choose)
-        }
+        // With Arrive by neither: the plan says when to leave.
+        Segments("Departure", listOf(0 to "Leave now", 1 to "Leave at"), if (state.leaveAt != null) 1 else if (state.arriveBy == null) 0 else -1) { if (it == 1) choose() else model.setLeaveAt(null) }
+        state.leaveAt?.let { WideButton(dayAndTime(it), icon = R.drawable.ic_history, tap = choose) }
+        state.arriveBy?.let { Note("Arrive by ${dayAndTime(it)}", "Set at the destination. The plan says when to leave. Leave at ends it.") }
     }
-    if (i in 1 until last && place != null) StopWishes(place.wish, place.charger != null, null) { change -> model.wishAt(i, change) }
+    if (i in 1 until last && place != null) StopWishes(place.wish, place.charger != null, null, staying = state.staying) { change -> model.wishAt(i, change) }
     if (i == last) CardBox { ArriveWith(state, model, "Arrive at destination with") }
+    // A server before version 11 does not know it.
+    if (i == last && state.status?.takes("arriveBy") != false) {
+        Heading("Arrival", ARRIVAL)
+        val context = LocalContext.current
+        val choose = { chooseTime(context, c.dark, state.arriveBy, model::setArriveBy) }
+        Segments("Arrival", listOf(false to "Any time", true to "Arrive by"), state.arriveBy != null) { if (it) choose() else model.setArriveBy(null) }
+        state.arriveBy?.let { WideButton(dayAndTime(it), icon = R.drawable.ic_flag, tap = choose) }
+        state.leaveAt?.let { Note("Leave at ${dayAndTime(it)}", "Set at the start. Arrive by ends it.") }
+    }
     ListBox(listOfNotNull(
         { Item(R.drawable.ic_search, "Change this place") { pages.close(); model.openSearch(i) } },
         if (i > 0) ({ Item(R.drawable.ic_arrow_up, "Move earlier") { model.moveStop(i, i - 1); pages.close() } }) else null,
@@ -426,6 +478,12 @@ private fun ColumnScope.PlaceMenu(pages: PageStack, state: AppState, model: Mode
         if (last > 1) ({ Item(R.drawable.ic_trash_2, "Remove") { model.removeStop(i); pages.close() } }) else null,
     ))
 }
+
+private const val ARRIVAL = "yabrp plans backwards and says when to leave: with charging, stays, ferries and the weather of those hours. " +
+    "It arrives at the time or a few minutes before. Too late already: it leaves now and says by how much. During the drive it says once when you arrive more than 10 minutes later. " +
+    "This trip only. Leave at on the start ends it."
+
+private fun dayAndTime(ms: Long): String = DateTimeFormatter.ofPattern("EEEE d MMMM, HH:mm", Locale.ENGLISH).format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
 
 /** The date and then the time, with Android's own dialogs. */
 fun chooseTime(context: Context, dark: Boolean, now: Long?, chosen: (Long) -> Unit) {

@@ -25,6 +25,11 @@ class FakeDongleLink(val name: String, val link: DongleLink)
 /** A device that is paired in Android's settings. The address stays inside the app, so it is not in [toString]. */
 class PairedDongle(val name: String, internal val address: String) {
     override fun toString() = name
+
+    /** By its name. The IOS side of a vLinker is Low Energy, which yabrp cannot read. */
+    val likely get() = LIKELY.any { name.contains(it, ignoreCase = true) } && !name.contains("ios", ignoreCase = true)
+
+    private companion object { val LIKELY = listOf("vlink", "obd", "elm", "vgate", "veepeak") }
 }
 
 /** The dongle for the app. There is one, because the dongle takes one connection. */
@@ -119,15 +124,22 @@ class Dongle private constructor(private val context: Context) {
     /** During a demo drive nothing may reach a real car. */
     var blocked by reader::blocked
 
-    /** The name of the dongle that the user chose. */
-    val chosen: String? get() = fake?.name ?: prefs.getString(NAME, null)
+    /**
+     * The name of the dongle that the user chose, for every screen. Only [choose] changes it. Out of reach, without the permission, with
+     * Bluetooth off or no longer paired in Android it stays.
+     */
+    private val _name = MutableStateFlow(fake?.name ?: prefs.getString(NAME, null))
+    val name: StateFlow<String?> = _name.asStateFlow()
+    val chosen: String? get() = name.value
 
     fun choose(dongle: PairedDongle?) {
         stop()
-        prefs.edit {
+        // Written at once, so that it is there also when Android ends the app right after.
+        prefs.edit(commit = true) {
             putString(NAME, dongle?.name)
             putString(ADDRESS, dongle?.address)
         }
+        _name.value = fake?.name ?: dongle?.name
     }
 
     val mayConnect get() = PERMISSIONS.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
@@ -137,7 +149,16 @@ class Dongle private constructor(private val context: Context) {
     fun paired(): List<PairedDongle> {
         if (!mayConnect) return emptyList()
         return adapter?.bondedDevices.orEmpty().map { PairedDongle(it.name ?: "no name", it.address) }
-            .sortedWith(compareBy({ !it.name.contains("vlink", ignoreCase = true) && !it.name.contains("obd", ignoreCase = true) }, { it.name.lowercase() }))
+            .sortedWith(compareBy({ !it.likely }, { it.name.lowercase() }))
+    }
+
+    val bluetoothOff get() = adapter?.isEnabled == false
+
+    /** Android no longer has the chosen dongle among its paired devices. False while nobody can tell. */
+    @get:SuppressLint("MissingPermission") // mayConnect checks it
+    val unpaired: Boolean get() {
+        val address = prefs.getString(ADDRESS, null) ?: return false
+        return fake == null && mayConnect && adapter?.isEnabled == true && adapter?.bondedDevices.orEmpty().none { it.address == address }
     }
 
     /** Text to copy: the values of the last run, and all that was sent and received. */

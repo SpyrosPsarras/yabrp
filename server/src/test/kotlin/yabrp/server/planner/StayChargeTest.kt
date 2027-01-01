@@ -5,9 +5,13 @@ import yabrp.shared.plan.ChargePoint
 import yabrp.shared.plan.Plan
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.Preferences
+import yabrp.shared.plan.StayCharge
 import yabrp.shared.plan.Stop
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehiclePlug
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -177,5 +181,167 @@ class StayChargeTest {
         assertEquals(listOf("Start", "First", "Second", "End"), plan.names)
         assertEquals(listOf("test:A", "test:B"), plan.stops.subList(1, 3).map { it.charger!!.id })
         assertEquals(listOf(300, 300), plan.stops.subList(1, 3).map { it.walkM })
+    }
+
+    @Test
+    fun `always charges as full as the stay allows, also when the trip needs nothing`() {
+        val slow = ac("MallAC", 0.27)
+        val short = stop(100.0, "End")
+        assertNull(trip(slow, to = short).stops[1].charger)
+        for (plan in listOf(trip(slow, place = mall.copy(stayCharge = StayCharge.ALWAYS), to = short), trip(slow, to = short, preferences = wishes.copy(stayCharge = StayCharge.ALWAYS)))) {
+            assertEquals(slow.id, plan.stops[1].charger!!.id)
+            // 65 minutes and the walk at 144 seconds for 1%.
+            assertEquals(65 + (65 + walkMinutes(270.0)) * 60 / 144, plan.stops[1].departurePercent!!, 1.1)
+            assertEquals(65.0, plan.stops[1].stayMinutes!!, 1e-6)
+        }
+        val full = trip(slow, place = mall.copy(stayCharge = StayCharge.ALWAYS, stayMinutes = 600.0), to = short)
+        assertEquals(100.0, full.stops[1].departurePercent!!, 1e-6)
+    }
+
+    @Test
+    fun `always without a stay makes the charge the stay`() {
+        val always = stop(50.0, "Mall").copy(stayCharge = StayCharge.ALWAYS)
+        // The slow one is nearer, but the driver waits for this charge.
+        val plan = trip(ac("MallAC", 0.27), mallCcs, place = always, to = stop(100.0, "End"))
+        val stop = plan.stops[1]
+        assertEquals(mallCcs.id, stop.charger!!.id)
+        assertEquals(20.0, stop.chargeMinutes, 3.5)
+        assertEquals(stop.chargeMinutes + stop.waitMinutes, stop.stayMinutes!!, 1e-6)
+        // When the rest needs more, it charges more there and not at another stop.
+        val long = trip(road, mallCcs, place = always)
+        assertEquals(listOf("Start", "Mall", "End"), long.names)
+        // Nothing near, nothing changes.
+        assertNull(trip(road, place = always).stops[1].charger)
+        assertNull(trip(road, place = always).stops[1].stayMinutes)
+    }
+
+    @Test
+    fun `the stop says more than the setting, and a chosen charger more than both`() {
+        val never = wishes.copy(stayCharge = StayCharge.NEVER)
+        assertNull(trip(road, mallCcs, preferences = never).stops[1].charger)
+        assertEquals(mallCcs.id, trip(road, mallCcs, preferences = never, place = mall.copy(stayCharge = StayCharge.HELPS)).stops[1].charger!!.id)
+        assertEquals(mallCcs.id, trip(road, mallCcs, preferences = never, place = mall.copy(chargeNear = ChargeNear(mallCcs.id))).stops[1].charger!!.id)
+        val always = wishes.copy(stayCharge = StayCharge.ALWAYS)
+        assertNull(trip(road, mallCcs, preferences = always, place = mall.copy(stayCharge = StayCharge.NEVER)).stops[1].charger)
+        // What older apps and saved trips say.
+        assertNull(trip(road, mallCcs, preferences = always, place = mall.copy(chargeNear = ChargeNear())).stops[1].charger)
+    }
+
+    @Test
+    fun `the limit of the stop counts during a stay, also above the one of the road`() {
+        val eighty = wishes.copy(maxChargePercent = 80.0)
+        val night = mall.copy(stayMinutes = 600.0)
+        // The rest of 165 km needs 83% and 15% at the end.
+        val far = stop(215.0, "End")
+        val limited = trip(road, ac("MallAC", 0.05), place = night, to = far, preferences = eighty)
+        assertEquals(80.0, limited.stops[1].departurePercent!!, 1e-6)
+        assertEquals(listOf("Start", "Mall", "Road", "End"), limited.names)
+        val free = trip(road, ac("MallAC", 0.05), place = night.copy(chargeToPercent = 100.0), to = far, preferences = eighty)
+        assertEquals(100.0, free.stops[1].departurePercent!!, 1e-6)
+        assertEquals(listOf("Start", "Mall", "End"), free.names)
+        val less = trip(road, ac("MallAC", 0.05), place = night.copy(chargeToPercent = 70.0), to = far)
+        assertEquals(70.0, less.stops[1].departurePercent!!, 1e-6)
+    }
+
+    @Test
+    fun `the limit of the stop reaches always and a chosen charger too, and a short stay goes as far as it can`() {
+        val eighty = wishes.copy(maxChargePercent = 80.0)
+        val slow = ac("MallAC", 0.05)
+        val ways = listOf<(Stop) -> Stop>({ it.copy(stayCharge = StayCharge.ALWAYS) }, { it.copy(chargeNear = ChargeNear(slow.id)) })
+        for (way in ways) for (most in listOf(90.0, 100.0)) {
+            fun leaves(minutes: Double) = trip(slow, mallCcs, place = way(mall.copy(stayMinutes = minutes, chargeToPercent = most)), to = stop(100.0, "End"), preferences = eighty).stops[1].also { assertEquals(slow.id, it.charger!!.id) }.departurePercent!!
+            assertEquals(most, leaves(600.0), 1e-6)
+            // 30 minutes at 144 seconds for 1%, from 65%.
+            assertEquals(65 + 30 * 60 / 144.0, leaves(30.0), 1.1)
+        }
+    }
+
+    @Test
+    fun `a stop says when a higher limit there saves a charge stop`() {
+        val eighty = wishes.copy(maxChargePercent = 80.0)
+        val night = mall.copy(stayMinutes = 600.0)
+        val slow = ac("MallAC", 0.05)
+        // A hint keeps some battery in reserve, because nobody has checked its roads yet.
+        val far = stop(205.0, "End")
+        val hint = trip(road, slow, place = night, to = far, preferences = eighty).stops[1].stayHint!!
+        assertEquals(100.0, hint.chargeToPercent)
+        assertEquals(1, hint.stops)
+        assertNull(hint.stayMinutes)
+        // The lower limit when it is enough.
+        assertEquals(90.0, trip(road, slow, place = night, to = stop(185.0, "End"), preferences = eighty).stops[1].stayHint!!.chargeToPercent)
+        // He chose the limit himself, or there is nothing to save.
+        assertNull(trip(road, slow, place = night.copy(chargeToPercent = 80.0), to = far, preferences = eighty).stops[1].stayHint)
+        assertNull(trip(road, slow, place = night, to = far).stops[1].stayHint)
+    }
+
+    @Test
+    fun `a stop without a stay says when a charge there saves the next charge stop`() {
+        val lunch = stop(50.0, "Mall")
+        val plan = trip(road, mallCcs, place = lunch)
+        assertEquals(listOf("Start", "Mall", "Road", "End"), plan.names)
+        val hint = plan.stops[1].stayHint!!
+        assertEquals(1, hint.stops)
+        val done = trip(road, mallCcs, place = lunch.copy(stayCharge = StayCharge.ALWAYS))
+        assertEquals(listOf("Start", "Mall", "End"), done.names)
+        assertEquals(done.stops[1].stayMinutes!!, hint.stayMinutes!!, 2.0)
+        assertEquals(plan.totals!!.totalMinutes - done.totals!!.totalMinutes, hint.minutes, 3.0)
+        assertNull(trip(road, mallCcs, place = lunch.copy(stayCharge = StayCharge.NEVER)).stops[1].stayHint)
+        assertNull(trip(road, place = lunch).stops[1].stayHint)
+    }
+
+    /** The driver taps it, so it must be true. The ways to the chargers are longer than the guess here, for each one differently. */
+    @Test
+    fun `a hint keeps its word`() {
+        val random = Random(11)
+        var hints = 0
+        var kept = 0
+        val routes = FakeRoutes(traffic = 1.05) { _, a, b -> abs(a.km - b.km) + (1.5 + 0.2 * sin((a.km + b.km) * 7)) * (abs(a.eastKm) + abs(b.eastKm)) }
+        repeat(150) { round ->
+            val km = random.nextDouble(250.0, 800.0)
+            val at = random.nextDouble(40.0, km - 40)
+            val chargers = Array(random.nextInt(8, 30)) { charger("C$it", random.nextDouble(km), listOf(50.0, 150.0).random(random), eastKm = random.nextDouble(-2.0, 2.0)) } +
+                Array(random.nextInt(1, 4)) { i -> charger("N$i", at, listOf(50.0, 150.0).random(random), eastKm = random.nextDouble(0.05, 0.55)) }
+            val place = stop(at, "Place").copy(stayMinutes = listOf(null, 600.0).random(random))
+            fun go(place: Stop) = plan(origin, place, stop(km, "End"), start = 90.0, chargers = FakeChargers(*chargers), routes = routes, preferences = wishes.copy(maxChargePercent = 80.0), vehicle = car)
+            val before = go(place)
+            if (before.status != PlanStatus.OK) return@repeat
+            val hint = before.stops.single { it.name == "Place" }.stayHint ?: return@repeat
+            hints++
+            val after = go(if (hint.stayMinutes == null) place.copy(chargeToPercent = hint.chargeToPercent) else place.copy(stayCharge = StayCharge.ALWAYS))
+            assertSafe(after)
+            fun onRoad(plan: Plan) = plan.stops.count { it.kind == StopKind.CHARGER }
+            val text = "round $round $hint: ${before.names} ${before.totals!!.totalMinutes} and ${after.names} ${after.totals!!.totalMinutes}"
+            if (onRoad(after) < onRoad(before)) kept++
+            assertTrue(after.totals!!.totalMinutes < before.totals!!.totalMinutes + 3, text)
+        }
+        assertTrue(hints > 20 && kept >= hints * 0.94, "$kept of $hints")
+    }
+
+    /** The promise to the driver: the time at a stop is his anyway, so charging there never costs him any. */
+    @Test
+    fun `charging during a stay never makes a plan slower, and never means more charging on the road`() {
+        val random = Random(7)
+        var helped = 0
+        repeat(150) { round ->
+            val km = random.nextDouble(200.0, 700.0)
+            val at = random.nextDouble(30.0, km - 30)
+            val chargers = Array(random.nextInt(4, 25)) { charger("C$it", random.nextDouble(km), listOf(50.0, 150.0).random(random), eastKm = random.nextDouble(-2.0, 2.0)) } +
+                Array(random.nextInt(1, 4)) { i -> if (random.nextBoolean()) charger("N$i", at, 50.0, eastKm = random.nextDouble(0.1, 0.55)) else ac("N$i", random.nextDouble(0.1, 0.55)).copy(position = at(at, random.nextDouble(0.1, 0.55))) }
+            val place = stop(at, "Place").copy(stayMinutes = listOf(25.0, 60.0, 180.0, 600.0).random(random))
+            val limits = wishes.copy(maxChargePercent = listOf(80.0, 100.0).random(random))
+            fun go(how: StayCharge) = plan(origin, place.copy(stayCharge = how), stop(km, "End"), start = 90.0, chargers = FakeChargers(*chargers), preferences = limits, vehicle = car)
+            val never = go(StayCharge.NEVER)
+            if (never.status != PlanStatus.OK) return@repeat
+            val helps = go(StayCharge.HELPS)
+            assertSafe(helps)
+            val text = "round $round: ${never.names} ${never.totals!!.totalMinutes} and ${helps.names} ${helps.totals!!.totalMinutes}"
+            assertTrue(helps.totals!!.totalMinutes <= never.totals!!.totalMinutes + 0.5, text)
+            val near = helps.stops.single { it.name == "Place" }
+            if (near.charger == null) return@repeat
+            helped++
+            fun onRoad(plan: Plan) = plan.stops.filter { it.kind == StopKind.CHARGER }.sumOf { it.chargeMinutes }
+            assertTrue(onRoad(helps) < onRoad(never), text)
+        }
+        assertTrue(helped > 40, "$helped")
     }
 }

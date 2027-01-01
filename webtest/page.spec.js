@@ -473,6 +473,67 @@ test('a charger chosen by hand that needs seconds or nothing says so', async ({ 
   await picture(page, 'charge-seconds')
 })
 
+test('an estimated way shows its stops and what is different, its road follows once, and Use checks it', async ({ page }) => {
+  let changed = true
+  await page.route('**/api/v1/plans', async route => {
+    const response = await route.fetch(), json = await response.json(), { plan } = json
+    if (!changed) return route.fulfill({ response, json })
+    changed = false
+    const stops = structuredClone(plan.stops), other = stops.find(stop => stop.charger)
+    // The next charger to the east, 0.3° further.
+    other.charger.id = `test-${Number(other.charger.id.slice(5)) + 1}`
+    other.charger.name = other.name = 'Charger elsewhere'
+    other.lon += .3
+    plan.alternatives = [{ stops, totals: { ...plan.totals, totalMinutes: plan.totals.totalMinutes + 12 }, estimated: true }]
+    await route.fulfill({ response, json })
+  })
+  // The road of the estimate waits until the test lets it go. The one of the trip before the plan has two places.
+  let roads = 0, letGo
+  const held = new Promise(resolve => { letGo = resolve })
+  await page.route('**/api/v1/road', async route => {
+    if (route.request().postDataJSON().places.length > 2) { roads++; await held }
+    await route.continue()
+  })
+  await before(page, [places.oslo, places.trondheim])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('.plans .badge').first()).toHaveText('Best plan', { timeout: 45_000 })
+  const next = page.locator('[data-key="plan 1"], [data-key="Next plan"]').filter({ visible: true }).first(), use = page.locator('#foot [data-key="use"]')
+  await expect(use).toHaveCount(0)
+  // A click while the sheet still moves makes the browser scroll its content.
+  const still = () => page.locator('#panel').evaluate(panel => Promise.all(panel.getAnimations().map(one => one.finished)))
+  await still()
+  await next.click()
+  await expect(page.locator('.differences')).toContainText('Charger elsewhere')
+  await expect(page.locator('.differences .row')).toHaveCount(2)
+  await expect(page.locator('#map .pin.charge').first()).toHaveText(/^~/)
+  // The only road is the pale one of the best plan, and it can be tapped.
+  await expect(page.locator('#map path[stroke="#4a2fb5"]')).toHaveCount(0)
+  await expect(page.locator('#map path.other-road')).toHaveCount(1)
+  await still()
+  await expect(page.locator('.plans .card .title').filter({ visible: true }).last()).toBeInViewport()
+  await picture(page, 'estimated-way')
+  await expect.poll(() => roads).toBe(1)
+  letGo()
+  await expect(page.locator('#map path[stroke="#4a2fb5"]').first()).toBeAttached()
+  await expect(page.locator('#map .pin.charge').first()).toHaveText(/^~/)
+  await expect(page.locator('.plans .card .title').filter({ visible: true }).last()).toHaveText(/^~/)
+  await picture(page, 'estimated-road')
+  await page.locator('#map path.other-road').dispatchEvent('click')
+  await expect(page.locator('.differences')).toHaveCount(0)
+  await expect(page.locator('#map path[stroke="#4a2fb5"]').first()).toBeAttached()
+  await next.click()
+  // Longer than the pause before a call.
+  await page.waitForTimeout(1000)
+  expect(roads, 'one call for one card').toBe(1)
+  const asked = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
+  await use.click()
+  expect((await asked).postDataJSON().stops.filter(stop => stop.chargeHere).length).toBeGreaterThan(0)
+  await expect(page.locator('.plans .badge').first()).toHaveText('Best plan', { timeout: 45_000 })
+  await expect(page.locator('#map path[stroke="#4a2fb5"]').first()).toBeAttached()
+})
+
 test('chargers on the way: places nearby, the filter Food nearby, and a charger of unknown power', async ({ page }) => {
   await before(page, [places.oslo, places.lillehammer])
   await page.goto('/')
@@ -490,7 +551,7 @@ test('chargers on the way: places nearby, the filter Food nearby, and a charger 
   await expect(dialog.getByRole('button', { name: 'Food nearby' })).toHaveAttribute('aria-pressed', 'true')
   await expect(cards).toHaveCount(2)
   await picture(page, 'chargers-food')
-  await dialog.getByRole('button', { name: 'Use Charger 40' }).click()
+  await dialog.getByRole('button', { name: 'Use Charger 40', exact: true }).click()
   await page.locator('#foot').getByRole('button', { name: 'Plan again' }).click()
   const stop = page.locator('.stops .card.stop').filter({ hasText: 'Charger 40' })
   await expect(stop).toBeVisible({ timeout: 45_000 })
@@ -503,7 +564,7 @@ test('chargers on the way: places nearby, the filter Food nearby, and a charger 
 
   // Another charger here, one whose power nobody knows.
   await page.getByRole('button', { name: 'Use another charger here' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: `Use ${UNKNOWN.name}` }).click()
+  await page.getByRole('dialog').getByRole('button', { name: `Use ${UNKNOWN.name}`, exact: true }).click()
   await page.locator('#foot').getByRole('button', { name: 'Plan again' }).click()
   const unknown = page.locator('.stops .card.stop').filter({ hasText: UNKNOWN.name })
   await expect(unknown).toContainText('? kW', { timeout: 45_000 })
@@ -556,7 +617,8 @@ for (const look of ['dark', 'light']) {
     await page.locator('[data-key="last trip"]').click()
     await look_('trip')
     // Add stop on one line.
-    expect((await page.locator('[data-key="add"]').boundingBox()).height).toBeLessThan(60)
+    // The road of the trip comes in this moment and draws the page anew, so it looks again when the button was just replaced.
+    await expect.poll(async () => (await page.locator('[data-key="add"]').boundingBox())?.height).toBeLessThan(60)
     await planButton(page).click()
     await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
     await page.locator('#handle').click()
@@ -613,12 +675,28 @@ test('charges during a long stay near a stop, and the user can say no', async ({
   await picture(page, 'stay-card')
 
   await card.click()
-  await expect(page.getByRole('heading', { name: 'Charge nearby' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Charge while you stay' })).toBeVisible()
+  // Up to the limit of the settings, until he says something else for this stop.
+  await page.locator('[data-key="charge to 90"]').click()
+  await expect(page.locator('[data-key="charge to 90"]')).toHaveAttribute('aria-pressed', 'true')
   await page.locator('[data-key="near 0"]').scrollIntoViewIfNeeded()
   await expect(page.locator('[data-key="near 0"]')).toHaveAttribute('aria-pressed', 'true')
   await picture(page, 'stay-choice')
-  await page.locator('[data-key="no charge"]').click()
-  await expect(page.locator('[data-key="no charge"]')).toHaveAttribute('aria-pressed', 'true')
+  const choice = name => page.locator(`[data-key="Charge while you stay ${name}"]`)
+  await expect(choice('When it helps')).toHaveAttribute('aria-pressed', 'true')
+  await choice('Always').click()
+  const always = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
+  await planButton(page).click()
+  const first = JSON.parse((await always).postData()).stops[1]
+  expect([first.stayCharge, first.chargeToPercent, first.chargeNear]).toEqual(['always', 90, undefined])
+  await expect(card).toContainText('your limit', { timeout: 45_000 })
+  await expect(card).toContainText('to 90%')
+  await expect(page.locator('#map .pin.charge').filter({ hasText: 'to 90%' })).toHaveCount(1)
+  await picture(page, 'stay-limit')
+  await card.click()
+  await choice('No').click()
+  await expect(choice('No')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('[data-key="near 0"]')).toHaveCount(0)
   const asked = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
   await planButton(page).click()
   expect(JSON.parse((await asked).postData()).stops[1].chargeNear).toEqual({})
@@ -637,7 +715,8 @@ test('plans with the usual weather of a month, for this trip only', async ({ pag
   await dialog.getByRole('button', { name: 'Month', exact: true }).click()
   const months = dialog.locator('.months button')
   await expect(months).toHaveText(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'])
-  await expect(months.nth(new Date().getMonth())).toHaveAttribute('aria-pressed', 'true')
+  // The month of the browser. Around midnight the test itself can be in another one.
+  await expect(months.nth(await page.evaluate(() => new Date().getMonth()))).toHaveAttribute('aria-pressed', 'true')
   // Two rows of six, in a phone and beside the map.
   const tops = await months.evaluateAll(all => all.map(one => Math.round(one.getBoundingClientRect().top)))
   expect(new Set(tops).size).toBe(2)
@@ -759,4 +838,235 @@ test('a trip between long names is saved with a short name, and a refusal shows 
   await picture(page, 'not-saved')
   // The browser writes the refusal in the console. Here it is wanted.
   errors.splice(0, errors.length, ...errors.filter(error => !error.includes('/api/v1/saved/trips')))
+})
+
+test('arrive by: the plan says when to leave, Leave at ends it, and too late says by how much', async ({ page }) => {
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await page.getByRole('button', { name: 'More for the destination' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Destination' })
+  await dialog.getByRole('button', { name: 'Arrive by', exact: true }).click()
+  const by = await page.evaluate(() => local(Date.now() + 5 * 3600000))
+  await dialog.getByLabel('Arrive by').fill(by)
+  await expect(dialog.getByRole('button', { name: 'Arrive by', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await picture(page, 'arrive-by')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  const asked = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
+  await planButton(page).click()
+  const body = JSON.parse((await asked).postData())
+  // The time of the browser's zone.
+  expect([body.departure, body.arriveBy]).toEqual([null, await page.evaluate(text => new Date(text).toISOString(), by)])
+  const leave = page.locator('#body .leave')
+  // With the day when that is after midnight, as in every run in the evening.
+  await expect(leave).toHaveText(/^Leave ([A-Z][a-z]{2} )?\d\d:\d\d$/, { timeout: 45_000 })
+  // It arrives at the time or a few minutes before.
+  const arrival = (await page.locator('.stops .card.stop').last().locator('.row > .muted').first().innerText()).match(/(\d\d):(\d\d)$/)
+  const early = ((+by.slice(11, 13) * 60 + +by.slice(14, 16)) - (+arrival[1] * 60 + +arrival[2]) + 1440) % 1440
+  expect(early, `arrives ${arrival[0]} for ${by}`).toBeLessThanOrEqual(5)
+  await picture(page, 'arrive-by-plan')
+
+  // Leave at on the start ends it, and the destination says so.
+  await page.getByRole('button', { name: 'Back to the trip' }).click()
+  await page.getByRole('button', { name: 'More for the start' }).click()
+  const start = page.getByRole('dialog', { name: 'Start' })
+  await expect(start).toContainText('Arrive by')
+  await start.getByRole('button', { name: 'Leave at', exact: true }).click()
+  await expect(start).not.toContainText('Arrive by')
+  await start.getByRole('button', { name: 'Close' }).click()
+  await page.getByRole('button', { name: 'More for the destination' }).click()
+  await expect(dialog.getByRole('button', { name: 'Any time' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog).toContainText('Leave at')
+
+  // Too late: it leaves now.
+  await dialog.getByRole('button', { name: 'Arrive by', exact: true }).click()
+  await dialog.getByLabel('Arrive by').fill(await page.evaluate(() => local(Date.now() + 10 * 60000)))
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await planButton(page).click()
+  await expect(leave).toHaveText(/^Leave now · \d+ min late$/, { timeout: 45_000 })
+  await picture(page, 'arrive-late')
+})
+
+test('excludes a charger from a search of a place, and from the list of chargers on the way, and takes it back', async ({ page }) => {
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Charging' }).click()
+  await dialog.getByRole('button', { name: /^Excluded chargers/ }).click()
+  await expect(dialog).toContainText('No plan leaves out a charger yet.')
+  await picture(page, 'excluded-empty')
+  await dialog.getByLabel('Place or charger').fill('Trondheim')
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await dialog.getByRole('button', { name: /Trondheim \(fake\)/ }).click()
+  // The chargers of the place over the map, the nearest first, from 1 km on in km.
+  await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Chargers near Trondheim (fake)')
+  const cards = dialog.locator('[data-charger]')
+  await expect(cards.first()).toBeVisible()
+  const metres = (await cards.allInnerTexts()).map(text => text.match(/([\d.]+) (k?m) away/)).map(([, n, unit]) => +n * (unit === 'km' ? 1000 : 1))
+  expect(metres).toEqual([...metres].sort((a, b) => a - b))
+  expect(await cards.allInnerTexts()).not.toContainEqual(expect.stringMatching(/\d{4} m/))
+  // No + here: the list is for leaving chargers out.
+  await expect(dialog.locator('[data-charger] use[href="#i-plus"]')).toHaveCount(0)
+  const id = await cards.first().getAttribute('data-charger')
+  await cards.first().getByRole('button', { name: /^Never use / }).click()
+  await expect(page.locator(`#map [data-pin="${id}"]`)).toHaveClass(/fails/)
+  await picture(page, 'excluded-one')
+  // Back at Excluded chargers, it is in the list.
+  await dialog.getByRole('button', { name: 'Back' }).click()
+  await expect(dialog.locator(`[data-key="allow ${id}"]`)).toBeVisible()
+  // The plan does not use it.
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await page.locator('[data-key="last trip"]').click()
+  const asked = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
+  await planButton(page).click()
+  expect(JSON.parse((await asked).postData()).preferences.excludedChargers).toEqual([id])
+
+  // On the way: never, and back.
+  await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
+  await page.getByRole('button', { name: 'Chargers on the way' }).click()
+  const list = page.getByRole('dialog', { name: 'Chargers along the road' })
+  const never = list.getByRole('button', { name: /^Never use / }).first()
+  const name = (await never.getAttribute('aria-label')).slice('Never use '.length)
+  await never.click()
+  await expect(list.getByRole('button', { name: `Use ${name} again`, exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await picture(page, 'chargers-never')
+  await list.getByRole('button', { name: `Use ${name} again`, exact: true }).click()
+  await expect(list.getByRole('button', { name: `Never use ${name}`, exact: true })).toBeVisible()
+})
+
+test('the chargers of a list are pins: a tap on a card chooses its pin, a tap on a pin its card, and close ones are dots', async ({ page }, { project }) => {
+  test.skip(project.name === 'phone', 'On a phone the list covers the map')
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
+  await page.getByRole('button', { name: 'Chargers on the way' }).click()
+  const list = page.getByRole('dialog', { name: 'Chargers along the road' })
+  const cards = list.locator('[data-charger]')
+  await expect(cards.first()).toBeVisible()
+  const count = await cards.count()
+  const pins = page.locator('#map [data-pin]'), dots = page.locator('#map path.leaflet-interactive')
+  await expect(pins.first()).toBeVisible()
+  // Each charger is a pin or a dot.
+  expect(await pins.count() + await dots.count()).toBeGreaterThanOrEqual(count)
+  const second = await cards.nth(1).getAttribute('data-charger')
+  await cards.nth(1).locator('b').click()
+  await expect(cards.nth(1)).toHaveClass(/chosen/)
+  await expect(page.locator(`#map [data-pin="${second}"]`)).toHaveClass(/chosen/)
+  await picture(page, 'list-pin-chosen')
+  const first = await cards.first().getAttribute('data-charger')
+  await page.locator(`#map [data-pin="${first}"]`).click()
+  await expect(list.locator(`[data-charger="${first}"]`)).toHaveClass(/chosen/)
+  await expect(cards.nth(1)).not.toHaveClass(/chosen/)
+})
+
+/** A plan from Oslo to Lillehammer on the page. */
+async function planned(page) {
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  await page.locator('[data-key="last trip"]').click()
+  await planButton(page).click()
+  await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
+}
+const mapView = page => page.evaluate(() => { const c = map.getCenter(); return [c.lat, c.lng, map.getZoom()] })
+/** The same view of the map, but for a pixel. */
+const sameView = (now, then) => { expect(now[2]).toBe(then[2]); expect(Math.abs(now[0] - then[0]) + Math.abs(now[1] - then[1])).toBeLessThan(0.02) }
+async function excludedSearch(page) {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Charging' }).click()
+  await dialog.getByRole('button', { name: /^Excluded chargers/ }).click()
+  return dialog
+}
+
+test('a list of chargers takes its pins with it when it closes, and the map shows the trip again', async ({ page }) => {
+  await planned(page)
+  const trip = await mapView(page)
+  await page.getByRole('button', { name: 'Chargers on the way' }).click()
+  const list = page.getByRole('dialog', { name: 'Chargers along the road' })
+  await expect(list.locator('[data-charger]').first()).toBeVisible()
+  await expect(page.locator('#map [data-pin]').first()).toBeAttached()
+  await list.getByRole('button', { name: 'Close' }).click()
+  // Its timer came after the close, and drew them again.
+  await page.waitForTimeout(1000)
+  await expect(page.locator('#map [data-pin]')).toHaveCount(0)
+  sameView(await mapView(page), trip)
+  // The same after a list from Excluded chargers.
+  const dialog = await excludedSearch(page)
+  await dialog.getByLabel('Place or charger').fill('Trondheim')
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await dialog.getByRole('button', { name: /Trondheim \(fake\)/ }).click()
+  await expect(page.locator('#map [data-pin]').first()).toBeAttached()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await page.waitForTimeout(1000)
+  await expect(page.locator('#map [data-pin]')).toHaveCount(0)
+  sameView(await mapView(page), trip)
+})
+
+test('Escape closes a list of chargers and stays on the plan', async ({ page }, { project }) => {
+  test.skip(project.name === 'phone', 'A phone has no Escape key')
+  await planned(page)
+  await page.getByRole('button', { name: 'Chargers on the way' }).click()
+  await expect(page.getByRole('dialog', { name: 'Chargers along the road' }).locator('[data-charger]').first()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)')
+  expect(await page.evaluate(() => view)).toBe('plan')
+})
+
+test('a tap on a card or on Never leaves the list where it is', async ({ page }) => {
+  await planned(page)
+  await page.getByRole('button', { name: 'Chargers on the way' }).click()
+  const list = page.getByRole('dialog', { name: 'Chargers along the road' })
+  const cards = list.locator('[data-charger]')
+  await expect(cards.first()).toBeVisible()
+  const last = cards.last(), scroll = () => page.evaluate(() => document.querySelector('#dialog .content').scrollTop)
+  await last.scrollIntoViewIfNeeded()
+  const before = await scroll()
+  expect(before).toBeGreaterThan(0)
+  await last.getByRole('button', { name: /^Never use / }).click()
+  await expect(last.getByRole('button', { name: /^Use .* again$/ })).toBeVisible()
+  expect(await scroll()).toBe(before)
+  await last.locator('b').click()
+  await expect(last).toHaveClass(/chosen/)
+  expect(await scroll()).toBe(before)
+})
+
+test('the search of Excluded chargers shows the last answer, keeps what is typed, and an answer after Close changes nothing', async ({ page }) => {
+  await page.route('**/destinations/search', async route => { await new Promise(done => setTimeout(done, /Trond/.test(route.request().postData()) ? 2000 : 200)); await route.continue() })
+  await before(page, [places.oslo, places.lillehammer])
+  await page.goto('/')
+  const dialog = await excludedSearch(page)
+  const input = dialog.getByLabel('Place or charger')
+  await input.fill('Trondheim')
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await input.fill('Bergen')
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: /Bergen \(fake\)/ })).toBeVisible()
+  await input.fill('Stavang')
+  // The slow answer for Trondheim comes now.
+  await page.waitForTimeout(2500)
+  await expect(input).toHaveValue('Stavang')
+  await expect(dialog.getByRole('button', { name: /Bergen \(fake\)/ })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: /Trondheim \(fake\)/ })).toHaveCount(0)
+  // An answer after the page closed: no error (the fixture checks the console).
+  await input.fill('Trondheim')
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await page.waitForTimeout(2500)
+  await expect(page.getByRole('dialog')).toBeHidden()
+})
+
+test('empty Saved and Your drives lead to a trip', async ({ page }) => {
+  await before(page, [places.oslo, places.lillehammer])
+  await page.route('**/api/v1/drives', route => route.fulfill({ json: [] }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: /^Your drives/ }).click()
+  await picture(page, 'drives-empty')
+  await dialog.getByRole('button', { name: 'Plan a trip' }).click()
+  await expect(page.getByLabel('Search a place')).toBeVisible()
 })

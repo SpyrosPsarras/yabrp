@@ -19,6 +19,7 @@ import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.PlanTotals
 import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.SpeedTip
+import yabrp.shared.plan.StayHint
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.VehicleProfile
 import java.time.Duration
@@ -30,6 +31,7 @@ import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlin.time.toJavaInstant
+import kotlin.time.toKotlinInstant
 
 private const val CORRIDOR_M = 5000.0
 internal const val DETOUR_FACTOR = 1.4
@@ -56,6 +58,14 @@ private const val RETRIES_LONG_TRIP = 7
 /** The slower one of the ways with and without a ferry gets no better plan when it is this far behind. */
 private const val FAR_BEHIND = 1.1
 private const val MAX_DROP_PERCENT = 3.0
+/**
+ * What a hint keeps in the battery on a road that nobody has checked, in points. On 1,092 made-up trips 97% of the hints were true with it.
+ * With 1 point 95% were, and with 3 every fourth good one was missing.
+ */
+private const val HINT_RESERVE = 2.0
+
+/** The limits that a hint tries, the lower one first. */
+private val HINT_PERCENT = listOf(90.0, 100.0)
 private const val ALTERNATIVES = 3
 private const val WITHOUT_FERRY = "Without ferry"
 
@@ -102,6 +112,10 @@ private const val AROUND_PLANNED = 3
 /** After the real roads broke the minimum: a bit lower, lower, as low as it may. */
 private val LOWER_STEPS = listOf(1.0, 2.0, 100.0)
 
+/** Rounds of a plan that arrives by a time, and when its start is close enough. */
+private const val ROUNDS = 3
+private val CLOSE = Duration.ofMinutes(2)
+
 /** A driver who waits for a replan gets one from what is known when a source takes longer. */
 private val SOURCE_LIMIT = 10.seconds
 
@@ -128,11 +142,67 @@ class Planner(
     private val elevations: ElevationSource,
     private val weather: WeatherSource,
     private val chargers: ChargerSource,
+    private val clock: () -> Instant = Instant::now,
 ) {
     suspend fun plan(request: PlanRequest, vehicle: VehicleProfile) = planned(request, vehicle).plan
 
     /** [onValid] gets each valid plan at once, so a caller that stops the planning has the best one so far. */
     suspend fun planned(request: PlanRequest, vehicle: VehicleProfile, replan: Replan? = null, onValid: (Planned) -> Unit = {}): Planned {
+        val by = request.arriveBy ?: return fromStart(request, vehicle, replan, onValid)
+        if (replan == null) return backwards(request, vehicle, onValid)
+        // On the road the time stays a wish. The plan is the fastest from here, never a slower one because of it.
+        fun Planned.wish() = Planned(plan.copy(arriveBy = by), drive)
+        return fromStart(request.copy(arriveBy = null), vehicle, replan) { onValid(it.wish()) }.wish()
+    }
+
+    /**
+     * Plans from an estimated start and again from the corrected one: first as if it left at the time to arrive, to learn how long the trip
+     * takes. Each round asks only the weather again, for its hours. It ends when the start moves less than [CLOSE], at most after [ROUNDS].
+     */
+    private suspend fun backwards(request: PlanRequest, vehicle: VehicleProfile, onValid: (Planned) -> Unit): Planned {
+        val by = request.arriveBy!!.toJavaInstant()
+        val now = clock()
+        val rounds = Planner(RememberedRoutes(routes), RememberedHeights(elevations), weather, RememberedChargers(chargers), clock)
+        var leave = maxOf(by, now)
+        var last: Pair<Planned, Instant>? = null
+        repeat(ROUNDS) {
+            val round = leave
+            val planned = rounds.fromStart(request.copy(departure = round.toKotlinInstant(), arriveBy = null), vehicle, null) { onValid(it.leaving(round, request, now)) }
+            last = planned to round
+            val minutes = planned.plan.totals?.totalMinutes?.takeIf { planned.plan.status == PlanStatus.OK } ?: return planned.leaving(round, request, now)
+            leave = maxOf(by.minusMillis((minutes * 60_000).toLong()), now)
+            if (Duration.between(leave, round).abs() < CLOSE) return rounds.later(planned.leaving(round, request, now), request, vehicle, now, onValid)
+        }
+        // Leaving earlier did not help, for example because a stop has a time to leave. Then it is late by as much.
+        return last!!.let { (planned, round) -> rounds.later(planned.leaving(round, request, now, earlier = false), request, vehicle, now, onValid) }
+    }
+
+    /** Nobody has to leave home early to wait at a stop that has a time to leave. So it leaves later by that wait, when it still arrives as early. */
+    private suspend fun later(found: Planned, request: PlanRequest, vehicle: VehicleProfile, now: Instant, onValid: (Planned) -> Unit): Planned {
+        fun Planned.arrives() = plan.leaveAt!!.toJavaInstant().plusMillis((plan.totals!!.totalMinutes * 60_000).toLong())
+        if (found.plan.status != PlanStatus.OK) return found
+        val wait = request.stops.subList(1, request.stops.lastIndex).zip(found.plan.stops.filter { it.kind == StopKind.STOP })
+            .firstOrNull { (stop, visit) -> stop.leaveAt != null && visit.waitMinutes >= 1 }?.second?.waitMinutes ?: return found
+        val leave = found.plan.leaveAt!!.toJavaInstant().plusMillis((wait * 60_000).toLong())
+        val planned = fromStart(request.copy(departure = leave.toKotlinInstant(), arriveBy = null), vehicle, null) {}.leaving(leave, request, now, earlier = false)
+        return planned.takeIf { it.plan.status == PlanStatus.OK && it.arrives() <= found.arrives().plusSeconds(60) }?.also(onValid) ?: found
+    }
+
+    /**
+     * This plan, made for leaving at [round], with the time to leave: with [earlier] a little earlier when it would arrive late, now at the
+     * earliest. Late is what it still arrives after the time.
+     */
+    private fun Planned.leaving(round: Instant, request: PlanRequest, now: Instant, earlier: Boolean = true): Planned {
+        val wish = plan.copy(arriveBy = request.arriveBy)
+        val minutes = plan.totals?.totalMinutes?.takeIf { plan.status == PlanStatus.OK } ?: return Planned(wish, drive)
+        val by = request.arriveBy!!.toJavaInstant()
+        val trip = Duration.ofMillis((minutes * 60_000).toLong())
+        val leave = if (earlier) maxOf(now, minOf(round, by - trip)) else round
+        val late = Duration.between(by, leave + trip).seconds / 60.0
+        return Planned(wish.copy(leaveAt = leave.toKotlinInstant(), lateMinutes = late.takeIf { it >= 1 }), drive)
+    }
+
+    private suspend fun fromStart(request: PlanRequest, vehicle: VehicleProfile, replan: Replan?, onValid: (Planned) -> Unit): Planned {
         val minimum = request.preferences.minArrivalChargerPercent.let { if (replan == null) it else min(it, EMERGENCY_PERCENT) }
         if (request.startBatteryPercent < minimum && replan == null) {
             return notFound("Start battery ${percent(request.startBatteryPercent)} is below your minimum ${percent(minimum)}")
@@ -141,7 +211,7 @@ class Planner(
         val old = replan?.road?.route
         if (replan != null && old != null && replan.aheadM > 0) {
             val ahead = RoadAhead(routes, old, replan.distanceM, replan.aheadM).apply { here = request.stops.first().let { LatLon(it.lat, it.lon) } }
-            return Planner(ahead, elevations, weather, chargers).planned(request, vehicle, Replan(replan.correction, replan.road, replan.distanceM, searchesAround = replan.searchesAround), onValid)
+            return Planner(ahead, elevations, weather, chargers, clock).planned(request, vehicle, Replan(replan.correction, replan.road, replan.distanceM, searchesAround = replan.searchesAround), onValid)
         }
         return try {
             val ahead = if (request.startBatteryPercent < minimum) notFound("Battery ${percent(request.startBatteryPercent)} is below ${percent(minimum)}") else fastest(request, vehicle, replan, onValid)
@@ -293,7 +363,7 @@ class Planner(
         private val consumption = Consumption(vehicle)
         private val correction = replan?.correction ?: Correction.NONE
         private val stops = request.stops.map { LatLon(it.lat, it.lon) }
-        private val start = options.departure ?: Instant.now()
+        private val start = options.departure ?: clock()
 
         private lateinit var base: Road
         private lateinit var baseDrive: Drive
@@ -429,10 +499,43 @@ class Planner(
                 ) { slow || !it.slow }
                 // On a long trip all guesses can look too good. Then the careful ones stay near the checked plan.
                 val others = if (like != null) emptyList() else others(careful = 0).ifEmpty { others(careful = 1) }
-                bestSoFar?.let { return result(PlanStatus.OK, null, it.visits, it.route, estimated = false, others, note, it.drive) }
+                bestSoFar?.let { return result(PlanStatus.OK, null, it.visits, it.route, estimated = false, others, note, it.drive, if (replan == null && like == null) hints(it.visits) else emptyMap()) }
                 val failing = real.indexOfFirst { !it.valid }
                 val from = real.take(failing).sumOf { it.distanceM }
                 return result(PlanStatus.INVALID, tooFar(from, from + real[failing].distanceM), real, route, estimated = false, others)
+            }
+        }
+
+        /**
+         * The stops of the user where a higher limit, or a charge at a stop without a stay, saves charge stops on the road. It is one more
+         * search for each, without any request: only over the chargers whose detour is known by now.
+         */
+        private suspend fun hints(plan: List<Visit>): Map<Node, StayHint> {
+            fun List<Visit>.onRoad() = count { it.node.kind == StopKind.CHARGER }
+            val known = plan.mapNotNull { it.node.plugged?.charger?.id }.toSet() + detours.keys.map { it.first }
+            suspend fun hint(stay: StayCharging, chargeTo: Double?): StayHint? {
+                val found = search.best(reserve = HINT_RESERVE) { !it.slow && it.charger.id in known }.takeIf { it.gap == null } ?: return null
+                val visits = drive(found.choice)
+                val stops = plan.onRoad() - visits.onRoad()
+                val minutes = totals(plan).totalMinutes - totals(visits).totalMinutes
+                if (visits.any { !it.valid } || stops <= 0 || minutes < 0) return null
+                val there = visits.first { it.node.during != null && it.node.stay === stay }
+                return StayHint(chargeTo ?: there.departure, stops, minutes, if (chargeTo == null) (there.chargeSeconds + there.waitSeconds) / 60 else null)
+            }
+            return buildMap {
+                for (visit in plan) {
+                    val stay = visit.node.stay ?: continue
+                    val place = nodes.first { it.stay === stay }
+                    val hint = if (visit.node.during == null) {
+                        if (visit.waitSeconds < STAY_MIN_S) stay.ifAlways { hint(stay, null) } else null
+                    } else if (place.chargeTo != null || visit.departure < preferences.maxChargePercent - EPSILON) null
+                    else try {
+                        HINT_PERCENT.filter { it > preferences.maxChargePercent }.firstNotNullOfOrNull { place.chargeTo = it; hint(stay, it) }
+                    } finally {
+                        place.chargeTo = null
+                    }
+                    if (hint != null) put(visit.node, hint)
+                }
             }
         }
 
@@ -699,7 +802,7 @@ class Planner(
                 nodes += Node(
                     kind, stop.label, stops[number], to, here, minArrival = stop.minArrivalPercent, chargeTo = stop.chargeToPercent, staySeconds = (stop.stayMinutes ?: 0.0) * 60,
                     leaveSeconds = stop.leaveAt?.let { Duration.between(start, it.toJavaInstant()).toMillis() / 1000.0 } ?: 0.0,
-                    stay = if (kind != StopKind.STOP || stop.chargeHere) null else vehicle.stayCharging(stops[number], stop.chargeNear, near, preferences, ::nearDetour),
+                    stay = if (kind != StopKind.STOP || stop.chargeHere) null else vehicle.stayCharging(stops[number], stop.chargeNear, near, preferences, stop.stayCharge ?: preferences.stayCharge, here = replan != null && number == 1 && distanceM(stops[0], stops[1]) <= NEAR_STOP_M, ::nearDetour),
                 )
                 from = to
             }
@@ -822,12 +925,13 @@ class Planner(
             others: List<Choice> = emptyList(),
             note: String? = null,
             drive: Drive? = if (estimated) null else checked,
+            hints: Map<Node, StayHint> = emptyMap(),
         ): Planned {
             val alternatives = others.map(::drive)
             val plan = Plan(
                 status = status,
                 reason = reason,
-                stops = visits.map(::stop),
+                stops = visits.map { stop(it).copy(stayHint = hints[it.node]) },
                 totals = totals(visits),
                 estimated = estimated || roadsDown,
                 polyline = encodePolyline(route.points),
@@ -905,7 +1009,9 @@ class Planner(
                 ferries = visit.ferries,
                 walkM = node.during?.metres?.roundToInt(),
                 // To the second, because the walk was added in fractions.
-                stayMinutes = ((node.staySeconds - 2 * (node.during?.walkSeconds ?: 0.0)).roundToInt() / 60.0).takeIf { node.kind == StopKind.STOP && it > 0 },
+                stayMinutes = ((node.staySeconds - 2 * (node.during?.walkSeconds ?: 0.0)).roundToInt() / 60.0).takeIf { node.kind == StopKind.STOP && it > 0 }
+                    // Without a stay of the user the charge is the stay.
+                    ?: node.during?.let { (visit.chargeSeconds + visit.waitSeconds) / 60 },
                 chargersNear = node.stay?.shown.orEmpty().map { it.forUser() },
             )
         }

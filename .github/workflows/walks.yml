@@ -78,6 +78,8 @@ jobs:
           cp android/build/outputs/apk/debug/android-debug.apk walk-build/new.apk
           cp walk-old/old.apk walk-build/old.apk
           tar -cf walk-build/server.tar -C server/build/install server
+          # A stand-in for Google Maps, for the walk maps
+          tools/walks/catcher/build.sh walk-build/maps.apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: walk-build
@@ -87,12 +89,12 @@ jobs:
   walk:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.job == 'long' && 55 || (matrix.job == 'charge-tap' || startsWith(matrix.job, 'climb-past')) && 35 || 25 }}
+    timeout-minutes: ${{ matrix.job == 'long' && 55 || (matrix.job == 'charge-tap' || startsWith(matrix.job, 'climb-past') || startsWith(matrix.job, 'maps')) && 35 || 25 }}
     strategy:
       fail-fast: false
       matrix:
         # A small real phone: 720x1600 at density 320 is 360 x 800 dp.
-        job: ${{ fromJSON(inputs.jobs || inputs.long && '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "leave", "climb", "long"]' || '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "leave", "climb"]') }}
+        job: ${{ fromJSON(inputs.jobs || inputs.long && '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "leave", "climb", "maps", "maps-land", "long"]' || '["update", "drive", "big", "slow", "blind", "demo", "interrupt", "dongle", "dongle-far", "charge-tap", "leave", "climb", "maps", "maps-land"]') }}
         size: [720x1600]
         density: [320]
         include:
@@ -107,6 +109,18 @@ jobs:
           - job: narrow
             size: 720x1600
             density: 420
+          # Google Maps leads: the owner's kind of phone, and a small one in landscape, 640 x 360 dp.
+          - job: maps
+            size: 1080x2400
+            density: 420
+          - job: maps-land
+            size: 720x1280
+            density: 320
+        exclude:
+          - job: maps
+            size: 720x1600
+          - job: maps-land
+            size: 720x1600
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -136,6 +150,7 @@ jobs:
           WALK_NEW_APK: walk-build/new.apk
           WALK_OLD_APK: walk-build/old.apk
           WALK_SERVER_DIST: walk-build/server
+          WALK_MAPS_APK: walk-build/maps.apk
           WALK_DENSITY: ${{ matrix.density }}
           WALK_SIZE: ${{ matrix.size }}
         with:
