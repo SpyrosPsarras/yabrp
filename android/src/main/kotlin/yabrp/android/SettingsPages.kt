@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -365,7 +366,7 @@ private fun Ferries(state: AppState, model: Model) =
     Segments("Ferries", listOf(false to "When faster", true to "Avoid ferries"), state.preferences.avoidFerries) { model.prefer { copy(avoidFerries = it) } }
 
 @Composable
-private fun Avoid(state: AppState, model: Model) = Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun Avoid(state: AppState, model: Model) = FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     val wishes = state.preferences
     Chip("Tolls", wishes.avoidTolls) { model.prefer { copy(avoidTolls = !avoidTolls) } }
     Chip("Motorways", wishes.avoidHighways) { model.prefer { copy(avoidHighways = !avoidHighways) } }
@@ -449,7 +450,7 @@ private fun ColumnScope.PlaceMenu(pages: PageStack, state: AppState, model: Mode
     if (i == 0) {
         CardBox {
             SlideRow("Battery when you leave", state.battery, 0..100, icon = R.drawable.ic_battery_medium, change = model::setBattery)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(80, 90, 100).forEach { Chip("$it%", state.battery == it) { model.setBattery(it) } } }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { listOf(80, 90, 100).forEach { Chip("$it%", state.battery == it) { model.setBattery(it) } } }
         }
         Heading("Departure")
         val context = LocalContext.current

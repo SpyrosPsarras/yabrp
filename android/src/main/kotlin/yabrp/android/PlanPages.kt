@@ -420,7 +420,7 @@ fun spotPage(state: AppState, model: Model): SheetPage {
             WideButton("Go here", main = state.stops.last() == null, icon = R.drawable.ic_navigate) { model.useSpot(asStop = false) }
             WideButton("Chargers nearby", icon = R.drawable.ic_zap) { model.openNear(spot) }
             Heading("Save as")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val name = cut(spot.label.substringBefore(','), 60)
                 for ((key, icon) in listOf("Home" to R.drawable.ic_house, "Work" to R.drawable.ic_briefcase, name to R.drawable.ic_bookmark)) {
                     val saved = state.places[key]?.let { it.lat == spot.lat && it.lon == spot.lon } == true

@@ -446,6 +446,17 @@ class ScreensTest {
         assertFalse("$text is cut", layout.isLineEllipsized(0))
     }
 
+    /** All of the text is there, and no word is broken in two. */
+    private fun whole(text: String) {
+        val shown = app.onAllNodesWithText(text, useUnmergedTree = true)[0].performScrollTo().fetchSemanticsNode()
+        val layout = ArrayList<TextLayoutResult>().apply { shown.config[SemanticsActions.GetTextLayoutResult].action!!(this) }.single()
+        assertEquals("$text is cut", text.length, layout.getLineEnd(layout.lineCount - 1))
+        for (line in 0 until layout.lineCount) assertTrue("$text is wider than its chip", layout.getLineRight(line) <= shown.size.width + 1)
+        assertTrue("$text is higher than its chip", layout.getLineBottom(layout.lineCount - 1) <= shown.size.height + 1)
+        for (line in 1 until layout.lineCount) assertEquals("$text breaks inside a word", ' ', text[layout.getLineStart(line) - 1])
+        assertEquals("$text is inside the screen", shown.size.width.toFloat(), shown.boundsInRoot.width, 1f)
+    }
+
     private fun stay(look: Look) {
         toPlan(look)
         button("Back to the trip").performClick()
@@ -503,6 +514,7 @@ class ScreensTest {
         text("100% here saves a stop").performScrollTo()
         for (each in listOf("13% to 80%", "your limit", "7 kW", "139 m", "stay 10 h")) oneLine(each)
         picture("90-limit")
+        whole("100% here saves a stop")
         tap("Hamar")
         text("Charge to").performScrollTo()
         picture("91-charge-to")
@@ -514,6 +526,7 @@ class ScreensTest {
         assertEquals(80.0, model.state.value.wishes.maxChargePercent, 0.0)
         text("No charger near").performScrollTo()
         picture("92-none-near")
+        whole("No charger near")
         tap("No charger near")
         app.waitForIdle()
         app.runOnUiThread { model.back(); model.back() }
@@ -523,10 +536,29 @@ class ScreensTest {
         tap("Always")
         text("How long?").performScrollTo()
         picture("93-menu")
+        for (percent in listOf("80%", "90%", "100%")) whole(percent)
         assertEquals(yabrp.shared.plan.StayCharge.ALWAYS, model.state.value.stops[1]!!.wish.stayCharge)
         app.runOnUiThread { model.openNear(Place("Hamar", 60.79, 11.08), after = 1) }
         assertEquals("a charger of the list comes after the stop", Screen.CHARGERS to 1, model.state.value.run { screen to finder?.after })
     }
+
+    /** The chips of the start and of a place on the map. */
+    private fun chips() {
+        toPlan(Look.DARK)
+        button("Back to the trip").performClick()
+        button("More for the start").performClick()
+        for (percent in listOf("80%", "90%", "100%")) whole(percent)
+        picture("94-start-chips")
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed(); model.openSpot(60.79, 11.08) }
+        app.waitForIdle()
+        for (name in listOf("Home", "Work", "Bookmark")) whole(name)
+        picture("95-spot-chips")
+    }
+
+    @Test fun `the chips are whole`() { name = "390-dark"; chips() }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `the chips are whole with the largest text`() { name = "360-largest"; chips() }
 
     @Test fun `a charge up to the limit during a long stay, dark`() { name = "390-dark"; limit() }
 

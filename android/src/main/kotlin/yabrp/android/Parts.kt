@@ -231,11 +231,12 @@ fun SignChip(@DrawableRes icon: Int, text: String, on: Boolean = false, label: S
     val c = LocalColours.current
     Row(
         Modifier.heightIn(44.dp).clip(PILL).background(if (on) c.accent else c.control).clickable(role = Role.Button, onClick = tap)
-            .then(if (label == null) Modifier else Modifier.semantics(mergeDescendants = true) { contentDescription = label }).padding(horizontal = 14.dp),
+            .then(if (label == null) Modifier else Modifier.semantics(mergeDescendants = true) { contentDescription = label }).padding(14.dp, 6.dp),
         Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
     ) {
         Sign(icon, if (on) c.onAccent else c.text, 18.dp)
-        Text(text, color = if (on) c.onAccent else c.text, style = Type.text, maxLines = 1)
+        // Large text takes a second line where the chip is as wide as the page.
+        Text(text, color = if (on) c.onAccent else c.text, style = Type.text)
     }
 }
 
