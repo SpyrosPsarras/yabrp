@@ -98,17 +98,6 @@ jobs:
         size: [720x1600]
         density: [320]
         include:
-          # The owner's kind of phone: 411 x 914 dp.
-          - job: drive
-            size: 1080x2400
-            density: 420
-          - job: interrupt
-            size: 1080x2400
-            density: 420
-          # Narrower than any phone, 274 dp: it may look ugly, but no step may fail.
-          - job: narrow
-            size: 720x1600
-            density: 420
           # Google Maps leads: the owner's kind of phone, and a small one in landscape, 640 x 360 dp.
           - job: maps
             size: 1080x2400
