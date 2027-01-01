@@ -25,7 +25,7 @@ object FakeRoutes : RouteSource {
 
     override suspend fun route(waypoints: List<LatLon>, options: RouteOptions): Route {
         require(waypoints.size >= 2) { "A route needs an origin and a destination" }
-        val legs = waypoints.zipWithNext(::leg)
+        val legs = waypoints.zipWithNext { from, to -> leg(from, to, options.avoidFerries) }
         val points = legs.flatMap { it.steps }.flatMap { it.points }
         return Route(points.filterIndexed { index, point -> index == 0 || point != points[index - 1] }, legs)
     }
@@ -37,9 +37,36 @@ object FakeRoutes : RouteSource {
         Turn(0.0, "At the roundabout, take the 2nd exit", "roundabout", "right", exit = 2, angle = 0),
     )
 
-    private fun leg(from: LatLon, to: LatLon): RouteLeg {
+    /**
+     * One car ferry for the walks of the app (tools/walks), off by default: YABRP_FAKE_FERRY="lat,lon,lat,lon" are its two ports beside a
+     * made-up road. A leg that passes both takes the ferry between them, and without ferries it goes round a made-up fjord there.
+     */
+    internal var ferry: Pair<LatLon, LatLon>? = System.getenv("YABRP_FAKE_FERRY")?.split(',')?.mapNotNull { it.trim().toDoubleOrNull() }
+        ?.takeIf { it.size == 4 }?.let { (a, b, c, d) -> LatLon(a, b) to LatLon(c, d) }
+
+    private fun leg(from: LatLon, to: LatLon, dry: Boolean = false): RouteLeg {
         val parts = (distanceM(from, to) / 250).toInt() + 1
-        val line = List(parts + 1) { if (it == 0) from else if (it == parts) to else between(from, to, it.toDouble() / parts) }
+        var line = List(parts + 1) { if (it == 0) from else if (it == parts) to else between(from, to, it.toDouble() / parts) }
+        val ports = ferry?.let { (a, b) ->
+            val i = line.indices.minBy { distanceM(line[it], a) }
+            val j = line.indices.minBy { distanceM(line[it], b) }
+            if (i != j && distanceM(line[i], a) < FERRY_NEAR_M && distanceM(line[j], b) < FERRY_NEAR_M) minOf(i, j) to maxOf(i, j) else null
+        }
+        if (ports != null && dry) {
+            val (i, j) = ports
+            line = line.mapIndexed { k, point -> if (k <= i || k >= j) point else between(from, to, k.toDouble() / parts, FJORD * sin(PI * (k - i) / (j - i))) }
+        }
+        if (ports == null || dry) return road(line)
+        val (i, j) = ports
+        val (first, last) = road(line.subList(0, i + 1)) to road(line.subList(j, line.size))
+        val sea = listOf(line[i], line[j])
+        val ship = RouteStep(distanceM(line[i], line[j]), FERRY_S, sea, ferry = true, name = FERRY_NAME, boardingS = FERRY_BOARDING_S)
+        val steps = first.steps + ship + last.steps
+        return RouteLeg(steps.sumOf { it.distanceM }, first.durationS + FERRY_S + last.durationS, steps.sumOf { it.staticDurationS }, steps)
+    }
+
+    private fun road(line: List<LatLon>): RouteLeg {
+        val parts = line.size - 1
         // A turn starts a step of its own. The speed stays that of the 5 km around it.
         val cuts = if (parts < 8) emptyMap() else turns.withIndex().associate { (i, turn) -> parts * (i + 1) / 4 to turn }
         val steps = (0 until parts step 20).flatMapIndexed { index, start ->
@@ -55,14 +82,22 @@ object FakeRoutes : RouteSource {
         return RouteLeg(steps.sumOf { it.distanceM }, seconds * 1.1, seconds, steps)
     }
 
-    /** One wide bend to the side, with small bends on it. */
-    private fun between(from: LatLon, to: LatLon, share: Double): LatLon {
-        val side = 0.1 * sin(PI * share) + 0.01 * sin(20 * PI * share)
+    /** One wide bend to the side, with small bends on it, and [more] to the side round a fjord. */
+    private fun between(from: LatLon, to: LatLon, share: Double, more: Double = 0.0): LatLon {
+        val side = 0.1 * sin(PI * share) + 0.01 * sin(20 * PI * share) + more
         val narrow = cos(Math.toRadians(from.lat))
         val (north, east) = to.lat - from.lat to to.lon - from.lon
         return LatLon(from.lat + north * share - east * narrow * side, from.lon + east * share + north / narrow * side)
     }
 }
+
+private const val FERRY_NEAR_M = 2_000.0
+private const val FERRY_S = 1_200.0
+private const val FERRY_BOARDING_S = 600.0
+private const val FERRY_NAME = "Made-up ferry"
+
+/** How far the road round the fjord goes to the side, as a share of the leg. */
+private const val FJORD = 0.12
 
 /** Hills between 100 and 500 m, about 35 km apart. */
 object FakeElevation : ElevationSource {

@@ -43,6 +43,29 @@ class FakeSourcesTest {
     }
 
     @Test
+    fun `a ferry of the walks is off by default, and with it a leg takes the ship or goes round a fjord`() {
+        assertEquals(null, FakeRoutes.ferry)
+        val ends = listOf(LatLon(62.9, 10.5), LatLon(63.4305, 10.3951))
+        val plain = runBlocking { FakeRoutes.route(ends) }
+        val line = plain.points
+        FakeRoutes.ferry = line[line.size * 6 / 10] to line[line.size * 8 / 10]
+        try {
+            val by = runBlocking { FakeRoutes.route(ends) }
+            val round = runBlocking { FakeRoutes.route(ends, yabrp.server.planner.RouteOptions(avoidFerries = true)) }
+            val ship = by.legs.single().steps.single { it.ferry }
+            assertEquals("Made-up ferry", ship.name)
+            assertEquals(listOf(line[line.size * 6 / 10], line[line.size * 8 / 10]), ship.points)
+            assertTrue(round.legs.single().steps.none { it.ferry })
+            assertTrue(round.legs.single().distanceM > plain.legs.single().distanceM, "the road round the fjord is longer")
+            assertEquals(ends.last(), round.points.last())
+            for (route in listOf(by, round)) for ((a, b) in route.legs.single().steps.zipWithNext()) assertEquals(a.points.last(), b.points.first())
+        } finally {
+            FakeRoutes.ferry = null
+        }
+        assertEquals(plain, runBlocking { FakeRoutes.route(ends) })
+    }
+
+    @Test
     fun `the same trip gives the same road`() {
         assertEquals(runBlocking { FakeRoutes.route(waypoints) }, runBlocking { FakeRoutes.route(waypoints) })
     }
