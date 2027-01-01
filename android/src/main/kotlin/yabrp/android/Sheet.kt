@@ -173,6 +173,13 @@ fun DriveState.afterFinger(finger: Finger): DriveState {
     var open by remember { mutableStateOf(false) }
     val shows = asks && (open || held || !finger.down && !finger.settling)
     SideEffect { open = shows }
+    // For the walks of tools/walks: in a debug build with log.tag.yabrpArrow on, the finger and whether a question waits for it.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val logs = remember { context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 && android.util.Log.isLoggable("yabrpArrow", android.util.Log.VERBOSE) }
+    if (logs) {
+        LaunchedEffect(finger.down) { android.util.Log.v("yabrpArrow", "finger ${android.os.SystemClock.uptimeMillis()} ${if (finger.down) "down" else "up"}") }
+        LaunchedEffect(asks, shows) { if (asks) android.util.Log.v("yabrpArrow", "question ${android.os.SystemClock.uptimeMillis()} ${if (shows) "shows" else "waits"}") }
+    }
     return if (asks && !shows) copy(notice = null, offer = null) else this
 }
 
