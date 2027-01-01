@@ -714,7 +714,8 @@ test('plans with the usual weather of a month, for this trip only', async ({ pag
   await dialog.getByRole('button', { name: 'Month', exact: true }).click()
   const months = dialog.locator('.months button')
   await expect(months).toHaveText(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'])
-  await expect(months.nth(new Date().getMonth())).toHaveAttribute('aria-pressed', 'true')
+  // The month of the browser. Around midnight the test itself can be in another one.
+  await expect(months.nth(await page.evaluate(() => new Date().getMonth()))).toHaveAttribute('aria-pressed', 'true')
   // Two rows of six, in a phone and beside the map.
   const tops = await months.evaluateAll(all => all.map(one => Math.round(one.getBoundingClientRect().top)))
   expect(new Set(tops).size).toBe(2)
