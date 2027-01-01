@@ -191,7 +191,7 @@ class SameAs091Test {
         val wanted = System.getProperty("drives") ?: "1..40"
         val seeds = wanted.split(",").flatMap { part -> part.split("..").let { it.first().toInt()..it.last().toInt() } }
         val seen = Seen()
-        val different = seeds.stream().let { if (System.getProperty("drives") != null) it.parallel() else it }.map { seed ->
+        val different = seeds.parallelStream().map { seed ->
             val own = Seen()
             val message = try { drive(seed, own); "" } catch (e: Different) { "seed $seed: ${e.message}" }
             synchronized(seen) { seen += own }
