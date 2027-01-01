@@ -330,7 +330,8 @@ class Plans(
             val landing = trip.drive?.landing(driven)
             val here = landing?.let { (port, _) -> Stop(port.lat, port.lon, "Ferry port") } ?: Stop(request.lat, request.lon, "Your position")
             val start = now.plusSeconds(landing?.second?.toLong() ?: 0)
-            val via = request.via?.let { place(old, it, request.without, driven) }
+            val wished = request.via?.let { wished(old, it, request.without, driven) }
+            val via = wished?.value ?: request.via
             val visits = tracker.status().visits
             val car = LatLon(request.lat, request.lon)
             passed = (old.trace.passed + old.response.plan.stops.filterIndexed { i, stop -> visits[i] == StopVisit.SKIPPED && stop.charger != null }.map { PassedPlace(it.charger!!.id, it.lat, it.lon) })
@@ -339,10 +340,11 @@ class Plans(
                     // Who asks for it wants it again. Who does not want it at all has said so in his wishes.
                     distanceM(at, car) < FORGETS_M && via?.let { distanceM(at, LatLon(it.lat, it.lon)) < SAME_PLACE_M } != true && place.chargerId !in request.without && place.chargerId !in skipped
                 }
-            val ahead = stopsAhead(old, driven, request, { visits[it] == StopVisit.SKIPPED || old.response.plan.stops[it].charger?.id in skipped }, tracker::hasLeft) { trip.minutesAt(it, now) }
+            val ahead = stopsAhead(old, driven, request, { visits[it] == StopVisit.SKIPPED || old.response.plan.stops[it].charger?.id in skipped }, tracker::hasLeft, wished) { trip.minutesAt(it, now) }
             // Going there first is that visit, and not one more. A later visit to the same place stays.
-            val meant = via?.let { place -> ahead.filter { distanceM(LatLon(it.lat, it.lon), LatLon(place.lat, place.lon)) < SAME_PLACE_M }.let { same -> same.find { it.label == place.label } ?: same.firstOrNull() } }
-            Triple(listOf(here) + listOfNotNull(via) + ahead.filterNot { it === meant } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
+            val meant = if (wished != null) ahead.find { it.index == wished.index }
+                else via?.let { place -> ahead.filter { distanceM(LatLon(it.value.lat, it.value.lon), LatLon(place.lat, place.lon)) < SAME_PLACE_M }.let { same -> same.find { it.value.label == place.label } ?: same.firstOrNull() } }
+            Triple(listOf(here) + listOfNotNull(if (wished != null) meant?.value else via) + ahead.filterNot { it === meant }.map { it.value } + old.trace.request.stops.last(), Replan(learned, trip.drive, driven, if (landing == null) request.aheadM else 0.0, request.headingDeg, onShip = landing != null), start)
         }
         suspend fun make(leftOut: Set<String>, searchesAround: Boolean = true) = create(
             old.trace.request.copy(stops = rest, startBatteryPercent = request.batteryPercent, departure = start.toKotlinInstant(), preferences = wishes.copy(excludedChargers = wishes.excludedChargers + leftOut)),
@@ -379,34 +381,51 @@ class Plans(
     }
 
     /**
-     * The app knows the charger near a stop and not the user's place, so [via] gets the place back. In place of a charger in [without]
-     * it can be another one that is a short walk from the same place. One further away is a charge stop of its own. A place can be in the trip
-     * twice: then it is the visit with this name, or else the next one.
+     * The stop of the trip that [via] is about, by its number in the plan, with the new wishes. Null for a new place. The app knows the charger
+     * near a stop and not the user's place, so the stop keeps its own. It does not know the wishes that the stop has either, so what it does not
+     * name stays. In place of a charger in [without] it can be another one that is a short walk from the same place. One further away is a charge
+     * stop of its own. A place can be in the trip twice: then it is the visit with this name, or else the next one.
      */
-    private fun place(old: Saved, via: Stop, without: Set<String>, drivenM: Double): Stop {
-        val near = via.chargeNear?.chargerId ?: return via
+    private fun wished(old: Saved, via: Stop, without: Set<String>, drivenM: Double): IndexedValue<Stop>? {
+        val near = via.chargeNear?.chargerId
         val stops = old.trace.request.stops
         val along = old.response.plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
-        val planned = old.response.plan.stops.zip(along).filter { (stop, _) -> stop.kind == StopKind.STOP }
+        val planned = old.response.plan.stops.zip(along).withIndex().filter { (_, there) -> there.first.kind == StopKind.STOP }
+        val place = LatLon(via.lat, via.lon)
         val same = stops.subList(1, stops.lastIndex).zip(planned).filter { (stop, there) ->
-            val visit = there.first
-            visit.walkM != null && (visit.charger?.id == near || visit.charger?.id in without && distanceM(LatLon(stop.lat, stop.lon), LatLon(via.lat, via.lon)) <= NEAR_STOP_M)
+            val visit = there.value.first
+            val own = LatLon(stop.lat, stop.lon)
+            near != null && visit.walkM != null && (visit.charger?.id == near || visit.charger?.id in without && distanceM(own, place) <= NEAR_STOP_M) ||
+                via.chargeHere == stop.chargeHere && via.label == visit.name && (distanceM(own, place) < SAME_PLACE_M || distanceM(LatLon(visit.lat, visit.lon), place) < SAME_PLACE_M)
         }
-        val ahead = same.filter { (_, there) -> there.second > drivenM - AT_STOP_M }.ifEmpty { same }
-        return (ahead.find { it.first.label == via.label } ?: ahead.firstOrNull())?.first?.copy(chargeNear = via.chargeNear) ?: via
+        val ahead = same.filter { (_, there) -> there.value.second > drivenM - AT_STOP_M }.ifEmpty { same }
+        val (stop, there) = ahead.find { it.first.label == via.label } ?: ahead.firstOrNull() ?: return null
+        // The app sends the stay of the plan with another charger. That is no new wish.
+        val stay = via.stayMinutes?.takeIf { it != there.value.first.stayMinutes }
+        return IndexedValue(
+            there.index,
+            stop.copy(
+                chargeNear = via.chargeNear, stayCharge = via.stayCharge ?: stop.stayCharge,
+                minArrivalPercent = via.minArrivalPercent ?: stop.minArrivalPercent, chargeToPercent = via.chargeToPercent ?: stop.chargeToPercent,
+                // A stop has one of the two.
+                stayMinutes = stay ?: stop.stayMinutes.takeIf { via.leaveAt == null }, leaveAt = via.leaveAt ?: stop.leaveAt.takeIf { stay == null },
+            ),
+        )
     }
 
     /**
      * The user's stops between here and the destination. A charger near a stop that the plan chose stays, so the stop does not jump.
-     * Of a stay that has begun only the rest is left. [minutesAt] is how long the car has been at a stop of the plan.
+     * Of a stay that has begun only the rest is left. [minutesAt] is how long the car has been at a stop of the plan. All with their number in
+     * the plan, and [wished] as the driver wants it now.
      */
-    private fun stopsAhead(old: Saved, drivenM: Double, request: ReplanRequest, isSkipped: (Int) -> Boolean, hasLeft: (Int) -> Boolean, minutesAt: (Int) -> Double): List<Stop> {
+    private fun stopsAhead(old: Saved, drivenM: Double, request: ReplanRequest, isSkipped: (Int) -> Boolean, hasLeft: (Int) -> Boolean, wished: IndexedValue<Stop>?, minutesAt: (Int) -> Double): List<IndexedValue<Stop>> {
         val stops = old.trace.request.stops
         val along = old.response.plan.stops.runningFold(0.0) { sum, stop -> sum + stop.distanceM }.drop(1)
         val planned = old.response.plan.stops.zip(along).withIndex().filter { (_, there) -> there.first.kind == StopKind.STOP }
         return stops.subList(1, stops.lastIndex).zip(planned).filter { (_, there) ->
             val (visit, at) = there.value
             if (there.index == request.leaveOut) return@filter false
+            if (there.index == wished?.index) return@filter true
             // Never again as a stop that the trip must have. A place of the user near which it charged stays, without the charge.
             if (isSkipped(there.index) && visit.walkM == null) return@filter false
             // At a charger it may still have to charge. Who drives on is done there, also when nobody knows the battery.
@@ -414,11 +433,12 @@ class Plans(
             // Without the charger near a place, the place stays.
             if (visit.charger?.id in request.without && visit.walkM == null) return@filter false
             at > drivenM + if (charges) -AT_STOP_M else AT_STOP_M
-        }.map { (stop, there) ->
+        }.map { (own, there) ->
             val (visit, at) = there.value
+            val stop = wished?.takeIf { it.index == there.index }?.value ?: own
             val charger = visit.charger?.takeIf { visit.walkM != null && it.id !in request.without && !isSkipped(there.index) }
             val rest = if (at > drivenM + AT_STOP_M) stop else stop.copy(stayMinutes = stop.stayMinutes?.let { (it - minutesAt(there.index)).coerceAtLeast(0.0) })
-            if (charger == null) rest else rest.copy(chargeNear = ChargeNear(charger.id, charger.plug))
+            IndexedValue(there.index, if (charger == null || stop !== own) rest else rest.copy(chargeNear = ChargeNear(charger.id, charger.plug)))
         }
     }
 

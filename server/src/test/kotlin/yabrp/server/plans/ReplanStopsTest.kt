@@ -24,11 +24,13 @@ import yabrp.shared.plan.ChargeNear
 import yabrp.shared.plan.ChargePoint
 import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
+import yabrp.shared.plan.StayCharge
 import yabrp.shared.plan.Stop
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toKotlinInstant
 
 /** What a replan makes of the stops of the user. The car charges with 40 kW, so 1% takes 36 seconds, and 1 km is 0.5%. */
 class ReplanStopsTest {
@@ -243,6 +245,54 @@ class ReplanStopsTest {
     }
 
     /** The phone can say something about the drive while the server is still working on its new plan. */
+    private val walk = charger("Walk", 50.0, 50.0, eastKm = 0.3)
+    private val stays = Plans(
+        ExternalSources(FakeRoutes(), FakeElevations(), FakeWeather(), object : PlaceSearch { override suspend fun search(text: String) = emptyList<Place>() }),
+        "fake", FakeChargers(walk, charger("Road", 120.0, 50.0)), 20.seconds, clock = { now },
+    )
+
+    /** What the app sends from the page of the next stop: the place of the charger, because it does not know the user's. */
+    private fun wish(stop: Stop, km: Double = 20.0, percent: Double = 80.0, minutesThere: Long = 0, wish: Stop.() -> Stop): List<Stop> = runBlocking {
+        val made = stays.create(PlanRequest(listOf(stop(0.0, "Home"), stop, stop(170.0, "End")), 90.0, car.id), car)
+        assertEquals(PlanStatus.OK, made.plan.status, made.plan.reason)
+        val seen = made.plan.stops[1]
+        fun sample(km: Double, percent: Double) = at(km).let { LiveRequest(listOf(LiveSample(now.seconds(), percent, lat = it.lat, lon = it.lon))) }
+        stays.live(made.id, sample(km, percent))
+        now = now.plusSeconds(minutesThere * 60)
+        val here = at(km)
+        val new = stays.replan(made.id, ReplanRequest(here.lat, here.lon, percent, distanceM = km * 1000, via = Stop(seen.lat, seen.lon, seen.name).wish()))!!
+        assertEquals(PlanStatus.OK, new.plan.status, new.plan.reason)
+        stays.trace(new.id)!!.request.stops
+    }
+
+    @Test
+    fun `every new wish for the next stop reaches the plan, and the others stay`() {
+        for (near in listOf(ChargeNear(walk.id), ChargeNear())) {
+            val mall = stop(50.0, "Mall").copy(stayMinutes = 65.0, minArrivalPercent = 20.0, chargeNear = near)
+            val (_, all, end) = wish(mall) { copy(stayMinutes = 120.0, chargeToPercent = 100.0, minArrivalPercent = 30.0, chargeNear = near) }
+            assertEquals(mall.copy(stayMinutes = 120.0, chargeToPercent = 100.0, minArrivalPercent = 30.0), all)
+            assertEquals("End", end.label)
+            assertEquals(mall.copy(chargeToPercent = 100.0), wish(mall) { copy(chargeToPercent = 100.0, chargeNear = near) }[1])
+            val later = now.plusSeconds(4 * 3600).toKotlinInstant()
+            assertEquals(mall.copy(stayMinutes = null, leaveAt = later), wish(mall) { copy(leaveAt = later, chargeNear = near) }[1])
+        }
+    }
+
+    @Test
+    fun `another choice for the charge leaves the stop once, at the place of the user`() {
+        val mall = stop(50.0, "Mall").copy(stayMinutes = 65.0, chargeNear = ChargeNear(walk.id))
+        assertEquals(listOf(mall.copy(chargeNear = ChargeNear())), wish(mall) { copy(chargeNear = ChargeNear()) }.drop(1).dropLast(1))
+        assertEquals(listOf(mall.copy(chargeNear = null)), wish(mall) { this }.drop(1).dropLast(1))
+        assertEquals(listOf(mall.copy(chargeNear = null, stayCharge = StayCharge.ALWAYS)), wish(mall) { copy(stayCharge = StayCharge.ALWAYS) }.drop(1).dropLast(1))
+    }
+
+    @Test
+    fun `a wish during the stay leaves only the rest of it`() {
+        val mall = stop(50.0, "Mall").copy(stayMinutes = 65.0, chargeNear = ChargeNear(walk.id))
+        val stop = wish(mall, 50.0, 65.0, minutesThere = 30) { copy(chargeToPercent = 100.0, chargeNear = ChargeNear(walk.id)) }.drop(1).dropLast(1).single()
+        assertEquals(mall.copy(stayMinutes = 35.0, chargeToPercent = 100.0), stop)
+    }
+
     @Test
     fun `a finished plan reaches the driver, also when the status of the trip fails`() {
         var meanwhile: suspend () -> Unit = {}
