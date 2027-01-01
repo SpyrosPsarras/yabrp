@@ -617,7 +617,8 @@ for (const look of ['dark', 'light']) {
     await page.locator('[data-key="last trip"]').click()
     await look_('trip')
     // Add stop on one line.
-    expect((await page.locator('[data-key="add"]').boundingBox()).height).toBeLessThan(60)
+    // The road of the trip comes in this moment and draws the page anew, so it looks again when the button was just replaced.
+    await expect.poll(async () => (await page.locator('[data-key="add"]').boundingBox())?.height).toBeLessThan(60)
     await planButton(page).click()
     await expect(page.locator('#head h1')).toHaveText('Lillehammer (fake)', { timeout: 45_000 })
     await page.locator('#handle').click()
