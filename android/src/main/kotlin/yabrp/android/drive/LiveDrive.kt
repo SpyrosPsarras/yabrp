@@ -1157,14 +1157,16 @@ class LiveDrive(
             val vehicle = vehicleId()
             // The drive can have ended meanwhile, and then its position goes nowhere.
             if (e.code !in FORGOTTEN || vehicle == null || state.value.plan !== old) throw e
-            val rest = old.plan.stops.withIndex().filter { (i, stop) -> i != asked.leaveOut && (stop.charger == null || stop.chargesNear) && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
-                // The driver goes there first already.
-                .filter { (_, stop) -> !stop.chargesNear || asked.via?.chargeNear?.chargerId != stop.charger!!.id }
+            val ahead = old.plan.stops.withIndex().filter { (i, stop) -> i != asked.leaveOut && (stop.charger == null || stop.chargesNear) && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
+            // A wish for a stop that the trip has is no stop more.
+            val meant = asked.via?.let { via -> ahead.find { (_, stop) -> stop.chargesNear && stop.charger!!.id == via.chargeNear?.chargerId || stop.name == via.label && distanceM(LatLon(stop.lat, stop.lon), LatLon(via.lat, via.lon)) < SAME_PLACE_M } }
+            val via = asked.via?.let { if (it.stayMinutes != null || it.leaveAt != null) it else it.copy(stayMinutes = meant?.value?.stayMinutes) }
+            val rest = ahead - setOfNotNull(meant)
             val (preferences, car) = wishes()
             // What the driver just chose is in the new plan too: the place to go to first, and the chargers to leave out.
             val fresh = client().plan(
                 PlanRequest(
-                    listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(asked.via) + rest.map { (_, stop) -> if (stop.chargesNear && stop.charger!!.id !in asked.without + asked.skipped) stop.asStop() else Stop(stop.lat, stop.lon, stop.name, stayMinutes = stop.stayMinutes) }, status.batteryPercent, vehicle,
+                    listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(via) + rest.map { (_, stop) -> if (stop.chargesNear && stop.charger!!.id !in asked.without + asked.skipped) stop.asStop() else Stop(stop.lat, stop.lon, stop.name, stayMinutes = stop.stayMinutes) }, status.batteryPercent, vehicle,
                     // On the road the forecast counts, never weather to try.
                     preferences = preferences.copy(excludedChargers = preferences.excludedChargers + asked.without, weather = null, month = null), car = car,
                 ),
@@ -1196,6 +1198,8 @@ class LiveDrive(
     }
 }
 
+/** A stop of the plan comes back from the page of the stop with the same place. */
+private const val SAME_PLACE_M = 30.0
 private const val LATE_MS = 10 * 60_000L
 private const val NEXT_ROAD_S = 30.0
 private const val FAILED_S = 10.0

@@ -15,6 +15,7 @@ import org.junit.Test
 import yabrp.android.MainThread
 import yabrp.android.TinyServer
 import yabrp.android.YabrpClient
+import yabrp.android.asStop
 import yabrp.shared.api.LiveReply
 import yabrp.shared.api.LiveRequest
 import yabrp.shared.api.LiveSample
@@ -1054,6 +1055,27 @@ class LiveDriveTest {
         assertEquals(yabrp.shared.plan.ChargeNear(charger.id, charger.plug), stop.chargeNear)
         assertEquals(65.0, stop.stayMinutes!!, 0.0)
         assertFalse("else the stay and the walk are lost", stop.chargeHere)
+    }
+
+    @Test
+    fun `a wish for the next stop does not double it when the server forgot the plan`() {
+        replan = { 409 to """{"code":"NO_LIVE","message":"older than 24 hours"}""" }
+        val plan = nearPlan()
+        val place = plan.copy(plan = plan.plan.copy(stops = plan.plan.stops.mapIndexed { i, it -> if (i == 1) it.copy(charger = null, walkM = null, chargeMinutes = 0.0) else it }))
+        // With a charger near it, without one after "No", and a place where nothing charges.
+        for ((trip, near) in listOf(plan to plan.plan.stops[1].asStop().chargeNear, plan to yabrp.shared.plan.ChargeNear(), place to null)) {
+            demo(trip, DemoKind.NORMAL, 50.0)
+            val mall = trip.plan.stops[1]
+            val before = server.asked.size
+            drive.via(yabrp.shared.plan.Stop(mall.lat, mall.lon, mall.name, minArrivalPercent = 30.0, chargeNear = near))
+            main.idle()
+            val stops = json.decodeFromString<PlanRequest>(server.asked.drop(before).last { "/plans?" in it.line }.body).stops
+            assertEquals(listOf("Your position", "Mall, Town", "End"), stops.map { it.label })
+            assertEquals(30.0, stops[1].minArrivalPercent!!, 0.0)
+            assertEquals("the stay stays", 65.0, stops[1].stayMinutes!!, 0.0)
+            assertEquals(near, stops[1].chargeNear)
+            drive.stop()
+        }
     }
 
     @Test
