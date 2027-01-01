@@ -862,6 +862,15 @@ class LiveDrive(
                 return@launch mutable.update { it.copy(rerouting = false) }
             }
             fails = 0
+            // On a slow line the car can be far past the charger when the way back comes, or it has charged there. Then the trip goes on from here.
+            val asked = old.status.chargeStop
+            val now = state.value
+            if (asked != null && now.plan === plan && now.status?.chargeStop != asked && response?.plan?.stops?.firstOrNull { it.charger != null }?.place == chargerAt(asked)) {
+                roadPauses.wake()
+                mutable.update { it.copy(rerouting = false) }
+                if (now.status?.visits?.get(asked) == StopVisit.SKIPPED) reroute(why)
+                return@launch
+            }
             when {
                 // The caps of a moving car hold here too.
                 plan.plan.estimated -> roadPauses.missed(ROAD, time, situation(), GUESS_S)
