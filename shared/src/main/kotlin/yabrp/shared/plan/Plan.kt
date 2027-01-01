@@ -144,7 +144,30 @@ data class PlanStop(
     /** The user stops here to eat. Only the app knows it and marks its own plans, see `withMeals` there. The server never sends it. */
     @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
     val meal: Boolean = false,
+    /** What the user asked for at this stop of his. Null without a wish, and from a server before [yabrp.shared.api.Status.api] 14. */
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val wishes: StopAsks? = null,
 )
+
+/** The wishes of a [Stop], without its place. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class StopAsks(
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val minArrivalPercent: Double? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val chargeToPercent: Double? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val leaveAt: Instant? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val stayMinutes: Double? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val chargeNear: ChargeNear? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val stayCharge: StayCharge? = null,
+)
+
+/** Null when it has none. */
+val Stop.asks get() = StopAsks(minArrivalPercent, chargeToPercent, leaveAt, stayMinutes, chargeNear, stayCharge).takeIf { it != StopAsks() }
+
+/** With these wishes and no others. */
+fun Stop.asking(asks: StopAsks?) = (asks ?: StopAsks()).let {
+    copy(minArrivalPercent = it.minArrivalPercent, chargeToPercent = it.chargeToPercent, leaveAt = it.leaveAt, stayMinutes = it.stayMinutes, chargeNear = it.chargeNear, stayCharge = it.stayCharge)
+}
 
 /**
  * With a charge to [chargeToPercent] near this stop of the user the plan has [stops] charge stops less and is [minutes] shorter. At a stop

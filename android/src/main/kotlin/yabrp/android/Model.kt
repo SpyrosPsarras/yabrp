@@ -40,6 +40,7 @@ import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.StayHint
 import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.Stop
+import yabrp.shared.plan.StopAsks
 import yabrp.shared.plan.StopKind
 import yabrp.shared.plan.StayCharge
 import yabrp.shared.share.ShareKind
@@ -109,7 +110,11 @@ data class StopWish(
     fun staying(how: StayCharge, usual: StayCharge) =
         copy(chargeNear = if (how == StayCharge.NEVER && usual != how) ChargeNear() else null, stayCharge = how.takeIf { it != usual && it != StayCharge.NEVER })
 
+    fun asks() = StopAsks(arrive?.toDouble(), chargeTo?.toDouble(), leaveAt?.let(Instant::fromEpochMilliseconds), stay?.toDouble(), chargeNear, stayCharge)
+
     companion object {
+        fun of(asks: StopAsks?) = if (asks == null) NONE else asks.run { StopWish(minArrivalPercent?.roundToInt(), chargeToPercent?.roundToInt(), leaveAt?.toEpochMilliseconds(), stayMinutes?.roundToInt(), chargeNear, stayCharge) }
+
         private val NONE = StopWish()
     }
 }

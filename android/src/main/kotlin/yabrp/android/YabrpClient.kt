@@ -58,7 +58,7 @@ private const val MIN_GZIP_BYTES = 1_000
 val json = Json { ignoreUnknownKeys = true }
 
 /** The fields of a plan request or a replan that came after version 9, with the [Status.api] that takes them first. */
-private val SINCE = mapOf("avoidSinglePlug" to 10, "month" to 10, "arriveBy" to 11, "leaveOut" to 11, "stayCharge" to 12, "skipped" to 13)
+private val SINCE = mapOf("avoidSinglePlug" to 10, "month" to 10, "arriveBy" to 11, "leaveOut" to 11, "stayCharge" to 12, "skipped" to 13, "allWishes" to 14)
 
 /** An older server refuses a field that it does not know. Without it, it plans as it always did. */
 fun Status.takes(field: String) = (SINCE[field] ?: 0) <= api
@@ -171,7 +171,8 @@ class YabrpClient(
     suspend fun live(planId: String, request: LiveRequest, gzip: Boolean = false): LiveReply = call("plans/$planId/live", json.encodeToString(request), gzip = gzip)
     suspend fun replan(planId: String, request: ReplanRequest, why: PlanWhy): PlanResponse {
         // On the road a refused call costs a plan, so a server that nobody knows yet does not get the field.
-        val sent = if (known()?.takes("skipped") == true) request else request.copy(skipped = emptySet())
+        fun takes(field: String) = known()?.takes(field) == true
+        val sent = request.copy(skipped = if (takes("skipped")) request.skipped else emptySet(), allWishes = request.allWishes && takes("allWishes"))
         return call("plans/$planId/replan?why=${why.name.lowercase()}", json.encodeToString(sent), timeoutMs = 180_000)
     }
 

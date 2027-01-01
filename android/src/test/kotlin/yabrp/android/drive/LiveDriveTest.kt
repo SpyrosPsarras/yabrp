@@ -1079,6 +1079,18 @@ class LiveDriveTest {
     }
 
     @Test
+    fun `a server that forgot the plan hears the wishes for the stops again`() {
+        replan = { 409 to """{"code":"NO_LIVE","message":"older than 24 hours"}""" }
+        val asks = yabrp.shared.plan.StopAsks(minArrivalPercent = 30.0, chargeToPercent = 100.0, stayMinutes = 65.0)
+        val plan = nearPlan().run { copy(plan = plan.copy(stops = plan.stops.mapIndexed { i, it -> if (i == 1) it.copy(wishes = asks) else it })) }
+        demo(plan, DemoKind.NORMAL, 50.0)
+        drive.replan()
+        waitFor { it.plan?.id == "p3" }
+        val stop = json.decodeFromString<PlanRequest>(server.asked.last().body).stops[1]
+        assertEquals(asks.copy(chargeNear = plan.plan.stops[1].asStop().chargeNear), yabrp.shared.plan.StopAsks(stop.minArrivalPercent, stop.chargeToPercent, stop.leaveAt, stop.stayMinutes, stop.chargeNear, stop.stayCharge))
+    }
+
+    @Test
     fun `without a position there is no replan`() {
         drive.start(roadPlan())
         drive.replan()

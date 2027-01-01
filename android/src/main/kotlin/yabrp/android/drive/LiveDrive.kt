@@ -44,7 +44,9 @@ import yabrp.shared.plan.Preferences
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.Stop
+import yabrp.shared.plan.StopAsks
 import yabrp.shared.plan.StopKind
+import yabrp.shared.plan.asking
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -700,6 +702,9 @@ class LiveDrive(
     /** Another way to what the trip has already: a road, a charger instead of the next one, or a wish for the next stop. [near] when the driver has to judge the next turn. */
     fun via(place: Stop, near: Boolean = false) = seek(null, PlanWhy.PLACE, near = near) { it.copy(via = place) }
 
+    /** The next stop with all that the driver wants there now. */
+    fun wish(stop: Stop) = seek(null, PlanWhy.PLACE) { it.copy(via = stop, allWishes = true) }
+
     /** The driver looks for a charger on the spot, so the answer comes without a question. [missing] is the charger that is not there. */
     fun goNow(place: Stop, missing: String? = null) = seek(null, PlanWhy.OTHERS, now = true) { it.copy(via = place, without = it.without + setOfNotNull(missing)) }
 
@@ -1160,13 +1165,16 @@ class LiveDrive(
             val ahead = old.plan.stops.withIndex().filter { (i, stop) -> i != asked.leaveOut && (stop.charger == null || stop.chargesNear) && status.stops.any { it.index == i && it.distanceM > ARRIVED_M } }
             // A wish for a stop that the trip has is no stop more.
             val meant = asked.via?.let { via -> ahead.find { (_, stop) -> stop.chargesNear && stop.charger!!.id == via.chargeNear?.chargerId || stop.name == via.label && distanceM(LatLon(stop.lat, stop.lon), LatLon(via.lat, via.lon)) < SAME_PLACE_M } }
-            val via = asked.via?.let { if (it.stayMinutes != null || it.leaveAt != null) it else it.copy(stayMinutes = meant?.value?.stayMinutes) }
+            val via = asked.via?.let { if (asked.allWishes || it.stayMinutes != null || it.leaveAt != null) it else it.copy(stayMinutes = meant?.value?.stayMinutes) }
             val rest = ahead - setOfNotNull(meant)
             val (preferences, car) = wishes()
             // What the driver just chose is in the new plan too: the place to go to first, and the chargers to leave out.
             val fresh = client().plan(
                 PlanRequest(
-                    listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(via) + rest.map { (_, stop) -> if (stop.chargesNear && stop.charger!!.id !in asked.without + asked.skipped) stop.asStop() else Stop(stop.lat, stop.lon, stop.name, stayMinutes = stop.stayMinutes) }, status.batteryPercent, vehicle,
+                    listOf(Stop(here.lat, here.lon, "Your position")) + listOfNotNull(via) + rest.map { (_, stop) -> 
+                        if (stop.chargesNear && stop.charger!!.id !in asked.without + asked.skipped) stop.asStop().copy(minArrivalPercent = stop.wishes?.minArrivalPercent, chargeToPercent = stop.wishes?.chargeToPercent, leaveAt = stop.wishes?.leaveAt)
+                        else Stop(stop.lat, stop.lon, stop.name).asking(stop.wishes ?: StopAsks(stayMinutes = stop.stayMinutes)).let { one -> if (one.chargeNear?.chargerId in asked.without + asked.skipped) one.copy(chargeNear = null) else one }
+                    }, status.batteryPercent, vehicle,
                     // On the road the forecast counts, never weather to try.
                     preferences = preferences.copy(excludedChargers = preferences.excludedChargers + asked.without, weather = null, month = null), car = car,
                 ),
@@ -1174,7 +1182,7 @@ class LiveDrive(
             )
             if (fresh.plan.stops.none { it.kind == StopKind.CHARGER && it.charger?.id in asked.skipped }) return fresh
             // Only a replan can leave a charger out and still take it when no other plan works.
-            return try { client().replan(fresh.id, asked.copy(leaveOut = null, distanceM = 0.0, profileVersion = 0), why) } catch (_: ServerException) { fresh }
+            return try { client().replan(fresh.id, asked.copy(leaveOut = null, allWishes = false, distanceM = 0.0, profileVersion = 0), why) } catch (_: ServerException) { fresh }
         }
     }
 

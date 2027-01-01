@@ -122,6 +122,7 @@ import yabrp.shared.plan.PlanStop
 import yabrp.shared.plan.StayCharge
 import yabrp.shared.plan.Stop
 import yabrp.shared.plan.StopKind
+import yabrp.shared.plan.asking
 import kotlin.math.roundToInt
 
 @Composable
@@ -941,17 +942,15 @@ private fun stopPage(state: AppState, live: DriveState, model: Model): SheetPage
                 })
                 // The car stands, or a passenger has the phone. Only the next stop, because every later one can still change.
                 if (live.ahead.firstOrNull()?.index == i && i < stops.lastIndex) {
-                    val now = StopWish(chargeNear = charger?.takeIf { own == null }?.let { ChargeNear(it.id, it.plug) })
-                    var wish by remember(stop.name) { mutableStateOf(now) }
+                    // An older server does not say what the stop has. Then the charger of the plan is all that is known.
+                    val knows = state.status?.takes("allWishes") == true
+                    val now = if (knows) StopWish.of(stop.wishes) else StopWish(chargeNear = charger?.takeIf { own == null }?.let { ChargeNear(it.id, it.plug) })
+                    var wish by remember(stop.name, now) { mutableStateOf(now) }
                     StopWishes(wish, own != null, stop, time?.second, state.staying) { change -> wish = wish.change() }
                     if (wish != now) WideButton("Plan the rest with this", main = true, icon = R.drawable.ic_route) {
-                        driving.live.via(
-                            Stop(
-                                stop.lat, stop.lon, stop.name, chargeHere = own != null, minArrivalPercent = wish.arrive?.toDouble(), chargeToPercent = wish.chargeTo?.toDouble(),
-                                leaveAt = wish.leaveAt?.let(kotlin.time.Instant::fromEpochMilliseconds), stayMinutes = wish.stay?.toDouble(),
-                                chargeNear = wish.chargeNear, stayCharge = wish.stayCharge,
-                            ),
-                        )
+                        // That server keeps what nobody names, so the usual choice has to say its name.
+                        val usual = state.staying.usual.takeIf { !knows && state.staying.known && wish.staying(it) == it && now.staying(it) != it }
+                        driving.live.wish(Stop(stop.lat, stop.lon, stop.name, chargeHere = own != null).asking(wish.asks().let { it.copy(stayCharge = it.stayCharge ?: usual) }))
                         model.openNavigation()
                     }
                 }

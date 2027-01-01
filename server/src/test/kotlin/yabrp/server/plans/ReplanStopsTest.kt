@@ -1,6 +1,7 @@
 package yabrp.server.plans
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import yabrp.server.google.ExternalSources
 import yabrp.server.google.Place
 import yabrp.server.google.PlaceSearch
@@ -26,6 +27,8 @@ import yabrp.shared.plan.PlanRequest
 import yabrp.shared.plan.PlanStatus
 import yabrp.shared.plan.StayCharge
 import yabrp.shared.plan.Stop
+import yabrp.shared.plan.StopAsks
+import yabrp.shared.plan.asking
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -292,6 +295,35 @@ class ReplanStopsTest {
         val mall = stop(50.0, "Mall").copy(stayMinutes = 65.0, chargeNear = ChargeNear(walk.id))
         val stop = wish(mall, 50.0, 65.0, minutesThere = 30) { copy(chargeToPercent = 100.0, chargeNear = ChargeNear(walk.id)) }.drop(1).dropLast(1).single()
         assertEquals(mall.copy(stayMinutes = 35.0, chargeToPercent = 100.0), stop)
+    }
+
+    /** What the page of the next stop shows and sends. */
+    @Test
+    fun `the plan says what the user wants at a stop, and a wish can go back to none`() = runBlocking {
+        val mall = stop(50.0, "Mall").copy(stayMinutes = 65.0)
+        fun PlanResponse.mall() = plan.stops.single { it.name == "Mall" }
+        suspend fun go(old: PlanResponse, km: Double, asks: StopAsks?): PlanResponse {
+            val seen = old.mall()
+            val here = at(km)
+            return stays.replan(old.id, ReplanRequest(here.lat, here.lon, 90 - km / 2, distanceM = 1_000.0, via = Stop(seen.lat, seen.lon, seen.name).asking(asks), allWishes = true))!!.also { assertEquals(PlanStatus.OK, it.plan.status, it.plan.reason) }
+        }
+        val made = stays.create(PlanRequest(listOf(stop(0.0, "Home"), mall, stop(230.0, "End")), 90.0, car.id), car)
+        assertEquals(walk.id, made.mall().charger?.id)
+        assertEquals(StopAsks(stayMinutes = 65.0), made.mall().wishes, "the charger is the choice of the planner")
+        val full = go(made, 1.0, made.mall().wishes!!.copy(chargeToPercent = 100.0))
+        assertEquals(StopAsks(stayMinutes = 65.0, chargeToPercent = 100.0), full.mall().wishes)
+        assertEquals(walk.id, full.mall().charger?.id)
+        // A replan that is about something else, and the one after it.
+        val on = at(3.0).let { stays.replan(full.id, ReplanRequest(it.lat, it.lon, 88.5, distanceM = 2_000.0))!! }
+        assertEquals(full.mall().wishes, on.mall().wishes)
+        val none = go(on, 4.0, null)
+        assertEquals(null, none.mall().wishes)
+        assertEquals(listOf("Mall"), stays.trace(none.id)!!.request.stops.drop(1).dropLast(1).map { it.label })
+        assertEquals(null, stays.trace(none.id)!!.request.stops[1].run { stayMinutes ?: chargeToPercent })
+        val always = go(none, 5.0, StopAsks(stayCharge = StayCharge.ALWAYS))
+        assertEquals(StopAsks(stayCharge = StayCharge.ALWAYS), at(6.0).let { stays.replan(always.id, ReplanRequest(it.lat, it.lon, 87.0, distanceM = 1_000.0))!! }.mall().wishes, "not a charger that he never chose")
+        // Nothing in the answer for a stop without a wish.
+        assertTrue("wishes" !in Json { encodeDefaults = true }.encodeToString(none))
     }
 
     /** "Always" without a stay: the charge is the stay, 20 minutes at least. */

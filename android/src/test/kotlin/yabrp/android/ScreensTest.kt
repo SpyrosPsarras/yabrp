@@ -173,11 +173,12 @@ class ScreensTest {
     private var chargers = NEAR_HAMAR
     private var code = 200
     private var cameras = ""
+    private var api = 14
     private var wayRoad: String? = null
     private val server = TinyServer { asked ->
         when {
             code != 200 -> code to """{"code":"UNAUTHORIZED","message":"x"}"""
-            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000,"api":13$cameras}"""
+            "/status" in asked.line -> 200 to """{"version":"0.1","sources":"dev","chargers":2445,"chargerAgeS":9000,"api":$api$cameras}"""
             "/vehicles" in asked.line -> 200 to """[{"id":"vw-e-golf-2019","name":"Volkswagen e-Golf 2019"}]"""
             "/search" in asked.line && "hama" in asked.body -> 200 to """[{"label":"Hamar, Innlandet, Norway","lat":60.79,"lon":11.07}]"""
             "/search" in asked.line && "oslo" in asked.body -> 200 to """[{"label":"Oslo, Norway","lat":59.91,"lon":10.74}]"""
@@ -1267,6 +1268,34 @@ class ScreensTest {
         val asked = Json.decodeFromString<yabrp.shared.api.ReplanRequest>(server.asked.last { "/replan" in it.line }.body).via!!
         assertEquals("Charger A", asked.label)
         assertEquals(80.0, asked.chargeToPercent)
+        app.runOnUiThread { app.activity.driving.end() }
+    }
+
+    /** During a drive. The plan says what the user wanted at the stop, so the page does not look as if yabrp had forgotten it. */
+    @Test
+    fun `the page of the next stop shows its wishes, and As planned takes one back`() {
+        name = "390-dark"
+        val asks = yabrp.shared.plan.StopAsks(chargeToPercent = 100.0, stayMinutes = 65.0)
+        fun trip(asks: yabrp.shared.plan.StopAsks?) = yabrp.android.drive.nearPlan().plan.run { copy(totals = PlanTotals(180_000.0, 120.0, 30.0, 190.0), stops = stops.mapIndexed { i, it -> if (i == 1) it.copy(wishes = asks) else it }) }
+        plan = trip(asks)
+        toPlan(Look.DARK)
+        app.runOnUiThread { app.activity.driving.demo(model.state.value.plan!!, DemoKind.NORMAL, 20) }
+        until { (it.status?.distanceM ?: 0.0) > 3_000 }
+        app.runOnUiThread { app.activity.driving.paused.value = true }
+        button("Keep north at the top").assertExists()
+        app.runOnUiThread { model.openStop(1, app.activity.driving.live.state.value.plan) }
+        text("How long?").performScrollTo()
+        app.onNodeWithText("Plan the rest with this").assertDoesNotExist()
+        val stay = app.onNode(androidx.compose.ui.test.hasText("Stay for") and androidx.compose.ui.test.isSelected())
+        stay.assertExists("the stay counts")
+        app.onNode(androidx.compose.ui.test.hasText("100%") and androidx.compose.ui.test.isSelected()).assertExists("and the target")
+        picture("53-wishes-that-count")
+        app.onAllNodesWithText("As planned")[0].performScrollTo().performClick()
+        text("Plan the rest with this").performScrollTo().performClick()
+        until { server.asked.any { one -> "/replan" in one.line && "allWishes" in one.body } }
+        val asked = Json.decodeFromString<yabrp.shared.api.ReplanRequest>(server.asked.last { "/replan" in it.line && "allWishes" in it.body }.body)
+        assertTrue(asked.allWishes)
+        assertEquals(asks.copy(stayMinutes = null), StopWish(asked.via!!.minArrivalPercent?.toInt(), asked.via!!.chargeToPercent?.toInt(), null, asked.via!!.stayMinutes?.toInt(), asked.via!!.chargeNear, asked.via!!.stayCharge).asks())
         app.runOnUiThread { app.activity.driving.end() }
     }
 
