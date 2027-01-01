@@ -282,7 +282,7 @@ private fun ColumnScope.Content(page: Page, pages: PageStack, state: AppState, m
             if (state.places.isNotEmpty()) {
                 Heading("Places")
                 ListBox(state.places.map { (name, place) ->
-                    { Item(R.drawable.ic_bookmark, name, second = ONLY_HERE.takeIf { _ -> savedKey("places", name) in state.onlyHere } ?: place.label.takeIf { it != name }, end = R.drawable.ic_trash_2, more = "Forget $name" to { model.forgetPlace(name) }) { pages.close(); model.openSearch(state.stops.lastIndex); model.pick(place) } }
+                    { Item(R.drawable.ic_bookmark, name, second = ONLY_HERE.takeIf { _ -> savedKey("places", name) in state.onlyHere } ?: place.label.takeIf { it != name }, end = R.drawable.ic_trash_2, more = "Forget $name" to { model.forgetPlace(name) }) { pages.close(); model.goTo(place) } }
                 })
             }
         }
@@ -383,7 +383,7 @@ private const val ONLY_HERE = "Only on this phone"
 
 /** The way out of an empty page: a trip, which brings drives and things to save. */
 @Composable
-private fun PlanATrip(state: AppState, model: Model, pages: PageStack) = WideButton("Plan a trip", main = true, icon = R.drawable.ic_search) { pages.close(); model.openSearch(state.stops.lastIndex) }
+private fun PlanATrip(state: AppState, model: Model, pages: PageStack) = WideButton("Plan a trip", main = true, icon = R.drawable.ic_search) { pages.close(); model.openNewTrip() }
 
 private const val EXCLUDED = "No plan uses an excluded charger, also not in a replan. Search a place or the name of a charger, or tap Never use this charger on a charger of a plan or of a list. A second tap takes it back."
 

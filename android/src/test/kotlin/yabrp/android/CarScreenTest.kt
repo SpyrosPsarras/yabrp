@@ -101,6 +101,13 @@ class CarScreenTest {
         assertEquals(listOf("Hamar to Dombås", "Home", "Work", "Chargers nearby"), rows.take(4).map { it.replace(Regex("^.* to Dombås"), "Hamar to Dombås") })
         assertEquals("More places and trips", rows.last())
         assertTrue("${rows.size}", rows.size <= 6)
+        // A new trip without a plan: the one before is still the first row, and a tap brings it back.
+        val old = listOf(Place("Oslo", 59.9, 10.7), Place("Dombås", 62.07, 9.12))
+        state(AppState(connected = true, vehicle = golf, stops = listOf(HERE, home), before = OldTrip(old, plan = PlanResponse("p1", good()))))
+        val first = rows(HomeScreen(car, map).onGetTemplate()).first()
+        assertTrue("${first.title}", first.title.toString().endsWith("to Dombås"))
+        first.onClickDelegate!!.sendClick(object : androidx.car.app.OnDoneCallback {})
+        assertEquals(old to "p1", car.model.state.value.run { stops to plan?.id })
     }
 
     @Test

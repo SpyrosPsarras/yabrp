@@ -1070,3 +1070,45 @@ test('empty Saved and Your drives lead to a trip', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Plan a trip' }).click()
   await expect(page.getByLabel('Search a place')).toBeVisible()
 })
+
+test('a trip from the first page has nothing of the trip before, which stays behind a clock', async ({ page }) => {
+  const mall = { label: 'Mall (fake)', lat: 60.8027, lon: 10.8, wish: { stay: 600 } }
+  // The last places of older versions have the wishes of the stop that they once were.
+  await before(page, [{ ...places.oslo, wish: { stay: 200 } }, mall, places.trondheim], { recent: [{ ...places.bergen, wish: { stay: 300 } }, places.oslo] })
+  await page.goto('/')
+  const old = page.locator('[data-key="last trip"]'), where = page.getByRole('button', { name: 'Where to?' })
+  await expect(old).toContainText('via Mall (fake)')
+  await picture(page, 'home-old-trip')
+  await where.click()
+  await page.getByRole('button', { name: 'Close the search' }).click()
+  await old.click()
+  await expect(stopRows(page)).toHaveText(['Oslo (fake)', 'Mall (fake)', 'Trondheim (fake)'])
+  await page.getByRole('button', { name: 'Back', exact: true }).click()
+
+  await where.click()
+  await page.getByRole('button', { name: /Bergen \(fake\)/ }).click()
+  // A browser does not know where the car is, so the trip starts where the last one did. Only the place, without a wish.
+  await expect(stopRows(page)).toHaveText(['Oslo (fake)', 'Bergen (fake)'])
+  expect(await page.evaluate(() => kept.trip.map(place => place.wish))).toEqual([undefined, undefined])
+  await picture(page, 'new-trip')
+  await page.getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(old).toContainText('Oslo (fake) to Bergen (fake)')
+  const earlier = page.locator('[data-key="trip before"]')
+  await expect(earlier).toContainText('via Mall (fake)')
+  await picture(page, 'home-both')
+  // It is there after a reload too, with its night.
+  await page.reload()
+  await earlier.click()
+  await expect(stopRows(page)).toHaveText(['Oslo (fake)', 'Mall (fake)', 'Trondheim (fake)'])
+  const asked = page.waitForRequest(request => request.url().endsWith('/api/v1/plans') && request.method() === 'POST')
+  await planButton(page).click()
+  expect((await asked).postDataJSON().stops[1].stayMinutes).toBe(600)
+})
+
+test('a trip to the place where the last one started asks for a start', async ({ page }) => {
+  await before(page, [places.oslo, places.trondheim], { recent: [places.oslo] })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Where to?' }).click()
+  await page.getByRole('button', { name: /Oslo \(fake\)/ }).click()
+  await expect(stopRows(page)).toHaveText(['Choose a start', 'Oslo (fake)'])
+})
