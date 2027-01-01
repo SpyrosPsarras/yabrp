@@ -499,6 +499,11 @@ class Model(
     private fun start(): AppState {
         val server = store["server"] ?: return AppState()
         val vehicle = read<VehicleSummary>("vehicle")
+        // A new trip without a plan is gone now, and the one before is this one again.
+        if (store["plan"] == null) {
+            store["plan"] = store[BEFORE]
+            store[BEFORE] = null
+        }
         val saved = read<SavedPlan>("plan")
         // The route line and shared positions come from Google, and may stay for 30 days (design P58).
         if (saved != null && now() - saved.atMs > KEEP_MS) store["plan"] = null
@@ -511,7 +516,6 @@ class Model(
         )
         val before = read<SavedPlan>(BEFORE)?.takeIf { now() - it.atMs <= KEEP_MS }
         if (before == null) store[BEFORE] = null
-        // A new trip without a plan is gone now, and the one before is this one again.
         val old = before?.takeIf { it.response.id != plan?.id }?.let { state.withPlan(it.response, it.places).run { copy(planStart = it.startMs, planned = trip) }.asOld }
         return (if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }).copy(before = old)
     }
@@ -733,16 +737,20 @@ class Model(
 
     /**
      * Every new trip begins here, with nothing of the one before: no stops, times, weather to try, speed limit or plan. That one stays on
-     * the first screen. A trip that only was chosen, without stops and never planned, does not push a better one out.
+     * the first screen. A trip that only was chosen, without stops and never planned, does not push a better one out, and neither does one
+     * whose plan failed. The same places again keep their plan until the new one is there.
      */
     private fun begin(stops: List<Place?>) {
         val now = state.value
-        val old = now.asOld?.takeIf { it.stops != stops && (it.plan != null || it.stops.size > 2 || now.before == null) }
+        val same = now.stops == stops
+        val old = now.asOld?.takeIf { !same && (it.plan?.plan?.status == PlanStatus.OK || it.plan == null && it.stops.size > 2 || now.before == null) }
         if (old != null) store[BEFORE] = if (old.plan != null) store["plan"] else null
+        // Else it would be there twice after a new start, and this one old: a new plan of a drive goes to the one before.
+        if (!same) store["plan"] = null
         set {
             copy(
                 screen = Screen.FORM, begins = false, before = old ?: before, stops = stops, leaveAt = null, tripArrival = null, tripWeather = null, tripSpeed = null,
-                plan = null, planned = null, shown = 0, chosenStop = 0, error = null, notice = null,
+                plan = plan.takeIf { same }, planned = planned.takeIf { same }, shown = 0, chosenStop = 0, error = null, notice = null,
             )
         }
     }
@@ -880,6 +888,7 @@ class Model(
 
     /** [early]: for the car, which shows the road and a first charger before the plan is there. */
     fun planTrip(stops: List<Place?>, early: Boolean = false) {
+        cancel()
         begin(stops)
         stops.firstOrNull { it?.lost == true }?.let { lost ->
             return set { copy(error = "yabrp had to forget the position of ${lost.label}, because one from Google may stay for 29 days only. Search for it again.") }
@@ -1189,7 +1198,7 @@ class Model(
 
     fun openSpot(lat: Double, lon: Double) {
         val place = Place("%.4f %.4f".format(java.util.Locale.ROOT, lat, lon), lat, lon)
-        set { copy(screen = Screen.SPOT, spot = place, spotFrom = if (screen == Screen.SPOT) spotFrom else screen, begins = screen == Screen.HOME || screen == Screen.SPOT && begins, error = null) }
+        set { copy(screen = Screen.SPOT, spot = place, spotFrom = if (screen == Screen.SPOT) spotFrom else screen, begins = screen == Screen.HOME || begins && (screen == Screen.SPOT || screen == Screen.CHARGERS), error = null) }
         scope.launch {
             // Without a name the position stays.
             val name = runCatching { client().at(Position(lat, lon)) }.getOrNull()?.label ?: return@launch
@@ -1342,7 +1351,11 @@ class Model(
     }
 
     /** Lost positions are looked up when the server answers. Until then the trip has a gap, and Plan asks for the place. */
-    fun openTrip(trip: SavedTrip) = begin(trip.stops)
+    fun openTrip(trip: SavedTrip) {
+        // A plan on its way would land on this trip.
+        cancel()
+        begin(trip.stops)
+    }
 
     fun loadNetworks() {
         if (state.value.known.isEmpty()) scope.launch { runCatching { client().networks() }.onSuccess { set { copy(known = it) } } }
@@ -1416,6 +1429,7 @@ class Model(
         }
         if (hasTrip(text)) {
             val trip = readTrip(text) ?: return set { copy(screen = Screen.FORM, error = "This link has no whole trip in it. Ask for a new one.") }
+            cancel()
             begin(trip.stops.mapIndexed { i, stop -> stop.place(inside = i in 1 until trip.stops.lastIndex, now()) })
             return set { copy(notice = "A trip from a link. Check the battery, then tap Plan.", battery = trip.battery ?: battery, batteryTyped = trip.battery != null || batteryTyped, leaveAt = trip.leaveAt) }
         }

@@ -46,9 +46,6 @@ internal class Glide {
     /** The newest position says that the car stands. */
     val stands get() = seen?.speed == 0.0
 
-    /** Where the car stopped, as GPS said it. Null while it moves. */
-    private var stoppedAt: LatLon? = null
-
     /** Nothing moves: no frame is needed until the next position. */
     var still = true
         private set
@@ -71,11 +68,6 @@ internal class Glide {
         // Only braking counts. A guess that the car goes on faster would run ahead of it.
         val brake = if (fix.speedMps != null && before != null && seconds != null && seconds in 0.3..6.0) ((speed - before.speed) / seconds).coerceIn(-5.0, 0.0).takeIf { it < -0.3 } ?: 0.0 else 0.0
         val here = shown
-        // A car that stands beside the road, at a charger for one, far from the arrow on the road: once the arrow has come to rest, a new
-        // position near where the car stopped changes nothing. Else the arrow would creep by a fraction of a pixel with each one.
-        val stopped = stoppedAt?.takeIf { speed < STANDS_MPS && distanceM(it, place) < WANDER_M }
-        stoppedAt = if (speed < STANDS_MPS) stopped ?: place else null
-        if (stopped != null && still && here != null && before != null) return
         // A car that stands: GPS wanders around it by some metres, and the arrow stays as it is.
         val stands = speed < STANDS_MPS && here != null && distanceM(here, place) < WANDER_M
         // Nothing moves that slowly, and GPS hardly knows the direction then.
@@ -127,7 +119,6 @@ internal class Glide {
     }
 
     fun clear() {
-        stoppedAt = null
         wayFrom = null
         way = null
         wrong = 0

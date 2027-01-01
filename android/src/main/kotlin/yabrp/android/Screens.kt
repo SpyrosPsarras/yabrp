@@ -212,7 +212,8 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     val page = when (state.screen) {
         Screen.FORM -> tripPage(state, model, pages)
         Screen.SEARCH -> searchPage(state, model) { place ->
-            if (!live.running || state.searchFrom != Screen.NAVIGATION) return@searchPage false
+            // A search from another app begins a trip of its own, also over the page of the drive.
+            if (!live.running || state.searchFrom != Screen.NAVIGATION || state.begins) return@searchPage false
             app.driving.live.goTo(Stop(place.lat ?: return@searchPage false, place.lon ?: return@searchPage false, place.label))
             model.openNavigation()
             true

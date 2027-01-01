@@ -1178,6 +1178,20 @@ class ScreensTest {
     }
 
     @Test
+    fun `a search from another app during a drive begins a trip, and nothing goes into the drive`() {
+        name = "add-stop"
+        parkedDrive()
+        val drive = app.activity.driving.live.state.value.plan
+        app.runOnUiThread { model.ask("hamar") }
+        tap("Hamar")
+        app.waitForIdle()
+        assertEquals(listOf("Current position", "Hamar"), model.state.value.stops.map { it?.label })
+        assertEquals(Screen.FORM, model.state.value.screen)
+        assertEquals("no question for the drive", 0, server.asked.count { "/replan" in it.line })
+        app.activity.driving.live.state.value.let { assertTrue(it.plan === drive && !it.seeking && it.offer == null) }
+    }
+
+    @Test
     fun `an answer moves no row, because it comes below the places of the user`() {
         name = "add-stop"
         parkedDrive()

@@ -102,7 +102,11 @@ class HomeScreen(carContext: CarContext, private val map: CarMap) : Screen(carCo
         // A new trip that got no plan leaves the one before in reach.
         val plan = (state.plan ?: state.before?.plan)?.plan
         if (plan != null && plan.stops.isNotEmpty()) add(
-            CarRow(title(plan) ?: "Your plan", problem(plan)?.first ?: plan.totals?.let { "Planned: ${duration(it.totalMinutes)}, ${kilometres(it.distanceM)}" }, R.drawable.ic_route) { if (state.plan == null) model.openBefore(); screenManager.push(PlanScreen(carContext, map)) },
+            CarRow(title(plan) ?: "Your plan", problem(plan)?.first ?: plan.totals?.let { "Planned: ${duration(it.totalMinutes)}, ${kilometres(it.distanceM)}" }, R.drawable.ic_route) {
+                // First the page: the car opens one by itself for a new plan while the first screen is on top.
+                screenManager.push(PlanScreen(carContext, map))
+                if (state.plan == null) model.openBefore()
+            },
         )
         for ((name, icon) in listOf("Home" to R.drawable.ic_house, "Work" to R.drawable.ic_briefcase)) state.places[name]?.let { place -> add(go(place, name, icon)) }
         add(CarRow("Chargers nearby", "The closest fast chargers", R.drawable.ic_zap) { screenManager.push(ChargersScreen(carContext, map)) })
