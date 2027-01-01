@@ -364,7 +364,7 @@ fun chargersPage(state: AppState, model: Model, take: (FoundCharger) -> Unit): S
         body = {
             val found = finder.shown.orEmpty()
             found.take(MOST_ROWS).forEach {
-                val label = if (finder.replaces != null) "Use ${it.charger.name} instead" else "Add ${it.charger.name}"
+                val label = if (finder.replaces != null) "Use ${it.charger.name} instead" else if (state.begins) "Go to ${it.charger.name}" else "Add ${it.charger.name}"
                 val chosen = it.charger.id == finder.chosen
                 ChargerCard(it, finder.line.size == 1, label.takeUnless { _ -> finder.excluding }, it.charger.id in state.excluded, { model.toggleExclude(it.charger) }, chosen, { model.chooseFound(it.charger.id.takeUnless { _ -> chosen }) }) { take(it) }
             }
@@ -416,8 +416,10 @@ fun spotPage(state: AppState, model: Model): SheetPage {
         head = { TopRow(spot.label.substringBefore(','), null, { RoundButton(R.drawable.ic_close, "Close this place") { model.back() } }) },
         summary = {
             spot.label.substringAfter(", ", "").takeIf { it.isNotEmpty() }?.let { Text(it, color = LocalColours.current.muted, style = Type.text) }
-            if (state.stops.last() != null) WideButton("Add to the trip", main = true, icon = R.drawable.ic_add) { model.useSpot(asStop = true) }
-            WideButton("Go here", main = state.stops.last() == null, icon = R.drawable.ic_navigate) { model.useSpot(asStop = false) }
+            // On the first screen no trip is in sight, so nothing goes into one.
+            val adds = state.stops.last() != null && !state.begins
+            if (adds) WideButton("Add to the trip", main = true, icon = R.drawable.ic_add) { model.useSpot(asStop = true) }
+            WideButton("Go here", main = !adds, icon = R.drawable.ic_navigate) { model.useSpot(asStop = false) }
             WideButton("Chargers nearby", icon = R.drawable.ic_zap) { model.openNear(spot) }
             Heading("Save as")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

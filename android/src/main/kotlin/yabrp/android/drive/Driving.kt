@@ -317,7 +317,6 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
 
     /** The plan that the running drive follows. The plan page can show another trip meanwhile, and the drive leaves that one alone. */
     private var driven: PlanResponse? = null
-    private val onPlanPage get() = driven != null && app.model.state.value.plan?.id == driven?.id
 
     /** The yabrp screens that somebody can see now, on the phone and in the car. */
     private var visible = 0
@@ -708,13 +707,13 @@ class Driving(private val app: App, private val scope: CoroutineScope) {
         camera.value = null
         place.value = null
         elsewhere.value = null
-        beforeDemo?.takeIf { onPlanPage }?.let(app.model::replace)
+        beforeDemo?.let { plan -> driven?.let { app.model.replace(plan, it.id) } }
         beforeDemo = null
         driven = null
     }
 
     private fun newPlan(response: PlanResponse) {
-        if (onPlanPage) app.model.replace(response)
+        driven?.let { app.model.replace(response, it.id) }
         driven = response
         guide(response)
         if (Guidance.state.value.running) Guidance.start(app, response, activity = null)
