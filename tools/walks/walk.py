@@ -2971,8 +2971,11 @@ def job_maps(w):
         time.sleep(3)
         # Without the charge the battery is low: a driver who goes on answers Ignore, then sends the new stops.
         asked, sent, end = [], False, time.time() + 60
+        # F15: on odd run numbers the tap follows a dump at once, in one shell, to meet a question that opens just then.
+        quick = int(os.environ.get("GITHUB_RUN_NUMBER", "0")) % 2 == 1
         while time.time() < end and not sent:
             screen = dump()
+            seen_at = uptime()
             q = question(screen)
             if q:
                 asked.append(q)
@@ -2980,20 +2983,24 @@ def job_maps(w):
             if screen.has("New stops") and screen.find("Send", exact=True):
                 node = screen.find("Send", exact=True)
                 mark = uptime()
-                tap_xy(*node.centre)
+                x, y = node.centre
+                if quick:
+                    sh("sh", "-c", f"'uiautomator dump /sdcard/q.xml >/dev/null 2>&1; input tap {x} {y}'")
+                else:
+                    tap_xy(x, y)
                 trace("send-tapped", screen)
                 got = maps.got(10)
+                # The finger, the question, the card and Send from 2 s before the tap (F15), from the log of a debug build.
+                around = [l.split("yabrpArrow", 1)[1] for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines()
+                          if re.search(r"yabrpArrow: (finger|question|card|maps|sheet \d+ stand)", l) and mark - 2000 <= int(re.search(r": \w+ (\d+)", l)[1]) <= mark + 12000]
+                with open(os.path.join(w.out, "send-log.txt"), "a") as f:
+                    f.write(f"{'quick tap' if quick else 'tap'} asked at {mark}, the dump before it read by {seen_at}, link: {'yes' if got else 'no'}\n" + "\n".join(around) + "\n\n")
                 if got:
                     sent = True
                     break
                 # The tap did nothing: keep what the screen showed, and look again as a person would.
                 after = dump()
                 trace("send-did-nothing", after)
-                # The finger and the question around the tap (F15), from the log of a debug build.
-                around = [l.split("yabrpArrow", 1)[1] for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines()
-                          if re.search(r"yabrpArrow: (finger|question|sheet \d+ stand)", l) and int(re.search(r": \w+ (\d+)", l)[1]) >= mark - 5000]
-                with open(os.path.join(w.out, "send-did-nothing.txt"), "a") as f:
-                    f.write(f"tap at {mark}\n" + "\n".join(around) + "\n")
                 asked.append(f"Send at {node.bounds} gave no link, then the screen had: {', '.join(t[:30] for t in after.all_words()[:12])}")
             time.sleep(2)
         if not sent:
