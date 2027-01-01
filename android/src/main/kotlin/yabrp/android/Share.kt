@@ -73,8 +73,16 @@ fun stopsText(count: Int, most: Int) = if (count > most) "First $most of $count 
 /** The stops that are left. A charger stays until its charge is known or the driver goes on, because a red light can be near it too. */
 val DriveState.stopsLeft: List<PlanStop> get() = plan?.plan?.stops.orEmpty().let { stops -> ahead.filter { status?.visits?.get(it.index) != StopVisit.CHARGED }.mapNotNull { stops.getOrNull(it.index) } }
 
-/** What goes to Google Maps. Before the first position nothing is behind the car yet, so it is the whole plan. */
-val DriveState.stopsToGo: List<PlanStop> get() = if (status == null) plan?.plan?.stops.orEmpty().drop(1) else stopsLeft
+/** What goes to Google Maps. Before the first position nothing is behind the car yet, so it is the whole plan. Off the road the tracker has no arrivals, and then it is what the plan has after the place where the car left it. */
+val DriveState.stopsToGo: List<PlanStop> get() {
+    val stops = plan?.plan?.stops.orEmpty()
+    val now = status ?: return stops.drop(1)
+    if (!now.offRoute) return stopsLeft
+    val metres = stops.runningFold(0.0) { passed, stop -> passed + stop.distanceM }.drop(1)
+    val done = now.visits.filterValues { it == StopVisit.CHARGED || it == StopVisit.SKIPPED }.keys.maxOrNull() ?: 0
+    // A charge stop stays open when the car has driven past it without a charge.
+    return stops.filterIndexed { i, _ -> i > maxOf(passed, done) && (metres[i] >= now.distanceM || i >= (now.chargeStop ?: Int.MAX_VALUE)) }
+}
 
 /** Google Maps leads to other stops than yabrp counts with: the plan changed, or the last one that Google took is reached. */
 fun DriveState.leavesMaps(handed: List<LatLon>): Boolean {
