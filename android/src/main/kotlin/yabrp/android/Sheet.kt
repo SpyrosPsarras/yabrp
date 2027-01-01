@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +64,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
+import yabrp.android.drive.DriveState
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -92,17 +94,65 @@ private const val SETTLE_MS = 500L
 /** Takes every touch before the page sees it. */
 private val NO_TAPS = Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } } }
 
+/** Half a second, by the frames, so a test moves it with its clock. */
+private suspend fun settle() {
+    val start = withFrameMillis { it }
+    do { val now = withFrameMillis { it } } while (now - start < SETTLE_MS)
+}
+
 /** Whether the page takes taps yet. Under a key of the page, so each new page starts again. */
 @Composable
 private fun takesTaps(page: SheetPage): Boolean {
     var ready by remember { mutableStateOf(!page.byItself) }
-    // By the frames, so a test moves it with its clock.
     if (!ready) LaunchedEffect(Unit) {
-        val start = withFrameMillis { it }
-        do { val now = withFrameMillis { it } } while (now - start < SETTLE_MS)
+        settle()
         ready = true
     }
     return ready
+}
+
+/** Whether a finger is on the screen or has just left it. [watch] goes on the whole screen and takes nothing away. */
+class Finger {
+    var down by mutableStateOf(false)
+        private set
+
+    /** Set at once when a finger leaves, so that no frame comes between. */
+    var settling by mutableStateOf(false)
+        private set
+    var ups by mutableIntStateOf(0)
+        private set
+    val watch = Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val now = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
+                if (now == down) continue
+                if (!now) {
+                    settling = true
+                    ups++
+                }
+                down = now
+            }
+        }
+    }
+
+    fun settled() { settling = false }
+}
+
+/**
+ * A question opens only when no finger is on the screen, and half a second after the last one, so that a tap goes where the driver
+ * aimed (F15). One that is open stays. The voice and the notification do not wait for it.
+ */
+@Composable
+fun DriveState.afterFinger(finger: Finger): DriveState {
+    LaunchedEffect(finger.ups) {
+        if (!finger.settling) return@LaunchedEffect
+        settle()
+        finger.settled()
+    }
+    var open by remember { mutableStateOf(false) }
+    val shows = asks && (open || !finger.down && !finger.settling)
+    SideEffect { open = shows }
+    return if (asks && !shows) copy(notice = null, offer = null) else this
 }
 
 private val EDGE = 16.dp

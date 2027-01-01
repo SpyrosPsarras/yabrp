@@ -132,7 +132,9 @@ fun YabrpApp(model: Model) {
     // The one place that chooses the screen. While the car moves it is the drive, whatever else asked to be shown.
     val state = if (locked) asked.copy(screen = Screen.NAVIGATION) else asked
     val drive by Guidance.state.collectAsState()
-    val live by LocalContext.current.driving.live.state.collectAsState()
+    val raw by LocalContext.current.driving.live.state.collectAsState()
+    val finger = remember { Finger() }
+    val live = raw.afterFinger(finger)
     val dark = when (state.look) { Look.DARK -> true; Look.LIGHT -> false; Look.DEVICE -> isSystemInDarkTheme(); Look.HOUR -> nightNow(state) }
     val activity = LocalActivity.current as ComponentActivity
     val pages = rememberSaveable(saver = PAGES) { PageStack() }
@@ -168,7 +170,7 @@ fun YabrpApp(model: Model) {
         }
         // The question about the battery comes first, whatever is open.
         LaunchedEffect(live.running && live.notice != null && live.low != null) { if (live.running && live.notice != null && live.low != null) { pages.close(); model.openNavigation() } }
-        Column(Modifier.fillMaxSize().background(LocalColours.current.panel)) {
+        Column(Modifier.fillMaxSize().background(LocalColours.current.panel).then(finger.watch)) {
             if (strip) DriveStrip(live) { pages.close(); model.openNavigation() }
             Box(Modifier.weight(1f).then(if (strip) Modifier.consumeWindowInsets(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)) else Modifier)) {
                 when (state.screen) {

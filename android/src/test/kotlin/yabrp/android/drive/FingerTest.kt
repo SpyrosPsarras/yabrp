@@ -1,0 +1,134 @@
+package yabrp.android.drive
+
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import yabrp.android.MainActivity
+import yabrp.android.SketchMap
+import yabrp.shared.api.LiveStatus
+import yabrp.shared.api.Notice
+import yabrp.shared.api.NoticeKind
+import yabrp.shared.api.StopForecast
+import yabrp.shared.plan.Correction
+
+/** F15: Google Maps leads with old stops, the driver taps Send, and the low battery question comes while the finger is on it. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], application = DriveApp::class, qualifiers = "w411dp-h914dp-xhdpi")
+class FingerTest {
+    @get:Rule(order = 0) val sketch = SketchMap()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
+    private val app = RuntimeEnvironment.getApplication() as DriveApp
+    private val live get() = app.driving.live.state as MutableStateFlow<DriveState>
+    private val plan = roadPlan()
+
+    @After
+    fun end() {
+        compose.runOnUiThread { app.driving.end() }
+        wait(1.0)
+    }
+
+    private fun frames() {
+        wait(0.1)
+        compose.waitForIdle()
+    }
+
+    /** Far before the charger, with Google Maps leading to stops that changed. */
+    private fun newStops() {
+        val stops = plan.plan.stops
+        val status = LiveStatus(
+            utc = 1_000.0, batteryPercent = 50.0, batteryLive = false, batteryAgeS = null, expectedPercent = 50.0, distanceM = 50_000.0, offRoute = false,
+            correction = Correction(), stops = listOf(StopForecast(1, stops[1].kind, stops[1].name, 50_000.0, 27.0, 27.0, 10.0, 27.0), StopForecast(2, stops[2].kind, "End", 130_000.0, 40.0, 40.0, 10.0, 40.0)),
+            why = null, notices = emptyList(), replan = false, chargeStop = 1,
+        )
+        compose.runOnUiThread {
+            app.model.setLocation(true)
+            live.value = DriveState(plan, demo = true, status = status, position = at(50.0), speedKmh = 80.0, headingDeg = 0.0)
+            app.driving.yielded.value = true
+            app.driving.handed.value = emptyList()
+            app.model.openNavigation()
+        }
+        wait(1.0)
+        compose.waitForIdle()
+        compose.onNodeWithText("New stops").assertExists()
+    }
+
+    private fun question() = compose.runOnUiThread {
+        val notice = Notice(NoticeKind.LOW_ARRIVAL, 1_000.0, 1, 5.0, 27.0, 10.0, text = "Arrive Charger A at 5%, below your 10%. Replan?")
+        live.value = live.value.run { copy(notice = notice, status = status!!.copy(notices = listOf(notice))) }
+    }
+
+    private fun asked() = compose.onAllNodesWithText("Ignore").fetchSemanticsNodes().isNotEmpty()
+
+    @Test
+    fun `a tap on Send is carried out when the question comes while the finger is down`() {
+        newStops()
+        val send = compose.onNodeWithText("Send").fetchSemanticsNode().boundsInRoot.center
+        compose.onRoot().performTouchInput { down(send) }
+        question()
+        frames()
+        assertTrue("no question under the finger", !asked())
+        compose.onNodeWithText("Send").assertExists()
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        val opened = shadowOf(app).nextStartedActivity
+        assertTrue("Google Maps got the stops: ${opened?.dataString}", opened?.dataString.orEmpty().startsWith("https://www.google.com/maps/dir/"))
+        // After the finger, the question comes within half a second.
+        frames()
+        assertTrue(asked())
+    }
+
+    @Test
+    fun `a question that is open stays when a finger comes down`() {
+        newStops()
+        question()
+        frames()
+        assertTrue(asked())
+        compose.onRoot().performTouchInput { down(center) }
+        compose.runOnUiThread { live.value = live.value.copy(speedKmh = 70.0) }
+        frames()
+        assertTrue(asked())
+        compose.onRoot().performTouchInput { up() }
+    }
+
+    @Test
+    fun `a question waits half a second after a tap, and not longer`() {
+        newStops()
+        // A tap on the map, where nothing changes.
+        val map = compose.onRoot().fetchSemanticsNode().boundsInRoot.run { androidx.compose.ui.geometry.Offset(center.x, height * 0.3f) }
+        compose.mainClock.autoAdvance = false
+        compose.onRoot().performTouchInput { down(map); up() }
+        question()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        repeat(5) { compose.mainClock.advanceTimeByFrame() }
+        assertTrue("not just after the tap", !asked())
+        compose.mainClock.advanceTimeBy(600)
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        compose.mainClock.advanceTimeByFrame()
+        assertTrue("half a second later", asked())
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun `without a finger the question opens at once`() {
+        newStops()
+        question()
+        compose.waitForIdle()
+        assertEquals(true, asked())
+    }
+}
