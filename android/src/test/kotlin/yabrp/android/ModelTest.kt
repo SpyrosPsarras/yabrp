@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -894,6 +895,188 @@ class ModelTest {
         model.openSearch(1)
         model.back()
         assertEquals("the trip has a destination", Screen.FORM, model.state.value.screen)
+    }
+
+    /** A planned trip with a night on the way, a time to arrive, a month and a speed of its own. */
+    private fun oldTrip(): Model {
+        status = """{"version":"11","sources":"dev","chargers":10,"api":12}"""
+        val model = connected()
+        model.planTrip(listOf(Place("Oslo", 59.91, 10.75), Place("Hamar", 60.79, 11.07, wish = StopWish(stay = 600)), Place("Trondheim", 63.43, 10.4)))
+        model.waitFor()
+        model.setArriveBy(clock + 86_400_000)
+        model.tripWeather(null, 12)
+        model.tripSpeed(90)
+        model.waitFor()
+        assertNotNull(model.state.value.arriveBy)
+        return model
+    }
+
+    private fun Model.isNew(what: String, vararg places: String) = state.value.run {
+        assertEquals(what, places.toList(), stops.map { it?.label })
+        assertEquals("$what: nothing of the old trip", listOf(null, null, null, null, null, 0), listOf(leaveAt, tripArrival, tripWeather, tripSpeed, plan, shown))
+        assertEquals("$what: the old one is there", listOf("Oslo", "Hamar", "Trondheim"), before!!.stops.map { it!!.label })
+    }
+
+    @Test
+    fun `every way that begins a trip leaves the old one behind, whole`() {
+        val church = Place("Church", 63.43, 10.4)
+        val ways = mapOf<String, Pair<List<String>, Model.() -> Unit>>(
+            "a saved place" to (listOf("Current position", "Church") to { goTo(church) }),
+            "a saved trip" to (listOf("Bergen", "Church") to { openTrip(SavedTrip("x", listOf(Place("Bergen", 60.39, 5.32), church))) }),
+            "a place shared from Google Maps" to (listOf("Current position", "Nidaros Cathedral") to { share("https://www.google.com/maps/place/Nidaros+Cathedral/data=!3d63.4269!4d10.3969") }),
+            "a trip link" to (listOf("Bergen", "Church") to { share(TripLink(listOf(LinkStop("Bergen", 60.39, 5.32), LinkStop("Church", 63.43, 10.4))).address(server.url)) }),
+            "a tap on the map of the first screen" to (listOf("Current position", "60.0000 10.0000") to { while (state.value.screen != Screen.HOME) back(); openSpot(60.0, 10.0); useSpot(asStop = false) }),
+            "a search from another app" to (listOf("Current position", "Trondheim") to { ask("trondheim"); pick(waitFor { it.results != null && it.busy == null }.results!!.single()) }),
+        )
+        for ((name, way) in ways) {
+            val model = oldTrip()
+            model.(way.second)()
+            model.waitFor()
+            model.isNew(name, *way.first.toTypedArray())
+        }
+    }
+
+    @Test
+    fun `the car plans a new trip, and the old one comes back with its plan, its night and its times`() {
+        val model = oldTrip()
+        val old = model.state.value
+        plan = plan.copy(reason = "another")
+        model.planTo(Place("Church", 63.43, 10.4))
+        model.waitFor()
+        assertEquals(listOf(null, null, null), model.state.value.run { listOf(leaveAt, tripArrival, tripWeather) })
+        assertNull(request().preferences.month)
+        assertEquals(1, request().stops.size - 1)
+        model.openBefore()
+        assertEquals(listOf(old.stops, old.tripArrival, old.tripWeather, old.tripSpeed, old.plan), model.state.value.run { listOf(stops, tripArrival, tripWeather, tripSpeed, plan) })
+        assertEquals(Screen.PLAN, model.state.value.screen)
+        assertEquals("Church", model.state.value.before!!.stops.last()!!.label)
+    }
+
+    @Test
+    fun `both trips are there after a new start, and one that was never planned does not push out a planned one`() {
+        val model = oldTrip()
+        answers += Json.encodeToString(PlanResponse("p2", plan))
+        model.planTo(Place("Church", 63.43, 10.4))
+        model.waitFor()
+        val again = model()
+        assertEquals("p2" to "p1", again.state.value.run { plan!!.id to before!!.plan!!.id })
+        assertEquals(listOf("Oslo", "Hamar", "Trondheim"), again.state.value.before!!.stops.map { it!!.label })
+        again.goTo(Place("Harbour", 63.44, 10.41))
+        again.goTo(Place("Museum", 63.45, 10.42))
+        assertEquals("the harbour was only a tap", "Church", again.state.value.before!!.stops.last()!!.label)
+        // Nothing of it was planned, so after a new start the newest plan counts, and it is not there twice.
+        assertEquals("p2" to null, model().state.value.run { plan!!.id to before })
+        clock += 30 * 86_400_000L
+        model()
+        assertEquals("nothing of Google stays longer than 29 days", listOf(null, null), listOf(saved["plan"], saved["plan before"]))
+    }
+
+    @Test
+    fun `a new plan of the running drive goes to its own trip, also when the driver looks at another one`() {
+        val model = oldTrip()
+        val drive = model.state.value.plan!!
+        model.goTo(Place("Church", 63.43, 10.4))
+        val mine = model.state.value
+        model.replace(drive.copy(id = "replanned"), drive.id)
+        assertEquals(mine.copy(before = null), model.state.value.copy(before = null))
+        assertEquals("replanned", model.state.value.before!!.plan!!.id)
+        model.openBefore()
+        assertEquals("replanned", model.state.value.plan!!.id)
+        model.replace(drive, drive.id)
+        assertEquals("not one that is gone", "replanned", model.state.value.plan!!.id)
+    }
+
+    private val church = Place("Church", 63.43, 10.4)
+
+    @Test
+    fun `the same destination again keeps its plan until a new one is there, also without a network`() {
+        val model = connected()
+        model.planTo(church)
+        model.waitFor()
+        model.goTo(church)
+        assertEquals("p1", model.state.value.plan?.id)
+        assertFalse("and it is still the plan of this trip", model.state.value.changed)
+        server.close()
+        model.planTo(church, early = true)
+        main.until({ model.state.value.busy == null }) { model.state.value.error }
+        assertNotNull(model.state.value.error)
+        assertEquals("p1", model.state.value.plan?.id)
+        assertEquals("p1", model().state.value.plan?.id)
+    }
+
+    @Test
+    fun `the app ends during a drive while another trip was only chosen, and the newest plan of the drive is there once`() {
+        val model = oldTrip()
+        val drive = model.state.value.plan!!
+        model.goTo(church)
+        model.replace(drive.copy(id = "replanned"), drive.id)
+        val again = model().state.value
+        assertEquals("replanned" to null, again.plan?.id to again.before)
+        assertEquals(listOf("Oslo", "Hamar", "Trondheim"), again.stops.map { it?.label })
+        assertEquals("and after one more start", "replanned", model().state.value.plan?.id)
+    }
+
+    @Test
+    fun `a long press in the chargers near a new trip is for the new trip`() {
+        val model = oldTrip()
+        while (model.state.value.screen != Screen.HOME) model.back()
+        model.openSpot(60.0, 10.0)
+        model.openNear(model.state.value.spot!!)
+        model.waitFor()
+        model.openSpot(60.1, 10.1)
+        model.waitFor()
+        model.useSpot(asStop = false)
+        model.isNew("a long press in the list", "Current position", model.state.value.stops.last()!!.label)
+    }
+
+    @Test
+    fun `a trip whose plan failed does not push out a good one`() {
+        val model = oldTrip()
+        answers += Json.encodeToString(PlanResponse("bad", plan.copy(status = PlanStatus.INVALID)))
+        model.planTo(church)
+        model.waitFor()
+        assertEquals("bad" to "p1", model.state.value.run { plan?.id to before?.plan?.id })
+        model.goTo(Place("Museum", 63.45, 10.42))
+        assertEquals("p1", model.state.value.before?.plan?.id)
+        assertEquals("p1", model().state.value.plan?.id)
+    }
+
+    @Test
+    fun `a plan on its way does not land on a trip that was opened meanwhile`() {
+        val bergen = Place("Bergen", 60.39, 5.32)
+        val voss = Place("Voss", 60.63, 6.42)
+        val opens = mapOf<String, Model.() -> Unit>(
+            "a saved trip" to { openTrip(SavedTrip("x", listOf(bergen, voss))) },
+            "a trip link" to { share(TripLink(listOf(LinkStop("Bergen", 60.39, 5.32), LinkStop("Voss", 60.63, 6.42))).address(server.url)) },
+            "a trip with a lost place, in the car" to { planTrip(listOf(bergen, Place("Voss", googleMs = 0))) },
+        )
+        for ((name, open) in opens) {
+            val model = connected()
+            gate = CountDownLatch(1)
+            model.planTo(church)
+            model.open()
+            assertNull(name, model.state.value.busy)
+            gate.countDown()
+            model.waitFor()
+            assertEquals(name, listOf("Bergen", "Voss"), model.state.value.stops.map { it?.label })
+            assertNull(name, model.state.value.plan)
+        }
+    }
+
+    @Test
+    fun `a charger near a place of the first screen is where the new trip goes`() {
+        val model = oldTrip()
+        while (model.state.value.screen != Screen.HOME) model.back()
+        model.openSpot(60.0, 10.0)
+        model.openNear(model.state.value.spot!!)
+        model.take(model.waitFor().finder!!.found!!.first())
+        model.isNew("a charger", "Current position", model.state.value.stops.last()!!.label)
+        // On the page of the trip it still goes into the trip.
+        model.openBefore()
+        model.openForm()
+        model.openSpot(60.0, 10.0)
+        model.useSpot(asStop = true)
+        assertEquals(4, model.state.value.stops.size)
     }
 
     @Test

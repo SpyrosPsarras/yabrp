@@ -212,7 +212,8 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
     val page = when (state.screen) {
         Screen.FORM -> tripPage(state, model, pages)
         Screen.SEARCH -> searchPage(state, model) { place ->
-            if (!live.running || state.searchFrom != Screen.NAVIGATION) return@searchPage false
+            // A search from another app begins a trip of its own, also over the page of the drive.
+            if (!live.running || state.searchFrom != Screen.NAVIGATION || state.begins) return@searchPage false
             app.driving.live.goTo(Stop(place.lat ?: return@searchPage false, place.lon ?: return@searchPage false, place.label))
             model.openNavigation()
             true
@@ -264,7 +265,7 @@ private fun MapScreen(state: AppState, drive: Drive, live: DriveState, model: Mo
         if (state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_menu, "Settings") { pages.open(Page.SETTINGS) }
         if (moved && scene.pins.isNotEmpty() && (state.mapKey == MapKey.READY || state.map != MapKind.GOOGLE) && state.screen != Screen.NAVIGATION) MapButton(R.drawable.ic_maximize, "Show the whole trip") { again++; moved = state.map == MapKind.GOOGLE }
     }) { covered, column ->
-        if (state.screen == Screen.NAVIGATION && drive.running) NavigationMap(state.plan?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
+        if (state.screen == Screen.NAVIGATION && drive.running) NavigationMap((live.plan ?: state.plan)?.plan, Modifier.fillMaxSize().padding(bottom = with(LocalDensity.current) { covered.bottom.toDp() }))
         else TripMap(scene, state.mapKey, if (drives && column == null) android.graphics.Rect(covered.left, covered.top + cardPx, covered.right, covered.bottom) else covered, again, Modifier.fillMaxSize(), live.position?.let { it.lat to it.lon }?.takeIf { drives || planned && live.follows(state) }, if (planned) { i -> scene.planAt(i)?.let(model::showPlan) ?: if (i in scene.pins.indices) model.openStop(i) else Unit } else if (state.screen == Screen.CHARGERS) { i -> scene.pins.getOrNull(i)?.list?.let { state.finder?.shown?.getOrNull(it) }?.let { model.chooseFound(it.charger.id) } } else if (drives) { i -> scene.pins.getOrNull(i)?.other?.let { live.others().getOrNull(it)?.let { way -> app.driving.live.via(way.asStop()) } ?: roads.getOrNull(it - OTHER_ROADS)?.let { road -> app.driving.live.via(road.asStop(), near = true) } } } else if (state.screen == Screen.FORM && road != null) { i -> scene.pins.getOrNull(i)?.other?.let(road.others::getOrNull)?.let(model::takeRoad) } else null, driveMap(state, drives), follow, long = { lat, lon -> if (!drives) model.openSpot(lat, lon) }, move = { moved = true }, drag = when {
             drives || live.follows(state) -> null
             state.screen == Screen.FORM && road != null -> { from, to -> model.dragRoad(road.line, from, to) }
@@ -440,7 +441,7 @@ private fun homePage(state: AppState, model: Model, pages: PageStack) = SheetPag
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val c = LocalColours.current
             Row(
-                Modifier.weight(1f).heightIn(48.dp).clip(RoundedCornerShape(24.dp)).background(c.card).clickable(role = Role.Button) { model.openSearch(state.stops.lastIndex) }.padding(horizontal = 14.dp),
+                Modifier.weight(1f).heightIn(48.dp).clip(RoundedCornerShape(24.dp)).background(c.card).clickable(role = Role.Button, onClick = model::openNewTrip).padding(horizontal = 14.dp),
                 Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(28.dp).background(c.accent, RoundedCornerShape(9.dp)), Alignment.Center) { Sign(R.drawable.ic_mark, c.onAccent, 28.dp) }
@@ -455,16 +456,15 @@ private fun homePage(state: AppState, model: Model, pages: PageStack) = SheetPag
         if (state.places.isNotEmpty() || state.trips.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
             if (state.trips.isNotEmpty()) SignChip(R.drawable.ic_route, "Saved trips") { pages.open(Page.SAVED) }
             state.places.forEach { (name, place) ->
-                SignChip(when (name) { "Home" -> R.drawable.ic_house; "Work" -> R.drawable.ic_briefcase; else -> R.drawable.ic_bookmark }, name) { model.openSearch(state.stops.lastIndex); model.pick(place) }
+                SignChip(when (name) { "Home" -> R.drawable.ic_house; "Work" -> R.drawable.ic_briefcase; else -> R.drawable.ic_bookmark }, name) { model.goTo(place) }
             }
         }
         CarCard(state, model, pages)
     },
     body = {
-        val (from, to) = state.stops.first() to state.stops.last()
-        if (from != null && to != null) {
-            WideButton("${from.short} to ${to.short}", icon = R.drawable.ic_history) { if (state.plan != null && !state.changed) model.openPlan() else model.openForm() }
-        }
+        // The newest first. A tap on the one before makes it the newest.
+        val trips = listOfNotNull(state.asOld?.let { it.stops to model::goOnWithTrip }, state.before?.let { it.stops to model::openBefore })
+        if (trips.isNotEmpty()) ListBox(trips.map { (stops, open) -> { Item(R.drawable.ic_history, "${stops.first()!!.short} to ${stops.last()!!.short}", second = between(stops), tap = open) } })
         ServerWarnings(state)
     },
 )
@@ -476,6 +476,9 @@ private fun away(state: AppState, result: SearchResult): String? {
 }
 
 private val Place.short get() = label.substringBefore(',')
+
+/** "via Hamar" or "3 stops", so that nobody opens a trip with stops that he forgot. Null without one. */
+private fun between(stops: List<Place?>) = stops.drop(1).dropLast(1).filterNotNull().let { if (it.size > 1) "${it.size} stops" else it.firstOrNull()?.run { "via $short" } }
 
 // ---- Search
 

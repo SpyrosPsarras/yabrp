@@ -13,12 +13,14 @@ const KEEP_GOOGLE_MS = 29 * 86400000
 const mayStay = place => !place?.googleMs || Date.now() - place.googleMs < KEEP_GOOGLE_MS
 kept.trip = kept.trip.map(place => mayStay(place) ? place : null)
 kept.recent = kept.recent.filter(mayStay)
+if (!Array.isArray(kept.before) || !kept.before.every(mayStay)) kept.before = null
 kept.settings = { ...usual, ...kept.changed }
 // Weather to try belongs to one trip. Before version 10 it stayed.
 delete kept.settings.weather
 delete kept.settings.month
 // A position from Google may stay for 29 days only. Google's places have an ID, and those from before had no date.
 const tooOld = place => (place?.placeId || place?.googleMs) && !(Date.now() - place.googleMs < 29 * 864e5)
+if (kept.before?.some(tooOld)) kept.before = null
 if (kept.trip.some(tooOld) || kept.recent.some(tooOld)) {
   kept.trip = kept.trip.map(place => tooOld(place) ? null : place)
   kept.recent = kept.recent.filter(place => !tooOld(place))
@@ -32,6 +34,8 @@ function keep() {
 
 let token = localStorage.yabrpCode, cars = [], server = null, problem = null
 let view = 'home', target = 1, chosenStop = 0
+/** The place that the user chooses in the search begins a new trip. */
+let begins = false
 let leaveAt = ''
 let result = null // { plans, plan, asked, start }, where plans[0] is the plan itself and the others are its alternatives
 let picked = 0, planning = null, moreOpen = false
@@ -1028,12 +1032,14 @@ const openReplace = i => {
 /** A place that the user pressed long, or clicked with the right button. */
 function openSpot(lat, lon) {
   const place = { label: `${lat.toFixed(4)} ${lon.toFixed(4)}`, lat, lon }
+  // On the first page no trip is in sight, so nothing goes into one.
+  const fresh = view === 'home'
   const page = () => ({
     title: shortName(place.label), content: [
       place.label.includes(',') && h('p', { class: 'muted', style: 'margin: 0 0 12px' }, place.label.split(', ').slice(1).join(', ')),
-      kept.trip.at(-1) && [button('primary', 'add this place', () => { closeDialog(); if (view === 'plan') return addAlong(place, alongRoad(lat, lon)); kept.trip.splice(-1, 0, place); keep(); view === 'edit' ? (render(), drawMap()) : go('edit') }, icon('plus'), 'Add to the trip'), h('p', { style: 'height: 8px' })],
-      button('secondary', 'go to this place', () => { kept.trip[kept.trip.length - 1] = place; keep(); closeDialog(); go('edit') }, icon('navigation'), 'Go here'), h('p', { style: 'height: 8px' }),
-      button('secondary', 'chargers near this place', () => openChargers('Chargers nearby', encode([[lat, lon]]), 10000, one => { kept.trip.splice(kept.trip.at(-1) ? -1 : kept.trip.length - 1, kept.trip.at(-1) ? 0 : 1, asPlace(one)); keep(); go('edit') }, 0), icon('zap'), 'Chargers nearby'),
+      !fresh && kept.trip.at(-1) && [button('primary', 'add this place', () => { closeDialog(); if (view === 'plan') return addAlong(place, alongRoad(lat, lon)); kept.trip.splice(-1, 0, place); keep(); view === 'edit' ? (render(), drawMap()) : go('edit') }, icon('plus'), 'Add to the trip'), h('p', { style: 'height: 8px' })],
+      button(fresh ? 'primary' : 'secondary', 'go to this place', () => { if (fresh) { closeDialog(); return tripTo(place) } kept.trip[kept.trip.length - 1] = place; keep(); closeDialog(); go('edit') }, icon('navigation'), 'Go here'), h('p', { style: 'height: 8px' }),
+      button('secondary', 'chargers near this place', () => openChargers('Chargers nearby', encode([[lat, lon]]), 10000, one => { if (fresh) return tripTo(asPlace(one)); kept.trip.splice(kept.trip.at(-1) ? -1 : kept.trip.length - 1, kept.trip.at(-1) ? 0 : 1, asPlace(one)); keep(); go('edit') }, 0), icon('zap'), 'Chargers nearby'),
       h('h2', {}, 'Save as'),
       h('div', { class: 'chips' }, ['Home', 'Work', cut(shortName(place.label), 60)].map((name, i) => {
         const on = saved.places.some(one => one.name === name && one.value.lat === lat && one.value.lon === lon)
@@ -1207,16 +1213,54 @@ async function changeSaved(kind, name, value) {
   // On a phone the message is below the low sheet.
   if (notSaved && !$('dialog').open && phone.matches) sheet.set(true)
 }
-/** A position from Google goes after 29 days. Then the user searches for it again. */
-function goSaved(place) {
-  if (place.lat == null) return go('search', kept.trip.length - 1)
-  kept.trip[kept.trip.length - 1] = place
+/** What belongs to one trip besides its places. */
+const details = () => ({ leaveAt, tripArrival, tripWeather, tripSpeed, result, planned: kept.planned })
+function setDetails(all = {}) {
+  ({ leaveAt = '', tripArrival = null, tripWeather = null, tripSpeed = null, result = null } = all)
+  kept.planned = !!all.planned
+  picked = 0
+}
+/** The details of the trip before. A reload forgets them, as it does for this one. */
+let detailsBefore = {}
+const whole = trip => trip[0] && trip.at(-1)
+/**
+ * Every new trip begins here, with nothing of the one before, which stays on the first page. A trip that only was chosen, without stops and
+ * never planned, does not push a better one out. The app has the same in Model.begin.
+ */
+function begin(trip) {
+  const old = kept.trip
+  if (whole(old) && JSON.stringify(old) !== JSON.stringify(trip) && (kept.planned || old.length > 2 || !kept.before)) { kept.before = old; detailsBefore = details() }
+  kept.trip = trip
+  setDetails()
+  keep()
+}
+/** The trip before and this one change places. */
+function openBefore() {
+  const [trip, all] = [kept.before, detailsBefore]
+  kept.before = whole(kept.trip) ? kept.trip : null
+  detailsBefore = details()
+  kept.trip = trip
+  setDetails({ planned: true, ...all })
   keep()
   go('edit')
 }
+/** "Where to?": until a place is chosen the old trip stays as it is. */
+const newTrip = () => go('search', kept.trip.length - 1, false, true)
+/**
+ * A new trip to [place]. A browser does not know where the car is, so it starts where the last one did: people at a desk mostly leave from
+ * the same place. The way back to that place needs another start.
+ */
+function beginTo(place) {
+  const start = kept.trip[0]
+  begin([start && !(start.lat === place.lat && start.lon === place.lon) ? bare(start) : null, bare(place)])
+}
+const tripTo = place => { beginTo(place); go('edit') }
+/** A place of another trip without what was wished for it there. */
+const bare = ({ wish, ...place }) => place
+/** A position from Google goes after 29 days. Then the user searches for it again. */
+const goSaved = place => place.lat == null ? newTrip() : tripTo(place)
 function openTrip(places) {
-  kept.trip = places.map(place => place?.lat == null ? null : place)
-  keep()
+  begin(places.map(place => place?.lat == null ? null : place))
   go('edit')
 }
 const savedRow = (name, text, open, forget) => h('div', { class: 'saved-row' }, item(name, text, '', open), round('trash-2', `Forget ${text}`, forget))
@@ -1228,7 +1272,7 @@ const savedPage = () => ({
   ] : [note('None yet', 'Press long on the map, or click it with the right button, to save a place. Tap Save under a plan to save the trip. Your server keeps them for every browser.'), planATrip()],
 })
 /** The way out of an empty page: a trip, which brings drives and things to save. */
-const planATrip = () => [h('p', { style: 'height: 12px' }), button('primary', 'plan a trip', () => { closeDialog(); go('search', kept.trip.length - 1) }, icon('search'), 'Plan a trip')]
+const planATrip = () => [h('p', { style: 'height: 12px' }), button('primary', 'plan a trip', () => { closeDialog(); newTrip() }, icon('search'), 'Plan a trip')]
 
 // ---- The panel, one function per view
 
@@ -1270,22 +1314,27 @@ setInterval(async () => {
 
 const views = {
   home: () => {
-    const [from, to] = [kept.trip[0], kept.trip.at(-1)]
+    /** With "via Hamar" or "3 stops", so that nobody opens a trip with stops that he forgot. */
+    const old = (key, trip, open) => {
+      const stops = trip.slice(1, -1).filter(Boolean)
+      return button('item', key, open, icon('history'), h('span', { class: 'grow' }, `${shortName(trip[0].label)} to ${shortName(trip.at(-1).label)}`,
+        stops.length > 0 && h('span', { class: 'muted small', style: 'display: block' }, stops.length > 1 ? `${stops.length} stops` : `via ${shortName(stops[0].label)}`)), icon('chevron-right'))
+    }
     return {
       wide: true,
-      head: [button('field', 'where', () => go('search', kept.trip.length - 1), h('span', { class: 'mark', 'aria-hidden': 'true' }, markIcon()), 'Where to?'), optionsButton()],
+      head: [button('field', 'where', newTrip, h('span', { class: 'mark', 'aria-hidden': 'true' }, markIcon()), 'Where to?'), optionsButton()],
       body: [problem && message(problem),
         (saved.places.length > 0 || saved.trips.length > 0) && h('div', { class: 'chips' },
           saved.trips.length > 0 && button('chip', 'saved trips', () => openDialog(savedPage), icon('route'), 'Saved trips'),
           saved.places.map(({ name, value }) => button('chip', `saved ${name}`, () => goSaved(value), icon(savedIcon(name)), name))),
-        vehicleCard(), from && to && button('secondary', 'last trip', () => go('edit'), icon('history'), h('span', { class: 'one-line' }, `${shortName(from.label)} to ${shortName(to.label)}`))],
+        vehicleCard(), (whole(kept.trip) || kept.before) && h('div', { class: 'list' }, whole(kept.trip) && old('last trip', kept.trip, () => go('edit')), kept.before && old('trip before', kept.before, openBefore))],
     }
   },
 
   search: () => {
     const input = h('input', { value: '', maxlength: 200, placeholder: target === 0 ? 'Where do you start?' : 'Where to?', 'aria-label': target === 0 ? 'Search a start' : 'Search a place', enterkeyhint: 'search', autocomplete: 'off' })
     const list = h('div', {})
-    const pick = found => { const place = server?.sources === 'google' && !found.googleMs ? { ...found, googleMs: Date.now() } : found; kept.trip[target] = place; kept.recent = [place, ...kept.recent.filter(old => old.label !== place.label)].slice(0, 6); keep(); go('edit', 0, true) }
+    const pick = found => { const place = { ...bare(found), ...(server?.sources === 'google' && !found.googleMs && { googleMs: Date.now() }) }; begins ? beginTo(place) : kept.trip[target] = place; kept.recent = [{ ...place }, ...kept.recent.filter(old => old.label !== place.label)].slice(0, 6); keep(); go('edit', 0, true) }
     const show = (places, name) => list.replaceChildren(h('div', { class: 'list' }, places.map(place => button('item', place.label, () => pick(place), icon(name),
       h('span', { class: 'grow' }, shortName(place.label), h('span', { class: 'muted small', style: 'display: block' }, place.label.split(', ').slice(1).join(', ')))))))
     const recent = () => kept.recent.length ? show(kept.recent, 'history') : list.replaceChildren(h('p', { class: 'note', style: 'text-align: center; padding: 16px' }, 'Your last places appear here.'))
@@ -1549,10 +1598,11 @@ function render(stay) {
 }
 
 /** Moves to another view. Every step is in the browser history, so the back gesture of a phone works. */
-function go(next, i, replace) {
+function go(next, i, replace, fresh = false) {
   view = next
+  begins = fresh
   if (i != null) target = i
-  history[replace ? 'replaceState' : 'pushState']({ view, target, chosenStop }, '')
+  history[replace ? 'replaceState' : 'pushState']({ view, target, chosenStop, begins }, '')
   enter()
 }
 const back = () => history.back()
@@ -1563,6 +1613,7 @@ addEventListener('popstate', event => {
   view = state?.view ?? 'home'
   if ((view === 'plan' || view === 'stop') && !result) view = 'edit'
   target = state?.target ?? 1
+  begins = !!state?.begins
   chosenStop = state?.chosenStop ?? 0
   enter()
 })
@@ -1939,6 +1990,8 @@ async function plan() {
       kept.networks.sort((a, b) => a.localeCompare(b))
       keep()
       picked = 0
+      kept.planned = true
+      keep()
       go('plan')
       // The reason is below the summary, so a phone opens the sheet (docs/ui.md).
       if (plan.status !== 'ok' && phone.matches) sheet.set(true)
@@ -1969,10 +2022,9 @@ paintSize()
 connect().then(() => {
   if (!linked) return
   if (linked !== 'broken') {
-    kept.trip = linked.stops
+    begin(linked.stops)
     kept.battery = linked.battery ?? kept.battery
     leaveAt = linked.leaveAt > Date.now() ? local(linked.leaveAt) : ''
-    tripArrival = null
     keep()
   }
   go('edit')

@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -542,6 +543,50 @@ class ScreensTest {
         app.runOnUiThread { model.openNear(Place("Hamar", 60.79, 11.08), after = 1) }
         assertEquals("a charger of the list comes after the stop", Screen.CHARGERS to 1, model.state.value.run { screen to finder?.after })
     }
+
+    /** Yesterday's trip had a stop with a night in Hamar and a time to arrive. A new one from the first screen has none of it. */
+    private fun newTrip() {
+        toPlan(Look.DARK)
+        val (oslo, trondheim) = model.state.value.stops.let { it.first()!! to it.last()!! }
+        val old = listOf(oslo, Place("Hamar", 60.79, 11.07, wish = StopWish(stay = 600)), trondheim)
+        app.runOnUiThread { model.savePlace("Home", Place("Exampletown", 60.1, 10.2)); model.planTrip(old) }
+        assertTrue(comes { model.state.value.run { busy == null && plan != null && stops == old } })
+        fun home() {
+            app.runOnUiThread { while (model.state.value.screen != Screen.HOME) model.back() }
+            app.waitForIdle()
+        }
+        home()
+        text("via Hamar").performScrollTo().assertIsDisplayed()
+        picture("96-home-old-trip")
+        text("Where to?").performClick()
+        app.runOnUiThread { model.back() }
+        app.waitForIdle()
+        assertEquals("Back leaves it, on the first screen", Screen.HOME to old, model.state.value.run { screen to stops })
+        text("Where to?").performClick()
+        search("trondheim", "Trondheim S")
+        text("Trondheim S").performClick()
+        app.waitForIdle()
+        assertEquals("only from here to there", listOf("Current position", "Trondheim S"), model.state.value.stops.map { it?.label })
+        picture("97-new-trip")
+        home()
+        // Both are there, the newest first, and one tap brings the old one back with its stop and its night.
+        text("Current position to Trondheim S").performScrollTo().assertIsDisplayed()
+        text("via Hamar").performScrollTo().assertIsDisplayed()
+        picture("98-home-both")
+        // Its row scrolls to the side, so with the largest text a test cannot scroll up to it.
+        text("Home").performSemanticsAction(SemanticsActions.OnClick)
+        app.waitForIdle()
+        assertEquals("a chip begins one too", listOf("Current position", "Exampletown"), model.state.value.stops.map { it?.label })
+        home()
+        text("via Hamar").performScrollTo().performClick()
+        app.waitForIdle()
+        assertEquals(old, model.state.value.stops)
+    }
+
+    @Test fun `a trip from the first screen has nothing of the trip before`() { name = "390-dark"; newTrip() }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 2.0f)
+    fun `a trip from the first screen with the largest text`() { name = "360-largest"; newTrip() }
 
     /** The chips of the start and of a place on the map. */
     private fun chips() {
@@ -1130,6 +1175,20 @@ class ScreensTest {
         app.onNode(hasSetTextAction()).performTextReplacement("hama")
         text("Hamar")
         assertEquals(before + 2, searches())
+    }
+
+    @Test
+    fun `a search from another app during a drive begins a trip, and nothing goes into the drive`() {
+        name = "add-stop"
+        parkedDrive()
+        val drive = app.activity.driving.live.state.value.plan
+        app.runOnUiThread { model.ask("hamar") }
+        tap("Hamar")
+        app.waitForIdle()
+        assertEquals(listOf("Current position", "Hamar"), model.state.value.stops.map { it?.label })
+        assertEquals(Screen.FORM, model.state.value.screen)
+        assertEquals("no question for the drive", 0, server.asked.count { "/replan" in it.line })
+        app.activity.driving.live.state.value.let { assertTrue(it.plan === drive && !it.seeking && it.offer == null) }
     }
 
     @Test

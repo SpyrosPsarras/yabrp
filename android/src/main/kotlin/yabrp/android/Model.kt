@@ -189,6 +189,12 @@ data class TripSpeed(val goal: Place?, val kmh: Int)
 /** A month or typed weather, to try on the way to [goal] only. A new trip and a drive have the forecast. */
 data class TripWeather(val goal: Place?, val fixed: FixedWeather? = null, val month: Int? = null)
 
+/** A trip that a new one replaced, with all that belongs to it. */
+data class OldTrip(
+    val stops: List<Place?>, val leaveAt: Long? = null, val arrival: Pair<Place?, Long>? = null, val weather: TripWeather? = null, val speed: TripSpeed? = null,
+    val plan: PlanResponse? = null, val planStart: Long = 0, val planned: Trip? = null,
+)
+
 /** What a plan was made from. */
 data class Trip(val stops: List<Place?>, val battery: Int, val vehicle: VehicleSummary?, val preferences: Preferences, val leaveAt: Long?, val car: CarValues = CarValues(), val arriveBy: Long? = null)
 
@@ -249,6 +255,10 @@ data class AppState(
     val spot: Place? = null,
     val spotFrom: Screen = Screen.HOME,
     val searchFrom: Screen = Screen.FORM,
+    /** The place that the user chooses now, in the search or on the map, begins a new trip. */
+    val begins: Boolean = false,
+    /** The trip before this one. The first screen has both. */
+    val before: OldTrip? = null,
     val sound: Sound = Sound.ON,
     /** The user lets yabrp read and send the location (design 10.3). Null means never asked. */
     val location: Boolean? = null,
@@ -285,6 +295,9 @@ data class AppState(
     /** The networks of the server, those with the most stations first. */
     val known: List<Network> = emptyList(),
 ) {
+    /** This trip, to keep it when another one takes its place. Null without a start and a destination. */
+    val asOld get() = OldTrip(stops, leaveAt, tripArrival, tripWeather, tripSpeed, plan, planStart, planned).takeIf { stops.first() != null && stops.last() != null }
+
     val canPlan get() = vehicle != null && stops.none { it == null || it.lost }
     val trip get() = Trip(stops, battery, vehicle, wishes, leaveAt, carValues, arriveBy)
 
@@ -486,6 +499,11 @@ class Model(
     private fun start(): AppState {
         val server = store["server"] ?: return AppState()
         val vehicle = read<VehicleSummary>("vehicle")
+        // A new trip without a plan is gone now, and the one before is this one again.
+        if (store["plan"] == null) {
+            store["plan"] = store[BEFORE]
+            store[BEFORE] = null
+        }
         val saved = read<SavedPlan>("plan")
         // The route line and shared positions come from Google, and may stay for 30 days (design P58).
         if (saved != null && now() - saved.atMs > KEEP_MS) store["plan"] = null
@@ -496,7 +514,10 @@ class Model(
             onlyHere = read<SavedJoin>(JOIN)?.refused.orEmpty(), places = read<Map<String, Place>>("places").orEmpty(), trips = read<List<SavedTrip>>("trips").orEmpty(), drives = read<List<DriveRecord>>("drives").orEmpty(),
             loads = read<List<Load>>("loads") ?: LOADS, loaded = store["loaded"], northUp = store["north up"] != null, autoReplan = store["auto replan"] != null, speedCameras = store["speed cameras"] != null, excluded = read<Map<String, String>>("excluded").orEmpty(),
         )
-        return if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }
+        val before = read<SavedPlan>(BEFORE)?.takeIf { now() - it.atMs <= KEEP_MS }
+        if (before == null) store[BEFORE] = null
+        val old = before?.takeIf { it.response.id != plan?.id }?.let { state.withPlan(it.response, it.places).run { copy(planStart = it.startMs, planned = trip) }.asOld }
+        return (if (plan == null) state else state.withPlan(plan, saved.places).run { copy(planStart = saved.startMs, planned = trip) }).copy(before = old)
     }
 
     private fun savedCar(vehicle: VehicleSummary?) = vehicle?.let { read<CarSettings>("car ${it.id}") } ?: CarSettings()
@@ -700,10 +721,59 @@ class Model(
     /** What this search page found, so that no text goes out twice. */
     private val answers = mutableMapOf<String, List<SearchResult>>()
 
-    fun openSearch(index: Int) {
+    fun openSearch(index: Int, begins: Boolean = false) {
         answers.clear()
-        set { copy(screen = Screen.SEARCH, searchFrom = screen, searchFor = index, searchText = "", results = null, error = null, notice = null) }
+        set { copy(screen = Screen.SEARCH, searchFrom = screen, searchFor = index, begins = begins, searchText = "", results = null, error = null, notice = null) }
     }
+
+    /** "Where to?": the place that the user chooses begins a new trip. Until then the old one stays as it is. */
+    fun openNewTrip() = openSearch(state.value.stops.lastIndex, begins = true)
+
+    /** To a saved place from here. */
+    fun goTo(place: Place) {
+        openNewTrip()
+        pick(place)
+    }
+
+    /**
+     * Every new trip begins here, with nothing of the one before: no stops, times, weather to try, speed limit or plan. That one stays on
+     * the first screen. A trip that only was chosen, without stops and never planned, does not push a better one out, and neither does one
+     * whose plan failed. The same places again keep their plan until the new one is there.
+     */
+    private fun begin(stops: List<Place?>) {
+        val now = state.value
+        val same = now.stops == stops
+        val old = now.asOld?.takeIf { !same && (it.plan?.plan?.status == PlanStatus.OK || it.plan == null && it.stops.size > 2 || now.before == null) }
+        if (old != null) store[BEFORE] = if (old.plan != null) store["plan"] else null
+        // Else it would be there twice after a new start, and this one old: a new plan of a drive goes to the one before.
+        if (!same) store["plan"] = null
+        set {
+            copy(
+                screen = Screen.FORM, begins = false, before = old ?: before, stops = stops, leaveAt = null, tripArrival = null, tripWeather = null, tripSpeed = null,
+                plan = plan.takeIf { same }, planned = planned.takeIf { same }, shown = 0, chosenStop = 0, error = null, notice = null,
+            )
+        }
+    }
+
+    /** The trip before and this one change places. */
+    fun openBefore() {
+        val now = state.value
+        val old = now.before ?: return
+        job?.cancel()
+        val kept = store[BEFORE]
+        store[BEFORE] = if (now.plan != null) store["plan"] else null
+        if (old.plan != null && kept != null) store["plan"] = kept
+        set {
+            copy(
+                busy = null, before = asOld, stops = old.stops, leaveAt = old.leaveAt, tripArrival = old.arrival, tripWeather = old.weather, tripSpeed = old.speed,
+                plan = old.plan, planStart = old.planStart, planned = old.planned, shown = 0,
+            )
+        }
+        goOnWithTrip()
+    }
+
+    /** Its plan, or the trip when something changed since. */
+    fun goOnWithTrip() = if (state.value.run { plan != null && !changed }) openPlan() else openForm()
 
     /** Each change of the search field. What was found for another text goes away at once, or a tap would take it. */
     fun type(text: String) {
@@ -743,7 +813,9 @@ class Model(
 
     private fun put(place: Place) {
         job?.cancel()
-        set { copy(screen = Screen.FORM, busy = null, error = null, notice = null, stops = stops.mapIndexed { i, old -> if (i == searchFor) place else old }) }
+        set { copy(busy = null) }
+        if (state.value.begins) return begin(listOf(HERE, place))
+        set { copy(screen = Screen.FORM, error = null, notice = null, stops = stops.mapIndexed { i, old -> if (i == searchFor) place else old }) }
     }
 
     fun addStop() {
@@ -807,8 +879,7 @@ class Model(
     /** A search that comes from another app. */
     fun ask(words: String) {
         if (state.value.vehicle == null) return
-        set { copy(stops = listOf(HERE, null)) }
-        openSearch(1)
+        openNewTrip()
         search(words)
     }
 
@@ -817,10 +888,11 @@ class Model(
 
     /** [early]: for the car, which shows the road and a first charger before the plan is there. */
     fun planTrip(stops: List<Place?>, early: Boolean = false) {
+        cancel()
+        begin(stops)
         stops.firstOrNull { it?.lost == true }?.let { lost ->
-            return set { copy(stops = stops, screen = Screen.FORM, error = "yabrp had to forget the position of ${lost.label}, because one from Google may stay for 29 days only. Search for it again.") }
+            return set { copy(error = "yabrp had to forget the position of ${lost.label}, because one from Google may stay for 29 days only. Search for it again.") }
         }
-        set { copy(stops = stops, leaveAt = null, tripArrival = null, shown = 0, screen = Screen.FORM) }
         plan(early)
     }
 
@@ -908,10 +980,16 @@ class Model(
         }
     }
 
-    /** A new plan for the trip that runs. The screen stays. */
-    fun replace(response: PlanResponse) {
-        write("plan", SavedPlan(now(), response, now(), state.value.stops))
-        set { copy(plan = response, planStart = now(), shown = 0) }
+    /** A new plan for the trip that runs, which had the plan [id]. The screen stays, and so does another trip that is on it. */
+    fun replace(response: PlanResponse, id: String? = state.value.plan?.id) {
+        val now = state.value
+        if (now.plan?.id == id) {
+            write("plan", SavedPlan(now(), response, now(), now.stops))
+            set { copy(plan = response, planStart = now(), shown = 0) }
+        } else if (id != null && now.before?.plan?.id == id) {
+            write(BEFORE, SavedPlan(now(), response, now(), now.before.stops))
+            set { copy(before = before?.copy(plan = response, planStart = now())) }
+        }
     }
 
     /** A time that has passed means now. */
@@ -1022,7 +1100,8 @@ class Model(
     private fun road() = state.value.run { decodePolyline(alternative?.polyline ?: plan?.plan?.polyline.orEmpty()) }
 
     private fun find(finder: Finder) {
-        set { copy(screen = Screen.CHARGERS, finder = finder, finderFrom = if (screen == Screen.CHARGERS) finderFrom else screen, error = null) }
+        // Near a place of the first screen, a charger is where the new trip goes.
+        set { copy(screen = Screen.CHARGERS, finder = finder, finderFrom = if (screen == Screen.CHARGERS) finderFrom else screen, begins = begins && screen == Screen.SPOT, error = null) }
         look()
     }
 
@@ -1043,12 +1122,16 @@ class Model(
     }
 
     /** Takes a charger of the list into the trip: in the place of another one, or where the road passes it. */
-    fun take(found: FoundCharger) = set {
+    fun take(found: FoundCharger) {
         val place = Place(found.charger.name, found.lat, found.lon, charger = found.charger)
+        if (state.value.begins) begin(listOf(HERE, place)) else set { taking(found, place) }
+    }
+
+    private fun AppState.taking(found: FoundCharger, place: Place): AppState {
         val replaces = finder?.replaces
         val at = replaces?.let(::placeOf)
         val slot = replaces?.let(::slot) ?: along(this, found)
-        copy(
+        return copy(
             screen = if (plan == null) Screen.FORM else Screen.PLAN, error = null, shown = if (plan == null) shown else 0,
             stops = stops.filterNot { it?.charger?.id == found.charger.id }.toMutableList().apply { if (at != null) set(at.coerceAtMost(lastIndex), place) else add(slot.coerceIn(1, lastIndex.coerceAtLeast(1)), place) },
         )
@@ -1115,7 +1198,7 @@ class Model(
 
     fun openSpot(lat: Double, lon: Double) {
         val place = Place("%.4f %.4f".format(java.util.Locale.ROOT, lat, lon), lat, lon)
-        set { copy(screen = Screen.SPOT, spot = place, spotFrom = if (screen == Screen.SPOT) spotFrom else screen, error = null) }
+        set { copy(screen = Screen.SPOT, spot = place, spotFrom = if (screen == Screen.SPOT) spotFrom else screen, begins = screen == Screen.HOME || begins && (screen == Screen.SPOT || screen == Screen.CHARGERS), error = null) }
         scope.launch {
             // Without a name the position stays.
             val name = runCatching { client().at(Position(lat, lon)) }.getOrNull()?.label ?: return@launch
@@ -1129,10 +1212,11 @@ class Model(
     }
 
     /** Goes there. With a trip on the screen it becomes a stop of it. */
-    fun useSpot(asStop: Boolean) = set {
-        val place = spot ?: return@set this
-        if (!asStop) copy(screen = Screen.FORM, stops = stops.dropLast(1) + place)
-        else copy(screen = if (plan == null) Screen.FORM else Screen.PLAN, shown = 0, stops = stops.toMutableList().apply { add(slotFor(this@set, place), place) })
+    fun useSpot(asStop: Boolean) {
+        val place = state.value.spot ?: return
+        if (state.value.begins) begin(listOf(HERE, place))
+        else if (!asStop) set { copy(screen = Screen.FORM, stops = stops.dropLast(1) + place) }
+        else set { copy(screen = if (plan == null) Screen.FORM else Screen.PLAN, shown = 0, stops = stops.toMutableList().apply { add(slotFor(this@set, place), place) }) }
     }
 
     private fun slotFor(state: AppState, place: Place): Int {
@@ -1267,7 +1351,11 @@ class Model(
     }
 
     /** Lost positions are looked up when the server answers. Until then the trip has a gap, and Plan asks for the place. */
-    fun openTrip(trip: SavedTrip) = set { copy(screen = Screen.FORM, stops = trip.stops, error = null, notice = null) }
+    fun openTrip(trip: SavedTrip) {
+        // A plan on its way would land on this trip.
+        cancel()
+        begin(trip.stops)
+    }
 
     fun loadNetworks() {
         if (state.value.known.isEmpty()) scope.launch { runCatching { client().networks() }.onSuccess { set { copy(known = it) } } }
@@ -1318,12 +1406,14 @@ class Model(
             Screen.CAR -> if (now.vehicle == null) Screen.SETUP else Screen.HOME
             Screen.FORM -> Screen.HOME
             // From the home screen the search is the first step, so there is no trip to go back to.
-            Screen.SEARCH -> if (now.searchFrom == Screen.NAVIGATION) Screen.NAVIGATION else if (now.stops.last() == null && now.stops.size == 2) Screen.HOME else Screen.FORM
+            Screen.SEARCH -> if (now.begins) now.searchFrom.takeUnless { it == Screen.SEARCH } ?: Screen.HOME else if (now.searchFrom == Screen.NAVIGATION) Screen.NAVIGATION else if (now.stops.last() == null && now.stops.size == 2) Screen.HOME else Screen.FORM
             Screen.PLAN -> Screen.FORM
             Screen.STOP -> now.stopFrom
             Screen.CHARGERS -> now.finderFrom
             Screen.SPOT -> now.spotFrom
-            Screen.ALTERNATIVES, Screen.NAVIGATION -> Screen.PLAN
+            Screen.ALTERNATIVES -> Screen.PLAN
+            // The driver can have begun another trip meanwhile.
+            Screen.NAVIGATION -> if (now.plan == null) Screen.FORM else Screen.PLAN
         }
         // A stop that was added but never chosen goes away again.
         val stops = now.stops.filterIndexed { i, place -> place != null || i == 0 || i == now.stops.lastIndex }
@@ -1339,18 +1429,14 @@ class Model(
         }
         if (hasTrip(text)) {
             val trip = readTrip(text) ?: return set { copy(screen = Screen.FORM, error = "This link has no whole trip in it. Ask for a new one.") }
-            return set {
-                copy(
-                    screen = Screen.FORM, error = null, notice = "A trip from a link. Check the battery, then tap Plan.",
-                    stops = trip.stops.mapIndexed { i, stop -> stop.place(inside = i in 1 until trip.stops.lastIndex, now()) },
-                    battery = trip.battery ?: battery, batteryTyped = trip.battery != null || batteryTyped, leaveAt = trip.leaveAt, tripArrival = null,
-                )
-            }
+            cancel()
+            begin(trip.stops.mapIndexed { i, stop -> stop.place(inside = i in 1 until trip.stops.lastIndex, now()) })
+            return set { copy(notice = "A trip from a link. Check the battery, then tap Plan.", battery = trip.battery ?: battery, batteryTyped = trip.battery != null || batteryTyped, leaveAt = trip.leaveAt) }
         }
         val words = text.lines().filter { it.isNotBlank() && "https://" !in it }.joinToString(", ") { it.trim() }
         val url = ShareParser.findUrl(text)
         if (url == null) {
-            openSearch(state.value.stops.lastIndex)
+            openNewTrip()
             return set { copy(searchText = words, notice = "The shared text has no Google Maps link. Search for the place instead.") }
         }
         set { copy(screen = Screen.FORM) }
@@ -1376,13 +1462,13 @@ class Model(
             else Place(name, found.lat, found.lon, found.placeId, googleMs = searched()).also { searched += name }
         }
         val whole = link.kind == ShareKind.DIRECTIONS && !link.fromHere && places.size > 1
-        val from = if (link.kind == ShareKind.PLACE) state.value.stops.first() else HERE
         val notice = listOfNotNull(
             if (missing.isEmpty()) null else "Read ${places.size} of ${link.places.size} places. Not found: ${missing.joinToString()}. Add the rest yourself.",
             if (searched.isEmpty()) null else "The link has no position for ${searched.joinToString()}. yabrp searched by name, so check it.",
         ).joinToString("\n").ifEmpty { null }
-        val stops = if (whole) places else listOf(from) + places.ifEmpty { listOf(null) }
-        set { copy(stops = stops.take(PlanRequest.MAX_USER_STOPS + 2), notice = notice) }
+        val stops = if (whole) places else listOf(HERE) + places.ifEmpty { listOf(null) }
+        begin(stops.take(PlanRequest.MAX_USER_STOPS + 2))
+        set { copy(notice = notice) }
     }
 
     private companion object {
@@ -1392,6 +1478,7 @@ class Model(
         const val FAST_KW = 50.0
         const val KEEP_MS = 29 * 86_400_000L
         const val JOIN = "saved join"
+        const val BEFORE = "plan before"
         const val ALONG_M = 3_000.0
         const val MOST_DRIVES = 150
         const val LOWEST = 3.0

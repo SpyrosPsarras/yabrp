@@ -892,13 +892,19 @@ def job_update(w):
     def read_while_charging():
         need_tap("Settings", 10, exact=True)
         need_tap("Vehicle", 10)
-        screen = scroll_to("Read battery while charging", 30)
+        # Up to v0.10.0 the switch is on Vehicle, from v0.11.0 on the page behind the row Dongle.
+        screen = scroll_to("Dongle", 30, find=lambda screen: screen.find("Read battery while charging") or screen.find("Dongle", exact=True))
         w.check(screen.has(FAKE_DONGLE), f"{FAKE_DONGLE} is not the dongle on Vehicle")
+        page = not screen.find("Read battery while charging")
+        if page:
+            tap("Dongle", True, screen)
+        screen = scroll_to("Read battery while charging", 30)
         tap("Read battery while charging", screen=screen)
         time.sleep(1)
         w.check(switched(dump(), "Read battery while charging"), "the switch Read battery while charging did not turn on")
-        sh("input", "keyevent", "KEYCODE_BACK")
-        sh("input", "keyevent", "KEYCODE_BACK")
+        for _ in range(3 if page else 2):
+            sh("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(0.5)
         return f"{FAKE_DONGLE}, Read battery while charging on"
 
     w.step("the fake dongle: Read battery while charging on", read_while_charging)
@@ -987,6 +993,58 @@ def job_update(w):
         return f"the saved trip plans with the new app: {', '.join(s['name'] for s in stops)}; stay {stay} min"
 
     w.step("the saved trip plans again", plans_again)
+
+    def to_home():
+        for _ in range(4):
+            screen = dump()
+            if screen.has("Where to?"):
+                return screen
+            sh("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(1)
+        return w.home(20)
+
+    def new_trip():
+        """Where to? on the first screen begins a new trip from here: nothing of the trip with the stop at the shops is left."""
+        screen = to_home()
+        tap("Where to?", screen=screen)
+        w.search("Bergen", "Bergen (fake)")
+        time.sleep(2)
+        screen = dump()
+        w.shot("new-trip")
+        w.check(screen.has("Bergen (fake)"), "the new trip does not go to Bergen (fake)")
+        w.check(screen.has("Current position"), "the new trip does not start at the current position")
+        left = [t for t in ("Shopping", "Trondheim", "More for stop 1") if screen.has(t)]
+        w.check(not left, f"the new trip still has {left}")
+        return "Where to? Bergen (fake): Current position to Bergen (fake), nothing of the trip before"
+
+    w.step("Where to? another place: a new trip without the stop", new_trip, stop_on_fail=False)
+
+    def trip_before():
+        """The trip before is on the first screen with its stop, and one tap brings it back whole: the stop with its stay, and its plan."""
+        to_home()
+        # The saved trip of the old app names its places short: "Shopping", "Trondheim". The rows are below the car, lower in the sheet.
+        try:
+            screen = scroll_to("to Trondheim", 40)
+        except Failed:
+            raise Failed(f"no trip to Trondheim on the first screen: {', '.join(dump().all_words()[:30])}")
+        w.shot("trip-before-on-home")
+        row = screen.find("to Trondheim")
+        w.check(screen.has("via Shopping"), "the trip before does not say via Shopping")
+        tap_xy(*row.centre)
+        time.sleep(3)
+        screen = dump()
+        w.check(not screen.has("Bergen (fake)"), "Bergen (fake) is still in the trip")
+        # Its plan, as it was: with the charger excluded and the battery of the fake dongle it does not work, and says so.
+        w.check(screen.has("Back to the trip") and screen.has("Best plan", "This plan does not work"), "the trip before comes back without its plan")
+        tap("Shopping", False, scroll_to("Shopping", 40))
+        screen = scroll_to("Stay for", 30, find=lambda screen: screen.find("Stay for", exact=True))
+        stay = duration_text(old_trip.get("stay") or 0)
+        w.shot("trip-before-stop")
+        w.check(screen.has(stay), f"the stop at the shops has no stay of {stay} any more: {', '.join(screen.all_words()[:25])}")
+        sh("input", "keyevent", "KEYCODE_BACK")
+        return f"one tap on the trip to Trondheim via Shopping: its plan, and the stay of {stay} at the shops"
+
+    w.step("the trip before comes back whole with one tap", trip_before, stop_on_fail=False)
 
 
 def switched(screen, label):
@@ -2102,9 +2160,24 @@ def job_interrupt(w):
         else:
             w.shot("no-skip")
             raise Failed(f"no Skip (go on without the charger) after the car left it; the screen showed: {', '.join(sorted(seen)) or 'nothing that leads back'}")
-        tap_xy(*node.centre)
+        notes = []
+        for _ in range(3):
+            mark = uptime()
+            tap_xy(*node.centre)
+            time.sleep(2)
+            # A question that opened just before the finger takes the tap in its first half second, on purpose: Skip was never pressed.
+            taken = [l for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines()
+                     if "taken by a sheet that has just opened" in l and int(re.search(r"finger (\d+)", l)[1]) >= mark - 100]
+            if not taken:
+                break
+            screen = dump()
+            notes.append(f"the tap on Skip was taken by a question that had just opened ({question(screen) or 'gone'}), so Skip again")
+            screen = dump()
+            node = screen.find("Skip this charger and go on without it", exact=True) or screen.find("Skip this stop and leave without a charge", exact=True)
+            if not node:
+                break
         tapped, since = time.time(), w.server.plan_ids()
-        time.sleep(5)
+        time.sleep(3)
         still = [t for t in BACK_WORDS if dump().has(t)]
         w.check(not still, f"5 s after Skip the screen still leads back: {', '.join(still)}")
         said = set()
@@ -2118,7 +2191,7 @@ def job_interrupt(w):
         wrong = [b for b in back if not b.endswith(" low")]
         w.check(not said, f"after Skip the screen led back again: {', '.join(sorted(said))}")
         w.check(not wrong, f"{len(wrong)} of {len(new)} new plan(s) after Skip lead back to {charger['name']} without a low battery: {', '.join(wrong)}")
-        return f"Skip ended Way back; {len(new)} new plan(s) after it" + (f", {len(back)} back to {charger['name']} for a low battery" if back else "")
+        return f"Skip ended Way back; {len(new)} new plan(s) after it" + (f", {len(back)} back to {charger['name']} for a low battery" if back else "") + (f"; {'; '.join(notes)}" if notes else "")
 
     w.step("leave the charger early, then Skip on Way back", go_on, stop_on_fail=False)
     player.stopped = True
@@ -2973,6 +3046,7 @@ def job_maps(w):
         asked, sent, end = [], False, time.time() + 60
         while time.time() < end and not sent:
             screen = dump()
+            seen_at = uptime()
             q = question(screen)
             if q:
                 asked.append(q)
@@ -2980,21 +3054,30 @@ def job_maps(w):
             if screen.has("New stops") and screen.find("Send", exact=True):
                 node = screen.find("Send", exact=True)
                 mark = uptime()
-                tap_xy(*node.centre)
+                x, y = node.centre
+                tap_xy(x, y)
                 trace("send-tapped", screen)
                 got = maps.got(10)
+                # The finger, the question, the card and Send from 2 s before the tap (F15), from the log of a debug build.
+                around = [l.split("yabrpArrow", 1)[1] for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines()
+                          if re.search(r"yabrpArrow: (finger|question|card|maps|sheet \d+ stand)", l) and mark - 2000 <= int(re.search(r": \w+ (\d+)", l)[1]) <= mark + 12000]
+                with open(os.path.join(w.out, "send-log.txt"), "a") as f:
+                    f.write(f"tap asked at {mark}, the dump before it read by {seen_at}, link: {'yes' if got else 'no'}\n" + "\n".join(around) + "\n\n")
                 if got:
                     sent = True
                     break
                 # The tap did nothing: keep what the screen showed, and look again as a person would.
                 after = dump()
                 trace("send-did-nothing", after)
-                # The finger and the question around the tap (F15), from the log of a debug build.
-                around = [l.split("yabrpArrow", 1)[1] for l in adb("logcat", "-d", "-s", "yabrpArrow:V", timeout=30).splitlines()
-                          if re.search(r"yabrpArrow: (finger|question|sheet \d+ stand)", l) and int(re.search(r": \w+ (\d+)", l)[1]) >= mark - 5000]
-                with open(os.path.join(w.out, "send-did-nothing.txt"), "a") as f:
-                    f.write(f"tap at {mark}\n" + "\n".join(around) + "\n")
-                asked.append(f"Send at {node.bounds} gave no link, then the screen had: {', '.join(t[:30] for t in after.all_words()[:12])}")
+                # A tap more than half a second after a question opened lands on the question, on purpose: the dump was older than that.
+                opened = [int(m[1]) for m in (re.search(r"question (\d+) shows", l) for l in around) if m]
+                down = next((int(m[1]) for m in (re.search(r"finger (\d+) down", l) for l in around) if m and int(m[1]) >= mark - 100), None)
+                before = [o for o in opened if down is not None and o <= down]
+                late = down - max(before) if before else 0
+                # Up to then a lost tap is a fault, unless the new page has a button of its own at that place.
+                there = next((n.words for n in after.nodes if n.clickable and n.words and n.bounds[0] <= x <= n.bounds[2] and n.bounds[1] <= y <= n.bounds[3]), None)
+                why = f" (the tap came {late} ms after the question opened, no fault)" if late > 500 else f" (the new page has {there} there, no fault)" if there else ""
+                asked.append(f"Send at {node.bounds} gave no link" + why + f", then the screen had: {', '.join(t[:30] for t in after.all_words()[:12])}")
             time.sleep(2)
         if not sent:
             raise Failed("no link after Send" + (f"; {'; '.join(asked)}" if asked else ""))
@@ -3007,7 +3090,7 @@ def job_maps(w):
         w.check(navigates, "the link does not navigate")
         w.check(len(stops) == len(left) and all(metres(a, (b["lat"], b["lon"])) < 50 for a, b in zip(stops, left)), f"the new link has {stops}, the stops left without the charger are {[(s['lat'], s['lon']) for s in left]}")
         back_to_yabrp()
-        w.check(not any("gave no link" in a for a in asked), "a tap on Send did nothing: " + "; ".join(a for a in asked if "gave no link" in a))
+        w.check(not any("gave no link" in a and "no fault" not in a for a in asked), "a tap on Send did nothing: " + "; ".join(a for a in asked if "gave no link" in a))
         return f"{ctx.get('still')} frames while it stood; Skip, then New stops, Send: " + ", ".join(s["name"] for s in left) + (f"; on the way: {'; '.join(asked)}" if asked else "")
 
     def killed():
